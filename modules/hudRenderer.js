@@ -1,38 +1,33 @@
 /**
- * Isomorphic Verbatim v0.28 `.nyp-*` ShadowDOM Dual-Pane HUD Renderer for 《道渊 5.5》 v1.0.0.
+ * Isomorphic Verbatim v0.28 Dual-Pane Mystic Eye HUD Renderer (`hudRenderer.js`, v1.0.0).
  *
- * Runs identically inside:
- *  1) SillyTavern Main Window (`#nyp-mvu-floating-orb` + `#nyp-mvu-floating-drawer` ShadowRoot + `#nyp-global-lightbox`)
- *  2) AIS Workshop Live Preview (`NyPigmentPreview.tsx` via `mockHostAdapter` mounted inside ShadowRoot)
- *
- * Enforces all 7 locked redlines:
- *  - 100% verbatim v0.28 `.nyp-*` CSS & DOM inside open ShadowRoot (`<style>${buildNypShadowCss(...)}</style>`)
- *  - Keep-Alive L1/L2 `<template class="nyp-l2-tpl">` lazy hydration + 56x56 `.nyp-flip-circle` FLIP + mobile cross-slide drawer
- *  - 147 dedicated sub-instruments embedded inside Char L2 micro-tabs & User L2 `<details class="nyp-sys-cabin">`
- *  - Zero chat-input box interactions, zero fake hash percentages, >=11.5px font floor
+ * Unifies Real SillyTavern Native Extension AND AI Studio Sandbox Preview on ONE exact runtime:
+ *  - Identical expand/collapse state machine (`openFloatingDrawer` / `closeFloatingDrawer` + `--nyp-origin-x/y` radial zoom)
+ *  - Identical dual-device physically isolated Pointer drag engine (Desktop free drag + Mobile 42px snap-to-edge `side/yRatio`)
+ *  - Strict opposite-side inline geometry & `visualViewport` (`--nyp-vvh` / `--nyp-vv-top`) cleanup on mode flip
+ *  - Incremental `data-nyp-hud-sig` (incl. `portraitRev`) + in-place portrait hot-patch + full L2 state/scroll preservation
+ *  - Full Five-Layer Portrait Engine & 6-action Interactive Lightbox (lossless `.webp`, 12-tile picker, URL bind, batch pack)
+ *  - 80 Char L2 + 67 User L2 sub-instruments, Spirit-Pet universal keep + zero erotic leak, ZERO chat-input writes!
  */
 
 import { importExtensionChunk } from '../core/chunkLoader.js';
+import { SANDBOX_HUD_STORAGE_KEY } from '../core/legacyMigration.js';
 import {
   computeRealHeroBonuses,
   extractRealFortuneClauses,
   parseRealBoundedPct,
   parseRealDcNumber,
+  safeVal,
 } from '../core/s012Protocol.js';
 import {
   isGenderBenderFemaleTarget,
   isQiyunItemSuppressed,
   resolveFortuneVisionDomains,
   resolveQuadrantCopy,
-  resolveUserSystemSpec,
 } from './fortuneUiRegistry.js';
 import {
   bindDualPaneInteractions,
-  buildHostFloatingShellCss,
-  buildNypShadowCss,
-  buildXianxiaCrestSvgDataUri,
   compactRailName,
-  escapeNypHtml,
   extractSealChar,
   renderCharStarOrbitInstrument,
   renderMarkPlaqueHtml,
@@ -43,409 +38,1185 @@ import {
   resolveRailGlowDot,
   resolveUserDualRings,
 } from './nypDualPaneCore.js';
+import { buildHostFloatingShellCss, buildNypShadowCss } from './nypStyles.js';
+import { createPortraitManager } from './portraitManager.js';
 
-export const escapeHtml = escapeNypHtml;
+const HOST_STYLE_ID = 'nyp-mvu-floating-host-style';
+
+function escapeHtml(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 function highlightMetricsHtml(rawText) {
   const safe = escapeHtml(rawText || '');
   return safe.replace(
-    /(DC\s*[:：]?\s*[+-]?\d+|[×x]\d+(?:\.\d+)?|[+−-]\d+(?:\.\d+)?%|\b\d{1,3}%)/gi,
+    /(Δ?DC(?:\s*[:：≥≤]\s*|\s+)[+-]?\s*\d+(?:~\d+)?|Δ?DC\s*[+-]\s*\d+(?:~\d+)?|[+−-]\d+(?:\.\d+)?(?:~\d+(?:\.\d+)?)?%?|[×x]\d+(?:\.\d+)?(?:~[×x]?\d+(?:\.\d+)?)?|\d+(?:~\d+)?%)/gi,
     '<span class="nyp-num-hl">$1</span>'
   );
 }
 
-/**
- * Collects & normalizes characters from `道侣`, `人物`, `灵宠`, and `绝色榜`,
- * strictly honoring the 4 bond field names (`亲密` / `好感` / `亲密度` / `好感度`) and 3 appearance field sets.
- */
-export function collectCharactersFromStatData(statData, sidecarData, genderFilterMode, heroGender) {
-  const presentSidecar =
-    sidecarData?.在场 && typeof sidecarData.在场 === 'object' ? sidecarData.在场 : {};
-  const beautyMap =
-    statData?.绝色榜 && typeof statData.绝色榜 === 'object' ? statData.绝色榜 : {};
-  const list = [];
-  const seen = new Set();
-
-  const pushChar = (name, category, rawObj) => {
-    const cleanName = String(name || '').trim();
-    if (!cleanName || cleanName.startsWith('$') || seen.has(cleanName)) return;
-    if (!rawObj || typeof rawObj !== 'object') return;
-    seen.add(cleanName);
-
-    const explicitSc =
-      presentSidecar[cleanName] && typeof presentSidecar[cleanName] === 'object'
-        ? presentSidecar[cleanName]
-        : null;
-    const hasEmbeddedSidecar = Boolean(
-      rawObj.弱点识破 ||
-        rawObj.弱点看破 ||
-        rawObj.隐藏执念 ||
-        rawObj.剧本剧透 ||
-        rawObj.灵根鉴识 ||
-        rawObj.法则支配 ||
-        rawObj.天机洞察 ||
-        rawObj.唤醒 !== undefined
-    );
-    const sc = explicitSc ? { ...rawObj, ...explicitSc } : hasEmbeddedSidecar ? rawObj : null;
-
-    const isSpiritPet = category === '灵宠';
-    const isDaolv = category === '道侣';
-    const gender = String(rawObj.性别 || sc?.性别 || (category === '绝色榜' ? '女' : '未知')).trim();
-    const race = String(rawObj.种族 || (isSpiritPet ? '灵兽' : '人族')).trim();
-    const realm = String(rawObj.境界 || '未知').trim();
-
-    const parseSignedBond = (v) => {
-      if (typeof v === 'number' && Number.isFinite(v)) {
-        return Math.max(-100, Math.min(100, Math.round(v)));
-      }
-      return parseRealBoundedPct(v);
-    };
-
-    const bondVal = isDaolv
-      ? parseSignedBond(rawObj.亲密)
-      : isSpiritPet
-        ? parseSignedBond(rawObj.亲密度)
-        : category === '人物'
-          ? parseSignedBond(rawObj.好感)
-          : null;
-
-    const bondLabel = isDaolv ? '亲密' : isSpiritPet ? '亲密度' : '好感';
-    const appearance = isDaolv
-      ? [rawObj.外观, rawObj.身高 ? `身高 ${rawObj.身高}` : ''].filter(Boolean).join(' · ')
-      : isSpiritPet
-        ? String(rawObj.容貌外观 || '')
-        : category === '绝色榜'
-          ? String(rawObj.仙姿 || rawObj.群芳谱 || '')
-          : String(rawObj.描述 || '');
-
-    const rolePlain = isDaolv
-      ? '结契道侣'
-      : isSpiritPet
-        ? `${race} · 契约灵宠`
-        : category === '绝色榜'
-          ? `${rawObj.头衔 || '绝色仙子'} · 榜${rawObj.排名 || '?'}`
-          : String(rawObj.头衔 || rawObj.关系阶段 || '修士');
-
-    const relationStage = isDaolv
-      ? String(rawObj.状态 && rawObj.状态 !== '正常' ? rawObj.状态 : '道侣心印')
-      : isSpiritPet
-        ? '灵兽契约'
-        : String(rawObj.关系阶段 || '初识');
-
-    const beautyInfo = beautyMap[cleanName];
-    const beautyLore = beautyInfo
-      ? [beautyInfo.头衔, beautyInfo.仙姿, beautyInfo.群芳谱].filter(Boolean).join(' · ')
-      : '';
-
-    list.push({
-      key: `${category}:${cleanName}`,
-      name: cleanName,
-      category,
-      isDaolv,
-      isSpiritPet,
-      gender,
-      race,
-      realm,
-      rolePlain,
-      relation: relationStage,
-      bondLabel,
-      bondVal,
-      appearance: appearance.trim(),
-      beautyRank: beautyInfo?.排名 ? `绝色榜·${beautyInfo.排名}` : '',
-      beautyLore,
-      status: String(sc?.状态简评 || rawObj.状态 || '神色如常').trim(),
-      personality: String(rawObj.性格 || '').trim(),
-      heartVoice: isDaolv || isSpiritPet ? String(rawObj.心声 || '').trim() : '',
-      inSidecar: Boolean(explicitSc || hasEmbeddedSidecar),
-      sidecar: sc,
-      rawObj,
-    });
-  };
-
-  for (const [k, v] of Object.entries(statData?.道侣 || {})) pushChar(k, '道侣', v);
-  for (const [k, v] of Object.entries(statData?.人物 || {})) pushChar(k, '人物', v);
-  for (const [k, v] of Object.entries(statData?.灵宠 || {})) pushChar(k, '灵宠', v);
-  for (const [k, v] of Object.entries(beautyMap)) {
-    if (presentSidecar[k]) pushChar(k, '绝色榜', v);
-  }
-  for (const [scName, scObj] of Object.entries(presentSidecar)) {
-    if (!seen.has(scName) && scObj && typeof scObj === 'object') {
-      pushChar(scName, '人物', {
-        性别: scObj.性别 || '未知',
-        境界: scObj.境界 || '未知',
-        关系阶段: scObj.模式 === '情缘' ? '红尘邂逅' : '在场交涉',
-        好感: null,
-        状态: scObj.状态简评 || '在场',
-        描述: '',
-      });
-    }
-  }
-
-  list.sort((a, b) => {
-    if (a.inSidecar !== b.inSidecar) return a.inSidecar ? -1 : 1;
-    if (a.isDaolv !== b.isDaolv) return a.isDaolv ? -1 : 1;
-    return (b.bondVal ?? -101) - (a.bondVal ?? -101);
-  });
-
-  const hg = String(heroGender || '未知').trim();
-  const heroIsFemale = /女|坤|雌|female/i.test(hg) && !/男/.test(hg);
-  const mode = String(genderFilterMode || 'all');
-
-  return list.filter((c) => {
-    if (mode === 'all') return true;
-    if (c.isSpiritPet) return mode === 'opposite-only' || mode === 'all';
-    const cg = c.gender;
-    const isFemale = /女|坤|雌|female/i.test(cg) || isGenderBenderFemaleTarget(c.rawObj);
-    const isMale = /男|乾|雄|male/i.test(cg) && !isFemale;
-    if (mode === 'female-only') return isFemale;
-    if (mode === 'male-only') return isMale;
-    if (mode === 'male-strict-female-bi') {
-      return heroIsFemale ? true : isFemale || (!isMale && !isFemale);
-    }
-    if (mode === 'opposite-only') {
-      return heroIsFemale ? isMale : isFemale || (!isMale && !isFemale);
-    }
-    return true;
-  });
-}
-
 function classifyQiyunChipTone(chipText) {
-  const s = String(chipText || '');
-  if (/DC|无视|越阶|倍率|[×x]\d/i.test(s)) return 'is-gold';
-  if (/神魂|法则|支配|天命|因果/.test(s)) return 'is-violet';
+  if (/ΔDC|无视|真·/.test(chipText)) return 'is-gold';
+  if (/DC|[×x]\d|倍/.test(chipText)) return 'is-violet';
   return '';
 }
 
-function resolvePortraitInfo(name, realm, rawObj, portraitsMap) {
-  const map = portraitsMap && typeof portraitsMap === 'object' ? portraitsMap : {};
-  const fallbackUrl = buildXianxiaCrestSvgDataUri(name, realm);
-  const custom = map[name] || (name === '主角' ? map.__user__ : '') || '';
-  const cardArt = String(rawObj?.立绘 || rawObj?.头像 || '').trim();
-  const url = String(custom || cardArt || fallbackUrl);
-  const sourceType = custom ? 'custom' : cardArt ? 'card' : 'fallback';
-  return { url, defaultUrl: cardArt || fallbackUrl, fallbackUrl, sourceType };
+function computeEffectiveDeltaBadge(curVal, prevVal) {
+  if (curVal === null || curVal === undefined || prevVal === null || prevVal === undefined) return '';
+  const diff = Math.round(Number(curVal) - Number(prevVal));
+  if (!Number.isFinite(diff) || diff === 0) return '';
+  return diff > 0
+    ? `<span class="nyp-delta-badge is-up">▲+${diff}</span>`
+    : `<span class="nyp-delta-badge is-down">▼${diff}</span>`;
 }
 
-export function createDaoyuanExtensionHud(hostAdapter) {
-  const doc = typeof document !== 'undefined' ? document : null;
-  if (!doc) {
+function lookupPrevBondVal(prevStatData, category, name) {
+  if (!prevStatData || typeof prevStatData !== 'object') return null;
+  if (category === '道侣') return parseRealBoundedPct(prevStatData?.道侣?.[name]?.亲密);
+  if (category === '灵宠') return parseRealBoundedPct(prevStatData?.灵宠?.[name]?.亲密度);
+  if (category === '人物') return parseRealBoundedPct(prevStatData?.人物?.[name]?.好感);
+  return null;
+}
+
+/**
+ * Collects & partitions characters from verified `stat_data` branches (`道侣`, `灵宠`, `人物`).
+ * Fixes v1.0.0 regression: Spirit Pets are ALWAYS kept regardless of gender filter mode (1:1 v0.28),
+ * while strictly stripped of all erotic/taming/desire slots downstream.
+ */
+function collectCharactersFromStatData(statData, prevStatData, sidecarData, genderFilterMode, heroGender) {
+  const rawList = [];
+  const presentMap = sidecarData?.在场 && typeof sidecarData.在场 === 'object' ? sidecarData.在场 : {};
+  const latestNames = new Set(
+    Array.isArray(sidecarData?.latestFloorNames) && sidecarData.latestFloorNames.length > 0
+      ? sidecarData.latestFloorNames
+      : Object.keys(presentMap)
+  );
+  const beautyMap = statData?.绝色榜 && typeof statData.绝色榜 === 'object' ? statData.绝色榜 : {};
+  const heroIsFemale = /女|坤|雌|female/i.test(String(heroGender || '')) && !/男/.test(String(heroGender || ''));
+
+  const pushGroup = (record, category, bondKey, bondLabel, appearanceKeys, isDaolv, isSpiritPet) => {
+    if (!record || typeof record !== 'object') return;
+    for (const [name, obj] of Object.entries(record)) {
+      if (!name || name.startsWith('$') || !obj || typeof obj !== 'object') continue;
+      const side = presentMap[name] || null;
+      const gender = String(safeVal(obj.性别) || side?.性别 || '未知').trim();
+      const appearance = appearanceKeys
+        .map((k) => String(safeVal(obj[k]) || '').trim())
+        .filter((v) => v && v !== '未知' && v !== '无')
+        .join(' · ');
+      const beauty = beautyMap[name] || null;
+      const bondVal = parseRealBoundedPct(obj[bondKey]);
+      const prevBondVal = lookupPrevBondVal(prevStatData, category, name);
+
+      rawList.push({
+        key: `${category}:${name}`,
+        name,
+        category,
+        isDaolv,
+        isSpiritPet,
+        gender,
+        race: String(safeVal(obj.种族) || (isSpiritPet ? '灵兽' : '人族')).trim(),
+        realm: String(safeVal(obj.境界) || '未知').trim(),
+        status: String(safeVal(obj.状态) || '正常').trim(),
+        relation: isDaolv
+          ? '道侣'
+          : isSpiritPet
+            ? '灵宠'
+            : String(safeVal(obj.关系阶段) || '陌生').trim(),
+        rolePlain: isDaolv
+          ? '道侣'
+          : isSpiritPet
+            ? String(safeVal(obj.种族) || '灵宠')
+            : String(safeVal(obj.头衔) || safeVal(obj.关系阶段) || '修士').trim(),
+        bondLabel,
+        bondVal,
+        bondDeltaHtml: computeEffectiveDeltaBadge(bondVal, prevBondVal),
+        personality: String(safeVal(obj.性格) || '').trim(),
+        heartVoice: String(safeVal(obj.心声) || side?.状态简评 || '').trim(),
+        appearance,
+        beautyRank: beauty?.排名 ? `绝色榜·${beauty.排名}` : '',
+        beautyLore: beauty ? `${beauty.头衔 || ''} ${beauty.仙姿 || ''}`.trim() : '',
+        rawObj: obj,
+        sidecar: side,
+        inSidecar: Boolean(side && latestNames.has(name)),
+        hasSidecarHistory: Boolean(side),
+      });
+    }
+  };
+
+  pushGroup(statData?.道侣, '道侣', '亲密', '亲密', ['外观', '身高'], true, false);
+  pushGroup(statData?.灵宠, '灵宠', '亲密度', '亲密度', ['容貌外观'], false, true);
+  pushGroup(statData?.人物, '人物', '好感', '好感', ['描述'], false, false);
+
+  const mode = genderFilterMode || 'male-strict-female-bi';
+  const filtered = rawList.filter((c) => {
+    // 1:1 v0.28 rule: Spirit Pets are ALWAYS kept (never hidden by gender filter)
+    if (c.isSpiritPet) return true;
+    if (mode === 'all') return true;
+    const isFemale = /女|坤|雌|female/i.test(c.gender) || isGenderBenderFemaleTarget(c.rawObj);
+    const isMale = /男|乾|雄|male/i.test(c.gender) && !isFemale;
+    if (mode === 'female-only') return !isMale;
+    if (mode === 'male-strict-female-bi') {
+      return heroIsFemale ? true : !isMale;
+    }
+    if (mode === 'opposite-only') {
+      if (heroIsFemale) return isMale || c.isDaolv;
+      return !isMale;
+    }
+    return true;
+  });
+
+  // `partitionInSceneCharacters`: in-scene characters first, then Daolv, then Spirit Pets, then NPCs
+  return filtered.sort((a, b) => {
+    if (a.inSidecar !== b.inSidecar) return a.inSidecar ? -1 : 1;
+    if (a.hasSidecarHistory !== b.hasSidecarHistory) return a.hasSidecarHistory ? -1 : 1;
+    if (a.isDaolv !== b.isDaolv) return a.isDaolv ? -1 : 1;
+    if (a.isSpiritPet !== b.isSpiritPet) return a.isSpiritPet ? -1 : 1;
+    return (b.bondVal ?? -1) - (a.bondVal ?? -1);
+  });
+}
+
+function readSandboxHudPrefs() {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(SANDBOX_HUD_STORAGE_KEY) : null;
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeSandboxHudPrefs(partial) {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const next = { ...readSandboxHudPrefs(), ...(partial || {}) };
+    localStorage.setItem(SANDBOX_HUD_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function isValidCoordPos(pos) {
+  return Boolean(
+    pos &&
+    typeof pos === 'object' &&
+    Number.isFinite(Number(pos.left)) &&
+    Number.isFinite(Number(pos.top))
+  );
+}
+
+function isValidMobileDock(dock) {
+  return Boolean(
+    dock &&
+    typeof dock === 'object' &&
+    (dock.side === 'left' || dock.side === 'right') &&
+    Number.isFinite(Number(dock.yRatio))
+  );
+}
+
+/**
+ * Clears opposite-side inline geometry & `visualViewport` custom properties on mode transitions
+ * (Constraint #2: strict desktop/mobile physical isolation).
+ */
+export function clearOppositeModeInlineStyles(drawerEl, orbEl, nextMode) {
+  const geomProps = ['left', 'top', 'right', 'bottom', 'width', 'height', 'max-height', 'transform'];
+  if (drawerEl) {
+    for (const prop of geomProps) {
+      drawerEl.style.removeProperty(prop);
+    }
+    if (nextMode === 'desktop') {
+      drawerEl.style.removeProperty('--nyp-vvh');
+      drawerEl.style.removeProperty('--nyp-vv-top');
+    }
+  }
+  if (orbEl) {
+    for (const prop of geomProps) {
+      orbEl.style.removeProperty(prop);
+    }
+    if (nextMode === 'desktop') {
+      orbEl.style.removeProperty('--nyp-vvh');
+      orbEl.style.removeProperty('--nyp-vv-top');
+    }
+  }
+}
+
+/**
+ * Creates the isomorphic v0.28 Dual-Pane Mystic Eye HUD controller.
+ * @param {any} hostAdapter
+ * @param {{ mountTarget?: HTMLElement | null, embedded?: boolean, forcedDeviceMode?: 'desktop' | 'mobile' | null }} [options]
+ */
+export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
+  const win = typeof window !== 'undefined' ? window : globalThis;
+  const doc = win?.document || null;
+  const embedded = Boolean(options.embedded && options.mountTarget);
+  const mountTarget = options.mountTarget || null;
+  let forcedDeviceMode = options.forcedDeviceMode || null;
+
+  let loadedCharWidgetsMod = null;
+  let loadedUserWidgetsMod = null;
+  let fallbackPortraitMgr = null;
+
+  let hostStyleEl = null;
+  let floatingBackdropEl = null;
+  let floatingOrbEl = null;
+  let floatingDrawerEl = null;
+  let shadowRoot = null;
+  let activeLightboxEl = null;
+  let activeLightboxCleanup = null;
+
+  let hostListenersBound = false;
+  let lastDeviceMode = null;
+  let lastRenderSig = '';
+  let lastDrawerOpenedAt = 0;
+  let justDraggedUntil = 0;
+  let resizeRafId = null;
+  let isDrawerOpen = !embedded ? false : true;
+  let destroyed = false;
+
+  // Persistent L2 & scroll memory across floor switches / portrait updates (Constraint #3)
+  const uiMem = {
+    leftL2Open: false,
+    rightL2Open: false,
+    activeCharKey: '',
+    activeVisionByChar: {},
+    qyFilter: 'all',
+    openQyKeys: new Set(),
+    daoBodyOpen: true,
+    sysCabinOpen: true,
+    activeSysFortune: '',
+    leftL1ScrollTop: 0,
+    leftL2ScrollTop: 0,
+    rightL2ScrollTop: 0,
+  };
+
+  // Sandbox keeps its own isolated coordinate storage key (`nyp_daoyuan_sandbox_hud_v1`)
+  const sandboxState = embedded
+    ? {
+        drawerOpen: true,
+        mobileOrbDock: { side: 'right', yRatio: 0.72 },
+        desktopOrbPos: null,
+        desktopDrawerPos: null,
+        ...readSandboxHudPrefs(),
+      }
+    : null;
+
+  if (embedded && sandboxState && typeof sandboxState.drawerOpen === 'boolean') {
+    isDrawerOpen = sandboxState.drawerOpen;
+  }
+
+  function getPortraitManagerSafe(snapshotPortraits) {
+    const adapterPm = hostAdapter.getPortraitManager?.();
+    if (adapterPm) return adapterPm;
+    if (!fallbackPortraitMgr) {
+      fallbackPortraitMgr = createPortraitManager({
+        win,
+        doc,
+        autoSniff: !embedded,
+        disableRemoteFetch: embedded,
+        seedPortraits: snapshotPortraits || {},
+      });
+      void fallbackPortraitMgr.init();
+    } else if (snapshotPortraits && Object.keys(snapshotPortraits).length > 0 && fallbackPortraitMgr.getCustomCount() === 0) {
+      // keep seed synced if adapter provides fresh portraits
+    }
+    return fallbackPortraitMgr;
+  }
+
+  function getActiveHudState(settings) {
+    if (embedded && sandboxState) {
+      return sandboxState;
+    }
     return {
-      refresh: async () => {},
-      setMinimized: () => {},
-      toggleMinimized: () => {},
-      resetPositions: () => {},
-      openCharDetail: () => {},
-      openUserSystemPivot: () => {},
-      destroy: () => {},
+      drawerOpen: settings?.minimized === false,
+      mobileOrbDock: isValidMobileDock(settings?.mobileOrbDock)
+        ? settings.mobileOrbDock
+        : { side: 'right', yRatio: 0.72 },
+      desktopOrbPos: isValidCoordPos(settings?.desktopOrbPos) ? settings.desktopOrbPos : null,
+      desktopDrawerPos: isValidCoordPos(settings?.desktopDrawerPos) ? settings.desktopDrawerPos : null,
     };
   }
 
-  const embedded = Boolean(hostAdapter.embeddedPreview);
-  const mountTarget = hostAdapter.mountTarget || doc.body;
-
-  // Host DOM nodes
-  let hostStyleEl = null;
-  let floatingOrbEl = null;
-  let floatingBackdropEl = null;
-  let floatingDrawerEl = null;
-  let embeddedHostEl = null;
-  let shadowRoot = null;
-  let lightboxEl = null;
-
-  if (embedded) {
-    embeddedHostEl = doc.createElement('div');
-    embeddedHostEl.className = 'nyp-embedded-shadow-host';
-    embeddedHostEl.style.cssText = 'width:100%;height:100%;min-height:0;display:flex;flex-direction:column;position:relative;';
-    mountTarget.appendChild(embeddedHostEl);
-    shadowRoot = embeddedHostEl.attachShadow({ mode: 'open' });
-  } else {
-    hostStyleEl = doc.getElementById('nyp-mvu-floating-host-style') || doc.createElement('style');
-    hostStyleEl.id = 'nyp-mvu-floating-host-style';
-    hostStyleEl.setAttribute('data-nyp-native-ext', '1');
-    if (!hostStyleEl.parentNode) doc.head.appendChild(hostStyleEl);
-
-    floatingBackdropEl = doc.createElement('div');
-    floatingBackdropEl.id = 'nyp-mvu-floating-backdrop';
-    floatingBackdropEl.setAttribute('data-nyp-native-ext', '1');
-    doc.body.appendChild(floatingBackdropEl);
-
-    floatingOrbEl = doc.createElement('button');
-    floatingOrbEl.type = 'button';
-    floatingOrbEl.id = 'nyp-mvu-floating-orb';
-    floatingOrbEl.setAttribute('data-nyp-native-ext', '1');
-    floatingOrbEl.setAttribute('aria-label', '展开道渊魔眼气运视界');
-    doc.body.appendChild(floatingOrbEl);
-
-    floatingDrawerEl = doc.createElement('div');
-    floatingDrawerEl.id = 'nyp-mvu-floating-drawer';
-    floatingDrawerEl.setAttribute('data-nyp-native-ext', '1');
-    doc.body.appendChild(floatingDrawerEl);
-    shadowRoot = floatingDrawerEl.attachShadow({ mode: 'open' });
-  }
-
-  const uiMem = {
-    leftOpen: false,
-    rightOpen: false,
-    activeCharKey: '',
-    activeVisionByChar: {},
-    activeSysFortune: '',
-    sysCabinOpen: true,
-    daoBodyOpen: true,
-    qyFilter: 'all',
-    openQyKeys: new Set(),
-  };
-
-  let loadedUserWidgetsMod = null;
-  let loadedCharWidgetsMod = null;
-  let destroyed = false;
-
-  const detectMobile = () => {
-    if (hostAdapter.forcedViewport === 'mobile') return true;
-    if (hostAdapter.forcedViewport === 'desktop') return false;
-    if (embedded && mountTarget.clientWidth > 0) return mountTarget.clientWidth <= 640;
-    return typeof window !== 'undefined' ? window.innerWidth <= 640 : false;
-  };
-
-  async function ensureLazyWidgetChunks(statData) {
-    const qiyunMap = statData?.主角?.气运;
-    if (!qiyunMap || typeof qiyunMap !== 'object') return;
-    let needUser = false;
-    let needChar = false;
-    for (const [qName, qVal] of Object.entries(qiyunMap)) {
-      if (!qName || qName.startsWith('$')) continue;
-      if (resolveUserSystemSpec(qName, qVal?.效果)) needUser = true;
-      if (resolveFortuneVisionDomains(qName, qVal?.效果).length > 0) needChar = true;
-    }
-    const jobs = [];
-    if (needUser && !loadedUserWidgetsMod) {
-      jobs.push(importExtensionChunk('modules/userSystemWidgets.js').then((m) => { loadedUserWidgetsMod = m; }));
-    }
-    if (needChar && !loadedCharWidgetsMod) {
-      jobs.push(importExtensionChunk('modules/charVisionWidgets.js').then((m) => { loadedCharWidgetsMod = m; }));
-    }
-    if (jobs.length > 0) await Promise.all(jobs);
-  }
-
-  function openLightbox(meta) {
-    if (!doc) return;
-    if (lightboxEl?.parentNode) lightboxEl.parentNode.removeChild(lightboxEl);
-    lightboxEl = doc.createElement('div');
-    lightboxEl.id = 'nyp-global-lightbox';
-    lightboxEl.setAttribute('role', 'dialog');
-    lightboxEl.setAttribute('aria-modal', 'true');
-    lightboxEl.innerHTML = `<div class="nyp-lb-card">
-      <div class="nyp-lb-head">
-        <div>
-          <div class="nyp-lb-title">${escapeHtml(meta.title || meta.charName || '道体立绘')}</div>
-          <div class="nyp-lb-sub">${escapeHtml(meta.sub || '')}</div>
-        </div>
-        <button type="button" class="nyp-lb-btn" data-lb-close="1">关闭 ✕</button>
-      </div>
-      <div class="nyp-lb-img-wrap">
-        <img class="nyp-lb-img" src="${escapeHtml(meta.url || meta.fallbackUrl || '')}" alt="${escapeHtml(meta.charName || '')}" referrerpolicy="no-referrer" />
-      </div>
-      ${meta.lore ? `<div class="nyp-lb-lore">${escapeHtml(meta.lore)}</div>` : ''}
-      <div class="nyp-lb-actions">
-        <button type="button" class="nyp-lb-btn" data-lb-close="1">返回画卷</button>
-      </div>
-    </div>`;
-    lightboxEl.addEventListener('click', (ev) => {
-      if (ev.target === lightboxEl || ev.target.closest?.('[data-lb-close]')) {
-        lightboxEl?.remove();
-        lightboxEl = null;
+  function persistHudCoordPatch(patch) {
+    if (embedded && sandboxState) {
+      Object.assign(sandboxState, patch);
+      writeSandboxHudPrefs(patch);
+      if (typeof patch.drawerOpen === 'boolean') {
+        hostAdapter.onUpdateSettings?.({ minimized: !patch.drawerOpen });
       }
-    });
-    doc.body.appendChild(lightboxEl);
-  }
-
-  function applyFloatingPositions(isMobile, settings, activeCount, isCrisis) {
-    if (embedded || !floatingOrbEl || !floatingDrawerEl || !floatingBackdropEl) return;
-    const isMin = Boolean(settings?.minimized);
-    floatingOrbEl.className = `${isMobile ? 'is-mobile-mode' : 'is-desktop-mode'}${isCrisis ? ' is-crisis' : ''}${!isMin ? ' is-hidden-for-drawer' : ''}`;
-    floatingOrbEl.innerHTML = isMobile
-      ? `<span class="nyp-orb-glyph">瞳</span><span class="nyp-orb-badge">${activeCount}</span>`
-      : `<span>◈ 道渊魔眼 · ${activeCount} 气运</span>`;
-
-    if (isMobile) {
-      const dock = settings?.mobileOrbDock || { edge: 'right', y: 240 };
-      const vw = window.innerWidth || 390;
-      const x = dock.edge === 'left' ? 8 : Math.max(8, vw - 50);
-      floatingOrbEl.style.transform = `translate3d(${x}px, ${dock.y || 240}px, 0)`;
-      floatingDrawerEl.style.cssText = 'left: 3vw; right: 3vw; top: 7dvh; height: min(82dvh, 660px); width: auto;';
-    } else {
-      const orbPos = settings?.desktopOrbPos || { x: Math.max(20, (window.innerWidth || 1280) - 210), y: Math.max(40, (window.innerHeight || 800) - 96) };
-      floatingOrbEl.style.transform = `translate3d(${orbPos.x}px, ${orbPos.y}px, 0)`;
-      const maxW = Math.min(Number(settings?.hudMaxWidthPx) || 940, Math.round((window.innerWidth || 1280) * 0.94));
-      const dPos = settings?.desktopDrawerPos;
-      const left = dPos && Number.isFinite(dPos.x) ? dPos.x : Math.max(16, Math.round(((window.innerWidth || 1280) - maxW) / 2));
-      const top = dPos && Number.isFinite(dPos.y) ? dPos.y : 64;
-      floatingDrawerEl.style.cssText = `left:${left}px;top:${top}px;width:${maxW}px;height:min(76dvh, 620px);`;
+      return;
     }
-    floatingDrawerEl.className = `${isMobile ? 'is-mobile-mode' : 'is-desktop-mode'}${!isMin ? ' is-open' : ''}`;
-    floatingBackdropEl.className = !isMin && isMobile ? 'is-open is-clickable' : '';
+    const settingsPatch = {};
+    if (typeof patch.drawerOpen === 'boolean') settingsPatch.minimized = !patch.drawerOpen;
+    if ('mobileOrbDock' in patch) settingsPatch.mobileOrbDock = patch.mobileOrbDock;
+    if ('desktopOrbPos' in patch) settingsPatch.desktopOrbPos = patch.desktopOrbPos;
+    if ('desktopDrawerPos' in patch) settingsPatch.desktopDrawerPos = patch.desktopDrawerPos;
+    hostAdapter.onUpdateSettings?.(settingsPatch);
   }
 
-  function bindHostFloatingEvents(isMobile) {
-    if (embedded || !floatingOrbEl || !floatingBackdropEl) return;
-    floatingBackdropEl.onclick = () => hostAdapter.onUpdateSettings?.({ minimized: true });
-    floatingOrbEl.onpointerdown = (ev) => {
-      if (ev.button !== 0 && ev.pointerType === 'mouse') return;
+  function getBoundsMetrics() {
+    if (embedded && mountTarget) {
+      const w = Math.max(320, Math.round(mountTarget.clientWidth || 960));
+      const h = Math.max(460, Math.round(mountTarget.clientHeight || 680));
+      return { vw: w, vh: h, vvTop: 0 };
+    }
+    const vv = win?.visualViewport;
+    const vw = Math.max(320, Math.round((vv && vv.width) || win?.innerWidth || 1200));
+    const vh = Math.max(400, Math.round((vv && vv.height) || win?.innerHeight || 800));
+    const vvTop = vv && Number.isFinite(vv.offsetTop) ? Math.round(vv.offsetTop) : 0;
+    return { vw, vh, vvTop };
+  }
+
+  function getDeviceMode() {
+    // Constraint #2: Sandbox uses its explicit desktop/mobile toggle strictly!
+    if (forcedDeviceMode === 'mobile' || forcedDeviceMode === 'desktop') {
+      return forcedDeviceMode;
+    }
+    const { vw, vh } = getBoundsMetrics();
+    const coarseOrNoHover = Boolean(
+      win?.matchMedia?.('(pointer: coarse)')?.matches ||
+      win?.matchMedia?.('(hover: none)')?.matches
+    );
+    return vw <= 640 || (coarseOrNoHover && Math.min(vw, vh) <= 480 && vw <= 920)
+      ? 'mobile'
+      : 'desktop';
+  }
+
+  function clampCoords(left, top, elW, elH, pad = 8) {
+    const { vw, vh } = getBoundsMetrics();
+    const safeLeft = Math.max(pad, Math.min(Math.max(pad, vw - elW - pad), left));
+    const safeTop = Math.max(pad, Math.min(Math.max(pad, vh - elH - pad), top));
+    return { left: Math.round(safeLeft), top: Math.round(safeTop) };
+  }
+
+  function getOrbDimensions(mode) {
+    if (mode === 'mobile') return { w: 42, h: 42 };
+    const measuredW = floatingOrbEl && floatingOrbEl.offsetWidth > 60 ? floatingOrbEl.offsetWidth : 186;
+    const measuredH = floatingOrbEl && floatingOrbEl.offsetHeight > 20 ? floatingOrbEl.offsetHeight : 36;
+    return { w: measuredW, h: measuredH };
+  }
+
+  function getSafeOrbCoords(mode, settings) {
+    const { vw, vh } = getBoundsMetrics();
+    const { w: orbW, h: orbH } = getOrbDimensions(mode);
+    const st = getActiveHudState(settings);
+    if (mode === 'mobile') {
+      const dock = isValidMobileDock(st.mobileOrbDock) ? st.mobileOrbDock : { side: 'right', yRatio: 0.72 };
+      const targetLeft = dock.side === 'left' ? 10 : vw - orbW - 10;
+      const targetTop = Math.round(vh * Math.max(0.08, Math.min(0.88, dock.yRatio)) - orbH / 2);
+      return clampCoords(targetLeft, targetTop, orbW, orbH, 10);
+    }
+    if (!isValidCoordPos(st.desktopOrbPos)) {
+      return clampCoords(vw - orbW - 18, Math.round(vh * 0.62 - orbH / 2), orbW, orbH, 10);
+    }
+    return clampCoords(Number(st.desktopOrbPos.left), Number(st.desktopOrbPos.top), orbW, orbH, 10);
+  }
+
+  function getDrawerTargetMetrics(mode, settings) {
+    const { vw, vh } = getBoundsMetrics();
+    const isMob = mode === 'mobile';
+    const maxDeskW = Math.max(760, Number(settings?.hudMaxWidthPx) || 940);
+    const hudW = isMob
+      ? Math.max(300, Math.round(vw * 0.94))
+      : Math.min(Math.round(vw * (embedded ? 0.94 : 0.86)), maxDeskW);
+    const maxH = isMob
+      ? Math.min(Math.round(vh * (embedded ? 0.92 : 0.80)), 620)
+      : Math.min(Math.round(vh * (embedded ? 0.90 : 0.82)), 680);
+    return { hudW, maxH, isMob };
+  }
+
+  function getSafeDrawerCoords(mode, hudW, maxH, settings) {
+    const { vw, vh } = getBoundsMetrics();
+    if (mode === 'mobile') {
+      return clampCoords(Math.round((vw - hudW) / 2), Math.round((vh - maxH) / 2), hudW, maxH, 8);
+    }
+    const st = getActiveHudState(settings);
+    if (!isValidCoordPos(st.desktopDrawerPos)) {
+      return clampCoords(Math.round((vw - hudW) / 2), Math.round((vh - maxH) / 2), hudW, maxH, 10);
+    }
+    return clampCoords(Number(st.desktopDrawerPos.left), Number(st.desktopDrawerPos.top), hudW, maxH, 10);
+  }
+
+  function syncDrawerOriginToOrb(mode, dPos, hudW, maxH, settings) {
+    if (!floatingDrawerEl || !dPos) return;
+    const orbPos = getSafeOrbCoords(mode, settings);
+    const { w: orbW, h: orbH } = getOrbDimensions(mode);
+    const ox = Math.max(0, Math.min(hudW, Math.round(orbPos.left + orbW / 2 - dPos.left)));
+    const oy = Math.max(0, Math.min(maxH, Math.round(orbPos.top + orbH / 2 - dPos.top)));
+    floatingDrawerEl.style.setProperty('--nyp-origin-x', `${ox}px`);
+    floatingDrawerEl.style.setProperty('--nyp-origin-y', `${oy}px`);
+  }
+
+  function applyLayoutGeometry(mode, settings, forceCleanOpposite = false) {
+    if (!floatingDrawerEl || !floatingOrbEl) return;
+    const { vh, vvTop } = getBoundsMetrics();
+
+    if (forceCleanOpposite || lastDeviceMode !== mode) {
+      clearOppositeModeInlineStyles(floatingDrawerEl, floatingOrbEl, mode);
+    }
+
+    const isMob = mode === 'mobile';
+    floatingOrbEl.classList.toggle('is-mobile-mode', isMob);
+    floatingOrbEl.classList.toggle('is-desktop-mode', !isMob);
+    floatingDrawerEl.classList.toggle('is-mobile-mode', isMob);
+    floatingDrawerEl.classList.toggle('is-desktop-mode', !isMob);
+
+    if (isMob) {
+      // Mobile-only visualViewport CSS custom properties (strictly isolated from desktop)
+      floatingDrawerEl.style.setProperty('--nyp-vvh', `${vh}px`);
+      floatingDrawerEl.style.setProperty('--nyp-vv-top', `${vvTop}px`);
+      floatingOrbEl.style.setProperty('--nyp-vvh', `${vh}px`);
+      floatingOrbEl.style.setProperty('--nyp-vv-top', `${vvTop}px`);
+    }
+
+    const orbPos = getSafeOrbCoords(mode, settings);
+    floatingOrbEl.style.transform = `translate3d(${orbPos.left}px, ${orbPos.top}px, 0)`;
+
+    const { hudW, maxH } = getDrawerTargetMetrics(mode, settings);
+    const dPos = getSafeDrawerCoords(mode, hudW, maxH, settings);
+    floatingDrawerEl.style.left = `${dPos.left}px`;
+    floatingDrawerEl.style.top = `${dPos.top + (isMob && !embedded ? vvTop : 0)}px`;
+    floatingDrawerEl.style.width = `${hudW}px`;
+    floatingDrawerEl.style.height = `${maxH}px`;
+    floatingDrawerEl.style.maxHeight = `${maxH}px`;
+
+    syncDrawerOriginToOrb(mode, dPos, hudW, maxH, settings);
+  }
+
+  function applyDrawerOpenVisuals(open, settings) {
+    if (!floatingDrawerEl || !floatingOrbEl || !floatingBackdropEl) return;
+    const mode = getDeviceMode();
+    applyLayoutGeometry(mode, settings, false);
+
+    floatingDrawerEl.classList.toggle('is-open', open);
+    floatingDrawerEl.inert = !open;
+    floatingDrawerEl.setAttribute('aria-hidden', open ? 'false' : 'true');
+    floatingOrbEl.classList.toggle('is-hidden-for-drawer', open);
+    floatingBackdropEl.classList.toggle('is-open', open);
+
+    if (open) {
+      lastDrawerOpenedAt = Date.now();
+      floatingBackdropEl.classList.remove('is-clickable');
+      win.requestAnimationFrame?.(() => {
+        if (!destroyed && isDrawerOpen && floatingBackdropEl) {
+          floatingBackdropEl.classList.add('is-clickable');
+        }
+      });
+    } else {
+      floatingBackdropEl.classList.remove('is-clickable');
+    }
+  }
+
+  function openFloatingDrawer(persist = true) {
+    isDrawerOpen = true;
+    const snap = hostAdapter.getSnapshot();
+    applyDrawerOpenVisuals(true, snap.settings || {});
+    if (persist) persistHudCoordPatch({ drawerOpen: true });
+    shadowRoot?.querySelector?.('.nyp-wrap')?.__nypSyncRails?.();
+  }
+
+  function closeFloatingDrawer(persist = true) {
+    isDrawerOpen = false;
+    const snap = hostAdapter.getSnapshot();
+    applyDrawerOpenVisuals(false, snap.settings || {});
+    if (persist) persistHudCoordPatch({ drawerOpen: false });
+  }
+
+  function ensureHostStyles(themeKey) {
+    if (!doc) return;
+    if (!hostStyleEl || !hostStyleEl.isConnected) {
+      hostStyleEl = doc.getElementById(HOST_STYLE_ID);
+      if (!hostStyleEl) {
+        hostStyleEl = doc.createElement('style');
+        hostStyleEl.id = HOST_STYLE_ID;
+        hostStyleEl.setAttribute('data-nyp-native-ext', '1');
+        doc.head?.appendChild(hostStyleEl);
+      }
+    }
+    const nextCss = buildHostFloatingShellCss(themeKey);
+    if (hostStyleEl.textContent !== nextCss) {
+      hostStyleEl.textContent = nextCss;
+    }
+  }
+
+  function ensureFloatingDom(themeKey) {
+    if (!doc) return;
+    ensureHostStyles(themeKey);
+
+    const parentContainer = embedded && mountTarget ? mountTarget : doc.body;
+    if (!parentContainer) return;
+
+    if (embedded && mountTarget) {
+      const compPos = win.getComputedStyle?.(mountTarget)?.position;
+      if (!compPos || compPos === 'static') {
+        mountTarget.style.position = 'relative';
+      }
+    }
+
+    if (!floatingBackdropEl || !floatingBackdropEl.isConnected) {
+      floatingBackdropEl = doc.createElement('div');
+      floatingBackdropEl.id = 'nyp-mvu-floating-backdrop';
+      floatingBackdropEl.setAttribute('data-nyp-native-ext', '1');
+      if (embedded) floatingBackdropEl.classList.add('is-sandbox-scoped');
+      parentContainer.appendChild(floatingBackdropEl);
+    }
+
+    if (!floatingOrbEl || !floatingOrbEl.isConnected) {
+      floatingOrbEl = doc.createElement('button');
+      floatingOrbEl.type = 'button';
+      floatingOrbEl.id = 'nyp-mvu-floating-orb';
+      floatingOrbEl.setAttribute('data-nyp-native-ext', '1');
+      floatingOrbEl.setAttribute('aria-label', '展开道渊魔眼视界');
+      if (embedded) floatingOrbEl.classList.add('is-sandbox-scoped');
+      parentContainer.appendChild(floatingOrbEl);
+    }
+
+    if (!floatingDrawerEl || !floatingDrawerEl.isConnected) {
+      floatingDrawerEl = doc.createElement('div');
+      floatingDrawerEl.id = 'nyp-mvu-floating-drawer';
+      floatingDrawerEl.setAttribute('data-nyp-native-ext', '1');
+      floatingDrawerEl.setAttribute('role', 'dialog');
+      floatingDrawerEl.setAttribute('aria-label', '道渊·魔眼视界');
+      if (embedded) floatingDrawerEl.classList.add('is-sandbox-scoped');
+      parentContainer.appendChild(floatingDrawerEl);
+      shadowRoot = floatingDrawerEl.shadowRoot || floatingDrawerEl.attachShadow({ mode: 'open' });
+    }
+
+    bindPersistentHostListenersOnce();
+  }
+
+  function bindPersistentHostListenersOnce() {
+    if (hostListenersBound || !floatingOrbEl || !floatingBackdropEl) return;
+    hostListenersBound = true;
+
+    // Backdrop click closes floating drawer (with 350ms anti-bleed guard)
+    floatingBackdropEl.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (Date.now() - lastDrawerOpenedAt < 350) return;
+      if (activeLightboxEl) return;
+      if (isDrawerOpen) closeFloatingDrawer(true);
+    });
+
+    // Floating Orb Pointer Drag + Snap-to-Edge (Mobile) / Free Float (Desktop) + Clean Tap Expand
+    floatingOrbEl.addEventListener('pointerdown', (ev) => {
+      if (ev.button && ev.button !== 0) return;
+      ev.preventDefault();
+      const mode = getDeviceMode();
+      const snap = hostAdapter.getSnapshot();
+      const settings = snap.settings || {};
+      const startPos = getSafeOrbCoords(mode, settings);
       const startX = ev.clientX;
       const startY = ev.clientY;
-      const rect = floatingOrbEl.getBoundingClientRect();
-      let dragged = false;
-      floatingOrbEl.classList.add('is-dragging');
+      const dragSlop = mode === 'mobile' ? 12 : 5;
+      let dragging = false;
+      let curLeft = startPos.left;
+      let curTop = startPos.top;
+      let dragRaf = null;
+
+      try { floatingOrbEl.setPointerCapture(ev.pointerId); } catch {}
+
+      const flushPos = () => {
+        dragRaf = null;
+        if (floatingOrbEl) {
+          floatingOrbEl.style.transform = `translate3d(${curLeft}px, ${curTop}px, 0)`;
+        }
+      };
+
       const onMove = (me) => {
         const dx = me.clientX - startX;
         const dy = me.clientY - startY;
-        if (Math.abs(dx) > 4 || Math.abs(dy) > 4) dragged = true;
-        if (!dragged) return;
-        const nx = Math.max(6, Math.min(window.innerWidth - rect.width - 6, Math.round(rect.left + dx)));
-        const ny = Math.max(48, Math.min(window.innerHeight - rect.height - 12, Math.round(rect.top + dy)));
-        floatingOrbEl.style.transform = `translate3d(${nx}px, ${ny}px, 0)`;
+        if (!dragging && Math.hypot(dx, dy) > dragSlop) {
+          dragging = true;
+          floatingOrbEl.classList.add('is-dragging');
+        }
+        if (!dragging) return;
+        const { w, h } = getOrbDimensions(mode);
+        const clamped = clampCoords(startPos.left + dx, startPos.top + dy, w, h, mode === 'mobile' ? 10 : 8);
+        curLeft = clamped.left;
+        curTop = clamped.top;
+        if (!dragRaf) dragRaf = win.requestAnimationFrame?.(flushPos) || (flushPos(), null);
       };
-      const onUp = (ue) => {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
+
+      const onEnd = () => {
+        if (dragRaf) {
+          win.cancelAnimationFrame?.(dragRaf);
+          dragRaf = null;
+        }
         floatingOrbEl.classList.remove('is-dragging');
-        if (dragged) {
-          const ny = Math.max(48, Math.min(window.innerHeight - 60, Math.round(rect.top + (ue.clientY - startY))));
-          if (isMobile) {
-            hostAdapter.onUpdateSettings?.({ mobileOrbDock: { edge: ue.clientX < window.innerWidth / 2 ? 'left' : 'right', y: ny } });
+        win.removeEventListener('pointermove', onMove);
+        win.removeEventListener('pointerup', onEnd);
+        win.removeEventListener('pointercancel', onEnd);
+        try { floatingOrbEl.releasePointerCapture(ev.pointerId); } catch {}
+
+        if (dragging) {
+          justDraggedUntil = Date.now() + 260;
+          if (mode === 'mobile') {
+            const { vw, vh } = getBoundsMetrics();
+            const { w, h } = getOrbDimensions('mobile');
+            const side = curLeft + w / 2 < vw / 2 ? 'left' : 'right';
+            const yRatio = Number(Math.max(0.08, Math.min(0.88, (curTop + h / 2) / Math.max(1, vh))).toFixed(4));
+            const snapped = clampCoords(side === 'left' ? 10 : vw - w - 10, curTop, w, h, 10);
+            floatingOrbEl.style.transform = `translate3d(${snapped.left}px, ${snapped.top}px, 0)`;
+            persistHudCoordPatch({ mobileOrbDock: { side, yRatio } });
           } else {
-            const nx = Math.max(10, Math.min(window.innerWidth - 180, Math.round(rect.left + (ue.clientX - startX))));
-            hostAdapter.onUpdateSettings?.({ desktopOrbPos: { x: nx, y: ny } });
+            persistHudCoordPatch({ desktopOrbPos: { left: curLeft, top: curTop } });
           }
+          const latestSettings = hostAdapter.getSnapshot()?.settings || {};
+          const { hudW, maxH } = getDrawerTargetMetrics(mode, latestSettings);
+          const dPos = getSafeDrawerCoords(mode, hudW, maxH, latestSettings);
+          syncDrawerOriginToOrb(mode, dPos, hudW, maxH, latestSettings);
         } else {
-          hostAdapter.onUpdateSettings?.({ minimized: false });
+          // Fresh non-drag tap: open immediately and suppress only the trailing synthetic click
+          justDraggedUntil = Date.now() + 200;
+          openFloatingDrawer(true);
         }
       };
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-    };
+
+      win.addEventListener('pointermove', onMove);
+      win.addEventListener('pointerup', onEnd);
+      win.addEventListener('pointercancel', onEnd);
+    });
+
+    // Fallback click & keyboard activation (accessibility + touch/synthetic click resilience)
+    floatingOrbEl.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (isDrawerOpen || Date.now() <= justDraggedUntil) return;
+      openFloatingDrawer(true);
+    });
+    floatingOrbEl.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        if (!isDrawerOpen) openFloatingDrawer(true);
+      }
+    });
   }
 
-  function renderDualPaneHtml(snap, isMobile) {
-    const { statData, sidecarData, settings, portraits, floorLabel, floors } = snap;
-    const theme = String(settings?.theme || 'pine-gold');
+  function closeLightbox() {
+    if (activeLightboxCleanup) {
+      activeLightboxCleanup();
+      activeLightboxCleanup = null;
+    }
+    if (activeLightboxEl) {
+      try { activeLightboxEl.remove(); } catch {}
+      activeLightboxEl = null;
+    }
+  }
+
+  /**
+   * Full v0.28 6-action Interactive Portrait Lightbox & Local Library Picker.
+   */
+  function openLightbox(payload) {
+    if (!doc || !doc.body) return;
+    closeLightbox();
+
+    const snap = hostAdapter.getSnapshot();
+    const themeKey = snap.settings?.theme || 'pine-gold';
+    ensureHostStyles(themeKey);
+    const pm = getPortraitManagerSafe(snap.portraits);
+    const charKey = payload.isUser ? (payload.charName || '主角') : (payload.charName || payload.title || '');
+    let currentPage = 1;
+    let currentQuery = '';
+
+    const el = doc.createElement('div');
+    el.id = 'nyp-global-lightbox';
+    el.setAttribute('data-nyp-native-ext', '1');
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-modal', 'true');
+    el.innerHTML = `<div class="nyp-lb-card">
+      <div class="nyp-lb-head">
+        <div class="nyp-lb-title-wrap">
+          <div class="nyp-lb-title-row">
+            <span class="nyp-lb-title">${escapeHtml(payload.title || charKey)}</span>
+            <span class="nyp-lb-src-tag">${escapeHtml(payload.sourceLabel || '立绘预览')}</span>
+          </div>
+          ${payload.sub ? `<div class="nyp-lb-sub">${escapeHtml(payload.sub)}</div>` : ''}
+        </div>
+        <button type="button" class="nyp-lb-btn" data-lb-act="close">关闭 ✕</button>
+      </div>
+      <div class="nyp-lb-img-wrap">
+        <img class="nyp-lb-img" src="${escapeHtml(payload.url || payload.fallbackUrl || '')}" alt="${escapeHtml(payload.title || '')}" referrerpolicy="no-referrer">
+      </div>
+      ${payload.lore ? `<div class="nyp-lb-lore">${escapeHtml(payload.lore)}</div>` : ''}
+      <div class="nyp-lb-actions">
+        <button type="button" class="nyp-lb-btn" data-lb-act="pick-file">📁 本地换图</button>
+        <button type="button" class="nyp-lb-btn" data-lb-act="toggle-picker">🖼️ 本地库选配</button>
+        <button type="button" class="nyp-lb-btn" data-lb-act="toggle-url">🔗 URL 绑定</button>
+        <button type="button" class="nyp-lb-btn" data-lb-act="toggle-pack">📦 立绘包</button>
+        <button type="button" class="nyp-lb-btn" data-lb-act="rescan">⟳ 同步重扫</button>
+        <button type="button" class="nyp-lb-btn" data-lb-act="reset">↺ 重置</button>
+        <input type="file" class="nyp-lb-file" accept="image/*" style="display:none" />
+        <input type="file" class="nyp-lb-pack-files" accept="image/*,.json,application/json" multiple style="display:none" />
+      </div>
+      <div class="nyp-lb-status"></div>
+      <div class="nyp-lb-url-bar" data-open="0">
+        <input type="url" class="nyp-lb-inp nyp-lb-url-inp" placeholder="输入 https:// 或 /characters/... 图片链接（支持 .webp 原图）" />
+        <button type="button" class="nyp-lb-btn" data-lb-act="apply-url">确认绑定</button>
+      </div>
+      <div class="nyp-lb-pack-bar" data-open="0">
+        <button type="button" class="nyp-lb-btn" data-lb-act="import-pack">📥 批量导入图片 / JSON包</button>
+        <button type="button" class="nyp-lb-btn" data-lb-act="export-pack">📤 导出本地立绘包 (.json)</button>
+      </div>
+      <div class="nyp-glb-picker" data-open="0">
+        <div class="nyp-glb-pk-bar">
+          <input type="text" class="nyp-lb-inp nyp-glb-pk-inp" placeholder="按姓名 / 编号筛选本地库（留空浏览全部）" />
+          <button type="button" class="nyp-lb-btn" data-lb-act="pk-prev">◀</button>
+          <span class="nyp-glb-pk-page">1/1</span>
+          <button type="button" class="nyp-lb-btn" data-lb-act="pk-next">▶</button>
+        </div>
+        <div class="nyp-glb-pk-grid"></div>
+      </div>
+    </div>`;
+
+    const imgEl = el.querySelector('.nyp-lb-img');
+    const srcTagEl = el.querySelector('.nyp-lb-src-tag');
+    const statusEl = el.querySelector('.nyp-lb-status');
+    const fileInput = el.querySelector('.nyp-lb-file');
+    const packInput = el.querySelector('.nyp-lb-pack-files');
+    const urlBar = el.querySelector('.nyp-lb-url-bar');
+    const urlInp = el.querySelector('.nyp-lb-url-inp');
+    const packBar = el.querySelector('.nyp-lb-pack-bar');
+    const pickerBox = el.querySelector('.nyp-glb-picker');
+    const pkInp = el.querySelector('.nyp-glb-pk-inp');
+    const pkGrid = el.querySelector('.nyp-glb-pk-grid');
+    const pkPageEl = el.querySelector('.nyp-glb-pk-page');
+
+    const setStatus = (msg) => {
+      if (statusEl) statusEl.textContent = msg;
+    };
+
+    const refreshPreviewImg = (info) => {
+      if (!info) return;
+      if (imgEl && info.url) imgEl.setAttribute('src', info.url);
+      if (srcTagEl && info.sourceLabel) srcTagEl.textContent = info.sourceLabel;
+    };
+
+    imgEl?.addEventListener('error', () => {
+      const healed = pm.evictDeadLocalBlobAndHeal(
+        imgEl.getAttribute('src') || '',
+        { name: charKey, isUser: Boolean(payload.isUser) },
+        { heroName: charKey }
+      );
+      if (healed?.url && imgEl.getAttribute('src') !== healed.url) {
+        refreshPreviewImg(healed);
+      } else if (payload.fallbackUrl && imgEl.getAttribute('src') !== payload.fallbackUrl) {
+        imgEl.setAttribute('src', payload.fallbackUrl);
+      }
+    });
+
+    const renderPickerPage = async () => {
+      if (!pkGrid) return;
+      const res = pm.queryLocalLibrary(currentQuery, currentPage, 12);
+      currentPage = res.page;
+      if (pkPageEl) pkPageEl.textContent = `${res.page}/${res.totalPages} (${res.total})`;
+      if (res.items.length === 0) {
+        pkGrid.innerHTML = `<div style="grid-column:1/-1;text-align:center;color:#9EB5B0;font-size:12px;padding:12px;">当前本地库暂无匹配立绘，可先点击「📁 本地换图」或「⟳ 同步重扫」。</div>`;
+        return;
+      }
+      pkGrid.innerHTML = res.items
+        .map(
+          (item, idx) => `<button type="button" class="nyp-glb-pk-cell" data-pk-idx="${idx}" title="${escapeHtml(item.labelHint || item.key)}">
+            <img class="nyp-glb-pk-thumb" src="${escapeHtml(item.url || payload.fallbackUrl || '')}" alt="${escapeHtml(item.labelHint || item.key)}" referrerpolicy="no-referrer" />
+            <span class="nyp-glb-pk-lbl">${escapeHtml(item.labelHint || item.normKey || item.key)}</span>
+          </button>`
+        )
+        .join('');
+
+      res.items.forEach((item, idx) => {
+        const cell = pkGrid.querySelector(`[data-pk-idx="${idx}"]`);
+        const thumb = cell?.querySelector('.nyp-glb-pk-thumb');
+        if (!item.url && thumb) {
+          void pm.hydrateLibraryEntry(item).then((hydrated) => {
+            if (hydrated && thumb.isConnected) thumb.setAttribute('src', hydrated);
+          });
+        }
+        cell?.addEventListener('click', async () => {
+          const url = item.url || (await pm.hydrateLibraryEntry(item));
+          if (!url) {
+            setStatus('该立绘条目标记已失效，请换选其他立绘');
+            return;
+          }
+          await pm.bindCustomPortraitUrl(charKey, url);
+          refreshPreviewImg({ url, sourceLabel: '本地库选配' });
+          setStatus(`已为「${charKey}」绑定立绘：${item.labelHint || item.key}`);
+          handlePortraitUpdate();
+        });
+      });
+    };
+
+    el.addEventListener('click', async (ev) => {
+      if (ev.target === el) {
+        closeLightbox();
+        return;
+      }
+      const btn = ev.target.closest?.('[data-lb-act]');
+      if (!btn) return;
+      const act = btn.getAttribute('data-lb-act');
+
+      if (act === 'close') {
+        closeLightbox();
+      } else if (act === 'pick-file') {
+        fileInput?.click();
+      } else if (act === 'toggle-picker') {
+        const next = pickerBox?.getAttribute('data-open') === '1' ? '0' : '1';
+        pickerBox?.setAttribute('data-open', next);
+        btn.classList.toggle('is-active', next === '1');
+        if (next === '1') void renderPickerPage();
+      } else if (act === 'toggle-url') {
+        const next = urlBar?.getAttribute('data-open') === '1' ? '0' : '1';
+        urlBar?.setAttribute('data-open', next);
+        btn.classList.toggle('is-active', next === '1');
+        if (next === '1') urlInp?.focus();
+      } else if (act === 'toggle-pack') {
+        const next = packBar?.getAttribute('data-open') === '1' ? '0' : '1';
+        packBar?.setAttribute('data-open', next);
+        btn.classList.toggle('is-active', next === '1');
+      } else if (act === 'apply-url') {
+        const rawUrl = String(urlInp?.value || '').trim();
+        try {
+          const bound = await pm.bindCustomPortraitUrl(charKey, rawUrl);
+          refreshPreviewImg({ url: bound, sourceLabel: '自定义 URL' });
+          setStatus(`已为「${charKey}」绑定自定义立绘链接`);
+          handlePortraitUpdate();
+        } catch (err) {
+          setStatus(err?.message || 'URL 绑定失败');
+        }
+      } else if (act === 'import-pack') {
+        packInput?.click();
+      } else if (act === 'export-pack') {
+        const jsonStr = pm.exportPortraitPackJson();
+        const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
+        const dlUrl = URL.createObjectURL(blob);
+        const a = doc.createElement('a');
+        a.href = dlUrl;
+        a.download = `daoyuan-portraits-pack_${Date.now()}.json`;
+        doc.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(dlUrl), 2500);
+        setStatus(`已导出本地自定义立绘包（共 ${pm.getCustomCount()} 项）`);
+      } else if (act === 'rescan') {
+        setStatus('正在同步/重扫原卡与本地立绘库…');
+        const info = await pm.rescanAllPortraitSources(true);
+        const resolved = pm.resolvePortraitForTarget({ name: charKey, isUser: Boolean(payload.isUser) }, { heroName: charKey });
+        refreshPreviewImg(resolved);
+        setStatus(`重扫完成：已索引 ${info.totalIndexed} 项（含自定义 ${info.customCount} 项）`);
+        if (pickerBox?.getAttribute('data-open') === '1') void renderPickerPage();
+        handlePortraitUpdate();
+      } else if (act === 'reset') {
+        await pm.deleteCustomPortrait(charKey);
+        const resolved = pm.resolvePortraitForTarget({ name: charKey, isUser: Boolean(payload.isUser) }, { heroName: charKey });
+        refreshPreviewImg(resolved);
+        setStatus(`已重置「${charKey}」立绘并恢复自动匹配`);
+        handlePortraitUpdate();
+      } else if (act === 'pk-prev') {
+        if (currentPage > 1) {
+          currentPage -= 1;
+          void renderPickerPage();
+        }
+      } else if (act === 'pk-next') {
+        currentPage += 1;
+        void renderPickerPage();
+      }
+    });
+
+    fileInput?.addEventListener('change', async () => {
+      const file = fileInput.files?.[0];
+      fileInput.value = '';
+      if (!file) return;
+      try {
+        const encoded = await pm.saveCustomPortraitFile(charKey, file);
+        refreshPreviewImg({
+          url: encoded.dataUrl,
+          sourceLabel: encoded.preservedLosslessWebp ? '本地 WebP 无损直存' : '本地自定义',
+        });
+        setStatus(
+          encoded.preservedLosslessWebp
+            ? `已无损直存「${charKey}」WebP 立绘（完整保留透明与动效）`
+            : `已保存「${charKey}」本地立绘并持久化至 IndexedDB`
+        );
+        handlePortraitUpdate();
+      } catch (err) {
+        setStatus(err?.message || '读取本地图片失败');
+      }
+    });
+
+    packInput?.addEventListener('change', async () => {
+      const files = packInput.files;
+      if (!files || files.length === 0) return;
+      try {
+        const res = await pm.importPortraitPack(files);
+        packInput.value = '';
+        const resolved = pm.resolvePortraitForTarget({ name: charKey, isUser: Boolean(payload.isUser) }, { heroName: charKey });
+        refreshPreviewImg(resolved);
+        setStatus(
+          `批量导入完成：成功挂载 ${res.importedCount} 项（其中 WebP 无损直存 ${res.losslessWebpCount} 项）`
+        );
+        if (pickerBox?.getAttribute('data-open') === '1') void renderPickerPage();
+        handlePortraitUpdate();
+      } catch (err) {
+        packInput.value = '';
+        setStatus(err?.message || '批量导入失败');
+      }
+    });
+
+    pkInp?.addEventListener('input', () => {
+      currentQuery = pkInp.value || '';
+      currentPage = 1;
+      void renderPickerPage();
+    });
+
+    // Escape closes ONLY the lightbox (never the underlying floating drawer)
+    const onKeyDown = (ev) => {
+      if (ev.key === 'Escape') {
+        ev.stopPropagation();
+        closeLightbox();
+      }
+    };
+    win.addEventListener?.('keydown', onKeyDown, true);
+    activeLightboxCleanup = () => {
+      win.removeEventListener?.('keydown', onKeyDown, true);
+    };
+
+    doc.body.appendChild(el);
+    activeLightboxEl = el;
+  }
+
+  function snapshotScrollAndOpenState() {
+    if (!shadowRoot) return;
+    const leftL1 = shadowRoot.querySelector('.nyp-left-l1-wrap');
+    const activeLeftBody = shadowRoot.querySelector('.nyp-char-detail-view.is-active .nyp-char-l2-body');
+    const rightScroll = shadowRoot.querySelector('.nyp-user-l2-scroll');
+    if (leftL1) uiMem.leftL1ScrollTop = leftL1.scrollTop;
+    if (activeLeftBody) uiMem.leftL2ScrollTop = activeLeftBody.scrollTop;
+    if (rightScroll) uiMem.rightL2ScrollTop = rightScroll.scrollTop;
+  }
+
+  function restoreL2AndScrollState(wrapEl, mode) {
+    if (!wrapEl) return;
+    const isMob = mode === 'mobile';
+    // Restore L2 panes immediately without jarring FLIP animation replay (Constraint #3)
+    if (isMob) {
+      if (uiMem.leftL2Open && uiMem.activeCharKey) {
+        wrapEl.__nypOpenLeftChar?.(uiMem.activeCharKey, null, { immediate: true });
+      } else if (uiMem.rightL2Open) {
+        wrapEl.__nypOpenRightUser?.({ immediate: true });
+      }
+    } else {
+      if (uiMem.leftL2Open && uiMem.activeCharKey) {
+        wrapEl.__nypOpenLeftChar?.(uiMem.activeCharKey, null, { immediate: true });
+      }
+      if (uiMem.rightL2Open) {
+        wrapEl.__nypOpenRightUser?.({ immediate: true });
+      }
+    }
+
+    const leftL1 = shadowRoot?.querySelector('.nyp-left-l1-wrap');
+    const activeLeftBody = shadowRoot?.querySelector('.nyp-char-detail-view.is-active .nyp-char-l2-body');
+    const rightScroll = shadowRoot?.querySelector('.nyp-user-l2-scroll');
+    if (leftL1 && uiMem.leftL1ScrollTop > 0) leftL1.scrollTop = uiMem.leftL1ScrollTop;
+    if (activeLeftBody && uiMem.leftL2ScrollTop > 0) activeLeftBody.scrollTop = uiMem.leftL2ScrollTop;
+    if (rightScroll && uiMem.rightL2ScrollTop > 0) rightScroll.scrollTop = uiMem.rightL2ScrollTop;
+    wrapEl.__nypSyncRails?.();
+  }
+
+  /**
+   * In-place hot-patch for asynchronous portrait updates: avoids tearing down ShadowRoot when structure didn't change.
+   */
+  function handlePortraitUpdate() {
+    if (destroyed) return;
+    if (!shadowRoot) {
+      void refresh(true);
+      return;
+    }
+    const snap = hostAdapter.getSnapshot();
+    const pm = getPortraitManagerSafe(snap.portraits);
+    const heroName = String(safeVal(snap.statData?.主角?.姓名) || '道友').trim();
+    let needsStructuralRedraw = false;
+
+    shadowRoot.querySelectorAll('img[data-char-name]').forEach((imgEl) => {
+      const cName = imgEl.getAttribute('data-char-name') || '';
+      const isUser = imgEl.getAttribute('data-is-user') === '1';
+      if (!cName && !isUser) return;
+      const resolved = pm.resolvePortraitForTarget({ name: cName || heroName, isUser }, { heroName });
+      if (resolved.sourceType !== 'fallback') {
+        if (imgEl.getAttribute('src') !== resolved.url) {
+          imgEl.setAttribute('src', resolved.url);
+          imgEl.style.display = '';
+        }
+        const btn = imgEl.closest?.('.nyp-circle-avatar-btn');
+        if (btn) {
+          btn.setAttribute('data-portrait-url', resolved.url);
+          btn.setAttribute('data-portrait-source', resolved.sourceLabel || '');
+        }
+      }
+    });
+
+    // If any row previously rendered as `.is-no-art` now has real art (or vice versa), do a state-preserving refresh
+    shadowRoot.querySelectorAll('.nyp-char-row[data-char-name]').forEach((row) => {
+      const cName = row.getAttribute('data-char-name') || '';
+      const resolved = pm.resolvePortraitForTarget({ name: cName }, { heroName });
+      const wasNoArt = row.classList.contains('is-no-art');
+      const nowHasArt = resolved.sourceType !== 'fallback';
+      if (wasNoArt === nowHasArt) needsStructuralRedraw = true;
+    });
+
+    if (needsStructuralRedraw) {
+      void refresh(true);
+    }
+  }
+
+  async function ensureWidgetChunksLoaded() {
+    if (!loadedCharWidgetsMod) {
+      try {
+        loadedCharWidgetsMod = await importExtensionChunk('modules/charVisionWidgets.js');
+      } catch {
+        loadedCharWidgetsMod = null;
+      }
+    }
+    if (!loadedUserWidgetsMod) {
+      try {
+        loadedUserWidgetsMod = await importExtensionChunk('modules/userSystemWidgets.js');
+      } catch {
+        loadedUserWidgetsMod = null;
+      }
+    }
+  }
+
+  function computeHudSignature(snap, mode, portraitRev) {
+    const s = snap.settings || {};
+    const hero = snap.statData?.主角 || {};
+    const world = snap.statData?.世界 || {};
+    const qKeys = Object.keys(hero.气运 || {}).join(',');
+    const charDigest = [
+      Object.entries(snap.statData?.道侣 || {}).map(([k, v]) => `${k}:${safeVal(v?.亲密)}`).join(','),
+      Object.entries(snap.statData?.灵宠 || {}).map(([k, v]) => `${k}:${safeVal(v?.亲密度)}`).join(','),
+      Object.entries(snap.statData?.人物 || {}).map(([k, v]) => `${k}:${safeVal(v?.好感)}`).join(','),
+    ].join('|');
+    const sideDigest = Object.keys(snap.sidecarData?.在场 || {}).join(',') + '|' + Object.keys(snap.sidecarData?.ext_panels || {}).join(',');
+    return [
+      mode,
+      s.theme || 'pine-gold',
+      s.genderFilterMode || 'male-strict-female-bi',
+      s.hudMaxWidthPx || 940,
+      snap.floorId || 'latest',
+      snap.floorLabel || '',
+      portraitRev,
+      safeVal(hero.姓名),
+      safeVal(hero.境界),
+      safeVal(hero.性别),
+      safeVal(hero.修为),
+      safeVal(hero.灵力),
+      safeVal(world.当前地点),
+      safeVal(world.危机程度),
+      qKeys,
+      charDigest,
+      sideDigest,
+    ].join('::');
+  }
+
+  async function refresh(forceRedraw = false) {
+    if (!doc || destroyed) return;
+    const snap = hostAdapter.getSnapshot();
+    const {
+      statData,
+      prevStatData,
+      sidecarData,
+      settings,
+      activeOnDaoyuan,
+      portraits,
+      floorLabel,
+      isLatestFloor = true,
+      canPrevFloor = false,
+      canNextFloor = false,
+    } = snap;
+
+    const themeKey = settings?.theme || 'pine-gold';
+    const enabled = settings?.enabled !== false;
+
+    if (!embedded && (!activeOnDaoyuan || !enabled)) {
+      if (floatingOrbEl) floatingOrbEl.style.display = 'none';
+      if (floatingDrawerEl) floatingDrawerEl.classList.remove('is-open');
+      if (floatingBackdropEl) floatingBackdropEl.classList.remove('is-open', 'is-clickable');
+      return;
+    }
+
+    ensureFloatingDom(themeKey);
+    if (floatingOrbEl) floatingOrbEl.style.display = '';
+
+    await ensureWidgetChunksLoaded();
+
+    const pm = getPortraitManagerSafe(portraits);
+    const portraitRev = pm ? pm.getPortraitRevision() : (snap.portraitRev || 0);
+    const mode = getDeviceMode();
+    const isMobile = mode === 'mobile';
+
+    // Sync initial open/minimized state from host settings on first real ST mount
+    if (!embedded && lastDeviceMode === null) {
+      isDrawerOpen = settings?.minimized === false;
+    }
+
+    const modeChanged = lastDeviceMode !== null && lastDeviceMode !== mode;
+    const nextSig = computeHudSignature(snap, mode, portraitRev);
+
     const hero = statData?.主角 || {};
     const world = statData?.世界 || {};
-    const heroName = String(hero.姓名 || '无名修士').trim() || '无名修士';
-    const heroGender = String(hero.性别 || '未知').trim();
-    const heroRealm = String(hero.境界 || '凡人（DC:0）').trim();
+    const crisis = String(safeVal(world.危机程度) || '无').trim();
+    const heroName = String(safeVal(hero.姓名) || '道友').trim();
+    const heroGender = String(safeVal(hero.性别) || '男').trim();
+    const heroRealm = String(safeVal(hero.境界) || '凡人（DC:0）').trim();
+
+    const chars = collectCharactersFromStatData(
+      statData,
+      prevStatData,
+      sidecarData,
+      settings?.genderFilterMode || 'male-strict-female-bi',
+      heroGender
+    );
+
+    // Update Floating Orb label & crisis state
+    if (floatingOrbEl) {
+      const hasCrisis = Boolean(crisis && crisis !== '无' && crisis !== '低' && crisis !== '正常');
+      floatingOrbEl.classList.toggle('is-crisis', hasCrisis);
+      if (isMobile) {
+        floatingOrbEl.innerHTML = `<span class="nyp-orb-glyph">瞳</span><span class="nyp-orb-badge">${chars.length}</span>`;
+      } else {
+        floatingOrbEl.innerHTML = `<span>◈ 道渊·魔眼视界 (${chars.length})</span>`;
+      }
+    }
+
+    applyLayoutGeometry(mode, settings || {}, modeChanged);
+    lastDeviceMode = mode;
+
+    // Incremental diff check: skip rebuilding ShadowRoot if signature is identical
+    if (!forceRedraw && !modeChanged && nextSig === lastRenderSig && shadowRoot?.querySelector('.nyp-wrap')) {
+      applyDrawerOpenVisuals(isDrawerOpen, settings || {});
+      return;
+    }
+
+    // Snapshot L2 & scroll state before rebuilding ShadowRoot (Constraint #3)
+    snapshotScrollAndOpenState();
+    shadowRoot?.querySelector?.('.nyp-wrap')?.__nypDestroy?.();
+    lastRenderSig = nextSig;
+
     const qiyunMap = hero.气运 && typeof hero.气运 === 'object' ? hero.气运 : {};
     const bonuses = computeRealHeroBonuses(heroRealm, qiyunMap);
 
     const allQiyun = Object.entries(qiyunMap)
       .filter(([k, v]) => k && !k.startsWith('$') && v && typeof v === 'object')
-      .map(([name, q]) => {
-        const effect = String(q.效果 || sidecarData?.气运补全?.[name] || '').trim();
-        const type = String(q.类型 || '被动').trim();
-        const useSt = String(q.使用状态 || '常驻').trim();
-        const supSt = String(q.压制状态 || '正常').trim();
-        const restricted = isQiyunItemSuppressed(q);
-        return { name, type, effect, useSt, supSt, restricted };
-      });
+      .map(([name, val]) => ({
+        name,
+        type: String(safeVal(val.类型) || '被动').trim(),
+        useSt: String(safeVal(val.使用状态) || '常驻').trim(),
+        supSt: String(safeVal(val.压制状态) || '正常').trim(),
+        effect: String(safeVal(val.效果) || sidecarData?.气运补全?.[name] || '').trim(),
+        restricted: isQiyunItemSuppressed(val),
+      }));
+
     const activeQiyun = allQiyun.filter((q) => !q.restricted);
     const restrictedQiyun = allQiyun.filter((q) => q.restricted);
 
@@ -454,9 +1225,11 @@ export function createDaoyuanExtensionHud(hostAdapter) {
     const hasAnyOcular = hasEmotionHud || activeQiyun.some((q) => resolveFortuneVisionDomains(q.name, q.effect).length > 0);
     const hasDualAllure = activeQiyun.some((q) => resolveFortuneVisionDomains(q.name, q.effect).includes('resonance'));
 
-    const chars = collectCharactersFromStatData(statData, sidecarData, settings?.genderFilterMode || 'all', heroGender);
     if (chars.length > 0 && !chars.some((c) => c.key === uiMem.activeCharKey)) {
       uiMem.activeCharKey = chars[0].key;
+    } else if (chars.length === 0) {
+      uiMem.activeCharKey = '';
+      uiMem.leftL2Open = false;
     }
 
     const l1CharRowsHtml = [];
@@ -468,9 +1241,12 @@ export function createDaoyuanExtensionHud(hostAdapter) {
       const isActChar = uiMem.activeCharKey ? c.key === uiMem.activeCharKey : idx === 0;
       const favInfo = resolveFavDisplay(c.bondVal, { isDaolv: c.isDaolv, relationText: c.relation });
       const sealChar = extractSealChar(c.name, '灵');
-      const explicitMark = String(c.sidecar?.印记 || c.rawObj?.印记 || '').trim();
+      const explicitMark = String(c.sidecar?.印记 || safeVal(c.rawObj?.印记) || '').trim();
       const glowDot = resolveRailGlowDot(c.inSidecar, explicitMark);
-      const pInfo = resolvePortraitInfo(c.name, c.realm, c.rawObj, portraits);
+      const pInfo = pm.resolvePortraitForTarget(
+        { name: c.name, isDaolv: c.isDaolv, status: c.status, relation: c.relation },
+        { heroName }
+      );
       const hasRealArt = pInfo.sourceType !== 'fallback';
 
       const curTargetDc = parseRealDcNumber(c.realm) || 0;
@@ -478,12 +1254,12 @@ export function createDaoyuanExtensionHud(hostAdapter) {
       const suppressed = hasAnyOcular && curTargetDc > 0 && curTargetDc - bonuses.effectiveDc > supThreshold && !hasTrueFortune;
 
       const quadCopy = resolveQuadrantCopy(heroGender, c.gender, c.isSpiritPet, c.rawObj);
-      const mode = c.isSpiritPet
+      const charMode = c.isSpiritPet
         ? '情缘'
         : c.sidecar?.模式 === '交涉' || quadCopy.quadrant === 'male_to_male'
           ? '交涉'
           : '情缘';
-      const isTactic = mode === '交涉';
+      const isTactic = charMode === '交涉';
 
       const quotePlain = (c.heartVoice && c.heartVoice !== '无' && c.heartVoice !== '未知')
         ? c.heartVoice
@@ -493,7 +1269,7 @@ export function createDaoyuanExtensionHud(hostAdapter) {
 
       const favLabelHtml = `<span class="nyp-mob-hide">当前</span>${escapeHtml(c.bondLabel)}`;
       const favChipText = hasEmotionHud
-        ? `<span>${favLabelHtml}</span><strong>${escapeHtml(favInfo.displayText)}</strong>`
+        ? `<span>${favLabelHtml}</span><strong>${escapeHtml(favInfo.displayText)}</strong>${c.bondDeltaHtml}`
         : `<span>${c.inSidecar ? '在场状态' : '名录状态'}</span><strong>${escapeHtml(c.relation)}</strong>`;
 
       l1CharRowsHtml.push(`<button type="button" class="nyp-char-row${hasRealArt ? '' : ' is-no-art'}" data-char-key="${escapeHtml(c.key)}" data-char-name="${escapeHtml(c.name)}">
@@ -523,7 +1299,7 @@ export function createDaoyuanExtensionHud(hostAdapter) {
         ? `<span class="nyp-rail-glow is-${glowDot}" title="${glowDot === 'mark' ? '已镌印记' : '当前在场'}"></span>`
         : '';
       const railArtHtml = hasRealArt
-        ? `<img class="nyp-rail-card-img" src="${escapeHtml(pInfo.url)}" data-fallback-src="${escapeHtml(pInfo.fallbackUrl)}" alt="${escapeHtml(c.name)}" decoding="async" referrerpolicy="no-referrer">`
+        ? `<img class="nyp-rail-card-img" src="${escapeHtml(pInfo.url)}" data-fallback-src="${escapeHtml(pInfo.fallbackUrl)}" data-char-name="${escapeHtml(c.name)}" alt="${escapeHtml(c.name)}" decoding="async" referrerpolicy="no-referrer">`
         : `<span class="nyp-rail-card-seal" aria-hidden="true">${escapeHtml(sealChar)}</span>`;
       const railFavHtml = hasEmotionHud
         ? `<span class="nyp-rail-fav${favInfo.isNegative ? ' is-neg' : ''}">${escapeHtml(favInfo.displayText)}</span>`
@@ -592,13 +1368,13 @@ export function createDaoyuanExtensionHud(hostAdapter) {
       const realmShort = c.realm.replace(/[（(][^）)]*[）)]/g, '').trim() || c.realm;
       const dcInline = curTargetDc > 0 ? ` (DC:${curTargetDc})` : '';
       const headFavPill = hasEmotionHud && !suppressed
-        ? `<span class="nyp-head-fav-pill${favInfo.isNegative ? ' is-neg' : ''}">${escapeHtml(c.bondLabel)} ${escapeHtml(favInfo.displayText)}</span>`
+        ? `<span class="nyp-head-fav-pill${favInfo.isNegative ? ' is-neg' : ''}">${escapeHtml(c.bondLabel)} ${escapeHtml(favInfo.displayText)}${c.bondDeltaHtml}</span>`
         : '';
       const charHeadRow2 = suppressed
         ? `<span class="nyp-lbl-hostile">${supThreshold > 29 ? `ΔDC&gt;${supThreshold}` : 'ΔDC≥30'} 压制</span><span class="nyp-l2-head-sep">·</span><span>${escapeHtml(realmShort)}${dcInline}</span>`
         : `<span class="nyp-char-l2-role">${escapeHtml(c.beautyRank || c.rolePlain)}</span><span class="nyp-l2-head-sep">·</span><span class="nyp-char-l2-realm" title="${escapeHtml(c.realm)}">${escapeHtml(realmShort)}${dcInline}</span>`;
       const charHeadArt = hasRealArt
-        ? `<div class="nyp-head-art-layer is-left" aria-hidden="true"><img class="nyp-head-art-img" src="${escapeHtml(pInfo.url)}" alt="" decoding="async" referrerpolicy="no-referrer"><div class="nyp-head-art-scrim"></div></div>`
+        ? `<div class="nyp-head-art-layer is-left" aria-hidden="true"><img class="nyp-head-art-img" src="${escapeHtml(pInfo.url)}" data-char-name="${escapeHtml(c.name)}" alt="" decoding="async" referrerpolicy="no-referrer"><div class="nyp-head-art-scrim"></div></div>`
         : '';
 
       l2CharHeadsHtml.push(`<div class="nyp-char-l2-head${isActChar ? ' is-active' : ''}" data-char-key="${escapeHtml(c.key)}">
@@ -611,13 +1387,13 @@ export function createDaoyuanExtensionHud(hostAdapter) {
           </div>
           <div class="nyp-char-l2-row2">${charHeadRow2}</div>
         </div>
-        <button type="button" class="nyp-circle-avatar-btn nyp-avatar-btn" data-char-name="${escapeHtml(c.name)}" data-portrait-url="${escapeHtml(pInfo.url)}" data-fallback-url="${escapeHtml(pInfo.fallbackUrl)}" data-char-title="${escapeHtml(c.name)}" data-char-sub="${escapeHtml(c.rolePlain)} · ${escapeHtml(c.realm)}" data-char-lore="${escapeHtml((c.beautyLore || c.appearance || '').slice(0, 80))}" title="点击放大查看「${escapeHtml(c.name)}」立绘">
-          <img class="nyp-circle-avatar-img" src="${escapeHtml(pInfo.url)}" data-fallback-src="${escapeHtml(pInfo.fallbackUrl)}" alt="${escapeHtml(c.name)}" decoding="async" referrerpolicy="no-referrer">
+        <button type="button" class="nyp-circle-avatar-btn nyp-avatar-btn" data-char-name="${escapeHtml(c.name)}" data-portrait-url="${escapeHtml(pInfo.url)}" data-fallback-url="${escapeHtml(pInfo.fallbackUrl)}" data-portrait-source="${escapeHtml(pInfo.sourceLabel || '')}" data-char-title="${escapeHtml(c.name)}" data-char-sub="${escapeHtml(c.rolePlain)} · ${escapeHtml(c.realm)}" data-char-lore="${escapeHtml((c.beautyLore || c.appearance || '').slice(0, 120))}" title="点击放大查看与管理「${escapeHtml(c.name)}」立绘">
+          <img class="nyp-circle-avatar-img" src="${escapeHtml(pInfo.url)}" data-fallback-src="${escapeHtml(pInfo.fallbackUrl)}" data-char-name="${escapeHtml(c.name)}" alt="${escapeHtml(c.name)}" decoding="async" referrerpolicy="no-referrer">
           <span class="nyp-avatar-zoom">⤢</span>
         </button>
       </div>`);
 
-      l2CharViewsHtml.push(`<div class="nyp-char-detail-view${isActChar ? ' is-active' : ''}" data-char-key="${escapeHtml(c.key)}" data-char-name="${escapeHtml(c.name)}" data-char-mode="${mode}" data-vision-count="${visionCount}">
+      l2CharViewsHtml.push(`<div class="nyp-char-detail-view${isActChar ? ' is-active' : ''}" data-char-key="${escapeHtml(c.key)}" data-char-name="${escapeHtml(c.name)}" data-char-mode="${charMode}" data-vision-count="${visionCount}">
         <div class="nyp-char-l2-body">
           ${markPlaqueHtml}${starOrbitHtml}${visionHtml}${pureBasicBlock}
         </div>
@@ -625,10 +1401,7 @@ export function createDaoyuanExtensionHud(hostAdapter) {
     });
 
     // Right Pane (User L1 + User L2)
-    const userPortrait = resolvePortraitInfo(heroName, heroRealm, hero, {
-      ...(portraits || {}),
-      [heroName]: portraits?.[heroName] || portraits?.主角 || portraits?.__user__ || '',
-    });
+    const userPortrait = pm.resolvePortraitForTarget({ name: heroName, isUser: true }, { heroName });
     const userHasRealArt = userPortrait.sourceType !== 'fallback';
     const userRings = resolveUserDualRings(hero);
     const userRingsSvg = renderUserDualRingSvg(userRings);
@@ -692,8 +1465,8 @@ export function createDaoyuanExtensionHud(hostAdapter) {
             return `<div class="nyp-qy-clause"><span class="nyp-qy-clause-lbl ${cls}">${lbl}</span><span>${highlightMetricsHtml(cl)}</span></div>`;
           }).join('');
 
-          const mode = uiMem.qyFilter;
-          const show = mode === 'all' || (mode === 'true' && isTrueTier) || (mode === 'active' && isActivatable);
+          const fMode = uiMem.qyFilter;
+          const show = fMode === 'all' || (fMode === 'true' && isTrueTier) || (fMode === 'active' && isActivatable);
           const isOpen = uiMem.openQyKeys.has(q.name);
 
           return `<details class="nyp-qy-acc${isTrueTier ? ' is-true-tier' : ''}${!show ? ' is-filtered-out' : ''}" data-qy-key="${escapeHtml(q.name)}" data-qy-true="${isTrueTier ? '1' : '0'}" data-qy-active="${isActivatable ? '1' : '0'}"${isOpen ? ' open' : ''}>
@@ -745,7 +1518,7 @@ export function createDaoyuanExtensionHud(hostAdapter) {
             ${spiritLines.length > 0 ? `<div style="margin-bottom:4px;">♡ 器灵：${escapeHtml(spiritLines[spiritLines.length - 1])}</div>` : ''}
             ${jadeEntries.length > 0
               ? jadeEntries.slice(0, 4).map(([fName, info]) => {
-                  const favSeg = hasEmotionHud ? `（好感 ${escapeHtml(info?.好感度 ?? '—')}）` : '';
+                  const favSeg = hasEmotionHud ? `（好感 ${escapeHtml(safeVal(info?.好感度) ?? '—')}）` : '';
                   return `<div><strong>✦ ${escapeHtml(fName)}</strong>${favSeg}</div>`;
                 }).join('')
               : '<div>暂无传讯记录</div>'}
@@ -773,347 +1546,368 @@ export function createDaoyuanExtensionHud(hostAdapter) {
     if (userRings.inner) heroHeadRow2Parts.push(`<span><i class="nyp-ring-dot is-jade"></i>${escapeHtml(userRings.inner.label)}${userRings.inner.pct}%</span>`);
 
     const userHeadArt = userHasRealArt
-      ? `<div class="nyp-head-art-layer is-right" aria-hidden="true"><img class="nyp-head-art-img" src="${escapeHtml(userPortrait.url)}" alt="" decoding="async" referrerpolicy="no-referrer"><div class="nyp-head-art-scrim"></div></div>`
+      ? `<div class="nyp-head-art-layer is-right" aria-hidden="true"><img class="nyp-head-art-img" src="${escapeHtml(userPortrait.url)}" data-char-name="${escapeHtml(heroName)}" data-is-user="1" alt="" decoding="async" referrerpolicy="no-referrer"><div class="nyp-head-art-scrim"></div></div>`
       : '';
     const hudBleedHtml = userHasRealArt
-      ? `<div class="nyp-hud-bleed-layer" aria-hidden="true"><img class="nyp-hud-bleed-img" src="${escapeHtml(userPortrait.url)}" alt="" decoding="async" referrerpolicy="no-referrer"><div class="nyp-hud-bleed-scrim"></div></div>`
+      ? `<div class="nyp-hud-bleed-layer" aria-hidden="true"><img class="nyp-hud-bleed-img" src="${escapeHtml(userPortrait.url)}" data-char-name="${escapeHtml(heroName)}" data-is-user="1" alt="" decoding="async" referrerpolicy="no-referrer"><div class="nyp-hud-bleed-scrim"></div></div>`
       : '';
     const leftEmptyHtml = l1CharRowsHtml.length === 0
       ? '<div class="nyp-empty-pane">当前暂无在场或名录人物，待剧情推进后自动收纳入卷</div>'
       : l1CharRowsHtml.join('\n');
 
-    const worldLoc = String(world.当前地点 || '玄天界').trim();
-    const worldTime = String(world.当前时间 || '').trim();
-    const crisis = String(world.危机程度 || '无').trim();
+    const worldLoc = String(safeVal(world.当前地点) || '玄天界').trim();
+    const worldTime = String(safeVal(world.当前时间) || '').trim();
     const metaLine = `${worldLoc}${worldTime && worldTime !== '未知' ? ` · ${worldTime}` : ''} · 危机：${crisis}`;
-    const floorTag = String(floorLabel || '最新楼层');
-    const hasFloorNav = Array.isArray(floors) && floors.length > 1;
+    const floorTag = String(floorLabel || '最新层');
+
+    const floorBtnsHtml = `
+      <button type="button" class="nyp-hud-btn" data-hud-act="prev-floor" data-no-drag="1" title="查看上一楼层快照"${canPrevFloor ? '' : ' disabled'}>◀</button>
+      <button type="button" class="nyp-hud-btn nyp-hud-floor-tag" data-hud-act="latest-floor" data-no-drag="1" title="回到最新楼层">${escapeHtml(floorTag)}</button>
+      <button type="button" class="nyp-hud-btn" data-hud-act="next-floor" data-no-drag="1" title="查看下一楼层快照"${canNextFloor ? '' : ' disabled'}>▶</button>
+    `;
 
     const topBarHtml = isMobile
       ? `<div class="nyp-hud-bar is-mobile-bar" data-role="hud-drag-bar">
           <div class="nyp-hud-row1">
             <div class="nyp-hud-title">◈ 道渊·魔眼视界</div>
             <div class="nyp-hud-ops">
-              <span class="nyp-hud-floor-tag">${escapeHtml(floorTag)}</span>
-              <button type="button" class="nyp-hud-btn" data-hud-act="minimize" title="收起为灵瞳悬浮球">收起 ✕</button>
+              ${floorBtnsHtml}
+              <button type="button" class="nyp-hud-btn" data-hud-act="minimize" data-no-drag="1" title="收起为灵瞳悬浮球">收起 ✕</button>
             </div>
           </div>
           <div class="nyp-hud-row2">${escapeHtml(metaLine)}</div>
         </div>`
       : `<div class="nyp-hud-bar is-desktop-bar" data-role="hud-drag-bar">
-          <div class="nyp-hud-title">
-            <span>◈ 道渊·魔眼万象气运视界</span>
-            <span class="nyp-hud-meta">${escapeHtml(metaLine)}</span>
-          </div>
+          <div class="nyp-hud-title">◈ 道渊·魔眼视界<span class="nyp-hud-meta">${escapeHtml(metaLine)}</span></div>
           <div class="nyp-hud-ops">
-            <span class="nyp-hud-floor-tag">${escapeHtml(floorTag)}</span>
-            ${hasFloorNav ? `<button type="button" class="nyp-hud-btn" data-hud-act="latest-floor" title="回到最新楼层">最新层</button>` : ''}
-            <button type="button" class="nyp-hud-btn" data-hud-act="minimize" title="收起为灵瞳悬浮窗">收起 —</button>
+            ${floorBtnsHtml}
+            <button type="button" class="nyp-hud-btn" data-hud-act="minimize" data-no-drag="1" title="收起为悬浮球">收起 —</button>
           </div>
         </div>`;
 
-    const deviceCls = isMobile ? 'is-mobile-mode' : 'is-desktop-mode';
-    const isLatestFloor = !floorTag.includes('快照');
+    const shadowCss = buildNypShadowCss(themeKey, { isLatestFloor });
 
-    const bodyShellHtml = settings?.minimized && embedded
-      ? `<div class="nyp-preview-orb-stage">
-          <button type="button" class="nyp-preview-orb-btn ${isMobile ? 'is-mobile-orb' : 'is-desktop-orb'}" data-hud-act="expand" aria-label="展开道渊魔眼气运视界">
-            ${isMobile
-              ? `<span>瞳</span><span class="nyp-orb-badge">${activeQiyun.length}</span>`
-              : `<span>◈ 道渊魔眼 · ${activeQiyun.length} 气运（DC ${bonuses.effectiveDc}）</span>`}
-          </button>
-        </div>`
-      : `<div class="nyp-hud-shell${embedded ? ' is-embedded-preview' : ''}">
-          ${topBarHtml}
-          <div class="nyp-hud-scroll">
-            <div class="nyp-wrap is-hud-mode ${deviceCls}" data-device-mode="${isMobile ? 'mobile' : 'desktop'}">
-              <div class="nyp-body">
-                <div class="nyp-stage">
-                  ${hudBleedHtml}
-                  <div class="nyp-drawer-backdrop" aria-hidden="true"></div>
-                  <div class="nyp-pane nyp-pane-left"${uiMem.activeCharKey ? ` data-active-char="${escapeHtml(uiMem.activeCharKey)}"` : ''}>
-                    <div class="nyp-layer-l1 is-left-l1 is-active">
-                      <div class="nyp-vrail nyp-vrail-left" aria-label="角色列表翻页条">
-                        <button type="button" class="nyp-vrail-btn" data-rail-dir="up" title="向上翻页">▲</button>
-                        <div class="nyp-vrail-track"><div class="nyp-vrail-thumb"></div></div>
-                        <button type="button" class="nyp-vrail-btn" data-rail-dir="down" title="向下翻页">▼</button>
-                      </div>
-                      <div class="nyp-left-l1-wrap">${leftEmptyHtml}</div>
+    shadowRoot.innerHTML = `<style>${shadowCss}</style>
+      <div class="nyp-hud-shell">
+        ${topBarHtml}
+        <div class="nyp-hud-scroll">
+          <div class="nyp-wrap is-hud-mode ${isMobile ? 'is-mobile-mode' : 'is-desktop-mode'}" data-nyp-hud-sig="${escapeHtml(nextSig)}">
+            <div class="nyp-body">
+              <div class="nyp-stage" data-device-mode="${mode}">
+                ${hudBleedHtml}
+                <div class="nyp-pane nyp-pane-left">
+                  <div class="nyp-layer-l1 is-left-l1 is-active">
+                    <div class="nyp-vrail nyp-vrail-left" aria-label="角色列表滚动控制">
+                      <button type="button" class="nyp-vrail-btn" data-rail-dir="up" title="向上滚动">▲</button>
+                      <div class="nyp-vrail-track"><div class="nyp-vrail-thumb"></div></div>
+                      <button type="button" class="nyp-vrail-btn" data-rail-dir="down" title="向下滚动">▼</button>
                     </div>
-                    <div class="nyp-layer-l2 is-left-l2 nyp-left-l2-wrap">
-                      <template class="nyp-l2-tpl">
-                        <div class="nyp-left-l2-head-stack">${l2CharHeadsHtml.join('\n')}</div>
-                        <div class="nyp-left-l2-lower">
-                          <div class="nyp-char-rail-wrap">
-                            <div class="nyp-char-rail">${railItemsHtml.join('\n')}</div>
-                            <div class="nyp-scroll-fade-bot" aria-hidden="true"></div>
-                          </div>
-                          <div class="nyp-left-l2-main">
-                            ${l2CharViewsHtml.join('\n')}
-                            <div class="nyp-scroll-fade-bot" aria-hidden="true"></div>
-                          </div>
+                    <div class="nyp-left-l1-wrap">${leftEmptyHtml}</div>
+                  </div>
+                  <div class="nyp-layer-l2 is-left-l2" data-nyp-hydrated="0">
+                    <template class="nyp-l2-tpl" data-nyp-tpl="left">
+                      <div class="nyp-left-l2-head-stack">${l2CharHeadsHtml.join('\n')}</div>
+                      <div class="nyp-left-l2-lower">
+                        <div class="nyp-char-rail-wrap">
+                          <div class="nyp-char-rail">${railItemsHtml.join('\n')}</div>
+                          <div class="nyp-scroll-fade-bot" aria-hidden="true"></div>
                         </div>
-                      </template>
+                        <div class="nyp-left-l2-main">${l2CharViewsHtml.join('\n')}</div>
+                      </div>
+                    </template>
+                  </div>
+                </div>
+
+                <div class="nyp-split-divider" aria-hidden="true"></div>
+                <div class="nyp-drawer-backdrop" aria-hidden="true"></div>
+
+                <div class="nyp-pane nyp-pane-right">
+                  <div class="nyp-layer-l1 is-right-l1 is-active">
+                    <div class="nyp-user-l1" role="button" tabindex="0" title="点击展开自身气运法则详单">
+                      <div class="nyp-user-l1-art-wrap">
+                        <img class="nyp-user-l1-img" src="${escapeHtml(userPortrait.url)}" data-fallback-src="${escapeHtml(userPortrait.fallbackUrl)}" data-char-name="${escapeHtml(heroName)}" data-is-user="1" alt="${escapeHtml(heroName)}" decoding="async" referrerpolicy="no-referrer">
+                        <div class="nyp-user-l1-fade" aria-hidden="true"></div>
+                      </div>
+                      <div class="nyp-user-l1-badge-top"><span>✦ 生效气运 ${activeQiyun.length} 项</span></div>
+                      <div class="nyp-user-l1-summary">
+                        <div class="nyp-user-sum-head">
+                          <span class="nyp-user-sum-title">道躯法相 · ${escapeHtml(heroName)}</span>
+                          <span class="nyp-user-sum-dc">${dcChunksHtml}</span>
+                        </div>
+                        <div class="nyp-user-sum-metrics">
+                          ${summaryMetrics.map((m) => `<span class="nyp-metric-item">${escapeHtml(m)}</span>`).join('')}
+                        </div>
+                      </div>
                     </div>
                   </div>
-                  <div class="nyp-split-divider" aria-hidden="true"></div>
-                  <div class="nyp-pane nyp-pane-right">
-                    <div class="nyp-layer-l1 is-right-l1 is-active">
-                      <div class="nyp-user-l1" role="button" tabindex="0" title="点击展开主角气运二级详单">
-                        <div class="nyp-user-l1-art-wrap">
-                          <img class="nyp-user-l1-img" src="${escapeHtml(userPortrait.url)}" data-fallback-src="${escapeHtml(userPortrait.fallbackUrl)}" data-char-name="${escapeHtml(heroName)}" alt="${escapeHtml(heroName)}" decoding="async" referrerpolicy="no-referrer">
-                          <div class="nyp-user-l1-fade"></div>
+                  <div class="nyp-layer-l2 is-right-l2" data-nyp-hydrated="0">
+                    <template class="nyp-l2-tpl" data-nyp-tpl="right">
+                      <div class="nyp-user-l2-head">
+                        ${userHeadArt}
+                        <div class="nyp-user-ring-box">
+                          ${userRingsSvg}
+                          <button type="button" class="nyp-circle-avatar-btn nyp-avatar-btn" data-char-name="${escapeHtml(heroName)}" data-is-user="1" data-portrait-url="${escapeHtml(userPortrait.url)}" data-fallback-url="${escapeHtml(userPortrait.fallbackUrl)}" data-portrait-source="${escapeHtml(userPortrait.sourceLabel || '')}" data-char-title="${escapeHtml(heroName)}" data-char-sub="${escapeHtml(heroRealm)} · 生效气运 ${activeQiyun.length} 项" data-char-lore="灵根：${escapeHtml(safeVal(hero.灵根) || '未知')} · 宗门：${escapeHtml(safeVal(hero.宗门) || '散修')}" title="点击放大查看与管理主角立绘">
+                            <img class="nyp-circle-avatar-img" src="${escapeHtml(userPortrait.url)}" data-fallback-src="${escapeHtml(userPortrait.fallbackUrl)}" data-char-name="${escapeHtml(heroName)}" data-is-user="1" alt="${escapeHtml(heroName)}" decoding="async" referrerpolicy="no-referrer">
+                            <span class="nyp-avatar-zoom">⤢</span>
+                          </button>
                         </div>
-                        <div class="nyp-user-l1-badge-top">◈ ${escapeHtml(heroName)} · ${escapeHtml(heroRealm)}</div>
-                        <div class="nyp-user-l1-summary">
-                          <div class="nyp-user-sum-head">
-                            <span class="nyp-user-sum-title">◈ 气运总加成 · ${activeQiyun.length} 项</span>
-                            <span class="nyp-user-sum-dc">${dcChunksHtml}</span>
-                          </div>
-                          <div class="nyp-user-sum-metrics">${summaryMetrics.map((m) => `<span class="nyp-metric-item">${escapeHtml(m)}</span>`).join('')}</div>
+                        <div class="nyp-user-l2-meta">
+                          <div class="nyp-user-l2-row1"><span class="nyp-name">${escapeHtml(heroName)}</span></div>
+                          <div class="nyp-user-l2-row2">${heroHeadRow2Parts.join('<span class="nyp-l2-head-sep">·</span>')}</div>
+                        </div>
+                        <button type="button" class="nyp-l2-back-btn" data-nyp-right-back title="返回道躯全像">返回 →</button>
+                      </div>
+                      <div class="nyp-user-l2-body-wrap">
+                        <div class="nyp-user-l2-scroll">
+                          ${astrolabeHtml}
+                          ${daoBodyHtml}
+                          ${sysCabinHtml}
+                          ${qyFilterBarHtml}
+                          <div class="nyp-qy-list">${qCardsHtml}</div>
+                          ${restrictedHtml}
+                          ${jadeSlipHtml}
+                        </div>
+                        <div class="nyp-vrail nyp-vrail-right" aria-label="气运法则滚动控制">
+                          <button type="button" class="nyp-vrail-btn" data-rail-dir="up" title="向上滚动">▲</button>
+                          <div class="nyp-vrail-track"><div class="nyp-vrail-thumb"></div></div>
+                          <button type="button" class="nyp-vrail-btn" data-rail-dir="down" title="向下滚动">▼</button>
                         </div>
                       </div>
-                    </div>
-                    <div class="nyp-layer-l2 is-right-l2 nyp-user-l2">
-                      <template class="nyp-l2-tpl">
-                        <div class="nyp-user-l2-head">
-                          ${userHeadArt}
-                          <div class="nyp-user-ring-box">
-                            ${userRingsSvg}
-                            <button type="button" class="nyp-circle-avatar-btn nyp-avatar-btn" data-char-name="${escapeHtml(heroName)}" data-portrait-url="${escapeHtml(userPortrait.url)}" data-fallback-url="${escapeHtml(userPortrait.fallbackUrl)}" data-char-title="${escapeHtml(heroName)}" data-char-sub="${escapeHtml(heroRealm)}" data-char-lore="主角道体与气运总览" title="点击放大查看主角立绘">
-                              <img class="nyp-circle-avatar-img" src="${escapeHtml(userPortrait.url)}" data-fallback-src="${escapeHtml(userPortrait.fallbackUrl)}" alt="${escapeHtml(heroName)}" decoding="async" referrerpolicy="no-referrer">
-                              <span class="nyp-avatar-zoom">⤢</span>
-                            </button>
-                          </div>
-                          <div class="nyp-user-l2-meta">
-                            <div class="nyp-user-l2-row1"><span class="nyp-name" data-char-name="${escapeHtml(heroName)}">${escapeHtml(heroName)}</span></div>
-                            <div class="nyp-user-l2-row2" title="${escapeHtml(heroRealm)}">${heroHeadRow2Parts.join('<span class="nyp-l2-head-sep">·</span>')}</div>
-                          </div>
-                          <button type="button" class="nyp-l2-back-btn" data-nyp-right-back title="收起主角气运返回立绘总览">← 返回</button>
-                        </div>
-                        <div class="nyp-user-l2-body-wrap">
-                          <div class="nyp-user-l2-scroll">
-                            ${astrolabeHtml}
-                            ${daoBodyHtml}
-                            ${sysCabinHtml}
-                            ${qyFilterBarHtml}
-                            <div class="nyp-qy-list">${qCardsHtml}</div>
-                            ${restrictedHtml}
-                            ${jadeSlipHtml}
-                          </div>
-                          <div class="nyp-scroll-fade-bot" aria-hidden="true"></div>
-                          <div class="nyp-vrail nyp-vrail-right" aria-label="气运列表翻页条">
-                            <button type="button" class="nyp-vrail-btn" data-rail-dir="up" title="向上翻页">▲</button>
-                            <div class="nyp-vrail-track"><div class="nyp-vrail-thumb"></div></div>
-                            <button type="button" class="nyp-vrail-btn" data-rail-dir="down" title="向下翻页">▼</button>
-                          </div>
-                        </div>
-                      </template>
-                    </div>
+                    </template>
                   </div>
                 </div>
               </div>
             </div>
           </div>
-        </div>`;
+        </div>
+      </div>`;
 
-    return {
-      html: `<style>${buildNypShadowCss(theme, { isLatestFloor })}</style>${bodyShellHtml}`,
-      activeCount: activeQiyun.length,
-      isCrisis: Boolean(crisis && !/^(?:无|低|平稳|安全)$/.test(crisis)),
-      chars,
-    };
-  }
-
-  function bindShadowEvents(isMobile) {
-    if (!shadowRoot) return;
-    shadowRoot.querySelector('[data-hud-act="minimize"]')?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      hostAdapter.onUpdateSettings?.({ minimized: true });
-      if (embedded) void refresh();
-    });
-    shadowRoot.querySelector('[data-hud-act="expand"]')?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      hostAdapter.onUpdateSettings?.({ minimized: false });
-      if (embedded) void refresh();
-    });
-    shadowRoot.querySelector('[data-hud-act="latest-floor"]')?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      hostAdapter.onSelectFloor?.('latest');
-      void refresh();
-    });
-
-    if (!embedded && !isMobile && floatingDrawerEl) {
-      const dragBar = shadowRoot.querySelector('[data-role="hud-drag-bar"]');
-      if (dragBar) {
-        dragBar.addEventListener('pointerdown', (ev) => {
-          if (ev.button !== 0 || ev.target.closest?.('button')) return;
-          const startX = ev.clientX;
-          const startY = ev.clientY;
-          const rect = floatingDrawerEl.getBoundingClientRect();
-          floatingDrawerEl.classList.add('is-dragging');
-          const onMove = (me) => {
-            const nx = Math.max(8, Math.min(window.innerWidth - 260, Math.round(rect.left + (me.clientX - startX))));
-            const ny = Math.max(8, Math.min(window.innerHeight - 120, Math.round(rect.top + (me.clientY - startY))));
-            floatingDrawerEl.style.left = `${nx}px`;
-            floatingDrawerEl.style.top = `${ny}px`;
-          };
-          const onUp = (ue) => {
-            window.removeEventListener('pointermove', onMove);
-            window.removeEventListener('pointerup', onUp);
-            floatingDrawerEl.classList.remove('is-dragging');
-            const nx = Math.max(8, Math.min(window.innerWidth - 260, Math.round(rect.left + (ue.clientX - startX))));
-            const ny = Math.max(8, Math.min(window.innerHeight - 120, Math.round(rect.top + (ue.clientY - startY))));
-            hostAdapter.onUpdateSettings?.({ desktopDrawerPos: { x: nx, y: ny } });
-          };
-          window.addEventListener('pointermove', onMove);
-          window.addEventListener('pointerup', onUp);
-        });
-      }
-    }
-
+    const wrapEl = shadowRoot.querySelector('.nyp-wrap');
     bindDualPaneInteractions(shadowRoot, {
-      onAvatarZoom: (meta) => openLightbox(meta),
-      onPaneOpenChange: (side, isOpen) => {
-        if (side === 'left') uiMem.leftOpen = isOpen;
-        else uiMem.rightOpen = isOpen;
-      },
       onCharActiveChange: (_charName, charKey) => {
-        if (charKey) uiMem.activeCharKey = charKey;
+        uiMem.activeCharKey = charKey;
       },
       onVisionTabChange: (charName, domainId) => {
-        if (charName && domainId) uiMem.activeVisionByChar[charName] = domainId;
+        uiMem.activeVisionByChar[charName] = domainId;
       },
-      onQyFilterChange: (mode) => {
-        uiMem.qyFilter = mode || 'all';
+      onQyFilterChange: (filterMode) => {
+        uiMem.qyFilter = filterMode;
+      },
+      onQyToggle: (qyKey, isOpen) => {
+        if (isOpen) uiMem.openQyKeys.add(qyKey);
+        else uiMem.openQyKeys.delete(qyKey);
+      },
+      onDaoBodyToggle: (isOpen) => {
+        uiMem.daoBodyOpen = isOpen;
       },
       onSysCabinToggle: (isOpen) => {
-        uiMem.sysCabinOpen = Boolean(isOpen);
+        uiMem.sysCabinOpen = isOpen;
       },
-      onSysFortuneSelect: (fName) => {
-        if (fName) {
-          uiMem.activeSysFortune = fName;
-          hostAdapter.onUpdateSettings?.({ focusedSystemFortune: fName });
-        }
+      onSysFortuneSelect: (fortuneName) => {
+        uiMem.activeSysFortune = fortuneName;
+        hostAdapter.onUpdateSettings?.({ focusedSystemFortune: fortuneName });
       },
-      onL2Hydrated: (side) => {
-        if (side === 'right') {
-          shadowRoot.querySelectorAll('.nyp-qianyuan-cabin, .nyp-kunze-cabin').forEach((cab) => {
-            cab.addEventListener('toggle', () => { uiMem.daoBodyOpen = Boolean(cab.open); });
-          });
-          shadowRoot.querySelectorAll('.nyp-qy-acc[data-qy-key]').forEach((acc) => {
-            acc.addEventListener('toggle', () => {
-              const k = acc.getAttribute('data-qy-key') || '';
-              if (!k) return;
-              if (acc.open) uiMem.openQyKeys.add(k);
-              else uiMem.openQyKeys.delete(k);
-            });
-          });
-        }
+      onPaneOpenChange: (side, isOpen) => {
+        if (side === 'left') uiMem.leftL2Open = isOpen;
+        if (side === 'right') uiMem.rightL2Open = isOpen;
       },
+      onAvatarZoom: (payload) => openLightbox(payload),
+      onPortraitError: ({ failedUrl, charName, isUser }) =>
+        pm.evictDeadLocalBlobAndHeal(failedUrl, { name: charName || heroName, isUser }, { heroName }),
     });
 
-    const wrap = shadowRoot.querySelector('.nyp-wrap');
-    if (wrap) {
-      if (uiMem.leftOpen && (!isMobile || !uiMem.rightOpen)) {
-        wrap.__nypOpenLeftChar?.(uiMem.activeCharKey, null, { immediate: true });
-      }
-      if (uiMem.rightOpen) {
-        wrap.__nypOpenRightUser?.({ immediate: true });
-      }
+    // Topbar actions (Minimize / Prev Floor / Latest Floor / Next Floor)
+    shadowRoot.querySelectorAll('[data-hud-act]').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const act = btn.getAttribute('data-hud-act');
+        if (act === 'minimize') {
+          closeFloatingDrawer(true);
+        } else if (act === 'prev-floor') {
+          if (hostAdapter.stepFloor?.(-1)) void refresh(true);
+        } else if (act === 'next-floor') {
+          if (hostAdapter.stepFloor?.(1)) void refresh(true);
+        } else if (act === 'latest-floor') {
+          hostAdapter.resetFloorToLatest?.();
+          void refresh(true);
+        }
+      });
+    });
+
+    // Desktop Floating Drawer Topbar Pointer Drag (works identically in ST & AIS Sandbox!)
+    const dragBar = shadowRoot.querySelector('[data-role="hud-drag-bar"]');
+    if (dragBar && floatingDrawerEl && !isMobile) {
+      dragBar.addEventListener('pointerdown', (ev) => {
+        if (ev.button && ev.button !== 0) return;
+        if (ev.target.closest?.('[data-no-drag="1"], button, a, input, select')) return;
+        if (getDeviceMode() === 'mobile') return;
+        ev.preventDefault();
+        const latestSettings = hostAdapter.getSnapshot()?.settings || {};
+        const { hudW, maxH } = getDrawerTargetMetrics('desktop', latestSettings);
+        const startPos = getSafeDrawerCoords('desktop', hudW, maxH, latestSettings);
+        const startX = ev.clientX;
+        const startY = ev.clientY;
+        let curLeft = startPos.left;
+        let curTop = startPos.top;
+        let dragRaf = null;
+        let moved = false;
+
+        floatingDrawerEl.classList.add('is-dragging');
+        try { dragBar.setPointerCapture(ev.pointerId); } catch {}
+
+        const flushDrawer = () => {
+          dragRaf = null;
+          if (floatingDrawerEl) {
+            floatingDrawerEl.style.left = `${curLeft}px`;
+            floatingDrawerEl.style.top = `${curTop}px`;
+          }
+        };
+
+        const onMove = (me) => {
+          const dx = me.clientX - startX;
+          const dy = me.clientY - startY;
+          if (!moved && Math.hypot(dx, dy) > 4) moved = true;
+          if (!moved) return;
+          const clamped = clampCoords(startPos.left + dx, startPos.top + dy, hudW, maxH, 10);
+          curLeft = clamped.left;
+          curTop = clamped.top;
+          if (!dragRaf) dragRaf = win.requestAnimationFrame?.(flushDrawer) || (flushDrawer(), null);
+        };
+
+        const onEnd = () => {
+          if (dragRaf) {
+            win.cancelAnimationFrame?.(dragRaf);
+            dragRaf = null;
+          }
+          floatingDrawerEl.classList.remove('is-dragging');
+          win.removeEventListener('pointermove', onMove);
+          win.removeEventListener('pointerup', onEnd);
+          win.removeEventListener('pointercancel', onEnd);
+          try { dragBar.releasePointerCapture(ev.pointerId); } catch {}
+          if (moved) {
+            persistHudCoordPatch({ desktopDrawerPos: { left: curLeft, top: curTop } });
+            syncDrawerOriginToOrb('desktop', { left: curLeft, top: curTop }, hudW, maxH, hostAdapter.getSnapshot()?.settings || {});
+          }
+        };
+
+        win.addEventListener('pointermove', onMove);
+        win.addEventListener('pointerup', onEnd);
+        win.addEventListener('pointercancel', onEnd);
+      });
     }
+
+    // Restore L2 panes & scroll positions cleanly (Constraint #3)
+    restoreL2AndScrollState(wrapEl, mode);
+    applyDrawerOpenVisuals(isDrawerOpen, settings || {});
   }
 
-  async function refresh() {
-    if (destroyed || !shadowRoot) return;
-    const snap = hostAdapter.getSnapshot();
-    const { statData, settings, activeOnDaoyuan } = snap;
-
-    if (!activeOnDaoyuan || settings?.enabled === false) {
-      shadowRoot.innerHTML = '';
-      if (!embedded) {
-        if (floatingOrbEl) floatingOrbEl.style.display = 'none';
-        if (floatingDrawerEl) floatingDrawerEl.style.display = 'none';
-        if (floatingBackdropEl) floatingBackdropEl.className = '';
+  // rAF-throttled viewport / visualViewport resize handler (never rebuilds ShadowRoot unless deviceMode flips!)
+  const handleHudViewportResize = () => {
+    if (destroyed || resizeRafId) return;
+    resizeRafId = win.requestAnimationFrame?.(() => {
+      resizeRafId = null;
+      if (destroyed) return;
+      const nextMode = getDeviceMode();
+      const snap = hostAdapter.getSnapshot();
+      if (lastDeviceMode !== null && nextMode !== lastDeviceMode) {
+        void refresh(true);
+      } else {
+        applyLayoutGeometry(nextMode, snap.settings || {}, false);
+        shadowRoot?.querySelector?.('.nyp-wrap')?.__nypSyncRails?.();
       }
-      return;
-    }
-
-    if (!embedded) {
-      if (floatingOrbEl) floatingOrbEl.style.display = '';
-      if (floatingDrawerEl) floatingDrawerEl.style.display = '';
-      if (hostStyleEl) hostStyleEl.textContent = buildHostFloatingShellCss(settings?.theme || 'pine-gold');
-    }
-
-    await ensureLazyWidgetChunks(statData);
-    if (destroyed || !shadowRoot) return;
-
-    const isMobile = detectMobile();
-    const rendered = renderDualPaneHtml(snap, isMobile);
-    shadowRoot.innerHTML = rendered.html;
-    bindShadowEvents(isMobile);
-
-    if (!embedded) {
-      applyFloatingPositions(isMobile, settings, rendered.activeCount, rendered.isCrisis);
-      bindHostFloatingEvents(isMobile);
-    }
-  }
-
-  const onResize = () => {
-    if (!destroyed) void refresh();
+    });
   };
-  if (typeof window !== 'undefined') window.addEventListener('resize', onResize);
+
+  let mountResizeObserver = null;
+  if (embedded && mountTarget && typeof ResizeObserver !== 'undefined') {
+    mountResizeObserver = new ResizeObserver(handleHudViewportResize);
+    mountResizeObserver.observe(mountTarget);
+  } else if (typeof win?.addEventListener === 'function') {
+    win.addEventListener('resize', handleHudViewportResize, { passive: true });
+    win.visualViewport?.addEventListener?.('resize', handleHudViewportResize, { passive: true });
+    win.visualViewport?.addEventListener?.('scroll', handleHudViewportResize, { passive: true });
+  }
 
   return {
     refresh,
-    setMinimized(minimized) {
-      hostAdapter.onUpdateSettings?.({ minimized: Boolean(minimized) });
-      void refresh();
+    handlePortraitUpdate,
+    setForcedDeviceMode: (nextMode) => {
+      forcedDeviceMode = nextMode || null;
+      void refresh(true);
     },
-    toggleMinimized() {
-      const cur = Boolean(hostAdapter.getSnapshot()?.settings?.minimized);
-      hostAdapter.onUpdateSettings?.({ minimized: !cur });
-      void refresh();
+    openDrawer: () => openFloatingDrawer(true),
+    closeDrawer: () => closeFloatingDrawer(true),
+    setMinimized: (minimized) => {
+      if (minimized) closeFloatingDrawer(true);
+      else openFloatingDrawer(true);
     },
-    resetPositions() {
-      hostAdapter.onUpdateSettings?.({
+    toggleMinimized: () => {
+      if (isDrawerOpen) closeFloatingDrawer(true);
+      else openFloatingDrawer(true);
+    },
+    openCharDetail: (charName) => {
+      if (!isDrawerOpen) openFloatingDrawer(true);
+      const wrap = shadowRoot?.querySelector?.('.nyp-wrap');
+      const rows = wrap?.querySelectorAll?.('.nyp-char-row[data-char-name]');
+      if (!rows || rows.length === 0) return;
+      for (const r of rows) {
+        if (!charName || r.getAttribute('data-char-name') === charName) {
+          r.click();
+          break;
+        }
+      }
+    },
+    openUserSystemPivot: (fortuneName) => {
+      if (!isDrawerOpen) openFloatingDrawer(true);
+      const wrap = shadowRoot?.querySelector?.('.nyp-wrap');
+      const userCard = wrap?.querySelector?.('.nyp-user-l1');
+      if (userCard && !wrap?.querySelector?.('.nyp-pane-right')?.classList.contains('is-right-open')) {
+        userCard.click();
+      }
+      if (fortuneName && wrap) {
+        const tabs = wrap.querySelectorAll('.nyp-sys-tab[data-sys-fortune]');
+        for (const tab of tabs) {
+          if (tab.getAttribute('data-sys-fortune') === fortuneName) {
+            tab.click();
+            break;
+          }
+        }
+      }
+    },
+    resetPositions: () => {
+      persistHudCoordPatch({
         desktopOrbPos: null,
         desktopDrawerPos: null,
-        mobileOrbDock: { edge: 'right', y: 240 },
+        mobileOrbDock: { side: 'right', yRatio: 0.72 },
       });
-      void refresh();
+      const mode = getDeviceMode();
+      applyLayoutGeometry(mode, hostAdapter.getSnapshot()?.settings || {}, true);
     },
-    openCharDetail(charName) {
-      if (!shadowRoot) return;
-      const wrap = shadowRoot.querySelector('.nyp-wrap');
-      const rows = shadowRoot.querySelectorAll('.nyp-char-row[data-char-key]');
-      let targetKey = '';
-      rows.forEach((r) => {
-        if (r.getAttribute('data-char-name') === charName) targetKey = r.getAttribute('data-char-key') || '';
-      });
-      if (targetKey) {
-        uiMem.activeCharKey = targetKey;
-        uiMem.leftOpen = true;
-        wrap?.__nypOpenLeftChar?.(targetKey, null, { immediate: false });
-      }
-    },
-    openUserSystemPivot(fortuneName) {
-      if (fortuneName) {
-        uiMem.activeSysFortune = fortuneName;
-        uiMem.sysCabinOpen = true;
-      }
-      uiMem.rightOpen = true;
-      void refresh();
-    },
-    destroy() {
+    getShadowRoot: () => shadowRoot,
+    getStateForDebug: () => ({
+      isDrawerOpen,
+      deviceMode: getDeviceMode(),
+      uiMem: { ...uiMem, openQyKeys: Array.from(uiMem.openQyKeys) },
+    }),
+    destroy: () => {
       destroyed = true;
-      if (typeof window !== 'undefined') window.removeEventListener('resize', onResize);
-      floatingOrbEl?.remove();
-      floatingBackdropEl?.remove();
-      floatingDrawerEl?.remove();
-      hostStyleEl?.remove();
-      embeddedHostEl?.remove();
-      lightboxEl?.remove();
+      if (resizeRafId) win.cancelAnimationFrame?.(resizeRafId);
+      closeLightbox();
+      shadowRoot?.querySelector?.('.nyp-wrap')?.__nypDestroy?.();
+      if (mountResizeObserver) {
+        try { mountResizeObserver.disconnect(); } catch {}
+        mountResizeObserver = null;
+      } else if (typeof win?.removeEventListener === 'function') {
+        win.removeEventListener('resize', handleHudViewportResize);
+        win.visualViewport?.removeEventListener?.('resize', handleHudViewportResize);
+        win.visualViewport?.removeEventListener?.('scroll', handleHudViewportResize);
+      }
+      fallbackPortraitMgr?.destroy?.();
+      fallbackPortraitMgr = null;
+      if (floatingOrbEl) floatingOrbEl.remove();
+      if (floatingDrawerEl) floatingDrawerEl.remove();
+      if (floatingBackdropEl) floatingBackdropEl.remove();
+      if (!embedded && hostStyleEl) hostStyleEl.remove();
     },
   };
 }

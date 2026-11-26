@@ -37,19 +37,60 @@ export const LEGACY_INSIGHT_CACHE_KEYS = [
   'nyp_daoyuan_qiyun_eff_cache_v027',
 ];
 
+export const SANDBOX_HUD_STORAGE_KEY = 'nyp_daoyuan_sandbox_hud_v1';
+
 export const DEFAULT_EXTENSION_SETTINGS = {
   version: '1.0.0',
   enabled: true,
   enableDomPurifier: true,
+  portraitAutoSniff: true,
   theme: 'pine-gold',
-  genderFilterMode: 'opposite-only',
+  genderFilterMode: 'male-strict-female-bi',
   hudMaxWidthPx: 940,
   minimized: true,
-  mobileOrbDock: { edge: 'right', y: 360 },
+  mobileOrbDock: { side: 'right', yRatio: 0.72 },
   desktopOrbPos: null,
   desktopDrawerPos: null,
   migratedFromLegacy: false,
 };
+
+function normalizeMobileOrbDock(rawDock, viewportHeight = 844) {
+  if (!rawDock || typeof rawDock !== 'object') return null;
+  const side =
+    rawDock.side === 'left' || rawDock.side === 'right'
+      ? rawDock.side
+      : rawDock.edge === 'left' || rawDock.edge === 'right'
+        ? rawDock.edge
+        : null;
+  if (!side) return null;
+
+  let yRatio = Number(rawDock.yRatio);
+  if (!Number.isFinite(yRatio) && Number.isFinite(Number(rawDock.y))) {
+    const safeVh = Math.max(320, Number(viewportHeight) || 844);
+    yRatio = Number(rawDock.y) / safeVh;
+  }
+  if (!Number.isFinite(yRatio)) yRatio = 0.72;
+  return {
+    side,
+    yRatio: Number(Math.max(0.08, Math.min(0.88, yRatio)).toFixed(4)),
+  };
+}
+
+function normalizeDesktopPos(rawPos) {
+  if (!rawPos || typeof rawPos !== 'object') return null;
+  const left = Number.isFinite(Number(rawPos.left))
+    ? Number(rawPos.left)
+    : Number.isFinite(Number(rawPos.x))
+      ? Number(rawPos.x)
+      : NaN;
+  const top = Number.isFinite(Number(rawPos.top))
+    ? Number(rawPos.top)
+    : Number.isFinite(Number(rawPos.y))
+      ? Number(rawPos.y)
+      : NaN;
+  if (!Number.isFinite(left) || !Number.isFinite(top)) return null;
+  return { left: Math.round(left), top: Math.round(top) };
+}
 
 /**
  * Sets global takeover flag and cleans up legacy TavernHelper floating DOM nodes & prompts.
@@ -108,7 +149,7 @@ export function activateNativeTakeoverAndSweepLegacy(env = {}) {
 
 /**
  * Ensures `extensionSettings.daoyuan_mystic_eye` is initialized and smoothly migrates
- * any saved coordinates / preferences from v0.27/v0.28 `localStorage`.
+ * any saved coordinates / preferences from v0.21~v0.28 `localStorage` (`drawerOpen`, `side/yRatio`, `left/top`).
  * @param {Record<string, any>} extensionSettingsRoot
  * @param {Storage | null} [storage]
  * @returns {typeof DEFAULT_EXTENSION_SETTINGS}
@@ -129,6 +170,12 @@ export function ensureAndMigrateExtensionSettings(extensionSettingsRoot, storage
     version: '1.0.0',
   };
 
+  // Normalize any legacy v1.0.0 {edge, y} or {x, y} already saved in extensionSettings
+  const normExistingDock = normalizeMobileOrbDock(merged.mobileOrbDock);
+  merged.mobileOrbDock = normExistingDock || { side: 'right', yRatio: 0.72 };
+  merged.desktopOrbPos = normalizeDesktopPos(merged.desktopOrbPos);
+  merged.desktopDrawerPos = normalizeDesktopPos(merged.desktopDrawerPos);
+
   const localStore =
     storage !== undefined
       ? storage
@@ -144,39 +191,28 @@ export function ensureAndMigrateExtensionSettings(extensionSettingsRoot, storage
         const parsed = JSON.parse(raw);
         if (!parsed || typeof parsed !== 'object') continue;
 
-        if (
-          parsed.mobileOrbDock &&
-          (parsed.mobileOrbDock.edge === 'left' || parsed.mobileOrbDock.edge === 'right') &&
-          Number.isFinite(Number(parsed.mobileOrbDock.y))
-        ) {
-          merged.mobileOrbDock = {
-            edge: parsed.mobileOrbDock.edge,
-            y: Math.round(Number(parsed.mobileOrbDock.y)),
-          };
+        const migratedDock = normalizeMobileOrbDock(parsed.mobileOrbDock);
+        if (migratedDock) {
+          merged.mobileOrbDock = migratedDock;
         }
-        if (
-          parsed.desktopOrbPos &&
-          Number.isFinite(Number(parsed.desktopOrbPos.x)) &&
-          Number.isFinite(Number(parsed.desktopOrbPos.y))
-        ) {
-          merged.desktopOrbPos = {
-            x: Math.round(Number(parsed.desktopOrbPos.x)),
-            y: Math.round(Number(parsed.desktopOrbPos.y)),
-          };
+        const migratedOrb = normalizeDesktopPos(parsed.desktopOrbPos);
+        if (migratedOrb) {
+          merged.desktopOrbPos = migratedOrb;
         }
-        if (
-          parsed.desktopDrawerPos &&
-          Number.isFinite(Number(parsed.desktopDrawerPos.x)) &&
-          Number.isFinite(Number(parsed.desktopDrawerPos.y))
-        ) {
-          merged.desktopDrawerPos = {
-            x: Math.round(Number(parsed.desktopDrawerPos.x)),
-            y: Math.round(Number(parsed.desktopDrawerPos.y)),
-          };
+        const migratedDrawer = normalizeDesktopPos(parsed.desktopDrawerPos);
+        if (migratedDrawer) {
+          merged.desktopDrawerPos = migratedDrawer;
         }
-        if (typeof parsed.minimized === 'boolean' && existing.minimized === undefined) {
-          merged.minimized = parsed.minimized;
+
+        // v0.28 stores `drawerOpen` (boolean); older drafts may store `minimized`
+        if (existing.minimized === undefined) {
+          if (typeof parsed.drawerOpen === 'boolean') {
+            merged.minimized = !parsed.drawerOpen;
+          } else if (typeof parsed.minimized === 'boolean') {
+            merged.minimized = parsed.minimized;
+          }
         }
+
         if (
           typeof parsed.theme === 'string' &&
           ['pine-gold', 'obsidian-gold', 'jade-celestial', 'crimson-lotus'].includes(parsed.theme) &&
@@ -195,3 +231,4 @@ export function ensureAndMigrateExtensionSettings(extensionSettingsRoot, storage
   root[EXT_SETTINGS_NAMESPACE] = merged;
   return merged;
 }
+

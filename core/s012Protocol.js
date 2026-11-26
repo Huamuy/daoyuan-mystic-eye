@@ -1,16 +1,18 @@
 /**
  * S0 / S1 / S2 Three-Tier On-Demand Micro-Protocol Engine for 《道渊 5.5》 v1.0.0.
  *
- * - S0: Pure `stat_data` real numeric & prose mapping. ZERO string-hash fake numbers/percentages!
- * - S1: 100% backward-compatible `<MysticEyeData>` sidecar keys (`在场`, `气运补全`).
+ * - S0: Pure `stat_data` real numeric & prose mapping with VWD tuple `safeVal` & `$meta` stripping.
+ * - S1: 100% backward-compatible `<MysticEyeData>` sidecar keys (`在场`, `气运补全`),
+ *       plus loose JSON repair, Swipe-level caching, and 60-floor history lookback.
  * - S2: Optional top-level `"ext_panels": {}` inside `<MysticEyeData>` strictly for dynamic-list
  *       fortunes (simulator/chat/stream/auction/pawn), capped at MAX 3 focused slots per turn.
- * - Scope Isolation: Switching to any non-《道渊》character card immediately clears `setExtensionPrompt` to `""`.
+ * - Scope Isolation: Switching to any non-《道渊》character card immediately clears `setExtensionPrompt` to `""`,
+ *   and transient `evData.chat` stripping runs ONLY when `isDaoyuanCardActive()` is strictly true
+ *   without ever mutating `context.chat[i].mes`.
  */
 
 import { EXT_PROMPT_ID } from './legacyMigration.js';
 import {
-  FORTUNE_UI_REGISTRY,
   isQiyunItemSuppressed,
   resolveFortuneVisionDomains,
   resolveUserSystemSpec,
@@ -35,9 +37,72 @@ export const LOCKED_S1_INSIGHT_KEYS = [
   '天机洞察',
 ];
 
+const SIDE_TAG_BLOCK_RE = /<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)\b[^>]*>[\s\S]*?<\/(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)>/gi;
+const SIDE_TAG_UNCLOSED_RE = /<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)\b[^>]*>[\s\S]*$/gi;
+const SIDE_TAG_OPEN_RE = /<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)\b/i;
+
+/**
+ * Unwraps VWD `[value, description]` tuples cleanly while leaving regular arrays/objects intact.
+ * @param {any} val
+ */
+export function safeVal(val) {
+  if (
+    Array.isArray(val) &&
+    val.length === 2 &&
+    typeof val[1] === 'string' &&
+    (typeof val[0] === 'number' || typeof val[0] === 'string' || typeof val[0] === 'boolean')
+  ) {
+    return val[0];
+  }
+  return val;
+}
+
+/**
+ * Strips MVU internal meta keys (`$meta`, `$internal`, `$__META_EXTENSIBLE__$`, etc.) recursively,
+ * while preserving `stat_data.$器灵台词` at the root.
+ * @param {any} input
+ * @param {boolean} [isRoot]
+ */
+export function omitMetaKeys(input, isRoot = false) {
+  const unwrapped = safeVal(input);
+  if (unwrapped === null || unwrapped === undefined || typeof unwrapped !== 'object') {
+    return unwrapped;
+  }
+  if (Array.isArray(unwrapped)) {
+    return unwrapped.map((item) => omitMetaKeys(item, false));
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(unwrapped)) {
+    if (!k) continue;
+    if (k === '$meta' || k === '$internal' || k === '$__META_EXTENSIBLE__$' || k === '$schema') {
+      continue;
+    }
+    if (k.startsWith('$') && !(isRoot && k === '$器灵台词')) {
+      continue;
+    }
+    out[k] = omitMetaKeys(v, false);
+  }
+  return out;
+}
+
+/**
+ * Normalizes a cloned `stat_data` object by stripping reactive Proxies, MVU meta keys, and VWD tuples.
+ * @param {any} rawStat
+ */
+export function normalizeStatDataTree(rawStat) {
+  if (!rawStat || typeof rawStat !== 'object') return null;
+  let plain = rawStat;
+  try {
+    plain = JSON.parse(JSON.stringify(rawStat));
+  } catch {
+    plain = rawStat;
+  }
+  return omitMetaKeys(plain, true);
+}
+
 /**
  * Strict scope check: activates ONLY when the current session belongs to 《道渊》
- * (by card/character name or valid `stat_data.主角` cultivation schema).
+ * (by card name, worldbook name, TavernHelper scripts tuple/object, or valid `stat_data.主角` schema).
  * @param {any} stContext
  * @param {any} statData
  * @returns {boolean}
@@ -54,13 +119,25 @@ export function isDaoyuanCardActive(stContext, statData) {
     return true;
   }
 
-  // Also check character extensions for Daoyuan MVU scripts if character object is loaded
+  // Check worldbook / character_book names
+  const worldName = String(
+    charObj?.data?.extensions?.world ||
+      charObj?.data?.character_book?.name ||
+      ''
+  ).trim();
+  if (/道渊|daoyuan/i.test(worldName)) {
+    return true;
+  }
+
+  // Check TavernHelper scripts in BOTH object `{ scripts: [...] }` and tuple `[['scripts', [...]]]` formats
   const thExt = charObj?.data?.extensions?.tavern_helper;
-  const scriptsArr = Array.isArray(thExt)
-    ? thExt
-    : Array.isArray(thExt?.scripts)
-      ? thExt.scripts
-      : [];
+  let scriptsArr = [];
+  if (Array.isArray(thExt)) {
+    const scriptsTuple = thExt.find((item) => Array.isArray(item) && item[0] === 'scripts' && Array.isArray(item[1]));
+    scriptsArr = scriptsTuple ? scriptsTuple[1] : thExt;
+  } else if (Array.isArray(thExt?.scripts)) {
+    scriptsArr = thExt.scripts;
+  }
   if (
     scriptsArr.some((s) =>
       /道渊|MagVarUpdate@daoyuan/i.test(`${s?.name || ''} ${s?.content || ''}`)
@@ -85,7 +162,7 @@ export function isDaoyuanCardActive(stContext, statData) {
 }
 
 /**
- * Detects whether a generation request is a secondary MVU extra-model / phone analysis call
+ * Detects whether a generation request is a secondary MVU extra-model / quiet / phone analysis call
  * during which our Stage-1 prompt must stay silent.
  * @param {any} evData
  * @param {any} mvuGlobal
@@ -102,16 +179,40 @@ export function isExtraModelAnalysisCall(evData, mvuGlobal, mvuUpdateLock = fals
     // ignore
   }
   if (!evData || typeof evData !== 'object') return false;
-  if (evData.type === 'quiet') return true;
+  if (evData.type === 'quiet' || evData.quiet_prompt || evData.isQuiet) return true;
+
+  const reqType = String(evData.type || evData.requestType || '').toLowerCase();
+  if (reqType && !['normal', 'continue', 'regenerate', 'swipe', 'impersonate'].includes(reqType)) {
+    return true;
+  }
 
   const chatArr = Array.isArray(evData.chat) ? evData.chat : [];
   if (chatArr.length === 0) return false;
+
+  const extractMsgText = (m) => {
+    if (!m) return '';
+    if (typeof m.content === 'string') return m.content;
+    if (Array.isArray(m.content)) {
+      return m.content.map((p) => (p && typeof p.text === 'string' ? p.text : '')).join('\n');
+    }
+    return '';
+  };
+
+  const allText = chatArr.map(extractMsgText).join('\n');
   const sysBlob = chatArr
     .filter((m) => m && m.role === 'system')
-    .map((m) => String(m.content || ''))
+    .map(extractMsgText)
     .join('\n');
   const nonSysCount = chatArr.filter((m) => m && m.role !== 'system').length;
-  if (/增量校正|道渊小手机|Mandatory per-category checklist/.test(sysBlob) && nonSysCount <= 1) {
+
+  if (/增量校正|道渊小手机|Mandatory per-category checklist/.test(sysBlob) && nonSysCount <= 2) {
+    return true;
+  }
+  if (
+    allText.includes('<status_current_variables>') &&
+    allText.includes('<UpdateVariable>') &&
+    chatArr.length <= 4
+  ) {
     return true;
   }
   return false;
@@ -119,12 +220,9 @@ export function isExtraModelAnalysisCall(evData, mvuGlobal, mvuUpdateLock = fals
 
 /**
  * Pure S0 helper: parses integer DC from strings like `化神后期（DC:103）`.
- * Never invents numbers if absent.
- * @param {unknown} realmStr
- * @returns {number | null}
  */
 export function parseRealDcNumber(realmStr) {
-  const m = String(realmStr ?? '').match(/DC\s*[:：]?\s*([+-]?\d+)/i);
+  const m = String(safeVal(realmStr) ?? '').match(/DC\s*[:：]?\s*([+-]?\d+)/i);
   if (!m) return null;
   const n = Number(m[1]);
   return Number.isFinite(n) ? n : null;
@@ -132,18 +230,16 @@ export function parseRealDcNumber(realmStr) {
 
 /**
  * Pure S0 helper: parses bounded 0~100 real numeric values from `stat_data`.
- * Returns `null` when missing or non-numeric (NEVER fabricates fake percentages!).
- * @param {unknown} raw
- * @returns {number | null}
  */
 export function parseRealBoundedPct(raw) {
-  if (raw === null || raw === undefined) return null;
-  if (typeof raw === 'number') {
-    if (!Number.isFinite(raw)) return null;
-    return Math.max(0, Math.min(100, Math.round(raw)));
+  const unwrapped = safeVal(raw);
+  if (unwrapped === null || unwrapped === undefined) return null;
+  if (typeof unwrapped === 'number') {
+    if (!Number.isFinite(unwrapped)) return null;
+    return Math.max(0, Math.min(100, Math.round(unwrapped)));
   }
-  if (typeof raw === 'string') {
-    const s = raw.trim();
+  if (typeof unwrapped === 'string') {
+    const s = unwrapped.trim();
     if (!s) return null;
     const frac = s.match(/^([+-]?\d+(?:\.\d+)?)\s*\/\s*([+-]?\d+(?:\.\d+)?)$/);
     if (frac) {
@@ -163,10 +259,7 @@ export function parseRealBoundedPct(raw) {
 }
 
 /**
- * Pure S0 helper: computes real aggregate DC bonuses, multipliers, and cultivation speed
- * strictly from explicit numbers written in `stat_data.主角.气运` descriptions.
- * @param {string} heroRealm
- * @param {Record<string, any>} qiyunMap
+ * Pure S0 helper: computes real aggregate DC bonuses, multipliers, and cultivation speed.
  */
 export function computeRealHeroBonuses(heroRealm, qiyunMap) {
   const baseDc = parseRealDcNumber(heroRealm) ?? 0;
@@ -183,7 +276,7 @@ export function computeRealHeroBonuses(heroRealm, qiyunMap) {
     if (isQiyunItemSuppressed(qVal)) continue;
     activeCount += 1;
 
-    const eff = String(qVal?.效果 || '');
+    const eff = String(safeVal(qVal?.效果) || '');
     if (qName.startsWith('真·') || /无视.{0,6}(?:境界|位格|压制|ΔDC)/.test(eff)) {
       ignoreSuppression = true;
     }
@@ -192,7 +285,6 @@ export function computeRealHeroBonuses(heroRealm, qiyunMap) {
       crossRealmDelta = Math.max(crossRealmDelta, Number(deltaHit[1]) || 0);
     }
 
-    // Extract explicit DC bonus: `检定 DC +15` ( boost ) or `检定 DC -18` ( lowered check difficulty => +18 effective power )
     const dcPlus = eff.match(/检定[^。；\n]{0,10}?DC\s*\+\s*(\d+)/i);
     const dcReduce = eff.match(/(?:我方|自身|洞察|破防|交涉|魅惑|神魂|任务|鉴定|寻宝|截胡)?[^。；\n]{0,8}?检定[^。；\n]{0,8}?DC\s*[-−]\s*(\d+)/i);
     if (dcPlus) {
@@ -231,12 +323,10 @@ export function computeRealHeroBonuses(heroRealm, qiyunMap) {
 }
 
 /**
- * Pure S0 helper: splits real fortune effect description into clean clauses without fabricating numbers.
- * @param {string} rawEffect
- * @returns {{ clauses: string[], explicitTags: string[] }}
+ * Pure S0 helper: splits real fortune effect description into clean clauses.
  */
 export function extractRealFortuneClauses(rawEffect) {
-  const cleaned = String(rawEffect || '').trim();
+  const cleaned = String(safeVal(rawEffect) || '').trim();
   if (!cleaned) {
     return { clauses: ['道韵内敛，随宿主本源运转生效'], explicitTags: [] };
   }
@@ -269,48 +359,311 @@ export function extractRealFortuneClauses(rawEffect) {
 }
 
 /**
- * Parses `<MysticEyeData>{...}</MysticEyeData>` from raw message text (S1 + optional S2 `ext_panels`).
- * Safely strips `<think>...</think>` and ```json code fences before JSON parsing.
+ * Loose JSON repairer matching v0.28:
+ * fixes Chinese quotes, single-line `//` comments, unquoted `35%`, trailing commas, and unclosed braces/brackets.
+ * @param {string} raw
+ * @returns {string}
+ */
+export function repairLooseJsonString(raw) {
+  let s = String(raw || '')
+    .replace(/^\uFEFF/, '')
+    .replace(/^\s*```(?:json)?\s*/i, '')
+    .replace(/\s*```\s*$/i, '')
+    .trim();
+  if (!s) return '';
+
+  // Extract outermost JSON object if surrounded by stray prose
+  const firstBrace = s.indexOf('{');
+  if (firstBrace > 0) s = s.slice(firstBrace);
+
+  // Strip `//` comments outside quotes (simple line-level pass)
+  s = s.replace(/(^|\s)\/\/[^\n]*/g, '$1');
+  // Replace Chinese smart quotes & fullwidth punctuation around JSON structure
+  s = s.replace(/[“”]/g, '"').replace(/：(?=\s*["{\[\d-])/g, ':');
+  // Fix unquoted percentage numbers like `"唤醒": 35%` -> `"唤醒": 35`
+  s = s.replace(/(:\s*)([+-]?\d+(?:\.\d+)?)\s*%/g, '$1$2');
+  // Remove trailing commas before `}` or `]`
+  s = s.replace(/,\s*([}\]])/g, '$1');
+
+  // Auto-balance truncated JSON braces/brackets
+  let inStr = false;
+  let escaped = false;
+  const stack = [];
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = !inStr;
+      continue;
+    }
+    if (inStr) continue;
+    if (ch === '{') stack.push('}');
+    else if (ch === '[') stack.push(']');
+    else if ((ch === '}' || ch === ']') && stack.length > 0 && stack[stack.length - 1] === ch) {
+      stack.pop();
+    }
+  }
+  if (inStr) s += '"';
+  s = s.replace(/,\s*$/, '');
+  while (stack.length > 0) {
+    s += stack.pop();
+  }
+  s = s.replace(/,\s*([}\]])/g, '$1');
+  return s;
+}
+
+/**
+ * Rescues malformed `<MysticEyeData>` inner text via repaired JSON or character-level regex extraction.
+ * @param {string} innerText
+ */
+export function rescueMalformedMysticEyeBlock(innerText) {
+  const repaired = repairLooseJsonString(innerText);
+  if (repaired) {
+    try {
+      const parsed = JSON.parse(repaired);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed;
+      }
+    } catch {
+      // fall through to partial character-block rescue
+    }
+  }
+
+  // Last-resort regex rescue for individual character entries inside `"在场": { "角色名": { ... } }`
+  const rescuedPresent = {};
+  const charBlockRe = /"([^"\n]{1,20})"\s*:\s*\{([^{}]*)\}/g;
+  for (const m of String(innerText || '').matchAll(charBlockRe)) {
+    const name = m[1].trim();
+    if (!name || name === '在场' || name === '气运补全' || name === 'ext_panels') continue;
+    const body = repairLooseJsonString(`{${m[2]}}`);
+    try {
+      const obj = JSON.parse(body);
+      if (obj && typeof obj === 'object') {
+        rescuedPresent[name] = obj;
+      }
+    } catch {
+      // ignore unrecoverable single block
+    }
+  }
+  if (Object.keys(rescuedPresent).length > 0) {
+    return { 在场: rescuedPresent, 气运补全: {}, ext_panels: {} };
+  }
+  return null;
+}
+
+/**
+ * Fallback extractor when legacy replies embedded character notes inside `<UpdateVariable>` comments.
+ * @param {string} rawText
+ */
+export function extractLegacyInsightFromUpdateVar(rawText) {
+  const src = String(rawText || '');
+  const m = src.match(/<UpdateVariable[^>]*>([\s\S]*?)<\/UpdateVariable>/i);
+  if (!m) return null;
+  const present = {};
+  const setRe = /_\.set\(\s*['"](?:道侣|人物|灵宠)\.([^.'"]+)\.心声['"]\s*,\s*['"]([^'"]+)['"]\s*\)/g;
+  for (const hit of m[1].matchAll(setRe)) {
+    const cName = hit[1].trim();
+    const voice = hit[2].trim();
+    if (cName && voice) {
+      present[cName] = { 状态简评: voice };
+    }
+  }
+  return Object.keys(present).length > 0 ? { 在场: present, 气运补全: {}, ext_panels: {} } : null;
+}
+
+/**
+ * Parses `<MysticEyeData>{...}</MysticEyeData>` (and alias tags `<mystic_eye_data>` / `<daoyuan_qiyun>`,
+ * including unclosed streaming tails) with loose JSON repair & rescue.
  * @param {string} rawText
  * @returns {{ 在场: Record<string, any>, 气运补全: Record<string, string>, ext_panels: Record<string, any> } | null}
  */
 export function parseMysticEyeSidecarFromText(rawText) {
   const src = String(rawText || '');
-  if (!src.includes('<MysticEyeData')) return null;
-
   const strippedThink = src.replace(/<think>[\s\S]*?<\/think>/gi, '');
-  const matches = Array.from(
-    strippedThink.matchAll(/<MysticEyeData[^>]*>([\s\S]*?)<\/MysticEyeData>/gi)
-  );
-  if (matches.length === 0) return null;
 
-  const lastInner = matches[matches.length - 1][1]
+  if (!SIDE_TAG_OPEN_RE.test(strippedThink)) {
+    return extractLegacyInsightFromUpdateVar(strippedThink);
+  }
+
+  const closedMatches = Array.from(
+    strippedThink.matchAll(/<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)\b[^>]*>([\s\S]*?)<\/(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)>/gi)
+  );
+
+  let rawInner = '';
+  if (closedMatches.length > 0) {
+    rawInner = closedMatches[closedMatches.length - 1][1];
+  } else {
+    const openMatch = strippedThink.match(/<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)\b[^>]*>([\s\S]*)$/i);
+    if (openMatch) rawInner = openMatch[1];
+  }
+
+  const trimmed = String(rawInner || '')
     .replace(/^\s*```(?:json)?\s*/i, '')
     .replace(/\s*```\s*$/i, '')
     .trim();
-  if (!lastInner) return null;
+  if (!trimmed) return null;
 
+  let parsed = null;
   try {
-    const parsed = JSON.parse(lastInner);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    return {
-      在场: parsed.在场 && typeof parsed.在场 === 'object' ? parsed.在场 : {},
-      气运补全: parsed.气运补全 && typeof parsed.气运补全 === 'object' ? parsed.气运补全 : {},
-      ext_panels:
-        parsed.ext_panels && typeof parsed.ext_panels === 'object' && !Array.isArray(parsed.ext_panels)
-          ? parsed.ext_panels
-          : {},
-    };
+    parsed = JSON.parse(trimmed);
   } catch {
-    return null;
+    parsed = rescueMalformedMysticEyeBlock(trimmed);
   }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  return {
+    在场: parsed.在场 && typeof parsed.在场 === 'object' ? parsed.在场 : {},
+    气运补全: parsed.气运补全 && typeof parsed.气运补全 === 'object' ? parsed.气运补全 : {},
+    ext_panels:
+      parsed.ext_panels && typeof parsed.ext_panels === 'object' && !Array.isArray(parsed.ext_panels)
+        ? parsed.ext_panels
+        : {},
+  };
 }
 
 /**
- * Selects at most `MAX_S2_EXT_PANEL_SLOTS` (3) active S2 dynamic-list system fortunes,
- * prioritizing the user's currently focused system tab if present.
- * @param {Record<string, any>} qiyunMap
- * @param {string} [focusedFortuneName]
+ * Collects sidecar insights up to 60 floors back with Swipe-level caching (`chatItem.extra.nyp_mystic_eye`).
+ * @param {any[]} chatArr
+ * @param {number} maxIdx
+ * @param {number} [lookbackDepth]
+ */
+export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 60) {
+  if (!Array.isArray(chatArr) || chatArr.length === 0) {
+    return { 在场: {}, 气运补全: {}, ext_panels: {}, latestFloorNames: [] };
+  }
+  const safeMax = Math.max(0, Math.min(chatArr.length - 1, Number(maxIdx)));
+  const minScan = Math.max(0, safeMax - Math.max(1, lookbackDepth));
+
+  const mergedPresent = {};
+  const mergedBackfill = {};
+  const mergedExtPanels = {};
+  let latestFloorNames = [];
+
+  for (let i = minScan; i <= safeMax; i += 1) {
+    const msg = chatArr[i];
+    if (!msg || msg.is_user) continue;
+    const swipeId = Number.isFinite(Number(msg.swipe_id)) ? Number(msg.swipe_id) : 0;
+    const mesText = String(msg.mes || '');
+
+    let parsed = parseMysticEyeSidecarFromText(mesText);
+    if (parsed) {
+      // Cache per-swipe inside `msg.extra.nyp_mystic_eye` (non-invasive metadata cache)
+      try {
+        if (!msg.extra || typeof msg.extra !== 'object') msg.extra = {};
+        if (!msg.extra.nyp_mystic_eye || typeof msg.extra.nyp_mystic_eye !== 'object') {
+          msg.extra.nyp_mystic_eye = {};
+        }
+        msg.extra.nyp_mystic_eye[String(swipeId)] = parsed;
+      } catch {
+        // ignore frozen chat item
+      }
+    } else if (msg?.extra?.nyp_mystic_eye?.[String(swipeId)]) {
+      parsed = msg.extra.nyp_mystic_eye[String(swipeId)];
+    }
+
+    if (!parsed) continue;
+    const namesHere = Object.keys(parsed.在场 || {});
+    if (namesHere.length > 0) latestFloorNames = namesHere;
+
+    for (const [cName, cVal] of Object.entries(parsed.在场 || {})) {
+      if (!cVal || typeof cVal !== 'object') continue;
+      mergedPresent[cName] = {
+        ...(mergedPresent[cName] || {}),
+        ...cVal,
+      };
+    }
+    Object.assign(mergedBackfill, parsed.气运补全 || {});
+    Object.assign(mergedExtPanels, parsed.ext_panels || {});
+  }
+
+  return {
+    在场: mergedPresent,
+    气运补全: mergedBackfill,
+    ext_panels: mergedExtPanels,
+    latestFloorNames,
+  };
+}
+
+/**
+ * Strips `<MysticEyeData>` / `<mystic_eye_data>` / `<daoyuan_qiyun>` blocks from transient prompt strings.
+ * @param {string} text
+ */
+export function stripMysticEyeBlocksFromText(text) {
+  const s = String(text ?? '');
+  if (!SIDE_TAG_OPEN_RE.test(s)) return s;
+  return s.replace(SIDE_TAG_BLOCK_RE, '').replace(SIDE_TAG_UNCLOSED_RE, '').trim();
+}
+
+/**
+ * Safely sanitizes transient `evData.chat` inside `CHAT_COMPLETION_PROMPT_READY`:
+ *  1. Runs ONLY when `isDaoyuanActive === true` for stripping `<MysticEyeData>` blocks.
+ *  2. Handles BOTH `typeof msg.content === 'string'` AND multimodal `Array.isArray(msg.content)`
+ *     (leaving image/non-text parts untouched).
+ *  3. Removes `<Daoyuan_MysticEye_Rule>` messages if non-Daoyuan or during extra-model analysis.
+ *  4. NEVER touches `context.chat[i].mes` persistent history!
+ * @param {any} evData
+ * @param {boolean} isDaoyuanActive
+ * @param {boolean} isExtraAnalysis
+ * @param {boolean} [enablePromptInjection]
+ */
+export function sanitizeTransientPromptChat(
+  evData,
+  isDaoyuanActive,
+  isExtraAnalysis = false,
+  enablePromptInjection = true
+) {
+  if (!evData || !Array.isArray(evData.chat)) return false;
+  let changed = false;
+
+  for (let i = evData.chat.length - 1; i >= 0; i -= 1) {
+    const msg = evData.chat[i];
+    if (!msg) continue;
+
+    if (typeof msg.content === 'string') {
+      if (msg.content.includes('<Daoyuan_MysticEye_Rule>')) {
+        if (!evData.dryRun && (!isDaoyuanActive || isExtraAnalysis || !enablePromptInjection)) {
+          evData.chat.splice(i, 1);
+          changed = true;
+        }
+        continue;
+      }
+      if (isDaoyuanActive && SIDE_TAG_OPEN_RE.test(msg.content)) {
+        msg.content = stripMysticEyeBlocksFromText(msg.content);
+        changed = true;
+      }
+    } else if (Array.isArray(msg.content)) {
+      const isRuleMsg = msg.content.some(
+        (part) => part && typeof part.text === 'string' && part.text.includes('<Daoyuan_MysticEye_Rule>')
+      );
+      if (isRuleMsg) {
+        if (!evData.dryRun && (!isDaoyuanActive || isExtraAnalysis || !enablePromptInjection)) {
+          evData.chat.splice(i, 1);
+          changed = true;
+        }
+        continue;
+      }
+      if (isDaoyuanActive) {
+        for (const part of msg.content) {
+          if (part && typeof part.text === 'string' && SIDE_TAG_OPEN_RE.test(part.text)) {
+            part.text = stripMysticEyeBlocksFromText(part.text);
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+  return changed;
+}
+
+/**
+ * Selects at most `MAX_S2_EXT_PANEL_SLOTS` (3) active S2 dynamic-list system fortunes.
  */
 export function selectFocusedS2Fortunes(qiyunMap, focusedFortuneName = '') {
   const entries = qiyunMap && typeof qiyunMap === 'object' ? Object.entries(qiyunMap) : [];
@@ -318,7 +671,7 @@ export function selectFocusedS2Fortunes(qiyunMap, focusedFortuneName = '') {
 
   for (const [qName, qVal] of entries) {
     if (!qName || qName.startsWith('$') || isQiyunItemSuppressed(qVal)) continue;
-    const spec = resolveUserSystemSpec(qName, qVal?.效果);
+    const spec = resolveUserSystemSpec(qName, safeVal(qVal?.效果));
     if (spec && spec.protocolTier === 'S2' && spec.s2Hint) {
       candidates.push(spec);
     }
@@ -337,17 +690,12 @@ export function selectFocusedS2Fortunes(qiyunMap, focusedFortuneName = '') {
 
 /**
  * Builds the compact S0/S1/S2 `<MysticEyeData>` instruction prompt for the current turn.
- * Returns `""` when no S1/S2 fortunes are active so pure-combat / pure-S0 runs spend 0 tokens!
- *
- * @param {any} statData
- * @param {{ focusedSystemFortune?: string }} [opts]
- * @returns {string}
  */
 export function buildS012MysticEyePrompt(statData, opts = {}) {
   const qiyunMap = statData?.主角?.气运;
   if (!qiyunMap || typeof qiyunMap !== 'object') return '';
 
-  const heroGender = String(statData?.主角?.性别 || '未知').trim();
+  const heroGender = String(safeVal(statData?.主角?.性别) || '未知').trim();
   const heroIsFemale = /女|坤|雌|female/i.test(heroGender) && !/男/.test(heroGender);
 
   let hasStarOrbit = false;
@@ -359,10 +707,10 @@ export function buildS012MysticEyePrompt(statData, opts = {}) {
     if (qName === '好感度显示' || qName === '真·好感度显示') {
       hasStarOrbit = true;
     }
-    for (const dom of resolveFortuneVisionDomains(qName, qVal?.效果)) {
+    for (const dom of resolveFortuneVisionDomains(qName, safeVal(qVal?.效果))) {
       activeDomains.add(dom);
     }
-    if (!String(qVal?.效果 || '').trim()) {
+    if (!String(safeVal(qVal?.效果) || '').trim()) {
       missingEffectNames.push(qName);
     }
   }
@@ -411,7 +759,6 @@ export function buildS012MysticEyePrompt(statData, opts = {}) {
 
 /**
  * Synchronizes or clears the SillyTavern extension prompt according to card scope & settings.
- * Guarantee: Non-Daoyuan cards ALWAYS call `setExtensionPrompt(EXT_PROMPT_ID, '', 1, 0)`!
  */
 export function syncExtensionPromptWithHost(params) {
   const { stContext, tavernHelper, statData, settings, focusedSystemFortune, isExtraAnalysis } =
@@ -427,7 +774,6 @@ export function syncExtensionPromptWithHost(params) {
     : '';
 
   if (stContext && typeof stContext.setExtensionPrompt === 'function') {
-    // Position 1 = IN_CHAT, depth = 1 (sits safely above original card depth:0 [mvu_update])
     stContext.setExtensionPrompt(EXT_PROMPT_ID, promptText, 1, 1);
   } else if (tavernHelper && typeof tavernHelper.injectPrompts === 'function') {
     if (!promptText && typeof tavernHelper.uninjectPrompts === 'function') {
@@ -449,28 +795,47 @@ export function syncExtensionPromptWithHost(params) {
 }
 
 /**
- * Non-destructive DOM purifier: hides `<MysticEyeData>` / `<Daoyuan_MysticEye_Rule>` / legacy `<htmlcontent>`
- * inside rendered chat `.mes_text` nodes while NEVER touching `<StatusPlaceHolderImpl/>` or `<UpdateVariable>`.
+ * Non-destructive streaming-safe DOM purifier:
+ * hides `<MysticEyeData>` / `<mystic_eye_data>` / `<daoyuan_qiyun>` / `<Daoyuan_MysticEye_Rule>` / legacy `<htmlcontent>`
+ * across single-block, multi-paragraph, and unclosed streaming tails while NEVER touching `<StatusPlaceHolderImpl/>` or `<UpdateVariable>`.
  * @param {ParentNode | null | undefined} rootDoc
  */
 export function purifyMysticEyeDomNodes(rootDoc) {
   if (!rootDoc || typeof rootDoc.querySelectorAll !== 'function') return;
-  const SAFE_HIDE_TAGS = new Set(['MYSTICEYEDATA', 'DAOYUAN_MYSTICEYE_RULE', 'HTMLCONTENT']);
+  const SAFE_HIDE_TAGS = new Set([
+    'MYSTICEYEDATA',
+    'MYSTIC_EYE_DATA',
+    'DAOYUAN_QIYUN',
+    'DAOYUAN_MYSTICEYE_RULE',
+    'HTMLCONTENT',
+  ]);
 
   rootDoc.querySelectorAll('.mes_text').forEach((mesEl) => {
+    let insideOpenSidecar = false;
     Array.from(mesEl.children || []).forEach((child) => {
       const tagUpper = String(child.tagName || '').toUpperCase();
       if (SAFE_HIDE_TAGS.has(tagUpper)) {
         child.style.display = 'none';
         return;
       }
-      if (tagUpper === 'P' || tagUpper === 'PRE' || tagUpper === 'CODE') {
-        const txt = String(child.textContent || '').trim();
-        if (
-          /^<MysticEyeData[\s>]/i.test(txt) &&
-          (txt.endsWith('</MysticEyeData>') || !txt.includes('<UpdateVariable'))
-        ) {
+      const txt = String(child.textContent || '').trim();
+      if (txt.includes('<UpdateVariable') || txt.includes('<StatusPlaceHolderImpl')) {
+        insideOpenSidecar = false;
+        return;
+      }
+      if (insideOpenSidecar) {
+        child.style.display = 'none';
+        if (/<\/(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)>/i.test(txt)) {
+          insideOpenSidecar = false;
+        }
+        return;
+      }
+      if (tagUpper === 'P' || tagUpper === 'PRE' || tagUpper === 'CODE' || tagUpper === 'DIV') {
+        if (/^<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)(?:[\s>]|$)/i.test(txt)) {
           child.style.display = 'none';
+          if (!/<\/(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)>/i.test(txt)) {
+            insideOpenSidecar = true;
+          }
         }
       }
     });

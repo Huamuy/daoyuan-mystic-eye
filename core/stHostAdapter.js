@@ -2,28 +2,32 @@
  * Native SillyTavern Host Bridge Adapter (`stHostAdapter.js`) for 《道渊 5.5》 v1.0.0.
  *
  * Strict Host Isolation Guarantees:
- *  - Zero relative host script imports! Always resolves via `window.SillyTavern?.getContext()`,
- *    `window.Mvu`, and `window.TavernHelper` so both global `public/scripts/extensions/third-party/` and
- *    single-user `data/<user>/extensions/` + TauriTavern installations work identically.
+ *  - Zero relative host script imports! Resolves via `window.SillyTavern?.getContext()`,
+ *    `window.Mvu`, and `window.TavernHelper`.
  *  - Zero chat input box DOM writes!
  *  - Safe MVU read fallback: reads `Mvu.getMvuData({ type: 'message', message_id: selectedFloor })` first,
- *    then gracefully falls back to `{ type: 'chat' }` on opening floor 0.
+ *    then gracefully falls back to `{ type: 'chat' }` on opening floor 0, with VWD tuple `safeVal` & `$meta` stripping.
+ *  - Five-Layer Portrait Manager integration (`modules/portraitManager.js`) + 45s safety timeout on extra-model lock.
  */
 
+import { loadPortraitManager } from './chunkLoader.js';
 import {
   DEFAULT_EXTENSION_SETTINGS,
   EXT_SETTINGS_NAMESPACE,
   ensureAndMigrateExtensionSettings,
 } from './legacyMigration.js';
 import {
+  collectRecentCharacterSidecars,
   isDaoyuanCardActive,
-  parseMysticEyeSidecarFromText,
+  normalizeStatDataTree,
   purifyMysticEyeDomNodes,
   syncExtensionPromptWithHost,
 } from './s012Protocol.js';
 
+const EXTRA_ANALYSIS_LOCK_TIMEOUT_MS = 45_000;
+
 /**
- * Waits safely for `Mvu` global initialization with timeout protection so non-MVU setups never hang.
+ * Waits safely for `Mvu` global initialization with timeout protection.
  * @param {number} [timeoutMs]
  */
 export async function waitMvuReadySafe(timeoutMs = 3500) {
@@ -46,7 +50,7 @@ export async function waitMvuReadySafe(timeoutMs = 3500) {
 }
 
 /**
- * Safely reads `stat_data` from MVU or chat message variables without returning reactive Proxy references.
+ * Safely reads `stat_data` from MVU or chat message variables, stripped of Proxies, VWD tuples, and `$meta` keys.
  * @param {any} stContext
  * @param {string | number} [floorTarget]
  */
@@ -81,7 +85,6 @@ export function readSafeDaoyuanStatData(stContext, floorTarget = 'latest') {
     }
   }
 
-  // Secondary fallback via TavernHelper.getVariables if MVU wrapper is initializing
   if (!rawStat && typeof win?.TavernHelper?.getVariables === 'function') {
     try {
       const vars = win.TavernHelper.getVariables({ type: 'chat' });
@@ -93,7 +96,6 @@ export function readSafeDaoyuanStatData(stContext, floorTarget = 'latest') {
     }
   }
 
-  // Tertiary fallback from SillyTavern chat message metadata (`chat[idx].variables`)
   if (!rawStat && Array.isArray(stContext?.chat) && stContext.chat.length > 0) {
     const idx =
       floorTarget === 'latest'
@@ -109,67 +111,22 @@ export function readSafeDaoyuanStatData(stContext, floorTarget = 'latest') {
   }
 
   if (!rawStat) return null;
-
-  try {
-    return JSON.parse(JSON.stringify(rawStat));
-  } catch {
-    return rawStat;
-  }
+  return normalizeStatDataTree(rawStat);
 }
 
 /**
- * Scans SillyTavern `chat` messages from selected floor backwards to aggregate `<MysticEyeData>` sidecars.
+ * Scans SillyTavern `chat` messages up to 60 floors back with Swipe-level caching.
  */
 export function readAggregatedSidecarFromChat(stContext, floorTarget = 'latest') {
   const chat = Array.isArray(stContext?.chat) ? stContext.chat : [];
   if (chat.length === 0) {
-    return { 在场: {}, 气运补全: {}, ext_panels: {} };
+    return { 在场: {}, 气运补全: {}, ext_panels: {}, latestFloorNames: [] };
   }
-
   const maxIdx =
     floorTarget === 'latest'
       ? chat.length - 1
       : Math.max(0, Math.min(chat.length - 1, Number(floorTarget) || 0));
-
-  const mergedPresent = {};
-  const mergedBackfill = {};
-  const mergedExtPanels = {};
-  let latestHitIdx = -1;
-
-  const minScan = Math.max(0, maxIdx - 12);
-  for (let i = minScan; i <= maxIdx; i += 1) {
-    const msg = chat[i];
-    if (!msg || msg.is_user) continue;
-    const parsed = parseMysticEyeSidecarFromText(String(msg.mes || ''));
-    if (!parsed) continue;
-    latestHitIdx = i;
-
-    for (const [cName, cVal] of Object.entries(parsed.在场 || {})) {
-      mergedPresent[cName] = {
-        ...(mergedPresent[cName] || {}),
-        ...cVal,
-      };
-    }
-    Object.assign(mergedBackfill, parsed.气运补全 || {});
-    Object.assign(mergedExtPanels, parsed.ext_panels || {});
-  }
-
-  // Mark characters explicitly present on the newest scanned AI message
-  if (latestHitIdx >= 0) {
-    const newestParsed = parseMysticEyeSidecarFromText(String(chat[latestHitIdx]?.mes || ''));
-    const newestNames = new Set(Object.keys(newestParsed?.在场 || {}));
-    for (const k of Object.keys(mergedPresent)) {
-      if (!newestNames.has(k) && latestHitIdx === maxIdx) {
-        delete mergedPresent[k];
-      }
-    }
-  }
-
-  return {
-    在场: mergedPresent,
-    气运补全: mergedBackfill,
-    ext_panels: mergedExtPanels,
-  };
+  return collectRecentCharacterSidecars(chat, maxIdx, 60);
 }
 
 /**
@@ -180,6 +137,13 @@ export function createStHostAdapter() {
   let selectedFloor = 'latest';
   let focusedSystemFortune = '';
   let mvuExtraAnalysisLock = false;
+  let extraLockTimer = null;
+  let portraitManager = null;
+  let portraitInitPromise = null;
+  /** @type {Set<(partial: Record<string, any>) => void>} */
+  const settingsListeners = new Set();
+  /** @type {Set<(rev: number, reason: string) => void>} */
+  const portraitListeners = new Set();
 
   function getStContext() {
     return win?.SillyTavern?.getContext?.() || null;
@@ -211,41 +175,121 @@ export function createStHostAdapter() {
     return current;
   }
 
-  function getFloorOptions(ctx) {
+  async function ensurePortraitManager() {
+    if (portraitManager) return portraitManager;
+    if (!portraitInitPromise) {
+      portraitInitPromise = loadPortraitManager()
+        .then(async (mod) => {
+          const settings = getSettings();
+          const mgr = mod.createPortraitManager({
+            win,
+            doc: win?.document || null,
+            autoSniff: settings.portraitAutoSniff !== false,
+            getStContext,
+          });
+          mgr.onPortraitChange((rev, reason) => {
+            for (const cb of portraitListeners) {
+              try {
+                cb(rev, reason);
+              } catch {
+                // ignore
+              }
+            }
+          });
+          await mgr.init();
+          portraitManager = mgr;
+          return mgr;
+        })
+        .catch(() => null);
+    }
+    return portraitInitPromise;
+  }
+
+  function getAssistantFloorIndices(ctx) {
     const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
-    if (chat.length === 0) return [];
-    const options = [{ id: 'latest', label: `最新楼层 (#${chat.length - 1})` }];
-    const minIdx = Math.max(0, chat.length - 8);
-    for (let i = chat.length - 1; i >= minIdx; i -= 1) {
-      if (!chat[i]?.is_user) {
-        options.push({ id: String(i), label: `第 ${i} 层快照` });
-      }
+    const indices = [];
+    for (let i = 0; i < chat.length; i += 1) {
+      if (chat[i] && !chat[i].is_user) indices.push(i);
+    }
+    return indices;
+  }
+
+  function getFloorOptions(ctx) {
+    const aiIndices = getAssistantFloorIndices(ctx);
+    if (aiIndices.length === 0) return [];
+    const options = [{ id: 'latest', label: `最新层 (#${aiIndices[aiIndices.length - 1]})` }];
+    const recent = aiIndices.slice(-16).reverse();
+    for (const idx of recent) {
+      options.push({ id: String(idx), label: `#${idx}` });
     }
     return options;
+  }
+
+  function resolveEffectiveFloorIndex(ctx) {
+    const aiIndices = getAssistantFloorIndices(ctx);
+    if (aiIndices.length === 0) return { currentIdx: -1, prevIdx: -1, canPrev: false, canNext: false, isLatest: true };
+    const latestIdx = aiIndices[aiIndices.length - 1];
+    const currentIdx =
+      selectedFloor === 'latest'
+        ? latestIdx
+        : aiIndices.includes(Number(selectedFloor))
+          ? Number(selectedFloor)
+          : latestIdx;
+    const pos = aiIndices.indexOf(currentIdx);
+    const prevIdx = pos > 0 ? aiIndices[pos - 1] : -1;
+    return {
+      currentIdx,
+      prevIdx,
+      canPrev: pos > 0,
+      canNext: pos >= 0 && pos < aiIndices.length - 1,
+      isLatest: selectedFloor === 'latest' || currentIdx === latestIdx,
+      aiIndices,
+    };
+  }
+
+  function stepFloor(delta) {
+    const ctx = getStContext();
+    const { currentIdx, aiIndices } = resolveEffectiveFloorIndex(ctx);
+    if (!aiIndices || aiIndices.length <= 1 || currentIdx < 0) return false;
+    const pos = aiIndices.indexOf(currentIdx);
+    const nextPos = Math.max(0, Math.min(aiIndices.length - 1, pos + delta));
+    if (nextPos === pos) return false;
+    selectedFloor = nextPos === aiIndices.length - 1 ? 'latest' : String(aiIndices[nextPos]);
+    return true;
   }
 
   function getSnapshot() {
     const ctx = getStContext();
     const settings = getSettings();
+    const floorNav = resolveEffectiveFloorIndex(ctx);
     const statData = readSafeDaoyuanStatData(ctx, selectedFloor);
+    const prevStatData = floorNav.prevIdx >= 0 ? readSafeDaoyuanStatData(ctx, floorNav.prevIdx) : null;
     const activeOnDaoyuan = isDaoyuanCardActive(ctx, statData);
     const sidecarData = activeOnDaoyuan
       ? readAggregatedSidecarFromChat(ctx, selectedFloor)
-      : { 在场: {}, 气运补全: {}, ext_panels: {} };
+      : { 在场: {}, 气运补全: {}, ext_panels: {}, latestFloorNames: [] };
 
     const floors = getFloorOptions(ctx);
     const floorLabel =
-      selectedFloor === 'latest'
-        ? floors[0]?.label || '最新楼层'
-        : `第 ${selectedFloor} 层快照`;
+      floorNav.currentIdx >= 0
+        ? floorNav.isLatest
+          ? `最新 #${floorNav.currentIdx}`
+          : `快照 #${floorNav.currentIdx}`
+        : '开局初层';
 
     return {
       statData: statData || { 世界: {}, 主角: { 气运: {} } },
+      prevStatData,
       sidecarData,
       settings,
       activeOnDaoyuan,
       portraits: settings.customPortraits || {},
+      portraitRev: portraitManager ? portraitManager.getPortraitRevision() : 0,
+      floorId: selectedFloor,
       floorLabel,
+      isLatestFloor: floorNav.isLatest,
+      canPrevFloor: floorNav.canPrev,
+      canNextFloor: floorNav.canNext,
       floors,
     };
   }
@@ -271,24 +315,70 @@ export function createStHostAdapter() {
     }
   }
 
+  function setExtraAnalysisLock(locked) {
+    mvuExtraAnalysisLock = Boolean(locked);
+    if (extraLockTimer) {
+      clearTimeout(extraLockTimer);
+      extraLockTimer = null;
+    }
+    if (mvuExtraAnalysisLock) {
+      // 45s safety timeout so an aborted MVU extra-model parse can never lock prompt injection forever
+      extraLockTimer = setTimeout(() => {
+        mvuExtraAnalysisLock = false;
+        extraLockTimer = null;
+        syncPrompt(false);
+      }, EXTRA_ANALYSIS_LOCK_TIMEOUT_MS);
+    }
+  }
+
+  function destroy() {
+    if (extraLockTimer) {
+      clearTimeout(extraLockTimer);
+      extraLockTimer = null;
+    }
+    settingsListeners.clear();
+    portraitListeners.clear();
+    portraitManager?.destroy?.();
+    portraitManager = null;
+    portraitInitPromise = null;
+  }
+
   return {
     getStContext,
     getSettings,
     getSnapshot,
+    ensurePortraitManager,
+    getPortraitManager: () => portraitManager,
+    onPortraitChange: (cb) => {
+      if (typeof cb === 'function') portraitListeners.add(cb);
+      return () => portraitListeners.delete(cb);
+    },
+    onSettingsChanged: (cb) => {
+      if (typeof cb === 'function') settingsListeners.add(cb);
+      return () => settingsListeners.delete(cb);
+    },
     onUpdateSettings: (partial) => {
       saveSettings(partial);
       syncPrompt(false);
+      for (const cb of settingsListeners) {
+        try {
+          cb(partial || {});
+        } catch {
+          // ignore
+        }
+      }
     },
     onSelectFloor: (floorId) => {
       selectedFloor = floorId || 'latest';
     },
+    stepFloor,
     resetFloorToLatest: () => {
       selectedFloor = 'latest';
     },
-    setExtraAnalysisLock: (locked) => {
-      mvuExtraAnalysisLock = Boolean(locked);
-    },
+    setExtraAnalysisLock,
+    getExtraAnalysisLock: () => mvuExtraAnalysisLock,
     syncPrompt,
     runDomPurifierIfEnabled,
+    destroy,
   };
 }

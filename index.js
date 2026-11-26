@@ -6,12 +6,17 @@
  *    and `data/<user>/extensions/`, plus TauriTavern & AIS environments).
  *  - ZERO `DOMContentLoaded` reliance; boots cleanly via jQuery `$(...)` or immediate async microtask.
  *  - Fetches `settings.html` strictly via `new URL('./settings.html', import.meta.url)` and mounts into `#extensions_settings2`.
- *  - Subscribes to `Mvu.events.*` constants and SillyTavern `event_types.*` with clean teardown and debounced refresh.
+ *  - Subscribes to `Mvu.events.*` constants (incl. zod & typo fallback), SillyTavern `event_types.*`,
+ *    and a debounced `#chat` MutationObserver for streaming `<MysticEyeData>` purification with clean teardown.
  */
 
 import { getLoadedChunkNames } from './core/chunkLoader.js';
 import { activateNativeTakeoverAndSweepLegacy } from './core/legacyMigration.js';
-import { isExtraModelAnalysisCall } from './core/s012Protocol.js';
+import {
+  isDaoyuanCardActive,
+  isExtraModelAnalysisCall,
+  sanitizeTransientPromptChat,
+} from './core/s012Protocol.js';
 import { createStHostAdapter, waitMvuReadySafe } from './core/stHostAdapter.js';
 import { createDaoyuanExtensionHud } from './modules/hudRenderer.js';
 
@@ -19,13 +24,20 @@ let activeBootCleanup = null;
 
 function debounce(fn, waitMs = 90) {
   let timer = null;
-  return (...args) => {
+  const wrapped = (...args) => {
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
       timer = null;
       fn(...args);
     }, waitMs);
   };
+  wrapped.cancel = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+  return wrapped;
 }
 
 /**
@@ -34,14 +46,13 @@ function debounce(fn, waitMs = 90) {
  */
 async function mountExtensionSettingsPanel(adapter, hudInstance) {
   const doc = typeof document !== 'undefined' ? document : null;
-  if (!doc) return () => {};
+  if (!doc) return null;
 
   const container =
     doc.querySelector('#extensions_settings2') ||
     doc.querySelector('#extensions_settings');
-  if (!container) return () => {};
+  if (!container) return null;
 
-  // Avoid duplicate mount on hot reload
   doc.querySelectorAll('#dyq-ext-settings-root').forEach((el) => el.remove());
 
   let htmlText = '';
@@ -54,12 +65,12 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
   } catch {
     // ignore fetch error in non-HTTP sandbox
   }
-  if (!htmlText) return () => {};
+  if (!htmlText) return null;
 
   const tempWrap = doc.createElement('div');
   tempWrap.innerHTML = htmlText.trim();
   const panelEl = tempWrap.firstElementChild;
-  if (!panelEl) return () => {};
+  if (!panelEl) return null;
   container.appendChild(panelEl);
 
   const syncFormFromSettings = () => {
@@ -68,6 +79,7 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
 
     const chkEnabled = panelEl.querySelector('#dyq-ext-enabled');
     const chkPurifier = panelEl.querySelector('#dyq-ext-purifier');
+    const chkSniff = panelEl.querySelector('#dyq-ext-portrait-sniff');
     const selTheme = panelEl.querySelector('#dyq-ext-theme');
     const selGender = panelEl.querySelector('#dyq-ext-gender-filter');
     const selMaxW = panelEl.querySelector('#dyq-ext-max-width');
@@ -75,8 +87,9 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
 
     if (chkEnabled) chkEnabled.checked = s.enabled !== false;
     if (chkPurifier) chkPurifier.checked = s.enableDomPurifier !== false;
+    if (chkSniff) chkSniff.checked = s.portraitAutoSniff !== false;
     if (selTheme) selTheme.value = String(s.theme || 'pine-gold');
-    if (selGender) selGender.value = String(s.genderFilterMode || 'opposite-only');
+    if (selGender) selGender.value = String(s.genderFilterMode || 'male-strict-female-bi');
     if (selMaxW) selMaxW.value = String(s.hudMaxWidthPx || 940);
 
     if (statusEl) {
@@ -95,6 +108,8 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
     } else if (t.id === 'dyq-ext-purifier') {
       adapter.onUpdateSettings({ enableDomPurifier: Boolean(t.checked) });
       adapter.runDomPurifierIfEnabled();
+    } else if (t.id === 'dyq-ext-portrait-sniff') {
+      adapter.onUpdateSettings({ portraitAutoSniff: Boolean(t.checked) });
     } else if (t.id === 'dyq-ext-theme') {
       adapter.onUpdateSettings({ theme: String(t.value) });
     } else if (t.id === 'dyq-ext-gender-filter') {
@@ -105,13 +120,24 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
     hudInstance.refresh().then(syncFormFromSettings);
   };
 
-  const onClick = (ev) => {
+  const onClick = async (ev) => {
     const btn = ev.target.closest('button');
     if (!btn) return;
     if (btn.id === 'dyq-ext-toggle-hud') {
       hudInstance.toggleMinimized();
     } else if (btn.id === 'dyq-ext-reset-coords') {
       hudInstance.resetPositions();
+    } else if (btn.id === 'dyq-ext-rescan-portraits') {
+      const pm = await adapter.ensurePortraitManager();
+      if (pm) {
+        const res = await pm.rescanAllPortraitSources(true);
+        hudInstance.handlePortraitUpdate?.();
+        try {
+          window.toastr?.success?.(`立绘库重扫完成：索引 ${res.totalIndexed} 项，自定义 ${res.customCount} 项`);
+        } catch {
+          // ignore
+        }
+      }
     }
   };
 
@@ -144,18 +170,17 @@ export async function bootDaoyuanMysticEyeExtension() {
     return null;
   }
 
-  // 1. Activate native takeover flag & sweep legacy v0.20~v0.28 prompts/orbs
   activateNativeTakeoverAndSweepLegacy({
     win,
     stContext,
     tavernHelper: win.TavernHelper,
   });
 
-  // 2. Wait safely for MVU if present (with timeout guard)
   await waitMvuReadySafe(3000);
 
-  // 3. Create host adapter & isomorphic HUD
   const adapter = createStHostAdapter();
+  await adapter.ensurePortraitManager();
+
   const hud = createDaoyuanExtensionHud(adapter);
   const settingsBinding = await mountExtensionSettingsPanel(adapter, hud);
 
@@ -171,8 +196,35 @@ export async function bootDaoyuanMysticEyeExtension() {
     settingsBinding?.updateStatus?.();
   }, 80);
 
-  // 4. Register SillyTavern & MVU lifecycle events with clean unbind handles
+  const debouncedPurify = debounce(() => {
+    const snap = adapter.getSnapshot();
+    if (snap.activeOnDaoyuan && snap.settings?.enableDomPurifier !== false) {
+      adapter.runDomPurifierIfEnabled();
+    }
+  }, 60);
+
   const unbinders = [];
+
+  // Bidirectional sync when settings or portraits change asynchronously
+  unbinders.push(
+    adapter.onPortraitChange(() => {
+      hud.handlePortraitUpdate?.();
+    })
+  );
+
+  // Streaming MutationObserver on `#chat` for zero-flicker `<MysticEyeData>` hiding
+  const chatEl = win?.document?.querySelector?.('#chat');
+  if (chatEl && typeof MutationObserver !== 'undefined') {
+    const chatObserver = new MutationObserver(() => {
+      debouncedPurify();
+    });
+    chatObserver.observe(chatEl, { childList: true, subtree: true, characterData: true });
+    unbinders.push(() => {
+      debouncedPurify.cancel();
+      chatObserver.disconnect();
+    });
+  }
+
   const evSource = stContext.eventSource;
   const evTypes = stContext.event_types || {};
 
@@ -201,48 +253,78 @@ export async function bootDaoyuanMysticEyeExtension() {
     refreshAll();
   });
 
-  // Guard secondary MVU extra-model analysis calls so Stage-1 prompt stays silent during extra parse
+  // Guard secondary MVU extra-model calls & safely strip transient `<MysticEyeData>` from `evData.chat`
   const beforeGenEvent =
     evTypes.CHAT_COMPLETION_PROMPT_READY || 'chat_completion_prompt_ready';
   onStEvent(beforeGenEvent, (evData) => {
-    const isExtra = isExtraModelAnalysisCall(evData, win.Mvu, false);
+    const isExtra = isExtraModelAnalysisCall(evData, win.Mvu, adapter.getExtraAnalysisLock());
+    const snap = adapter.getSnapshot();
+    const activeDaoyuan = isDaoyuanCardActive(adapter.getStContext(), snap.statData);
+    sanitizeTransientPromptChat(
+      evData,
+      activeDaoyuan,
+      isExtra,
+      snap.settings?.enabled !== false
+    );
     adapter.syncPrompt(isExtra);
   });
 
-  // MVU variable events MUST use `Mvu.events.*` enum constants
+  // MVU variable events using `Mvu.events.*` constants + zod + historical typo fallback
   const mvuEvents = win?.Mvu?.events;
   const thEventOn = win?.TavernHelper?.eventOn;
-  if (mvuEvents && typeof thEventOn === 'function') {
-    const bindMvu = (evKey, fn) => {
-      if (!evKey) return;
+  const bindMvu = (evKey, fn) => {
+    if (!evKey) return;
+    if (typeof thEventOn === 'function') {
       const stopHandle = thEventOn(evKey, fn);
       if (typeof stopHandle?.stop === 'function') {
         unbinders.push(() => stopHandle.stop());
       } else if (typeof stopHandle === 'function') {
         unbinders.push(stopHandle);
       }
-    };
+    } else if (evSource) {
+      onStEvent(evKey, fn);
+    }
+  };
 
+  if (mvuEvents) {
     bindMvu(mvuEvents.VARIABLE_INITIALIZED, refreshAll);
+    if (mvuEvents.VARIABLE_INITIALIZED !== 'mag_variable_initiailized') {
+      bindMvu('mag_variable_initiailized', refreshAll);
+    }
     bindMvu(mvuEvents.VARIABLE_UPDATE_STARTED, () => {
       adapter.setExtraAnalysisLock(true);
     });
-    bindMvu(mvuEvents.VARIABLE_UPDATE_ENDED, () => {
+    const onMvuEnded = () => {
       adapter.setExtraAnalysisLock(false);
       refreshAll();
-    });
-  } else if (mvuEvents && evSource) {
-    onStEvent(mvuEvents.VARIABLE_INITIALIZED, refreshAll);
-    onStEvent(mvuEvents.VARIABLE_UPDATE_ENDED, refreshAll);
+    };
+    bindMvu(mvuEvents.VARIABLE_UPDATE_ENDED, onMvuEnded);
+    bindMvu('mag_variable_update_ended_for_zod', onMvuEnded);
   }
 
-  // Initial sync & render
+  const onUnload = () => {
+    activeBootCleanup?.();
+    activeBootCleanup = null;
+  };
+  try {
+    win.addEventListener?.('pagehide', onUnload);
+    win.addEventListener?.('unload', onUnload);
+    unbinders.push(() => {
+      win.removeEventListener?.('pagehide', onUnload);
+      win.removeEventListener?.('unload', onUnload);
+    });
+  } catch {
+    // ignore
+  }
+
   adapter.syncPrompt(false);
   adapter.runDomPurifierIfEnabled();
   await hud.refresh();
   settingsBinding?.updateStatus?.();
 
   activeBootCleanup = () => {
+    refreshAll.cancel();
+    debouncedPurify.cancel();
     for (const off of unbinders) {
       try {
         off();
@@ -252,6 +334,7 @@ export async function bootDaoyuanMysticEyeExtension() {
     }
     settingsBinding?.cleanup?.();
     hud.destroy();
+    adapter.destroy();
   };
 
   return {
@@ -261,7 +344,6 @@ export async function bootDaoyuanMysticEyeExtension() {
   };
 }
 
-// Auto-boot only when running inside an active SillyTavern host window
 if (typeof window !== 'undefined' && window.SillyTavern?.getContext) {
   if (typeof window.jQuery === 'function') {
     window.jQuery(() => {

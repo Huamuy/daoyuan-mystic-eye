@@ -71,3 +71,12 @@ export function importExtensionChunk(rootRelPath) {
 export function getLoadedChunkNames() {
   return Array.from(chunkPromiseCache.keys());
 }
+
+/**
+ * Convenience dynamic loader for the five-layer Portrait Manager module.
+ * @returns {Promise<any>}
+ */
+export function loadPortraitManager() {
+  return importExtensionChunk('modules/portraitManager.js');
+}
+

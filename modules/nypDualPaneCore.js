@@ -564,6 +564,8 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     }
   };
 
+  const railObservers = [];
+
   const bindVerticalRail = (railEl, scrollEl) => {
     if (!railEl || !scrollEl) return () => {};
     const track = railEl.querySelector('.nyp-vrail-track');
@@ -593,6 +595,44 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       ev.stopPropagation();
       scrollEl.scrollBy({ top: Math.max(110, Math.round(scrollEl.clientHeight * 0.65)), behavior: 'smooth' });
     });
+
+    if (track) {
+      const seekFromClientY = (clientY) => {
+        const rect = track.getBoundingClientRect();
+        if (!rect.height) return;
+        const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+        if (maxScroll <= 0) return;
+        const ratio = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+        scrollEl.scrollTop = Math.round(ratio * maxScroll);
+        syncThumb();
+      };
+      track.addEventListener('pointerdown', (ev) => {
+        if (ev.button && ev.button !== 0) return;
+        ev.stopPropagation();
+        ev.preventDefault();
+        railEl.classList.add('is-dragging');
+        try { track.setPointerCapture(ev.pointerId); } catch {}
+        seekFromClientY(ev.clientY);
+        const onMove = (me) => seekFromClientY(me.clientY);
+        const onEnd = () => {
+          railEl.classList.remove('is-dragging');
+          track.removeEventListener('pointermove', onMove);
+          track.removeEventListener('pointerup', onEnd);
+          track.removeEventListener('pointercancel', onEnd);
+          try { track.releasePointerCapture(ev.pointerId); } catch {}
+        };
+        track.addEventListener('pointermove', onMove);
+        track.addEventListener('pointerup', onEnd);
+        track.addEventListener('pointercancel', onEnd);
+      });
+    }
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => syncThumb());
+      ro.observe(scrollEl);
+      railObservers.push(ro);
+    }
+
     syncThumb();
     return syncThumb;
   };
@@ -600,14 +640,36 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
   const syncLeftRail = bindVerticalRail(stage.querySelector('.nyp-vrail-left'), stage.querySelector('.nyp-left-l1-wrap'));
   const syncAllRails = () => { syncLeftRail(); syncRightRailFn(); };
 
+  if (typeof ResizeObserver !== 'undefined') {
+    const stageRo = new ResizeObserver(() => syncAllRails());
+    stageRo.observe(stage);
+    railObservers.push(stageRo);
+  }
+
   const bindAvatarAndImgEvents = (scope) => {
-    scope.querySelectorAll('img[data-fallback-src]').forEach((imgEl) => {
+    scope.querySelectorAll('img[data-fallback-src], .nyp-head-art-img, .nyp-hud-bleed-img').forEach((imgEl) => {
       if (imgEl.dataset.nypImgBound === '1') return;
       imgEl.dataset.nypImgBound = '1';
       imgEl.addEventListener('error', () => {
-        const fb = imgEl.getAttribute('data-fallback-src');
-        if (fb && imgEl.getAttribute('src') !== fb) imgEl.setAttribute('src', fb);
-        if (imgEl.classList.contains('nyp-char-art-img')) imgEl.closest?.('.nyp-char-row')?.classList.add('is-no-art');
+        const curSrc = imgEl.getAttribute('src') || '';
+        const charName = imgEl.getAttribute('data-char-name') || '';
+        const isUser = imgEl.getAttribute('data-is-user') === '1';
+        const healed = callbacks.onPortraitError?.({ failedUrl: curSrc, charName, isUser, imgEl });
+        const fb = healed?.url || imgEl.getAttribute('data-fallback-src') || '';
+        if (imgEl.classList.contains('nyp-head-art-img') || imgEl.classList.contains('nyp-hud-bleed-img')) {
+          if (healed?.url && healed.sourceType !== 'fallback' && healed.url !== curSrc) {
+            imgEl.setAttribute('src', healed.url);
+          } else {
+            imgEl.style.display = 'none';
+          }
+          return;
+        }
+        if (fb && curSrc !== fb) {
+          imgEl.setAttribute('src', fb);
+        }
+        if (imgEl.classList.contains('nyp-char-art-img') && (!healed || healed.sourceType === 'fallback')) {
+          imgEl.closest?.('.nyp-char-row')?.classList.add('is-no-art');
+        }
       });
     });
     scope.querySelectorAll('.nyp-circle-avatar-btn').forEach((btn) => {
@@ -618,8 +680,10 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
         const img = btn.querySelector('img');
         callbacks.onAvatarZoom?.({
           charName: btn.getAttribute('data-char-name') || '',
+          isUser: btn.getAttribute('data-is-user') === '1',
           url: img?.getAttribute('src') || btn.getAttribute('data-portrait-url') || '',
           fallbackUrl: btn.getAttribute('data-fallback-url') || '',
+          sourceLabel: btn.getAttribute('data-portrait-source') || '',
           title: btn.getAttribute('data-char-title') || '',
           sub: btn.getAttribute('data-char-sub') || '',
           lore: btn.getAttribute('data-char-lore') || '',
@@ -709,7 +773,19 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
         });
       });
     }
-    rightL2.querySelectorAll('.nyp-qy-acc, .nyp-l2-subfold, .nyp-qianyuan-cabin, .nyp-kunze-cabin').forEach((det) => {
+    rightL2.querySelectorAll('.nyp-qy-acc[data-qy-key]').forEach((det) => {
+      det.addEventListener('toggle', () => {
+        callbacks.onQyToggle?.(det.getAttribute('data-qy-key') || '', Boolean(det.open));
+        setTimeout(syncAllRails, 30);
+      });
+    });
+    rightL2.querySelectorAll('.nyp-qianyuan-cabin, .nyp-kunze-cabin').forEach((det) => {
+      det.addEventListener('toggle', () => {
+        callbacks.onDaoBodyToggle?.(Boolean(det.open));
+        setTimeout(syncAllRails, 30);
+      });
+    });
+    rightL2.querySelectorAll('.nyp-l2-subfold').forEach((det) => {
       det.addEventListener('toggle', () => setTimeout(syncAllRails, 30));
     });
     syncRightRailFn = bindVerticalRail(rightL2.querySelector('.nyp-vrail-right'), rightL2.querySelector('.nyp-user-l2-scroll'));
@@ -718,7 +794,10 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
   const hydrateSide = (side) => {
     const l2El = side === 'left' ? leftL2 : rightL2;
     if (!l2El || l2El.dataset.nypHydrated === '1') return false;
-    const tpl = l2El.querySelector('template.nyp-l2-tpl');
+    const tpl =
+      l2El.querySelector('template.nyp-l2-tpl') ||
+      l2El.parentElement?.querySelector(`template.nyp-l2-tpl[data-nyp-tpl="${side}"]`) ||
+      l2El.parentElement?.querySelector('template.nyp-l2-tpl');
     if (tpl?.content) {
       l2El.appendChild(tpl.content.cloneNode(true));
       tpl.remove();
@@ -901,6 +980,14 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     wrap.__nypOpenRightUser = openRightUser;
     wrap.__nypCloseRightUser = closeRightUser;
     wrap.__nypSyncRails = syncAllRails;
+    wrap.__nypDestroy = () => {
+      clearFlip('left');
+      clearFlip('right');
+      for (const ro of railObservers) {
+        try { ro.disconnect(); } catch {}
+      }
+      railObservers.length = 0;
+    };
   }
   setTimeout(syncAllRails, 60);
 }
