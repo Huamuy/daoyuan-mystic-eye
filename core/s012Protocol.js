@@ -1139,7 +1139,7 @@ function truncateInlineTailBareJson(el) {
  * @param {ParentNode | null | undefined} rootDoc
  */
 export function purifyMysticEyeDomNodes(rootDoc) {
-  if (!rootDoc || typeof rootDoc.querySelectorAll !== 'function') return;
+  if (!rootDoc || typeof rootDoc.querySelectorAll !== 'function') return 0;
   const SAFE_HIDE_TAGS = new Set([
     'MYSTICEYEDATA',
     'MYSTIC_EYE_DATA',
@@ -1147,6 +1147,8 @@ export function purifyMysticEyeDomNodes(rootDoc) {
     'DAOYUAN_MYSTICEYE_RULE',
     'HTMLCONTENT',
   ]);
+
+  let purifiedCount = 0;
 
   rootDoc.querySelectorAll('.mes_text').forEach((mesEl) => {
     let insideOpenSidecar = false;
@@ -1156,6 +1158,7 @@ export function purifyMysticEyeDomNodes(rootDoc) {
       const tagUpper = String(child.tagName || '').toUpperCase();
       if (SAFE_HIDE_TAGS.has(tagUpper)) {
         child.style.display = 'none';
+        purifiedCount += 1;
         return;
       }
 
@@ -1169,6 +1172,7 @@ export function purifyMysticEyeDomNodes(rootDoc) {
       // Continuation of unclosed <MysticEyeData> tag
       if (insideOpenSidecar) {
         child.style.display = 'none';
+        purifiedCount += 1;
         if (/<\/(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)>/i.test(txt)) {
           insideOpenSidecar = false;
         }
@@ -1184,6 +1188,7 @@ export function purifyMysticEyeDomNodes(rootDoc) {
           /^[}\]\s,;]+$/.test(txt);
         if (looksLikeJsonFragment) {
           child.style.display = 'none';
+          purifiedCount += 1;
           openBareJsonDepth += countJsonBraceDelta(txt);
           if (openBareJsonDepth <= 0) openBareJsonDepth = 0;
           return;
@@ -1196,6 +1201,7 @@ export function purifyMysticEyeDomNodes(rootDoc) {
         // State 1A: Explicit <MysticEyeData> tag inside text block
         if (/^<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)(?:[\s>]|$)/i.test(txt)) {
           child.style.display = 'none';
+          purifiedCount += 1;
           if (!/<\/(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)>/i.test(txt)) {
             insideOpenSidecar = true;
           }
@@ -1205,6 +1211,7 @@ export function purifyMysticEyeDomNodes(rootDoc) {
         // State 1B: Stripped-tag standalone bare JSON block (`{"在场":...}`, `{"气运补全":...}`, `{"ext_panels":...}`)
         if (BARE_SIDECAR_START_RE.test(txt)) {
           child.style.display = 'none';
+          purifiedCount += 1;
           const endPos = findBalancedJsonEnd(txt, 0);
           if (endPos < 0) {
             openBareJsonDepth = Math.max(1, countJsonBraceDelta(txt));
@@ -1215,11 +1222,16 @@ export function purifyMysticEyeDomNodes(rootDoc) {
         // State 2: Mixed paragraph (`<p>剧情正文<br>{"在场":{...}}</p>`) -> truncate ONLY trailing sidecar JSON
         if (BARE_SIDECAR_INLINE_RE.test(txt)) {
           const res = truncateInlineTailBareJson(child);
-          if (res.stripped && res.stillOpenDepth > 0) {
-            openBareJsonDepth = res.stillOpenDepth;
+          if (res.stripped) {
+            purifiedCount += 1;
+            if (res.stillOpenDepth > 0) {
+              openBareJsonDepth = res.stillOpenDepth;
+            }
           }
         }
       }
     });
   });
+
+  return purifiedCount;
 }
