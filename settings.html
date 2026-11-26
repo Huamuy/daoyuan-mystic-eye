@@ -1,0 +1,60 @@
+<div id="dyq-ext-settings-root" class="inline-drawer dyq-settings-drawer">
+  <div class="inline-drawer-toggle inline-drawer-header">
+    <b>◈ 道渊 · 魔眼万象气运视界 (v1.0.0)</b>
+    <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+  </div>
+  <div class="inline-drawer-content dyq-settings-body">
+    <div class="dyq-settings-status" id="dyq-ext-live-status">
+      当前状态：待检测角色卡作用域 · 按需分片待命
+    </div>
+
+    <label class="checkbox_label dyq-settings-row" for="dyq-ext-enabled">
+      <input id="dyq-ext-enabled" type="checkbox" checked />
+      <span>启用魔眼万象悬浮窗与 S0/S1/S2 按需洞察联动</span>
+    </label>
+
+    <label class="checkbox_label dyq-settings-row" for="dyq-ext-purifier">
+      <input id="dyq-ext-purifier" type="checkbox" checked />
+      <span>非破坏式隐藏正文 &lt;MysticEyeData&gt; 协议块（保留原卡状态栏）</span>
+    </label>
+
+    <div class="dyq-settings-field">
+      <label for="dyq-ext-theme">新中式器物主题色阶</label>
+      <select id="dyq-ext-theme" class="text_pole">
+        <option value="pine-gold">青黛鎏金（道渊松烟）</option>
+        <option value="obsidian-gold">玄墨暗金（曜石古卷）</option>
+        <option value="jade-celestial">瑶池青玉（清冷仙道）</option>
+        <option value="crimson-lotus">合欢绛紫（魅影春思）</option>
+      </select>
+    </div>
+
+    <div class="dyq-settings-field">
+      <label for="dyq-ext-gender-filter">主角性别联动在场人物过滤策略（性转女体自动豁免）</label>
+      <select id="dyq-ext-gender-filter" class="text_pole">
+        <option value="opposite-only">异性过滤（男主仅看女修 · 女主看男修与道侣）</option>
+        <option value="male-strict-female-bi">男主严格 / 女主双性同屏</option>
+        <option value="female-only">仅看女修（含性转女体）</option>
+        <option value="all">全性别同屏展示</option>
+      </select>
+    </div>
+
+    <div class="dyq-settings-field">
+      <label for="dyq-ext-max-width">桌面端悬浮窗最大宽幅（手机端自动全屏自适应）</label>
+      <select id="dyq-ext-max-width" class="text_pole">
+        <option value="760">760px（紧凑双栏）</option>
+        <option value="860">860px（平衡宽幅）</option>
+        <option value="940" selected>940px（宽屏推荐）</option>
+        <option value="1020">1020px（超宽画卷）</option>
+      </select>
+    </div>
+
+    <div class="dyq-settings-actions">
+      <button type="button" id="dyq-ext-toggle-hud" class="menu_button">
+        展开 / 收起魔眼视界
+      </button>
+      <button type="button" id="dyq-ext-reset-coords" class="menu_button">
+        重置手机/电脑悬浮坐标
+      </button>
+    </div>
+  </div>
+</div>

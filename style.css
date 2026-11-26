@@ -1,0 +1,82 @@
+/**
+ * Host Extension Settings Drawer Stylesheet for 《道渊·魔眼万象气运视界》 (v1.0.0)
+ *
+ * Strict ShadowDOM & Host Style Boundary:
+ *  - Linked by SillyTavern `manifest.json` (`"css": "style.css"`).
+ *  - Scoped 100% under `#dyq-ext-settings-root` for `#extensions_settings2` ONLY.
+ *  - All Mystic Eye `.nyp-*` HUD scroll & secondary sub-panel styles are injected inline
+ *    inside the ShadowRoot `<style>` of `#nyp-mvu-floating-drawer` so zero HUD CSS leaks into SillyTavern!
+ *  - Every font-size is strictly >= 11.5px; zero global bare tag selectors.
+ */
+
+#dyq-ext-settings-root {
+  --dyq-bg-surface: rgba(20, 26, 28, 0.72);
+  --dyq-border: rgba(212, 179, 122, 0.24);
+  --dyq-border-subtle: rgba(212, 179, 122, 0.14);
+  --dyq-text-primary: #ece7dc;
+  --dyq-text-secondary: #c5beaf;
+  --dyq-gold: #d4b37a;
+  --dyq-font-sans: "Noto Serif SC", "Songti SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+
+  font-family: var(--dyq-font-sans);
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--dyq-text-primary);
+  box-sizing: border-box;
+}
+
+#dyq-ext-settings-root * {
+  box-sizing: border-box;
+}
+
+#dyq-ext-settings-root .dyq-settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 4px;
+}
+
+#dyq-ext-settings-root .dyq-settings-status {
+  font-size: 12px;
+  color: var(--dyq-gold);
+  padding: 8px 10px;
+  border: 1px solid var(--dyq-border-subtle);
+  border-radius: 6px;
+  background: var(--dyq-bg-surface);
+  font-variant-numeric: tabular-nums;
+}
+
+#dyq-ext-settings-root .dyq-settings-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--dyq-text-primary);
+  cursor: pointer;
+}
+
+#dyq-ext-settings-root .dyq-settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--dyq-text-secondary);
+}
+
+#dyq-ext-settings-root .dyq-settings-field select {
+  font-size: 12.5px;
+  min-height: 36px;
+}
+
+#dyq-ext-settings-root .dyq-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+#dyq-ext-settings-root .dyq-settings-actions .menu_button {
+  font-size: 12.5px;
+  min-height: 36px;
+  padding: 6px 12px;
+}
