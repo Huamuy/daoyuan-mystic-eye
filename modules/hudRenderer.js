@@ -287,8 +287,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     activeVisionByChar: {},
     qyFilter: 'all',
     openQyKeys: new Set(),
-    daoBodyOpen: true,
-    sysCabinOpen: true,
+    daoBodyOpen: false,
+    sysCabinOpen: false,
     activeSysFortune: '',
     leftL1ScrollTop: 0,
     leftL2ScrollTop: 0,
@@ -713,6 +713,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
   function openLightbox(payload) {
     if (!doc || !doc.body) return;
     closeLightbox();
+    // Dedupe any stale/orphan lightbox nodes in the host document before mounting at end of <body>
+    doc.querySelectorAll('#nyp-global-lightbox').forEach((stale) => {
+      try { stale.remove(); } catch {}
+    });
 
     const snap = hostAdapter.getSnapshot();
     const themeKey = snap.settings?.theme || 'pine-gold';
@@ -727,7 +731,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     el.setAttribute('data-nyp-native-ext', '1');
     el.setAttribute('role', 'dialog');
     el.setAttribute('aria-modal', 'true');
-    el.innerHTML = `<div class="nyp-lb-card">
+    el.innerHTML = `<div class="nyp-lb-card" data-picker-open="0">
       <div class="nyp-lb-head">
         <div class="nyp-lb-title-wrap">
           <div class="nyp-lb-title-row">
@@ -772,6 +776,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       </div>
     </div>`;
 
+    const cardEl = el.querySelector('.nyp-lb-card');
     const imgEl = el.querySelector('.nyp-lb-img');
     const srcTagEl = el.querySelector('.nyp-lb-src-tag');
     const statusEl = el.querySelector('.nyp-lb-status');
@@ -829,9 +834,33 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       res.items.forEach((item, idx) => {
         const cell = pkGrid.querySelector(`[data-pk-idx="${idx}"]`);
         const thumb = cell?.querySelector('.nyp-glb-pk-thumb');
+        const labelText = item.labelHint || item.normKey || item.key || '灵';
+        const replaceWithSeal = () => {
+          if (!cell || !cell.isConnected) return;
+          const curThumb = cell.querySelector('.nyp-glb-pk-thumb');
+          if (!curThumb) return;
+          const sealDiv = doc.createElement('div');
+          sealDiv.className = 'nyp-glb-pk-seal';
+          sealDiv.textContent = extractSealChar(labelText, '灵');
+          curThumb.replaceWith(sealDiv);
+        };
+        if (thumb) {
+          thumb.addEventListener('error', () => {
+            const failedSrc = thumb.getAttribute('src') || '';
+            if (failedSrc && failedSrc !== payload.fallbackUrl) {
+              pm.evictDeadLocalBlobAndHeal(failedSrc, { name: labelText, isUser: false }, { heroName: charKey });
+            }
+            replaceWithSeal();
+          });
+        }
         if (!item.url && thumb) {
           void pm.hydrateLibraryEntry(item).then((hydrated) => {
-            if (hydrated && thumb.isConnected) thumb.setAttribute('src', hydrated);
+            if (!cell || !cell.isConnected) return;
+            if (hydrated && thumb.isConnected) {
+              thumb.setAttribute('src', hydrated);
+            } else if (!hydrated) {
+              replaceWithSeal();
+            }
           });
         }
         cell?.addEventListener('click', async () => {
@@ -864,6 +893,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       } else if (act === 'toggle-picker') {
         const next = pickerBox?.getAttribute('data-open') === '1' ? '0' : '1';
         pickerBox?.setAttribute('data-open', next);
+        cardEl?.setAttribute('data-picker-open', next);
         btn.classList.toggle('is-active', next === '1');
         if (next === '1') void renderPickerPage();
       } else if (act === 'toggle-url') {
@@ -973,7 +1003,9 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     // Escape closes ONLY the lightbox (never the underlying floating drawer)
     const onKeyDown = (ev) => {
       if (ev.key === 'Escape') {
+        ev.preventDefault();
         ev.stopPropagation();
+        ev.stopImmediatePropagation?.();
         closeLightbox();
       }
     };
@@ -1038,22 +1070,31 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     const heroName = String(safeVal(snap.statData?.主角?.姓名) || '道友').trim();
     let needsStructuralRedraw = false;
 
-    shadowRoot.querySelectorAll('img[data-char-name]').forEach((imgEl) => {
-      const cName = imgEl.getAttribute('data-char-name') || '';
-      const isUser = imgEl.getAttribute('data-is-user') === '1';
-      if (!cName && !isUser) return;
-      const resolved = pm.resolvePortraitForTarget({ name: cName || heroName, isUser }, { heroName });
-      if (resolved.sourceType !== 'fallback') {
-        if (imgEl.getAttribute('src') !== resolved.url) {
-          imgEl.setAttribute('src', resolved.url);
-          imgEl.style.display = '';
+    const patchScopeImages = (scope) => {
+      if (!scope) return;
+      scope.querySelectorAll('img[data-char-name]').forEach((imgEl) => {
+        const cName = imgEl.getAttribute('data-char-name') || '';
+        const isUser = imgEl.getAttribute('data-is-user') === '1';
+        if (!cName && !isUser) return;
+        const resolved = pm.resolvePortraitForTarget({ name: cName || heroName, isUser }, { heroName });
+        if (resolved.sourceType !== 'fallback') {
+          if (imgEl.getAttribute('src') !== resolved.url) {
+            imgEl.setAttribute('src', resolved.url);
+            imgEl.style.display = '';
+          }
+          const btn = imgEl.closest?.('.nyp-circle-avatar-btn');
+          if (btn) {
+            btn.setAttribute('data-portrait-url', resolved.url);
+            btn.setAttribute('data-portrait-source', resolved.sourceLabel || '');
+          }
         }
-        const btn = imgEl.closest?.('.nyp-circle-avatar-btn');
-        if (btn) {
-          btn.setAttribute('data-portrait-url', resolved.url);
-          btn.setAttribute('data-portrait-source', resolved.sourceLabel || '');
-        }
-      }
+      });
+    };
+
+    patchScopeImages(shadowRoot);
+    // Also hot-patch unhydrated L2 <template> fragments so subsequent L2 open uses latest portraits immediately
+    shadowRoot.querySelectorAll('template.nyp-l2-tpl').forEach((tpl) => {
+      if (tpl.content) patchScopeImages(tpl.content);
     });
 
     // If any row previously rendered as `.is-no-art` now has real art (or vice versa), do a state-preserving refresh
@@ -1178,14 +1219,30 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       heroGender
     );
 
-    // Update Floating Orb label & crisis state
+    const qiyunMap = hero.气运 && typeof hero.气运 === 'object' ? hero.气运 : {};
+    const allQiyun = Object.entries(qiyunMap)
+      .filter(([k, v]) => k && !k.startsWith('$') && v && typeof v === 'object')
+      .map(([name, val]) => ({
+        name,
+        type: String(safeVal(val.类型) || '被动').trim(),
+        useSt: String(safeVal(val.使用状态) || '常驻').trim(),
+        supSt: String(safeVal(val.压制状态) || '正常').trim(),
+        effect: String(safeVal(val.效果) || sidecarData?.气运补全?.[name] || '').trim(),
+        restricted: isQiyunItemSuppressed(val),
+      }));
+
+    const activeQiyun = allQiyun.filter((q) => !q.restricted);
+    const restrictedQiyun = allQiyun.filter((q) => q.restricted);
+    const inSceneCount = chars.filter((c) => c.inSidecar).length || chars.length;
+
+    // Update Floating Orb label & crisis state (v0.28 dynamic summary)
     if (floatingOrbEl) {
       const hasCrisis = Boolean(crisis && crisis !== '无' && crisis !== '低' && crisis !== '正常');
       floatingOrbEl.classList.toggle('is-crisis', hasCrisis);
       if (isMobile) {
-        floatingOrbEl.innerHTML = `<span class="nyp-orb-glyph">瞳</span><span class="nyp-orb-badge">${chars.length}</span>`;
+        floatingOrbEl.innerHTML = `<span class="nyp-orb-glyph">瞳</span><span class="nyp-orb-badge">${inSceneCount}</span>`;
       } else {
-        floatingOrbEl.innerHTML = `<span>◈ 道渊·魔眼视界 (${chars.length})</span>`;
+        floatingOrbEl.innerHTML = `<span>◈ 魔眼 · 在场 ${inSceneCount} · 气运 ${activeQiyun.length}</span>`;
       }
     }
 
@@ -1203,22 +1260,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     shadowRoot?.querySelector?.('.nyp-wrap')?.__nypDestroy?.();
     lastRenderSig = nextSig;
 
-    const qiyunMap = hero.气运 && typeof hero.气运 === 'object' ? hero.气运 : {};
-    const bonuses = computeRealHeroBonuses(heroRealm, qiyunMap);
-
-    const allQiyun = Object.entries(qiyunMap)
-      .filter(([k, v]) => k && !k.startsWith('$') && v && typeof v === 'object')
-      .map(([name, val]) => ({
-        name,
-        type: String(safeVal(val.类型) || '被动').trim(),
-        useSt: String(safeVal(val.使用状态) || '常驻').trim(),
-        supSt: String(safeVal(val.压制状态) || '正常').trim(),
-        effect: String(safeVal(val.效果) || sidecarData?.气运补全?.[name] || '').trim(),
-        restricted: isQiyunItemSuppressed(val),
-      }));
-
-    const activeQiyun = allQiyun.filter((q) => !q.restricted);
-    const restrictedQiyun = allQiyun.filter((q) => q.restricted);
+    const bonuses = computeRealHeroBonuses(heroRealm, qiyunMap, sidecarData);
 
     const hasEmotionHud = activeQiyun.some((q) => q.name === '好感度显示' || q.name === '真·好感度显示');
     const hasTrueFortune = activeQiyun.some((q) => q.name.startsWith('真·') || bonuses.ignoreSuppression);
@@ -1253,7 +1295,11 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       const supThreshold = bonuses.crossRealmDelta > 0 ? Math.max(29, bonuses.crossRealmDelta) : 29;
       const suppressed = hasAnyOcular && curTargetDc > 0 && curTargetDc - bonuses.effectiveDc > supThreshold && !hasTrueFortune;
 
-      const quadCopy = resolveQuadrantCopy(heroGender, c.gender, c.isSpiritPet, c.rawObj);
+      const quadCopy = resolveQuadrantCopy(heroGender, c.gender, {
+        isSpiritPet: c.isSpiritPet,
+        targetRace: c.race,
+        targetRawObj: c.rawObj,
+      });
       const charMode = c.isSpiritPet
         ? '情缘'
         : c.sidecar?.模式 === '交涉' || quadCopy.quadrant === 'male_to_male'
@@ -1450,7 +1496,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           if (isTrueTier) trueTierCount += 1;
           if (isActivatable) activatableCount += 1;
 
-          const { clauses, explicitTags } = extractRealFortuneClauses(q.effect);
+          const { clauses, explicitTags } = extractRealFortuneClauses(q.effect, q.name);
           const chips = (explicitTags.length > 0 ? explicitTags : [q.useSt || '常驻']).slice(0, 3);
           const chipsHtml = chips
             .map((ch, cIdx) => {
@@ -1744,7 +1790,16 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         ev.preventDefault();
         const latestSettings = hostAdapter.getSnapshot()?.settings || {};
         const { hudW, maxH } = getDrawerTargetMetrics('desktop', latestSettings);
-        const startPos = getSafeDrawerCoords('desktop', hudW, maxH, latestSettings);
+        // Sample live rendered coordinates relative to container to eliminate any first-frame drag jump
+        const drawerRect = floatingDrawerEl.getBoundingClientRect();
+        const containerRect = embedded && mountTarget ? mountTarget.getBoundingClientRect() : { left: 0, top: 0 };
+        const hasLiveRect = drawerRect && drawerRect.width > 40 && drawerRect.height > 40;
+        const startPos = hasLiveRect
+          ? {
+              left: Math.round(drawerRect.left - containerRect.left),
+              top: Math.round(drawerRect.top - containerRect.top),
+            }
+          : getSafeDrawerCoords('desktop', hudW, maxH, latestSettings);
         const startX = ev.clientX;
         const startY = ev.clientY;
         let curLeft = startPos.left;
@@ -1753,6 +1808,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         let moved = false;
 
         floatingDrawerEl.classList.add('is-dragging');
+        dragBar.classList.add('is-dragging');
         try { dragBar.setPointerCapture(ev.pointerId); } catch {}
 
         const flushDrawer = () => {
@@ -1780,6 +1836,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             dragRaf = null;
           }
           floatingDrawerEl.classList.remove('is-dragging');
+          dragBar.classList.remove('is-dragging');
           win.removeEventListener('pointermove', onMove);
           win.removeEventListener('pointerup', onEnd);
           win.removeEventListener('pointercancel', onEnd);

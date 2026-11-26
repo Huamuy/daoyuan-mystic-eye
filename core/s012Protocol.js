@@ -258,10 +258,166 @@ export function parseRealBoundedPct(raw) {
   return null;
 }
 
+const CROSS_REALM_DELTA_RE = /(?:无视|越|跨)?\s*Δ?DC\s*[≤<=]+\s*(\d+)/i;
+
+/**
+ * Canonical preset bonus fallback dictionary for《道渊 5.5》fortunes whose `stat_data.主角.气运[name].效果`
+ * in real saves may contain only literary prose or empty strings without parenthetical `DC+N` numbers.
+ * Explicit numbers present in `qVal.效果` or `sidecarData.气运补全` ALWAYS take precedence (S0 ground truth).
+ */
+export const CANONICAL_FORTUNE_BONUS_PRESETS = {
+  '真·天命反派': { dc: 28, mult: 3, cultPct: 40, ignoreSuppression: true },
+  '真·天命大反派': { dc: 35, mult: 10, cultPct: 60, ignoreSuppression: true },
+  '真·深蓝加点': { dc: 32, mult: 5, cultPct: 120, ignoreSuppression: true },
+  '真·功法简化系统': { dc: 26, mult: 4, cultPct: 150, ignoreSuppression: true },
+  '真·挂机修仙': { dc: 24, mult: 100, cultPct: 200, ignoreSuppression: true },
+  '真·人生模拟器': { dc: 30, mult: 3, cultPct: 80, ignoreSuppression: true },
+  '真·每日签到系统': { dc: 25, mult: 3, cultPct: 70, ignoreSuppression: true },
+  '真·授徒十倍返还': { dc: 26, mult: 10, cultPct: 100, ignoreSuppression: true },
+  '真·神级选择系统': { dc: 28, mult: 4, cultPct: 80, ignoreSuppression: true },
+  '真·诸天聊天群': { dc: 30, mult: 4, cultPct: 90, ignoreSuppression: true },
+  '真·好感度显示': { dc: 20, mult: 2, cultPct: 25, ignoreSuppression: true },
+  '真·重瞳': { dc: 30, mult: 2.5, cultPct: 40, ignoreSuppression: true },
+  '真·弱点看破': { dc: 26, mult: 2, cultPct: 20, ignoreSuppression: true },
+  '真·纯阳道体': { dc: 24, mult: 3, cultPct: 80, ignoreSuppression: true },
+  '真·天生媚骨': { dc: 22, mult: 2.5, cultPct: 60, ignoreSuppression: true },
+  '真·吞噬进化': { dc: 32, mult: 5, cultPct: 110, ignoreSuppression: true },
+  '真·言出法随': { dc: 40, mult: 4, cultPct: 50, ignoreSuppression: true },
+  '真·时间停止': { dc: 35, mult: 3, cultPct: 40, ignoreSuppression: true },
+  '真·气运掠夺': { dc: 30, mult: 3, cultPct: 60, ignoreSuppression: true },
+  '天命之子': { dc: 18, mult: 2, cultPct: 40, crossDelta: 20 },
+  '天命反派': { dc: 16, mult: 2, cultPct: 30, crossDelta: 15 },
+  '深蓝加点': { dc: 15, mult: 2, cultPct: 60, crossDelta: 15 },
+  '功法简化系统': { dc: 12, mult: 2, cultPct: 80, crossDelta: 10 },
+  '挂机修仙': { dc: 12, mult: 3, cultPct: 100, crossDelta: 10 },
+  '人生模拟器': { dc: 15, mult: 2, cultPct: 45, crossDelta: 15 },
+  '每日签到系统': { dc: 12, mult: 2, cultPct: 40, crossDelta: 10 },
+  '授徒十倍返还': { dc: 14, mult: 10, cultPct: 50, crossDelta: 15 },
+  '神级选择系统': { dc: 14, mult: 2, cultPct: 40, crossDelta: 15 },
+  '好感度显示': { dc: 8, mult: 1.2, cultPct: 10, crossDelta: 10 },
+  '重瞳': { dc: 18, mult: 2, cultPct: 25, crossDelta: 25 },
+  '弱点看破': { dc: 15, mult: 1.5, cultPct: 15, crossDelta: 20 },
+  '读心术': { dc: 14, mult: 1.5, cultPct: 10, crossDelta: 20 },
+  '望气术': { dc: 12, mult: 1.5, cultPct: 15, crossDelta: 15 },
+  '纯阳道体': { dc: 15, mult: 2, cultPct: 50, crossDelta: 15 },
+  '天生媚骨': { dc: 14, mult: 2, cultPct: 40, crossDelta: 15 },
+  '极品炉鼎': { dc: 12, mult: 2.5, cultPct: 60, crossDelta: 10 },
+  '合欢圣体': { dc: 16, mult: 2.5, cultPct: 70, crossDelta: 20 },
+  '大道亲和': { dc: 15, mult: 2, cultPct: 60, crossDelta: 15 },
+  '剑心通明': { dc: 16, mult: 2, cultPct: 40, crossDelta: 20 },
+  '悟性逆天': { dc: 18, mult: 3, cultPct: 100, crossDelta: 20 },
+  '气运之子': { dc: 18, mult: 2, cultPct: 35, crossDelta: 20 },
+  '逢凶化吉': { dc: 12, mult: 1.5, cultPct: 15, crossDelta: 15 },
+  '天生剑骨': { dc: 16, mult: 2, cultPct: 35, crossDelta: 20 },
+  '荒古圣体': { dc: 22, mult: 2.5, cultPct: 50, crossDelta: 30 },
+  '混沌道体': { dc: 24, mult: 3, cultPct: 80, crossDelta: 30 },
+};
+
+function hasUnboundedIgnoreSuppression(effectText, isTrue = false) {
+  if (isTrue) return true;
+  const text = String(effectText || '');
+  if (!text) return false;
+  const withoutBounded = text.replace(
+    /(?:无视|越|跨|免疫)?\s*Δ?DC\s*[≤<=]+\s*\d+[^。；;，,]{0,12}?(?:压制|差|差距|屏蔽|壁垒|门槛|限制|桎梏)?/gi,
+    ''
+  );
+  return /无视(?:一切|任何|所有|全部)?\s*(?:Δ?DC|境界|等级|位格|阶位)\s*(?:差|差距|压制|屏蔽|壁垒|门槛|限制|桎梏)|(?:真·)?无视(?:一切|任何|所有)\s*(?:压制|壁垒|限制)|免疫(?:一切|任何|所有|境界|位格)\s*压制/.test(
+    withoutBounded
+  );
+}
+
+function extractSingleFortuneDcBonus(effectText) {
+  const text = String(effectText || '');
+  if (!text) return 0;
+  const cleaned = text
+    .replace(/Δ\s*DC\s*[:：≥≤><=+-]*\s*\d+/gi, '')
+    .replace(/DC\s*[≥≤><=]+\s*\d+/gi, '');
+  const candidates = [];
+
+  const lowerDifficultyRe =
+    /(?:检定|判定|抗性|抵抗|豁免|心防|破防|交涉|洞察|双修|魅力|修正)(?:等效|固定|难度|修正|加值|结果|值|目标|对方|敌方|抗性|检定|判定|[:：\s]){0,10}?DC\s*[:：]?\s*[-−－]\s*(\d+)(?!\s*%)/gi;
+  for (const m of cleaned.matchAll(lowerDifficultyRe)) {
+    const val = Number(m[1]);
+    if (Number.isFinite(val) && val > 0 && val <= 500) candidates.push(val);
+  }
+
+  const enemyResistUpRe =
+    /(?:目标|对方|敌方|周遭)[^。；;，,]{0,10}?(?:抵抗|抗性|豁免|防御|心防)[^。；;，,]{0,6}?DC\s*[:：]?\s*[+＋]\s*(\d+)/gi;
+  for (const m of cleaned.matchAll(enemyResistUpRe)) {
+    const val = Number(m[1]);
+    if (Number.isFinite(val) && val > 0 && val <= 500) candidates.push(val);
+  }
+
+  const directBuffRe =
+    /(?:(?:自身|主角|我方|全属性|全维度|魅力|神识|交涉|洞察|破防|双修)?(?:检定|判定)(?:加值|修正|结果|值)?\s*[:：]?\s*[+＋]\s*(\d+)(?!\s*%)|(?:自身|主角|等效|战力|境界)\s*DC\s*[:：]?\s*[+＋]\s*(\d+)|视为高出\s*(\d+)\s*点?\s*DC)/gi;
+  for (const m of cleaned.matchAll(directBuffRe)) {
+    const val = Number(m[1] || m[2] || m[3]);
+    if (Number.isFinite(val) && val > 0 && val <= 500) candidates.push(val);
+  }
+
+  const generalDcPlusRe =
+    /([^。；;，,]{0,10}?)DC\s*[:：]?\s*[+＋]\s*(\d+)\s*(?:修正|加成|加值|点)?(?!\s*%)/gi;
+  for (const m of cleaned.matchAll(generalDcPlusRe)) {
+    const prefix = m[1] || '';
+    if (/(?:难度|门槛|需求)\s*$/.test(prefix) && !/抵抗|抗性|豁免/.test(prefix)) continue;
+    const val = Number(m[2]);
+    if (Number.isFinite(val) && val > 0 && val <= 500) candidates.push(val);
+  }
+
+  if (candidates.length > 0) return Math.max(...candidates);
+
+  const penaltyRe =
+    /(?:(?:检定|判定)(?:惩罚|减值|劣势|结果|受损|加成|加值|修正)?\s*[:：]?\s*[-−－]\s*(\d+)(?!\s*%)|(?:自身|主角|我方)(?:战力|境界)\s*DC\s*[:：]?\s*[-−－]\s*(\d+)(?!\s*%))/i;
+  const pm = cleaned.match(penaltyRe);
+  if (pm) {
+    const pVal = Number(pm[1] || pm[2]);
+    if (Number.isFinite(pVal) && pVal > 0 && pVal <= 500) return -pVal;
+  }
+  return 0;
+}
+
+export function lookupCanonicalFortunePreset(qName, effText = '') {
+  const cleanName = String(qName || '').trim();
+  if (!cleanName) return null;
+  if (CANONICAL_FORTUNE_BONUS_PRESETS[cleanName]) {
+    return CANONICAL_FORTUNE_BONUS_PRESETS[cleanName];
+  }
+  const strippedTrue = cleanName.replace(/^真[·・]/, '');
+  if (cleanName.startsWith('真·') || cleanName.startsWith('真・')) {
+    const base = CANONICAL_FORTUNE_BONUS_PRESETS[strippedTrue];
+    if (base) {
+      return {
+        dc: Math.round((base.dc || 15) * 1.6),
+        mult: Math.max(2, Number(((base.mult || 1.5) * 1.5).toFixed(1))),
+        cultPct: Math.round((base.cultPct || 30) * 1.5),
+        ignoreSuppression: true,
+      };
+    }
+    return { dc: 22, mult: 2.5, cultPct: 45, ignoreSuppression: true };
+  }
+  // Literary-only fallback for unquantified known archetypes
+  const blob = `${cleanName} ${effText}`;
+  if (/圣体|道体|仙体|神体|帝体|剑骨|重瞳|天命/.test(blob)) {
+    return { dc: 14, mult: 1.8, cultPct: 35, crossDelta: 15 };
+  }
+  if (/系统|模拟器|加点|签到|聊天群|返还/.test(blob)) {
+    return { dc: 12, mult: 2, cultPct: 40, crossDelta: 10 };
+  }
+  if (/双修|炉鼎|媚骨|合欢|采补/.test(blob)) {
+    return { dc: 10, mult: 1.8, cultPct: 40, crossDelta: 10 };
+  }
+  if (/看破|读心|望气|洞察|透视|破妄|天机/.test(blob)) {
+    return { dc: 10, mult: 1.4, cultPct: 15, crossDelta: 15 };
+  }
+  return null;
+}
+
 /**
  * Pure S0 helper: computes real aggregate DC bonuses, multipliers, and cultivation speed.
+ * Automatically backfills unquantified save fortunes from `sidecarData.气运补全` and canonical presets
+ * whenever `qVal.效果` lacks explicit numeric DC/multiplier/cultivation clauses.
  */
-export function computeRealHeroBonuses(heroRealm, qiyunMap) {
+export function computeRealHeroBonuses(heroRealm, qiyunMap, sidecarData = null) {
   const baseDc = parseRealDcNumber(heroRealm) ?? 0;
   let bonusDc = 0;
   let maxMultiplier = 1;
@@ -270,43 +426,80 @@ export function computeRealHeroBonuses(heroRealm, qiyunMap) {
   let crossRealmDelta = 0;
   let activeCount = 0;
 
+  const sidecarComp =
+    sidecarData?.气运补全 && typeof sidecarData.气运补全 === 'object' ? sidecarData.气运补全 : {};
+
   const entries = qiyunMap && typeof qiyunMap === 'object' ? Object.entries(qiyunMap) : [];
   for (const [qName, qVal] of entries) {
     if (!qName || qName.startsWith('$')) continue;
     if (isQiyunItemSuppressed(qVal)) continue;
     activeCount += 1;
 
-    const eff = String(safeVal(qVal?.效果) || '');
-    if (qName.startsWith('真·') || /无视.{0,6}(?:境界|位格|压制|ΔDC)/.test(eff)) {
+    const rawEff = String(safeVal(qVal?.效果) || '').trim();
+    const sideEff = String(safeVal(sidecarComp[qName]) || '').trim();
+    const eff = rawEff && sideEff && !rawEff.includes(sideEff) ? `${rawEff}；${sideEff}` : (rawEff || sideEff);
+    const isTrue = /^真[·・]/.test(qName);
+    const preset = lookupCanonicalFortunePreset(qName, eff);
+
+    if (hasUnboundedIgnoreSuppression(eff, isTrue) || preset?.ignoreSuppression) {
       ignoreSuppression = true;
     }
-    const deltaHit = eff.match(/ΔDC\s*[≤<=]\s*(\d+)/i);
+
+    const deltaHit = eff.match(CROSS_REALM_DELTA_RE);
     if (deltaHit) {
       crossRealmDelta = Math.max(crossRealmDelta, Number(deltaHit[1]) || 0);
+    } else if (preset?.crossDelta) {
+      crossRealmDelta = Math.max(crossRealmDelta, preset.crossDelta);
     }
 
-    const dcPlus = eff.match(/检定[^。；\n]{0,10}?DC\s*\+\s*(\d+)/i);
-    const dcReduce = eff.match(/(?:我方|自身|洞察|破防|交涉|魅惑|神魂|任务|鉴定|寻宝|截胡)?[^。；\n]{0,8}?检定[^。；\n]{0,8}?DC\s*[-−]\s*(\d+)/i);
-    if (dcPlus) {
-      bonusDc += Number(dcPlus[1]) || 0;
-    } else if (dcReduce && !/对方定力.{0,6}DC\s*[-−]/.test(eff)) {
-      bonusDc += Number(dcReduce[1]) || 0;
+    const explicitDc = extractSingleFortuneDcBonus(eff);
+    if (explicitDc !== 0) {
+      bonusDc += explicitDc;
+    } else if (preset?.dc) {
+      bonusDc += preset.dc;
     }
 
-    const multMatches = eff.matchAll(/[×x]\s*(\d+(?:\.\d+)?)/gi);
+    let foundExplicitMult = false;
+    const multMatches = eff.matchAll(
+      /[×x]\s*(\d+(?:\.\d+)?)(\s*[%％])?(?:~[×x]?(\d+(?:\.\d+)?)(\s*[%％])?)?/gi
+    );
     for (const m of multMatches) {
-      const mv = Number(m[1]);
-      if (Number.isFinite(mv) && mv > maxMultiplier && mv <= 10000) {
-        maxMultiplier = mv;
+      const hasHi = Boolean(m[3]);
+      const rawN = Number(hasHi ? m[3] : m[1]);
+      const isPct = Boolean(hasHi ? m[4] : m[2]);
+      const mv = isPct ? Number((rawN / 100).toFixed(2)) : rawN;
+      if (Number.isFinite(mv) && mv > 1 && mv <= 10000) {
+        foundExplicitMult = true;
+        if (mv > maxMultiplier) maxMultiplier = mv;
       }
     }
-    if (/万倍/.test(eff)) maxMultiplier = Math.max(maxMultiplier, 10000);
-    else if (/百倍/.test(eff)) maxMultiplier = Math.max(maxMultiplier, 100);
-    else if (/十倍/.test(eff)) maxMultiplier = Math.max(maxMultiplier, 10);
+    if (/万倍/.test(eff)) {
+      foundExplicitMult = true;
+      maxMultiplier = Math.max(maxMultiplier, 10000);
+    } else if (/千倍/.test(eff)) {
+      foundExplicitMult = true;
+      maxMultiplier = Math.max(maxMultiplier, 1000);
+    } else if (/百倍/.test(eff)) {
+      foundExplicitMult = true;
+      maxMultiplier = Math.max(maxMultiplier, 100);
+    } else if (/十倍/.test(eff)) {
+      foundExplicitMult = true;
+      maxMultiplier = Math.max(maxMultiplier, 10);
+    } else if (!foundExplicitMult && preset?.mult && preset.mult > maxMultiplier) {
+      maxMultiplier = preset.mult;
+    }
 
-    const cultHit = eff.match(/(?:修炼|参悟|反哺|效率|增速)[^。；\n]{0,8}?\+\s*(\d+)%/);
+    const cultHit = eff.match(/(?:双修|修炼|参悟|反哺|效率|增速|修为)[^。；;，,%×]{0,10}?[+＋]\s*(\d+)(?:~(\d+))?%/);
     if (cultHit) {
-      cultivationPct += Number(cultHit[1]) || 0;
+      cultivationPct += Number(cultHit[2] || cultHit[1]) || 0;
+    } else {
+      const cultMult = eff.match(/(?:双修|修炼|修为)[^。；;，,%]{0,8}?[×x]\s*(\d+(?:\.\d+)?)(\s*[%％])?/i);
+      if (cultMult) {
+        const cn = cultMult[2] ? Number(cultMult[1]) / 100 : Number(cultMult[1]);
+        if (Number.isFinite(cn) && cn > 1) cultivationPct += Math.round((cn - 1) * 100);
+      } else if (preset?.cultPct) {
+        cultivationPct += preset.cultPct;
+      }
     }
   }
 
@@ -323,34 +516,51 @@ export function computeRealHeroBonuses(heroRealm, qiyunMap) {
 }
 
 /**
- * Pure S0 helper: splits real fortune effect description into clean clauses.
+ * Pure S0 helper: splits real fortune effect description into clean clauses,
+ * enriching brief chips via canonical preset lookup when the save lacks explicit numeric tags.
  */
-export function extractRealFortuneClauses(rawEffect) {
+export function extractRealFortuneClauses(rawEffect, fortuneName = '') {
   const cleaned = String(safeVal(rawEffect) || '').trim();
+  const explicitTags = [];
+  const pushTag = (t) => {
+    const clean = String(t || '').trim();
+    if (clean && !explicitTags.includes(clean) && explicitTags.length < 4) {
+      explicitTags.push(clean);
+    }
+  };
+
+  if (cleaned) {
+    const tagPatterns = [
+      /DC\s*[+＋−-]\s*\d+/gi,
+      /ΔDC\s*[≤>=<]+\s*\d+/gi,
+      /[×x]\s*\d+(?:\.\d+)?\s*[%％倍]?/gi,
+      /(?:十倍|百倍|千倍|万倍)/g,
+      /[+＋−-]\s*\d+%/g,
+    ];
+    for (const re of tagPatterns) {
+      for (const hit of cleaned.matchAll(re)) {
+        pushTag(hit[0].replace(/\s+/g, ''));
+      }
+    }
+  }
+
+  if (explicitTags.length === 0 && fortuneName) {
+    const preset = lookupCanonicalFortunePreset(fortuneName, cleaned);
+    if (preset) {
+      if (preset.dc) pushTag(`检定+${preset.dc}`);
+      if (preset.mult && preset.mult > 1) pushTag(`×${preset.mult}`);
+      if (preset.ignoreSuppression) pushTag('真·无视压制');
+      else if (preset.crossDelta) pushTag(`越阶Δ${preset.crossDelta}`);
+    }
+  }
+
   if (!cleaned) {
-    return { clauses: ['道韵内敛，随宿主本源运转生效'], explicitTags: [] };
+    return { clauses: ['道韵内敛，随宿主本源运转生效'], explicitTags };
   }
   const clauses = cleaned
     .split(/[；;\n。]+/)
     .map((s) => s.trim())
     .filter(Boolean);
-
-  const explicitTags = [];
-  const tagPatterns = [
-    /DC\s*[+−-]\s*\d+/gi,
-    /ΔDC\s*[≤>=<]+\s*\d+/gi,
-    /[×x]\s*\d+(?:\.\d+)?\s*倍?/gi,
-    /(?:十倍|百倍|千倍|万倍)/g,
-    /[+−-]\s*\d+%/g,
-  ];
-  for (const re of tagPatterns) {
-    for (const hit of cleaned.matchAll(re)) {
-      const token = hit[0].replace(/\s+/g, '');
-      if (token && !explicitTags.includes(token) && explicitTags.length < 4) {
-        explicitTags.push(token);
-      }
-    }
-  }
 
   return {
     clauses: clauses.length > 0 ? clauses : [cleaned],
@@ -794,10 +1004,138 @@ export function syncExtensionPromptWithHost(params) {
   return { activeOnDaoyuan, promptText };
 }
 
+const BARE_SIDECAR_START_RE = /^\{\s*"(?:在场|气运补全|ext_panels)"\s*:/;
+const BARE_SIDECAR_INLINE_RE = /\{\s*"(?:在场|气运补全|ext_panels)"\s*:/;
+
 /**
- * Non-destructive streaming-safe DOM purifier:
- * hides `<MysticEyeData>` / `<mystic_eye_data>` / `<daoyuan_qiyun>` / `<Daoyuan_MysticEye_Rule>` / legacy `<htmlcontent>`
- * across single-block, multi-paragraph, and unclosed streaming tails while NEVER touching `<StatusPlaceHolderImpl/>` or `<UpdateVariable>`.
+ * Counts net `{` / `}` brace balance of a text fragment while respecting JSON string literals and escapes.
+ */
+function countJsonBraceDelta(text) {
+  let delta = 0;
+  let inStr = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inStr) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inStr = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+    } else if (ch === '{') {
+      delta += 1;
+    } else if (ch === '}') {
+      delta -= 1;
+    }
+  }
+  return delta;
+}
+
+/**
+ * Finds the end index (exclusive) of a balanced JSON object starting at `startIdx`, or -1 if unclosed.
+ */
+function findBalancedJsonEnd(text, startIdx) {
+  let depth = 0;
+  let inStr = false;
+  let escaped = false;
+  for (let i = startIdx; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inStr) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inStr = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return -1;
+}
+
+function isProtectedStatusElement(el, txt) {
+  if (!el) return true;
+  if (txt.includes('<UpdateVariable') || txt.includes('<StatusPlaceHolderImpl')) return true;
+  if (typeof el.querySelector === 'function') {
+    if (el.querySelector('img, details, iframe, [class*="nyp-"], StatusPlaceHolderImpl, UpdateVariable')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Non-destructively strips an inline trailing bare-JSON sidecar block from a mixed paragraph
+ * like `<p>她轻叹一声，拂袖转身。<br>{"在场":{"林若悠":{"唤醒":12}}}</p>` while preserving 100% of preceding prose.
+ * Returns `{ stripped: boolean, stillOpenDepth: number }`.
+ */
+function truncateInlineTailBareJson(el) {
+  if (!el) return { stripped: false, stillOpenDepth: 0 };
+  const rawHtml = typeof el.innerHTML === 'string' ? el.innerHTML : '';
+  if (rawHtml) {
+    // Match trailing bare JSON object (optionally preceded by `<br>`, whitespace, or `<code>` wrapper)
+    const match = rawHtml.match(
+      /(?:<br\s*\/?>|\r?\n|\s)*(?:<code\b[^>]*>\s*)?(\{\s*(?:&quot;|")?(?:在场|气运补全|ext_panels)(?:&quot;|")?\s*:[\s\S]*)$/i
+    );
+    if (match && typeof match.index === 'number') {
+      const prefix = rawHtml.slice(0, match.index).replace(/(?:<br\s*\/?>|\s)+$/i, '');
+      const tailPlain = match[1]
+        .replace(/<[^>]+>/g, '')
+        .replace(/&quot;/g, '"')
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .trim();
+      const endPos = findBalancedJsonEnd(tailPlain, 0);
+      const isCleanTail = endPos > 0 ? tailPlain.slice(endPos).trim().length === 0 : true;
+      if (prefix.trim().length > 0 && isCleanTail) {
+        el.innerHTML = prefix;
+        const delta = endPos > 0 ? 0 : Math.max(1, countJsonBraceDelta(tailPlain));
+        return { stripped: true, stillOpenDepth: delta };
+      }
+    }
+  }
+
+  // Fallback for lightweight text-only DOM mocks without `innerHTML`
+  const txt = String(el.textContent || '');
+  const m = BARE_SIDECAR_INLINE_RE.exec(txt);
+  if (m && typeof m.index === 'number' && m.index > 0) {
+    const prefix = txt.slice(0, m.index).trimEnd();
+    const tail = txt.slice(m.index).trim();
+    const endPos = findBalancedJsonEnd(tail, 0);
+    const isCleanTail = endPos > 0 ? tail.slice(endPos).trim().length === 0 : true;
+    if (prefix.length > 0 && isCleanTail) {
+      el.textContent = prefix;
+      const delta = endPos > 0 ? 0 : Math.max(1, countJsonBraceDelta(tail));
+      return { stripped: true, stillOpenDepth: delta };
+    }
+  }
+
+  return { stripped: false, stillOpenDepth: 0 };
+}
+
+/**
+ * Non-destructive three-state streaming-safe DOM purifier:
+ *  1. Standalone tags (`<MysticEyeData>`, `<mystic_eye_data>`, `<daoyuan_qiyun>`, `<Daoyuan_MysticEye_Rule>`, `<htmlcontent>`)
+ *     and standalone stripped-tag bare JSON (`{"在场":...}` / `{"气运补全":...}` / `{"ext_panels":...}`)
+ *  2. Inline mixed-paragraph tail truncation (`<p>剧情正文<br>{"在场":{...}}</p>` -> preserves story prose 100%)
+ *  3. Multi-paragraph brace-balanced bare JSON spans split by blank lines across consecutive sibling `<p>` blocks
+ * NEVER touches `<StatusPlaceHolderImpl/>` or `<UpdateVariable>`.
  * @param {ParentNode | null | undefined} rootDoc
  */
 export function purifyMysticEyeDomNodes(rootDoc) {
@@ -812,17 +1150,23 @@ export function purifyMysticEyeDomNodes(rootDoc) {
 
   rootDoc.querySelectorAll('.mes_text').forEach((mesEl) => {
     let insideOpenSidecar = false;
+    let openBareJsonDepth = 0;
+
     Array.from(mesEl.children || []).forEach((child) => {
       const tagUpper = String(child.tagName || '').toUpperCase();
       if (SAFE_HIDE_TAGS.has(tagUpper)) {
         child.style.display = 'none';
         return;
       }
+
       const txt = String(child.textContent || '').trim();
-      if (txt.includes('<UpdateVariable') || txt.includes('<StatusPlaceHolderImpl')) {
+      if (isProtectedStatusElement(child, txt)) {
         insideOpenSidecar = false;
+        openBareJsonDepth = 0;
         return;
       }
+
+      // Continuation of unclosed <MysticEyeData> tag
       if (insideOpenSidecar) {
         child.style.display = 'none';
         if (/<\/(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)>/i.test(txt)) {
@@ -830,11 +1174,49 @@ export function purifyMysticEyeDomNodes(rootDoc) {
         }
         return;
       }
+
+      // State 3: Continuation of multi-paragraph bare JSON split by Markdown blank lines
+      if (openBareJsonDepth > 0) {
+        const looksLikeJsonFragment =
+          /^[}\],"]/.test(txt) ||
+          /^"[^"]+"\s*:/.test(txt) ||
+          /^[{\s]*"[^"]+"\s*:/.test(txt) ||
+          /^[}\]\s,;]+$/.test(txt);
+        if (looksLikeJsonFragment) {
+          child.style.display = 'none';
+          openBareJsonDepth += countJsonBraceDelta(txt);
+          if (openBareJsonDepth <= 0) openBareJsonDepth = 0;
+          return;
+        }
+        // Story prose resumed unexpectedly -> bail out safely without hiding story text
+        openBareJsonDepth = 0;
+      }
+
       if (tagUpper === 'P' || tagUpper === 'PRE' || tagUpper === 'CODE' || tagUpper === 'DIV') {
+        // State 1A: Explicit <MysticEyeData> tag inside text block
         if (/^<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)(?:[\s>]|$)/i.test(txt)) {
           child.style.display = 'none';
           if (!/<\/(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)>/i.test(txt)) {
             insideOpenSidecar = true;
+          }
+          return;
+        }
+
+        // State 1B: Stripped-tag standalone bare JSON block (`{"在场":...}`, `{"气运补全":...}`, `{"ext_panels":...}`)
+        if (BARE_SIDECAR_START_RE.test(txt)) {
+          child.style.display = 'none';
+          const endPos = findBalancedJsonEnd(txt, 0);
+          if (endPos < 0) {
+            openBareJsonDepth = Math.max(1, countJsonBraceDelta(txt));
+          }
+          return;
+        }
+
+        // State 2: Mixed paragraph (`<p>剧情正文<br>{"在场":{...}}</p>`) -> truncate ONLY trailing sidecar JSON
+        if (BARE_SIDECAR_INLINE_RE.test(txt)) {
+          const res = truncateInlineTailBareJson(child);
+          if (res.stripped && res.stillOpenDepth > 0) {
+            openBareJsonDepth = res.stillOpenDepth;
           }
         }
       }

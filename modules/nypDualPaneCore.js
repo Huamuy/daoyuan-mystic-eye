@@ -487,10 +487,15 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     const st = flipState[side];
     const myToken = st.token;
 
+    const toRect = toEl.getBoundingClientRect();
+    const targetDia = Math.max(40, Math.round(toRect?.width || 56));
+    const halfDia = targetDia / 2;
     const proxy = document.createElement('div');
     proxy.className = 'nyp-flip-circle';
-    proxy.style.left = `${Math.round(toCenter.cx - 28)}px`;
-    proxy.style.top = `${Math.round(toCenter.cy - 28)}px`;
+    proxy.style.width = `${targetDia}px`;
+    proxy.style.height = `${targetDia}px`;
+    proxy.style.left = `${Math.round(toCenter.cx - halfDia)}px`;
+    proxy.style.top = `${Math.round(toCenter.cy - halfDia)}px`;
     const img = document.createElement('img');
     img.src = imgSrc;
     img.alt = '';
@@ -720,6 +725,17 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
           callbacks.onVisionTabChange?.(charName, targetId);
         });
       });
+      const tabBar = view.querySelector('.nyp-vision-tabs');
+      if (tabBar && tabBar.dataset.nypWheelBound !== '1') {
+        tabBar.dataset.nypWheelBound = '1';
+        tabBar.addEventListener('wheel', (ev) => {
+          if (tabBar.scrollWidth <= tabBar.clientWidth) return;
+          if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) {
+            ev.preventDefault();
+            tabBar.scrollLeft += ev.deltaY;
+          }
+        }, { passive: false });
+      }
     });
     leftL2.querySelectorAll('.nyp-orbit-quote, .nyp-orbit-quote-only, .nyp-desc').forEach((qEl) => {
       qEl.addEventListener('click', (ev) => { ev.stopPropagation(); qEl.classList.toggle('is-expanded'); });
@@ -831,6 +847,16 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       if (match) {
         const bodyEl = view.querySelector('.nyp-char-l2-body');
         if (bodyEl) bodyEl.scrollTop = 0;
+        // Guarantee at least one vision tab/panel is active if tabs exist
+        const tabs = view.querySelectorAll('.nyp-vision-tab[data-vision-module]');
+        if (tabs.length > 0 && !view.querySelector('.nyp-vision-tab.is-active')) {
+          const firstId = tabs[0].getAttribute('data-vision-module') || '';
+          tabs[0].classList.add('is-active');
+          tabs[0].setAttribute('aria-selected', 'true');
+          view.querySelectorAll('.nyp-vision-panel[data-vision-panel]').forEach((p) => {
+            p.classList.toggle('is-active', p.getAttribute('data-vision-panel') === firstId);
+          });
+        }
         if (animateSwitch && !reduceMotion) { void view.offsetWidth; view.classList.add('is-switching'); }
         callbacks.onCharActiveChange?.(view.getAttribute('data-char-name') || '', charKey);
       }
@@ -838,6 +864,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     leftL2.querySelectorAll('.nyp-rail-item').forEach((item) => {
       item.classList.toggle('is-active', item.getAttribute('data-char-key') === charKey);
     });
+    syncAllRails();
   };
 
   const openLeftChar = (charKey, sourceRowEl, opts = {}) => {

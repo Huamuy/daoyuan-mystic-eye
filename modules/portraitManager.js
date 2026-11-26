@@ -194,6 +194,33 @@ export function normalizePortraitAssetKey(raw) {
   return stripped;
 }
 
+const GENERIC_BANNER_OR_COVER_RE =
+  /(?:道渊(?:5\.5)?|状态栏|封面|横幅|标题图|背景图|logo|banner|cover|header_bg|title_bg|status_bg|watermark|bg_banner)/i;
+
+/**
+ * Checks whether a portrait URL or label looks like a generic world-card cover, status-bar banner,
+ * or decorative background rather than an individual character portrait.
+ */
+export function isGenericBannerOrCoverPortrait(url, nameHint = '') {
+  const u = String(url || '').trim();
+  const hint = String(nameHint || '').trim();
+  if (!u) return true;
+  let decodedUrl = u;
+  try {
+    decodedUrl = decodeURIComponent(u);
+  } catch {
+    decodedUrl = u;
+  }
+  if (/\/characters\/[^/]*道渊/i.test(decodedUrl)) return true;
+  if (GENERIC_BANNER_OR_COVER_RE.test(decodedUrl) && !CANONICAL_ID_BY_NAME.has(normalizePortraitAssetKey(hint))) {
+    return true;
+  }
+  if (hint && GENERIC_BANNER_OR_COVER_RE.test(hint) && !CANONICAL_ID_BY_NAME.has(normalizePortraitAssetKey(hint))) {
+    return true;
+  }
+  return false;
+}
+
 export function isPlaceholderPortraitSrc(url) {
   const s = String(url || '').trim();
   if (!s) return true;
@@ -718,6 +745,55 @@ export function createPortraitManager(opts = {}) {
       // ignore
     }
 
+    // 5. Card / Lorebook offline portrait alias dicts (non-blocking scan, strictly skips world cover)
+    try {
+      const ctx = getStContext();
+      const ch = Array.isArray(ctx?.characters) ? ctx.characters[ctx.characterId] : null;
+      const extData = ch?.data?.extensions || ch?.extensions || {};
+      const candidateDicts = [
+        extData?.daoyuan_portraits,
+        extData?.portraits,
+        extData?.nyp_portraits,
+        ctx?.extensionSettings?.daoyuan_portraits,
+      ];
+      for (const dict of candidateDicts) {
+        if (dict && typeof dict === 'object') {
+          ingestImageDict(nativeApiMap, dict);
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    // 6. Browser CacheStorage zero-decode index (daoyuan / portrait image caches)
+    try {
+      if (typeof win?.caches?.keys === 'function') {
+        const cacheNames = await win.caches.keys();
+        for (const cName of cacheNames) {
+          if (!/daoyuan|portrait|image|status/i.test(cName)) continue;
+          try {
+            const cache = await win.caches.open(cName);
+            const reqs = await cache.keys();
+            for (const req of reqs) {
+              const reqUrl = String(req?.url || '');
+              if (!/\.(?:webp|png|jpe?g|avif)(?:[?#].*)?$/i.test(reqUrl)) continue;
+              if (isGenericBannerOrCoverPortrait(reqUrl)) continue;
+              const seg = decodeURIComponent((reqUrl.split('/').pop() || '').split(/[?#]/)[0]);
+              const nk = normalizePortraitAssetKey(seg);
+              if (!nk || nk.length > 24) continue;
+              if (!nativeApiMap.has(nk)) {
+                nativeApiMap.set(nk, reqUrl);
+              }
+            }
+          } catch {
+            // ignore individual cache error
+          }
+        }
+      }
+    } catch {
+      // ignore CacheStorage unavailable
+    }
+
     if (nativeApiMap.size !== prevSize) changed = true;
     return changed;
   }
@@ -756,20 +832,55 @@ export function createPortraitManager(opts = {}) {
   async function sniffFloorMvuStatusBarPortraits() {
     if (!doc) return 0;
     let found = 0;
-    const collectFromDoc = async (targetDoc) => {
+    const candidatePairs = [];
+    const urlToNames = new Map();
+
+    const collectCandidatesFromDoc = (targetDoc) => {
       if (!targetDoc) return;
-      const imgs = targetDoc.querySelectorAll('#chat img, .mes_text img, [data-char-name] img');
+      const imgs = targetDoc.querySelectorAll('#chat .mes_text img, [data-char-name] img');
       for (const img of imgs) {
+        // Never sniff SillyTavern left-gutter chat avatars or our own HUD elements
+        if (img.closest?.('.avatar, #nyp-mvu-floating-drawer, #nyp-global-lightbox')) continue;
         const src = img.getAttribute('src') || img.currentSrc || '';
         if (!isValidPortraitSrc(src) || deadUrlSet.has(src)) continue;
+
         const nameHint =
           img.getAttribute('data-char-name') ||
+          img.closest?.('[data-char-name]')?.getAttribute?.('data-char-name') ||
           img.getAttribute('alt') ||
           img.getAttribute('title') ||
-          img.closest?.('[data-char-name]')?.getAttribute?.('data-char-name') ||
           '';
+        if (isGenericBannerOrCoverPortrait(src, nameHint)) continue;
+
+        // Reject wide landscape banners / decorative status-bar headers (naturalWidth > naturalHeight * 1.15)
+        const nw = Number(img.naturalWidth || 0);
+        const nh = Number(img.naturalHeight || 0);
+        if (nw > 0 && nh > 0 && nw > nh * 1.15) continue;
+
         const nk = normalizePortraitAssetKey(nameHint);
-        if (!nk || nk.length > 24) continue;
+        if (!nk || nk.length > 24 || GENERIC_BANNER_OR_COVER_RE.test(nk)) continue;
+
+        if (!urlToNames.has(src)) urlToNames.set(src, new Set());
+        urlToNames.get(src).add(nk);
+        candidatePairs.push({ nk, src, img });
+      }
+    };
+
+    try {
+      collectCandidatesFromDoc(doc);
+      const iframes = doc.querySelectorAll('#chat iframe');
+      for (const fr of iframes) {
+        try {
+          if (fr.contentDocument) collectCandidatesFromDoc(fr.contentDocument);
+        } catch {
+          // cross-origin iframe
+        }
+      }
+
+      for (const { nk, src, img } of candidatePairs) {
+        // Reject shared decorative cover/banner images bound to >= 2 distinct characters
+        const namesUsingUrl = urlToNames.get(src);
+        if (namesUsingUrl && namesUsingUrl.size >= 2) continue;
         if (domSniffMap.has(nk)) continue;
 
         if (src.startsWith('blob:')) {
@@ -781,18 +892,6 @@ export function createPortraitManager(opts = {}) {
         } else {
           domSniffMap.set(nk, src);
           found += 1;
-        }
-      }
-    };
-
-    try {
-      await collectFromDoc(doc);
-      const iframes = doc.querySelectorAll('#chat iframe');
-      for (const fr of iframes) {
-        try {
-          if (fr.contentDocument) await collectFromDoc(fr.contentDocument);
-        } catch {
-          // cross-origin iframe
         }
       }
     } catch {
@@ -832,35 +931,81 @@ export function createPortraitManager(opts = {}) {
     return false;
   }
 
-  function resolveStNativeAvatar(isUser) {
+  /**
+   * Resolves SillyTavern native avatar with STRICT World-Card Cover vs Player Persona separation:
+   *  - Protagonist (`isUser === true`): ONLY reads Player Persona avatar (`user_avatar` / `#user_avatar_block` /
+   *    `#chat .mes[is_user="true"] .avatar img`), NEVER reads `characters[characterId].avatar`!
+   *  - NPC (`isUser === false`): NEVER returns `characters[characterId].avatar` on multi-character world cards
+   *    like《道渊 5.5》(where it is the black-and-white "道渊" world-card cover!). Only allowed if the card
+   *    is a single-character card whose exact normalized name equals `targetName`.
+   */
+  function resolveStNativeAvatar(isUser, targetName = '') {
     try {
       const ctx = getStContext();
-      if (!ctx) return '';
       if (isUser) {
-        const uAvatar = ctx.user_avatar || win?.user_avatar || '';
+        const uAvatar = ctx?.user_avatar || win?.user_avatar || '';
         if (typeof uAvatar === 'string' && uAvatar.trim()) {
           if (/^(?:https?:\/\/|data:image\/|\/)/.test(uAvatar)) return uAvatar;
           return `/User Avatars/${encodeURIComponent(uAvatar)}`;
         }
+        // Fallback to live Player Persona avatar rendered in SillyTavern DOM
+        if (doc && typeof doc.querySelector === 'function') {
+          const domPersonaImg =
+            doc.querySelector('#user_avatar_block .avatar.selected img') ||
+            doc.querySelector('#chat .mes[is_user="true"] .avatar img');
+          const domSrc = domPersonaImg?.getAttribute?.('src') || domPersonaImg?.currentSrc || '';
+          if (isValidPortraitSrc(domSrc) && !isGenericBannerOrCoverPortrait(domSrc)) {
+            return domSrc;
+          }
+        }
         return '';
       }
+
+      if (!ctx) return '';
       const ch = Array.isArray(ctx.characters) ? ctx.characters[ctx.characterId] : null;
-      const cAvatar = ch?.avatar || '';
-      if (typeof cAvatar === 'string' && cAvatar.trim()) {
-        if (/^(?:https?:\/\/|data:image\/|\/)/.test(cAvatar)) return cAvatar;
-        return `/characters/${encodeURIComponent(cAvatar)}`;
+      const cardName = String(ch?.name || '').trim();
+      const cAvatar = String(ch?.avatar || '').trim();
+      if (!cAvatar) return '';
+
+      // Block multi-character world-card covers (such as 《道渊 5.5》) from ever binding to NPCs
+      if (/道渊|5\.5|世界|合集|模拟器|rpg/i.test(cardName) || isGenericBannerOrCoverPortrait(cAvatar, cardName)) {
+        return '';
       }
+
+      const normCard = normalizePortraitAssetKey(cardName);
+      const normTarget = normalizePortraitAssetKey(targetName);
+      if (!normTarget || !normCard || normCard !== normTarget) {
+        return '';
+      }
+
+      if (/^(?:https?:\/\/|data:image\/|\/)/.test(cAvatar)) return cAvatar;
+      return `/characters/${encodeURIComponent(cAvatar)}`;
     } catch {
       // ignore
     }
     return '';
   }
 
+  function isCleanLibraryPickerEntry(item) {
+    if (!item || !item.id) return false;
+    const lbl = String(item.labelHint || item.normKey || item.key || '').trim();
+    if (!lbl || /^(?:unknown|null|undefined|none|default)$/i.test(lbl)) return false;
+    if (GENERIC_BANNER_OR_COVER_RE.test(lbl) && !CANONICAL_ID_BY_NAME.has(normalizePortraitAssetKey(lbl))) {
+      return false;
+    }
+    const hasLazyIdb = item.sourceType === 'daoyuan-idb' && item.dbName && item.storeName && item.rawKey !== undefined;
+    if (!hasLazyIdb) {
+      if (!item.url || !isValidPortraitSrc(item.url) || deadUrlSet.has(item.url)) return false;
+      if (isGenericBannerOrCoverPortrait(item.url, lbl)) return false;
+    }
+    return true;
+  }
+
   function rebuildLocalLibraryIndex() {
     const seen = new Set();
     const next = [];
     const pushItem = (item) => {
-      if (!item || !item.id || seen.has(item.id)) return;
+      if (!isCleanLibraryPickerEntry(item) || seen.has(item.id)) return;
       seen.add(item.id);
       next.push(item);
     };
@@ -888,6 +1033,24 @@ export function createPortraitManager(opts = {}) {
         url: u,
       });
     }
+    // Preserve zero-decode IDB descriptors right after custom & native API
+    for (const item of localLibIndex) {
+      if (item.sourceType === 'daoyuan-idb') {
+        pushItem(item);
+      }
+    }
+    for (const [k, v] of officialCacheMap.entries()) {
+      const u = pickBestVariantPortrait(v, {});
+      if (!u || deadUrlSet.has(u)) continue;
+      pushItem({
+        id: `official:${k}`,
+        key: k,
+        normKey: normalizePortraitAssetKey(k) || k,
+        labelHint: k,
+        sourceType: 'official-cache',
+        url: u,
+      });
+    }
     for (const [k, v] of siblingPoolMap.entries()) {
       const u = pickBestVariantPortrait(v, {});
       if (!u || deadUrlSet.has(u)) continue;
@@ -911,18 +1074,6 @@ export function createPortraitManager(opts = {}) {
         url: u,
       });
     }
-    for (const [k, v] of officialCacheMap.entries()) {
-      const u = pickBestVariantPortrait(v, {});
-      if (!u || deadUrlSet.has(u)) continue;
-      pushItem({
-        id: `official:${k}`,
-        key: k,
-        normKey: normalizePortraitAssetKey(k) || k,
-        labelHint: k,
-        sourceType: 'official-cache',
-        url: u,
-      });
-    }
     for (const [k, u] of seedFallbackMap.entries()) {
       if (!u || deadUrlSet.has(u)) continue;
       pushItem({
@@ -933,12 +1084,6 @@ export function createPortraitManager(opts = {}) {
         sourceType: 'seed',
         url: u,
       });
-    }
-    // Preserve zero-decode IDB descriptors already indexed
-    for (const item of localLibIndex) {
-      if (item.sourceType === 'daoyuan-idb') {
-        pushItem(item);
-      }
     }
 
     localLibIndex = next;
@@ -999,6 +1144,15 @@ export function createPortraitManager(opts = {}) {
 
   /**
    * Resolves the highest-priority valid portrait for a character or protagonist.
+   * Priority Order (strictly prevents #chat banner sniff from overriding official/IDB portraits):
+   *   1. User Custom Portraits (IndexedDB upload / URL / batch pack)
+   *   2. Daoyuan Native APIs / Card Aliases / CacheStorage / Original Card `daoyuan_status_assets` IDB
+   *   3. Official Daoyuan Portrait Library Cache (`daoyuan_images_cache_v2` / repo)
+   *   4. Sibling Status Bar Memory Pool
+   *   5. Strictly Filtered `#chat` DOM Sniff (landscape & shared-cover rejected)
+   *   6. Seed Fallback (Sandbox presets)
+   *   7. SillyTavern Persona Avatar (Protagonist ONLY; World-Card cover blocked for NPCs!)
+   *   8. Built-in Ink-Seal SVG Crest Fallback
    */
   function resolvePortraitForTarget(charMeta = {}, heroContext = {}) {
     const rawName = String(charMeta.name || '').trim();
@@ -1028,6 +1182,7 @@ export function createPortraitManager(opts = {}) {
         const raw = mapObj.get(key);
         const url = typeof raw === 'object' && raw?.url ? raw.url : pickBestVariantPortrait(raw, charMeta);
         if (url && isValidPortraitSrc(url) && !deadUrlSet.has(url)) {
+          if (sourceType !== 'custom' && isGenericBannerOrCoverPortrait(url, rawName)) continue;
           return { url, fallbackUrl, sourceType, sourceLabel, matchedKey: key };
         }
       }
@@ -1038,23 +1193,11 @@ export function createPortraitManager(opts = {}) {
     const p1 = pickFromMap(customMap, 'custom', '本地自定义');
     if (p1) return p1;
 
-    // Priority 2: Daoyuan Native APIs (WorkshopAPI / prefs v2)
-    const p2 = pickFromMap(nativeApiMap, 'native-api', '道渊原生库');
-    if (p2) return p2;
+    // Priority 2A: Daoyuan Native APIs / Card Offline Aliases / CacheStorage
+    const p2a = pickFromMap(nativeApiMap, 'native-api', '道渊原生库');
+    if (p2a) return p2a;
 
-    // Priority 3: Sibling Status Bar Memory Pool
-    const p3 = pickFromMap(siblingPoolMap, 'sibling-pool', '状态栏内存池');
-    if (p3) return p3;
-
-    // Priority 4: #chat DOM Sniffed Portraits
-    const p4 = pickFromMap(domSniffMap, 'dom-sniff', '楼层立绘嗅探');
-    if (p4) return p4;
-
-    // Priority 5: Official Image Cache (jsDelivr / GitHub)
-    const p5 = pickFromMap(officialCacheMap, 'official-cache', '道渊官图库');
-    if (p5) return p5;
-
-    // Priority 6: Hydrated Zero-Decode IDB Entry (triggers background hydration if not hydrated yet)
+    // Priority 2B: Hydrated Zero-Decode Original Card IDB Entry (`daoyuan_status_assets`)
     for (const key of candidateKeys) {
       const idbEntry = localLibIndex.find(
         (it) => it.sourceType === 'daoyuan-idb' && (it.normKey === key || it.key === key)
@@ -1064,25 +1207,36 @@ export function createPortraitManager(opts = {}) {
         if (hydrated && !deadUrlSet.has(hydrated)) {
           return { url: hydrated, fallbackUrl, sourceType: 'daoyuan-idb', sourceLabel: '原卡本地库', matchedKey: key };
         }
-        // Trigger async hydration for next patch
         void hydrateLibraryEntry(idbEntry).then((u) => {
           if (u && !destroyed) bumpRevision('idb-hydrate');
         });
       }
     }
 
-    // Priority 7: Seed portraits (sandbox presets / explicit overrides)
-    const p7 = pickFromMap(seedFallbackMap, 'seed', '工坊预置立绘');
-    if (p7) return p7;
+    // Priority 3: Official Daoyuan Image Cache (jsDelivr / GitHub / localStorage cache)
+    const p3 = pickFromMap(officialCacheMap, 'official-cache', '道渊官图库');
+    if (p3) return p3;
 
-    // Priority 8: SillyTavern Native Avatar (user_avatar / character card avatar)
-    const stAvatar = resolveStNativeAvatar(isUser);
+    // Priority 4: Sibling Status Bar Memory Pool
+    const p4 = pickFromMap(siblingPoolMap, 'sibling-pool', '状态栏内存池');
+    if (p4) return p4;
+
+    // Priority 5: Strictly Filtered #chat DOM Sniffed Portraits (last resort before fallback)
+    const p5 = pickFromMap(domSniffMap, 'dom-sniff', '楼层立绘嗅探');
+    if (p5) return p5;
+
+    // Priority 6: Seed portraits (sandbox presets / explicit overrides)
+    const p6 = pickFromMap(seedFallbackMap, 'seed', '工坊预置立绘');
+    if (p6) return p6;
+
+    // Priority 7: SillyTavern Persona Avatar (Protagonist ONLY; World-Card cover blocked for NPCs)
+    const stAvatar = resolveStNativeAvatar(isUser, rawName);
     if (stAvatar && isValidPortraitSrc(stAvatar) && !deadUrlSet.has(stAvatar)) {
       return {
         url: stAvatar,
         fallbackUrl,
         sourceType: 'st-avatar',
-        sourceLabel: isUser ? '酒馆人设头像' : '角色卡头像',
+        sourceLabel: isUser ? '酒馆人设头像' : '单卡专属立绘',
         matchedKey: rawName,
       };
     }
@@ -1108,6 +1262,7 @@ export function createPortraitManager(opts = {}) {
       for (const [k, u] of lruHydratedMap.entries()) {
         if (u === failedUrl) lruHydratedMap.delete(k);
       }
+      rebuildLocalLibraryIndex();
     }
     return resolvePortraitForTarget(charMeta, heroContext);
   }
