@@ -799,7 +799,12 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-orbit-quote-only { margin-bottom: 9px; border-left: 2px solid rgba(226,194,133,0.36); padding: 2px 2px 2px 8px; font-size: 12px; color: #9EB5B0; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; touch-action: manipulation; }
   .nyp-orbit-quote-only.is-expanded { display: block; -webkit-line-clamp: unset; overflow: visible; color: #EEF2EC; }
 
-  .nyp-vision-tabs { display: flex; align-items: center; flex-wrap: nowrap; gap: 4px; height: 34px; min-height: 34px; max-height: 36px; min-width: 0; max-width: 100%; width: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; -webkit-overflow-scrolling: touch; margin-bottom: 8px; padding: 3px; border-radius: 8px; background: rgba(9,18,16,0.68); border: 1px solid rgba(226,194,133,0.18); }
+  .nyp-vision-tabs-shell { display: flex; align-items: center; gap: 3px; width: 100%; min-width: 0; max-width: 100%; margin-bottom: 8px; padding: 3px; border-radius: 8px; background: rgba(9,18,16,0.68); border: 1px solid rgba(226,194,133,0.18); }
+  .nyp-vtab-step { display: none; cursor: pointer; width: 22px; min-width: 22px; height: 26px; padding: 0; border-radius: 5px; border: 1px solid rgba(226,194,133,0.28); background: rgba(17,33,31,0.88); color: #E2C285; font-size: 13px; font-weight: 700; line-height: 1; align-items: center; justify-content: center; flex-shrink: 0; touch-action: manipulation; transition: background 0.14s ease, border-color 0.14s ease, opacity 0.14s ease; }
+  .nyp-vision-tabs-shell.is-overflowing .nyp-vtab-step { display: inline-flex; }
+  .nyp-vtab-step:hover:not(:disabled) { background: rgba(226,194,133,0.18); border-color: rgba(226,194,133,0.58); }
+  .nyp-vtab-step:disabled { opacity: 0.3; cursor: default; }
+  .nyp-vision-tabs { display: flex; align-items: center; flex-wrap: nowrap; gap: 4px; flex: 1 1 auto; height: 28px; min-height: 28px; max-height: 30px; min-width: 0; max-width: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
   .nyp-vision-tabs::-webkit-scrollbar { display: none; }
   .nyp-vision-tab { cursor: pointer; height: 26px; padding: 0 9px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: #9EB5B0; font-size: 12px; font-weight: 500; display: inline-flex; align-items: center; justify-content: center; white-space: nowrap; flex: 0 0 auto; touch-action: manipulation; transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease, transform 0.12s ease; }
   .nyp-vision-tab:hover:not(:disabled) { color: #EEF2EC; background: rgba(226,194,133,0.08); }
@@ -1005,6 +1010,10 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-qy-filter-btn:hover { color: #EEF2EC; border-color: rgba(226,194,133,0.48); }
   .nyp-qy-filter-btn:active { transform: scale(0.95); }
   .nyp-qy-filter-btn.is-active { background: rgba(226,194,133,0.2); border-color: #E2C285; color: #E2C285; font-weight: 700; }
+  .nyp-qy-filter-right { display: inline-flex; align-items: center; gap: 5px; flex-wrap: nowrap; flex-shrink: 0; }
+  .nyp-qy-collapse-btn { cursor: pointer; height: 22px; padding: 0 7px; border-radius: 999px; border: 1px solid rgba(226,194,133,0.34); background: rgba(17,33,31,0.82); color: #E2C285; font-size: 11.5px; font-weight: 600; white-space: nowrap; flex-shrink: 0; touch-action: manipulation; transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease; }
+  .nyp-qy-collapse-btn:hover { background: rgba(226,194,133,0.16); border-color: #E2C285; }
+  .nyp-qy-collapse-btn:active { transform: scale(0.95); }
   .nyp-qy-sup-badge { display: inline-flex; align-items: center; height: 22px; padding: 0 7px; border-radius: 999px; background: rgba(90,210,186,0.16); border: 1px solid rgba(90,210,186,0.44); color: #5AD2BA; font-size: 11.5px; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
   .nyp-qy-sup-badge.is-muted { background: rgba(158,181,176,0.12); border-color: rgba(158,181,176,0.3); color: #9EB5B0; }
 

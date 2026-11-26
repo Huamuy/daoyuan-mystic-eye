@@ -331,6 +331,23 @@ export function createStHostAdapter() {
     }
   }
 
+  async function triggerPortraitRescan(allowRemote = false) {
+    const pm = await ensurePortraitManager();
+    if (!pm) return null;
+    const snap = getSnapshot();
+    if (!snap.activeOnDaoyuan) return null;
+    const sd = snap.statData || {};
+    const known = [
+      ...Object.keys(sd.道侣 || {}),
+      ...Object.keys(sd.灵宠 || {}),
+      ...Object.keys(sd.人物 || {}),
+      ...Object.keys(sd.绝色榜 || {}),
+      ...Object.keys(snap.sidecarData?.在场 || {}),
+    ].filter((n) => n && !n.startsWith('$'));
+    pm.setKnownCharacterNames?.(known);
+    return pm.rescanAllPortraitSources(allowRemote);
+  }
+
   function destroy() {
     if (extraLockTimer) {
       clearTimeout(extraLockTimer);
@@ -349,6 +366,7 @@ export function createStHostAdapter() {
     getSnapshot,
     ensurePortraitManager,
     getPortraitManager: () => portraitManager,
+    triggerPortraitRescan,
     onPortraitChange: (cb) => {
       if (typeof cb === 'function') portraitListeners.add(cb);
       return () => portraitListeners.delete(cb);

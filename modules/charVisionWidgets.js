@@ -15,16 +15,17 @@
 import {
   CHAR_VISION_DOMAIN_LABELS,
   CHAR_VISION_DOMAIN_ORDER,
-  FORTUNE_UI_REGISTRY,
   isCharFortuneCompatibleWithTargetExt,
   isGenderBenderFemaleTarget,
   isQiyunItemSuppressed,
+  lookupFortuneUiEntry,
   resolveFortuneVisionDomains,
   resolveQuadrantCopy,
 } from './fortuneUiRegistry.js';
 import {
   parseRealBoundedPct,
   parseRealDcNumber,
+  safeVal,
 } from '../core/s012Protocol.js';
 
 function defaultEsc(val) {
@@ -103,12 +104,29 @@ export function resolveTargetActiveCharFortunes(qiyunMap, heroGender, charItem) 
   /** @type {Record<string, Array<{ name: string, reg: any, effect: string }>>} */
   const domainBuckets = {};
 
-  for (const [qName, qVal] of Object.entries(qiyunMap)) {
-    if (!qName || qName.startsWith('$') || !qVal || typeof qVal !== 'object') continue;
-    if (isQiyunItemSuppressed(qVal)) continue;
+  for (const [qName, rawQVal] of Object.entries(qiyunMap)) {
+    if (!qName || qName.startsWith('$') || rawQVal === null || rawQVal === undefined) continue;
+    const qVal = safeVal(rawQVal);
+    let eff = '';
+    let statusObj = null;
+    if (typeof qVal === 'string') {
+      eff = qVal.trim();
+      statusObj = { 使用状态: '常驻', 压制状态: '正常' };
+    } else if (qVal && typeof qVal === 'object') {
+      statusObj = {
+        使用状态: String(safeVal(qVal.使用状态) || safeVal(qVal.状态) || '常驻').trim(),
+        压制状态: String(safeVal(qVal.压制状态) || '正常').trim(),
+      };
+      eff = String(safeVal(qVal.效果) ?? safeVal(qVal.描述) ?? '').trim();
+    } else {
+      continue;
+    }
+    if (isQiyunItemSuppressed(statusObj)) continue;
 
-    const eff = String(qVal.效果 || '').trim();
-    if (!isCharFortuneCompatibleWithTargetExt(qName, eff, targetCtx)) {
+    const reg = lookupFortuneUiEntry(qName);
+    const effectiveDesc = eff || String(reg?.subtitle || '').trim();
+
+    if (!isCharFortuneCompatibleWithTargetExt(qName, effectiveDesc, targetCtx)) {
       continue;
     }
 
@@ -121,13 +139,12 @@ export function resolveTargetActiveCharFortunes(qiyunMap, heroGender, charItem) 
       hasStarOrbit = true;
     }
 
-    const domains = resolveFortuneVisionDomains(qName, eff);
-    const reg = FORTUNE_UI_REGISTRY[qName] || null;
+    const domains = resolveFortuneVisionDomains(qName, effectiveDesc);
 
     for (const dom of domains) {
       if (!domainBuckets[dom]) domainBuckets[dom] = [];
       if (!domainBuckets[dom].some((d) => d.name === qName)) {
-        domainBuckets[dom].push({ name: qName, reg, effect: eff });
+        domainBuckets[dom].push({ name: qName, reg, effect: effectiveDesc });
       }
     }
   }
@@ -287,6 +304,39 @@ function renderDomainAcupoint(drivers, charItem, sidecar, heroBonuses, allowErot
   );
   const targetRealmDc = parseRealDcNumber(charItem?.realm) || 0;
 
+  const realMana = parseRealBoundedPct(charItem?.rawObj?.灵力);
+  const realHp = parseRealBoundedPct(charItem?.rawObj?.生命);
+  const realDaoxin = parseRealBoundedPct(charItem?.rawObj?.道心);
+  const leadOcular =
+    drivers.find((d) => /混沌魔眼|重瞳|阴阳眼|透视神眼|魔眼/.test(d.name)) || drivers[0];
+
+  const ocularGaugeHtml = leadOcular
+    ? `<div class="nyp-sub-inst" data-template="c1_ocular_acupoint" data-widget="ocular_lock" data-fortune="${esc(leadOcular.name)}">
+        <div class="nyp-sub-inst-head">
+          <span>◈ ${esc(leadOcular.name)} · 灵脉命门锁定仪</span>
+          <span class="nyp-sub-inst-read">${
+            targetRealmDc > 0
+              ? `目标 DC:${targetRealmDc} · 气机锁定`
+              : `灵眸破妄激活`
+          }</span>
+        </div>
+        <div class="nyp-sub-metrics">
+          <div class="nyp-sub-metric">
+            <span class="nyp-sub-metric-k">气血命门</span>
+            <span class="nyp-sub-metric-v">${realHp !== null ? `${realHp}%` : '稳固'}</span>
+          </div>
+          <div class="nyp-sub-metric">
+            <span class="nyp-sub-metric-k">护体灵力</span>
+            <span class="nyp-sub-metric-v">${realMana !== null ? `${realMana}%` : '内敛'}</span>
+          </div>
+          <div class="nyp-sub-metric">
+            <span class="nyp-sub-metric-k">神魂防线</span>
+            <span class="nyp-sub-metric-v">${realDaoxin !== null ? `${realDaoxin}%` : '澄明'}</span>
+          </div>
+        </div>
+      </div>`
+    : '';
+
   const subBadges = drivers
     .filter((d) => d.reg && d.reg.subtitle)
     .map((d) => {
@@ -308,7 +358,7 @@ function renderDomainAcupoint(drivers, charItem, sidecar, heroBonuses, allowErot
 
   const displayPoints = rawPoints.length > 0 ? rawPoints.slice(0, 4) : [defaultPoint];
 
-  return `${renderGroupedSubWidgets(subBadges, '锁穴瞳术', esc)}
+  return `${ocularGaugeHtml}${renderGroupedSubWidgets(subBadges, '锁穴瞳术', esc)}
   <div class="nyp-tags">
     ${displayPoints
       .map((pt, idx) =>
@@ -398,7 +448,23 @@ function renderDomainObsession(drivers, charItem, sidecar, allowErotic, esc) {
       ? `<div class="nyp-heart-voice">♡ ${charItem?.isSpiritPet ? '灵宠心声' : '心湖独白'}：${highlightMetricsSafe(rawHeart, esc)}</div>`
       : '';
 
-  return `<div class="nyp-mod-box nyp-mod-gold" data-template="c2_mind_canopy">
+  const mindDrivers = drivers.filter((d) => /读心|心音|好感度|混沌魔眼|催眠|广播|心魔|恐惧/.test(d.name));
+  const mindInstrumentHtml =
+    mindDrivers.length > 0
+      ? `<div class="nyp-sub-inst" data-template="c2_mind_canopy" data-widget="mind_echo">
+          <div class="nyp-sub-inst-head">
+            <span>◈ 识海心音同频镜 · ${esc(mindDrivers[0].name)}</span>
+            <span class="nyp-sub-inst-read">${
+              parseRealBoundedPct(charItem?.rawObj?.道心) !== null
+                ? `识海防线 ${parseRealBoundedPct(charItem?.rawObj?.道心)}%`
+                : '心波监听中'
+            }</span>
+          </div>
+          <div class="nyp-sub-prose">${esc(mindDrivers.map((d) => `「${d.name}」${d.reg?.subtitle ? `·${d.reg.subtitle}` : ''}`).slice(0, 2).join('；'))}</div>
+        </div>`
+      : '';
+
+  return `${mindInstrumentHtml}<div class="nyp-mod-box nyp-mod-gold" data-template="c2_mind_canopy">
     <div class="nyp-mod-kicker"><span>${esc(kicker)}</span></div>
     <div class="nyp-sub-mirror">
       <div class="nyp-sub-mirror-row">
@@ -576,35 +642,96 @@ function renderDomainDomination(drivers, charItem, sidecar, heroBonuses, allowEr
     </div>`);
   }
 
-  // 3) Hypnotic Cognitive Lens (`催眠手机` / `常识改写` / `催眠常识` / `催眠魔眼` / `催眠魔瞳`) — gated by `allowErotic`
-  if (
-    allowErotic &&
-    (driverNames.has('催眠手机') ||
-      driverNames.has('常识改写') ||
-      driverNames.has('催眠常识') ||
-      driverNames.has('催眠魔眼') ||
-      driverNames.has('催眠魔瞳'))
-  ) {
-    subWidgets.push(`<div class="nyp-sub-inst nyp-sub-hypno" data-template="c5_artifact_edict" data-widget="hypno_lens">
+  // 3) Hypnotic Cognitive Lens (`催眠怀表` / `催眠手机` / `常识改写` / `催眠常识` / `催眠眼` / `催眠魔眼`) — gated by `allowErotic`
+  const hypnoDriver = drivers.find((d) =>
+    /催眠怀表|催眠手机|常识改写|催眠常识|催眠眼|催眠魔眼|催眠魔瞳|催眠/.test(d.name)
+  );
+  if (allowErotic && hypnoDriver) {
+    const isWatch = /怀表|钟/.test(hypnoDriver.name);
+    const daoxinVal = realDaoxin !== null ? realDaoxin : 60;
+    const hypnoDepth = Math.max(10, Math.min(100, Math.round(100 - daoxinVal * 0.65 + (arousal ?? 0) * 0.35)));
+    subWidgets.push(`<div class="nyp-sub-inst nyp-sub-hypno" data-template="c5_artifact_edict" data-widget="${isWatch ? 'hypno_watch' : 'hypno_lens'}" data-fortune="${esc(hypnoDriver.name)}">
       <div class="nyp-sub-inst-head">
-        <span>◈ 幻光认知覆写镜面</span>
-        <span class="nyp-sub-inst-read">${rawMark ? esc(rawMark) : '潜意识暗锚'}</span>
+        <span>◈ ${isWatch ? '玄金钟摆催眠怀表 · 认知覆写盘' : '幻光认知覆写镜面'}</span>
+        <span class="nyp-sub-inst-read">${rawMark ? esc(rawMark) : `暗示渗透 ${hypnoDepth}%`}</span>
       </div>
       <div class="nyp-sub-prose">${highlightMetricsSafe(
-        safeDom || '认知覆写灵屏已锁定目标识海，随剧情交锋实时映照被改写后的认知边界。',
+        safeDom ||
+          (isWatch
+            ? `钟摆律动已锁定「${charItem?.name || '目标'}」识海（道心防线 ${daoxinVal}%），随剧情推进映射催眠暗示深度与认知改写边界。`
+            : '认知覆写灵屏已锁定目标识海，随剧情交锋实时映照被改写后的认知边界。'),
         esc
       )}</div>
     </div>`);
   }
 
-  // 4) Heaven Edict Seal (`言出法随` / `真·言出法随` / `时间停止` / `真·强制*` or fallback decree)
-  const edictDrivers = drivers.filter(
-    (d) =>
-      d.name !== '肉体遥控器' &&
-      d.name !== '远程遥控' &&
-      d.name !== '身体权限' &&
-      d.name !== '催眠手机'
-  );
+  // 4) Time-Freeze Stasis Dial (`时间停止` / `真·时间停止`)
+  const timeFreezeDriver = drivers.find((d) => /时间停止|时停/.test(d.name));
+  if (timeFreezeDriver) {
+    const heroEffDc = heroBonuses?.effectiveDc ?? 0;
+    const tDc = targetDc || 0;
+    const freezePct =
+      heroBonuses?.ignoreSuppression || /^真[·・]/.test(timeFreezeDriver.name)
+        ? 100
+        : tDc > 0
+          ? Math.max(15, Math.min(99, Math.round((heroEffDc / Math.max(1, heroEffDc + tDc)) * 115)))
+          : 85;
+    const stasisStage = freezePct >= 95 ? 3 : freezePct >= 70 ? 2 : freezePct >= 45 ? 1 : 0;
+    const stasisLabels = ['微滞', '凝流', '停宙', '绝对静止'];
+    subWidgets.push(`<div class="nyp-sub-inst" data-template="c5_artifact_edict" data-widget="time_freeze" data-fortune="${esc(timeFreezeDriver.name)}">
+      <div class="nyp-sub-inst-head">
+        <span>◈ 时空凝滞刻度盘 · ${esc(timeFreezeDriver.name)}</span>
+        <span class="nyp-sub-inst-read">压制率 ${freezePct}%${tDc > 0 ? ` · 对 DC:${tDc}` : ''}</span>
+      </div>
+      <div class="nyp-remote-gears" role="group" aria-label="时空凝滞四阶">
+        ${stasisLabels
+          .map(
+            (lbl, idx) => `<div class="nyp-gear-step${idx === stasisStage ? ' is-lit is-current' : idx < stasisStage ? ' is-passed' : ''}">
+              <span class="nyp-gear-num">0${idx + 1}</span>
+              <span class="nyp-gear-name">${lbl}</span>
+            </div>`
+          )
+          .join('')}
+      </div>
+    </div>`);
+  }
+
+  // 5) Heaven Edict Law Dial (`言出法随` / `真·言出法随`)
+  const edictLawDriver = drivers.find((d) => /言出法随/.test(d.name));
+  if (edictLawDriver) {
+    const heroEffDc = heroBonuses?.effectiveDc ?? 0;
+    const tDc = targetDc || 0;
+    const daoxinVal = realDaoxin !== null ? realDaoxin : 60;
+    const deltaDc = heroEffDc - tDc;
+    const decreeState =
+      heroBonuses?.ignoreSuppression || /^真[·・]/.test(edictLawDriver.name) || deltaDc >= 20
+        ? '法旨必行'
+        : deltaDc >= 0
+          ? '优势抗衡'
+          : '道心角力';
+    subWidgets.push(`<div class="nyp-sub-inst nyp-sub-edict" data-template="c5_artifact_edict" data-widget="heaven_edict" data-fortune="${esc(edictLawDriver.name)}">
+      <div class="nyp-sub-inst-head">
+        <span>◈ 天宪敕令律盘 · ${esc(edictLawDriver.name)}</span>
+        <span class="nyp-sub-inst-read">${decreeState} · 道心 ${daoxinVal}%</span>
+      </div>
+      <div class="nyp-sub-prose">${highlightMetricsSafe(
+        safeDom ||
+          `有效 DC:${heroEffDc}${tDc > 0 ? ` 对决目标 DC:${tDc}` : ''} · 吐字成律引动天道法旨，随道心衰减即时压低遵行阈值。`,
+        esc
+      )}</div>
+    </div>`);
+  }
+
+  // 6) Remaining Edict / Artifact Drivers
+  const handledNames = new Set([
+    '肉体遥控器',
+    '远程遥控',
+    '身体权限',
+    hypnoDriver?.name || '',
+    timeFreezeDriver?.name || '',
+    edictLawDriver?.name || '',
+  ]);
+  const edictDrivers = drivers.filter((d) => !handledNames.has(d.name));
   for (const ed of edictDrivers) {
     subWidgets.push(`<div class="nyp-sub-seg nyp-sub-edict" data-template="c5_artifact_edict" data-fortune="${esc(ed.name)}">
       <div class="nyp-sub-seg-head">
@@ -791,8 +918,12 @@ export function renderCharDynamicVisionSection(params, escapeFn = defaultEsc) {
     })
     .join('');
 
-  const html = `<div class="nyp-vision-tabs" role="tablist" aria-label="魔眼动态视界">
-    ${tabsHtml}
+  const html = `<div class="nyp-vision-tabs-shell">
+    <button type="button" class="nyp-vtab-step is-prev" data-vtab-step="-1" aria-label="向左滑动视界页签" title="向左滑动视界页签">‹</button>
+    <div class="nyp-vision-tabs" role="tablist" aria-label="魔眼动态视界">
+      ${tabsHtml}
+    </div>
+    <button type="button" class="nyp-vtab-step is-next" data-vtab-step="1" aria-label="向右滑动视界页签" title="向右滑动视界页签">›</button>
   </div>
   <div class="nyp-vision-stage" data-vision-count="${domains.length}">
     ${panelsHtml}

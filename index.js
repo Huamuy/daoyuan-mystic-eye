@@ -130,10 +130,12 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
     } else if (btn.id === 'dyq-ext-rescan-portraits') {
       const pm = await adapter.ensurePortraitManager();
       if (pm) {
-        const res = await pm.rescanAllPortraitSources(true);
+        const res = await adapter.triggerPortraitRescan(true);
         hudInstance.handlePortraitUpdate?.();
         try {
-          window.toastr?.success?.(`立绘库重扫完成：索引 ${res.totalIndexed} 项，自定义 ${res.customCount} 项`);
+          window.toastr?.success?.(
+            `立绘库同步完成：状态栏库 ${res?.statusBarDbCount || 0} · 官图库 ${res?.officialCatalogCount || 0} · 共索引 ${res?.totalIndexed || 0} 项`
+          );
         } catch {
           // ignore
         }
@@ -240,9 +242,16 @@ export async function bootDaoyuanMysticEyeExtension() {
     });
   };
 
+  const debouncedPortraitRescan = debounce(() => {
+    const pm = adapter.getPortraitManager?.();
+    const allowRemote = (pm?.getLastScanReport?.()?.officialCatalogCount || 0) === 0;
+    void adapter.triggerPortraitRescan?.(allowRemote);
+  }, 320);
+
   onStEvent(evTypes.CHAT_CHANGED || 'chatLoaded', () => {
     adapter.resetFloorToLatest();
     refreshAll();
+    debouncedPortraitRescan();
   });
   onStEvent(evTypes.MESSAGE_RECEIVED || 'message_received', refreshAll);
   onStEvent(evTypes.MESSAGE_SWIPED || 'message_swiped', refreshAll);
@@ -251,6 +260,7 @@ export async function bootDaoyuanMysticEyeExtension() {
   onStEvent(evTypes.CHARACTER_MESSAGE_RENDERED || 'character_message_rendered', () => {
     adapter.runDomPurifierIfEnabled();
     refreshAll();
+    debouncedPortraitRescan();
   });
 
   // Guard secondary MVU extra-model calls & safely strip transient `<MysticEyeData>` from `evData.chat`
@@ -325,6 +335,7 @@ export async function bootDaoyuanMysticEyeExtension() {
   activeBootCleanup = () => {
     refreshAll.cancel();
     debouncedPurify.cancel();
+    debouncedPortraitRescan.cancel();
     for (const off of unbinders) {
       try {
         off();

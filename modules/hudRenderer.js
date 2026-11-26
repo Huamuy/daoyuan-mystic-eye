@@ -10,18 +10,18 @@
  *  - 80 Char L2 + 67 User L2 sub-instruments, Spirit-Pet universal keep + zero erotic leak, ZERO chat-input writes!
  */
 
-import { importExtensionChunk } from '../core/chunkLoader.js';
 import { SANDBOX_HUD_STORAGE_KEY } from '../core/legacyMigration.js';
 import {
   computeRealHeroBonuses,
   extractRealFortuneClauses,
+  normalizeHeroQiyunList,
   parseRealBoundedPct,
   parseRealDcNumber,
   safeVal,
 } from '../core/s012Protocol.js';
+import { renderCharDynamicVisionSection } from './charVisionWidgets.js';
 import {
   isGenderBenderFemaleTarget,
-  isQiyunItemSuppressed,
   resolveFortuneVisionDomains,
   resolveQuadrantCopy,
 } from './fortuneUiRegistry.js';
@@ -40,6 +40,7 @@ import {
 } from './nypDualPaneCore.js';
 import { buildHostFloatingShellCss, buildNypShadowCss } from './nypStyles.js';
 import { createPortraitManager } from './portraitManager.js';
+import { renderUserSystemPivotCabin } from './userSystemWidgets.js';
 
 const HOST_STYLE_ID = 'nyp-mvu-floating-host-style';
 
@@ -258,9 +259,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
   const mountTarget = options.mountTarget || null;
   let forcedDeviceMode = options.forcedDeviceMode || null;
 
-  let loadedCharWidgetsMod = null;
-  let loadedUserWidgetsMod = null;
   let fallbackPortraitMgr = null;
+  let lastMissingPortraitRescanAt = 0;
 
   let hostStyleEl = null;
   let floatingBackdropEl = null;
@@ -289,6 +289,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     openQyKeys: new Set(),
     daoBodyOpen: false,
     sysCabinOpen: false,
+    restrictedFoldOpen: false,
+    jadeSpiritFoldOpen: false,
     activeSysFortune: '',
     leftL1ScrollTop: 0,
     leftL2ScrollTop: 0,
@@ -752,6 +754,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         <button type="button" class="nyp-lb-btn" data-lb-act="toggle-url">🔗 URL 绑定</button>
         <button type="button" class="nyp-lb-btn" data-lb-act="toggle-pack">📦 立绘包</button>
         <button type="button" class="nyp-lb-btn" data-lb-act="rescan">⟳ 同步重扫</button>
+        <button type="button" class="nyp-lb-btn" data-lb-act="clean-dirty" title="扫描并清理错绑其他角色或世界卡封面的立绘缓存">🧹 清理错绑</button>
         <button type="button" class="nyp-lb-btn" data-lb-act="reset">↺ 重置</button>
         <input type="file" class="nyp-lb-file" accept="image/*" style="display:none" />
         <input type="file" class="nyp-lb-pack-files" accept="image/*,.json,application/json" multiple style="display:none" />
@@ -930,11 +933,26 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         setTimeout(() => URL.revokeObjectURL(dlUrl), 2500);
         setStatus(`已导出本地自定义立绘包（共 ${pm.getCustomCount()} 项）`);
       } else if (act === 'rescan') {
-        setStatus('正在同步/重扫原卡与本地立绘库…');
+        setStatus('正在同步原卡状态栏库、道渊官图库与楼层立绘…');
         const info = await pm.rescanAllPortraitSources(true);
         const resolved = pm.resolvePortraitForTarget({ name: charKey, isUser: Boolean(payload.isUser) }, { heroName: charKey });
         refreshPreviewImg(resolved);
-        setStatus(`重扫完成：已索引 ${info.totalIndexed} 项（含自定义 ${info.customCount} 项）`);
+        const evictedSeg = info.evictedDirtyCount > 0 ? ` · 清退错绑 ${info.evictedDirtyCount}` : '';
+        setStatus(
+          `同步完成：状态栏库 ${info.statusBarDbCount || 0} · 官图库 ${info.officialCatalogCount || 0} · 嗅探 ${info.domSniffCount || 0} · 自定义 ${info.customCount || 0}${evictedSeg}（共索引 ${info.totalIndexed}）`
+        );
+        if (pickerBox?.getAttribute('data-open') === '1') void renderPickerPage();
+        handlePortraitUpdate();
+      } else if (act === 'clean-dirty') {
+        setStatus('正在排查跨角色错绑与世界卡封面污染…');
+        const cleanRes = await pm.cleanDirtyPortraitCaches?.({ evictSharedDuplicates: true });
+        const resolved = pm.resolvePortraitForTarget({ name: charKey, isUser: Boolean(payload.isUser) }, { heroName: charKey });
+        refreshPreviewImg(resolved);
+        setStatus(
+          cleanRes && cleanRes.evictedCount > 0
+            ? `已清退 ${cleanRes.evictedCount} 项错绑/封面污染缓存，当前索引 ${cleanRes.totalIndexed} 项`
+            : `自检通过：未发现跨角色错绑或世界卡封面污染（共 ${pm.queryLocalLibrary('', 1, 1).total} 项）`
+        );
         if (pickerBox?.getAttribute('data-open') === '1') void renderPickerPage();
         handlePortraitUpdate();
       } else if (act === 'reset') {
@@ -1111,23 +1129,6 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     }
   }
 
-  async function ensureWidgetChunksLoaded() {
-    if (!loadedCharWidgetsMod) {
-      try {
-        loadedCharWidgetsMod = await importExtensionChunk('modules/charVisionWidgets.js');
-      } catch {
-        loadedCharWidgetsMod = null;
-      }
-    }
-    if (!loadedUserWidgetsMod) {
-      try {
-        loadedUserWidgetsMod = await importExtensionChunk('modules/userSystemWidgets.js');
-      } catch {
-        loadedUserWidgetsMod = null;
-      }
-    }
-  }
-
   function computeHudSignature(snap, mode, portraitRev) {
     const s = snap.settings || {};
     const hero = snap.statData?.主角 || {};
@@ -1189,9 +1190,18 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     ensureFloatingDom(themeKey);
     if (floatingOrbEl) floatingOrbEl.style.display = '';
 
-    await ensureWidgetChunksLoaded();
-
     const pm = getPortraitManagerSafe(portraits);
+    if (pm && typeof pm.setKnownCharacterNames === 'function' && statData) {
+      const liveNames = [
+        ...Object.keys(statData.道侣 || {}),
+        ...Object.keys(statData.灵宠 || {}),
+        ...Object.keys(statData.人物 || {}),
+        ...Object.keys(statData.绝色榜 || {}),
+        ...Object.keys(sidecarData?.在场 || {}),
+      ].filter((n) => n && !n.startsWith('$'));
+      pm.setKnownCharacterNames(liveNames);
+    }
+
     const portraitRev = pm ? pm.getPortraitRevision() : (snap.portraitRev || 0);
     const mode = getDeviceMode();
     const isMobile = mode === 'mobile';
@@ -1220,16 +1230,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     );
 
     const qiyunMap = hero.气运 && typeof hero.气运 === 'object' ? hero.气运 : {};
-    const allQiyun = Object.entries(qiyunMap)
-      .filter(([k, v]) => k && !k.startsWith('$') && v && typeof v === 'object')
-      .map(([name, val]) => ({
-        name,
-        type: String(safeVal(val.类型) || '被动').trim(),
-        useSt: String(safeVal(val.使用状态) || '常驻').trim(),
-        supSt: String(safeVal(val.压制状态) || '正常').trim(),
-        effect: String(safeVal(val.效果) || sidecarData?.气运补全?.[name] || '').trim(),
-        restricted: isQiyunItemSuppressed(val),
-      }));
+    const allQiyun = normalizeHeroQiyunList(qiyunMap, sidecarData);
 
     const activeQiyun = allQiyun.filter((q) => !q.restricted);
     const restrictedQiyun = allQiyun.filter((q) => q.restricted);
@@ -1386,8 +1387,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
       let visionHtml = '';
       let visionCount = 0;
-      if (!suppressed && loadedCharWidgetsMod?.renderCharDynamicVisionSection) {
-        const visRes = loadedCharWidgetsMod.renderCharDynamicVisionSection(
+      if (!suppressed) {
+        const visRes = renderCharDynamicVisionSection(
           {
             qiyunMap,
             heroGender,
@@ -1469,8 +1470,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     const daoBodyHtml = renderSymmetricDaoBodyCabin(heroGender, qiyunMap, uiMem.daoBodyOpen, escapeHtml);
 
     let sysCabinHtml = '';
-    if (loadedUserWidgetsMod?.renderUserSystemPivotCabin) {
-      const sysRes = loadedUserWidgetsMod.renderUserSystemPivotCabin(
+    {
+      const sysRes = renderUserSystemPivotCabin(
         statData,
         sidecarData?.ext_panels || {},
         uiMem.activeSysFortune,
@@ -1481,20 +1482,12 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       if (sysRes.activeName) uiMem.activeSysFortune = sysRes.activeName;
     }
 
-    let trueTierCount = 0;
-    let activatableCount = 0;
+    const trueTierCount = activeQiyun.filter((q) => q.isTrueTier).length;
+    const activatableCount = activeQiyun.filter((q) => q.isActivatable).length;
     const qCardsHtml = activeQiyun.length > 0
       ? activeQiyun.map((q) => {
-          const isTrueTier = Boolean(
-            /^真[·・]/.test(q.name) ||
-            /真·|逆天|仙品|道源|无视(?:一切|任何|所有)?(?:Δ?DC|境界|位格)?压制/.test(`${q.name} ${q.effect}`)
-          );
-          const isActivatable = Boolean(
-            /主动|催动|发动|施展|开启|切换|可激活/.test(`${q.type} ${q.useSt} ${q.effect}`) ||
-            (q.type && !/^(?:常驻|被动)$/.test(q.type))
-          );
-          if (isTrueTier) trueTierCount += 1;
-          if (isActivatable) activatableCount += 1;
+          const isTrueTier = Boolean(q.isTrueTier);
+          const isActivatable = Boolean(q.isActivatable);
 
           const { clauses, explicitTags } = extractRealFortuneClauses(q.effect, q.name);
           const chips = (explicitTags.length > 0 ? explicitTags : [q.useSt || '常驻']).slice(0, 3);
@@ -1540,11 +1533,14 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         <button type="button" class="nyp-qy-filter-btn${uiMem.qyFilter === 'true' ? ' is-active' : ''}" data-qy-filter="true">真·逆天 ${trueTierCount}</button>
         <button type="button" class="nyp-qy-filter-btn${uiMem.qyFilter === 'active' ? ' is-active' : ''}" data-qy-filter="active">可催动 ${activatableCount}</button>
       </div>
-      ${qySupBadgeHtml}
+      <div class="nyp-qy-filter-right">
+        ${qySupBadgeHtml}
+        <button type="button" class="nyp-qy-collapse-btn" data-qy-act="collapse-all" title="收起右侧全部已展开的气运、道体舱、系统枢机与传讯折叠区">一键收起</button>
+      </div>
     </div>`;
 
     const restrictedHtml = restrictedQiyun.length > 0
-      ? `<details class="nyp-l2-subfold">
+      ? `<details class="nyp-l2-subfold" data-subfold="restricted"${uiMem.restrictedFoldOpen ? ' open' : ''}>
           <summary><span>▸ 受限 / 压制中气运（${restrictedQiyun.length} 项）</span><span class="nyp-qy-chev">▾</span></summary>
           <div class="nyp-qy-list">
             ${restrictedQiyun.map((rq) => `<div class="nyp-qy-card-off">
@@ -1558,7 +1554,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     const jadeEntries = Object.entries(statData?.玉简 || {}).filter(([k]) => !k.startsWith('$'));
     const spiritLines = Array.isArray(statData?.$器灵台词) ? statData.$器灵台词 : [];
     const jadeSlipHtml = jadeEntries.length > 0 || spiritLines.length > 0
-      ? `<details class="nyp-l2-subfold">
+      ? `<details class="nyp-l2-subfold" data-subfold="jade-spirit"${uiMem.jadeSpiritFoldOpen ? ' open' : ''}>
           <summary><span>▸ 传讯玉简 &amp; 器灵（×${jadeEntries.length}）</span><span class="nyp-qy-chev">▾</span></summary>
           <div class="nyp-mod-box nyp-mod-cyan">
             ${spiritLines.length > 0 ? `<div style="margin-bottom:4px;">♡ 器灵：${escapeHtml(spiritLines[spiritLines.length - 1])}</div>` : ''}
@@ -1749,6 +1745,17 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       onSysCabinToggle: (isOpen) => {
         uiMem.sysCabinOpen = isOpen;
       },
+      onSubfoldToggle: (kind, isOpen) => {
+        if (kind === 'restricted') uiMem.restrictedFoldOpen = isOpen;
+        else if (kind === 'jade-spirit') uiMem.jadeSpiritFoldOpen = isOpen;
+      },
+      onCollapseAllRight: () => {
+        uiMem.openQyKeys.clear();
+        uiMem.daoBodyOpen = false;
+        uiMem.sysCabinOpen = false;
+        uiMem.restrictedFoldOpen = false;
+        uiMem.jadeSpiritFoldOpen = false;
+      },
       onSysFortuneSelect: (fortuneName) => {
         uiMem.activeSysFortune = fortuneName;
         hostAdapter.onUpdateSettings?.({ focusedSystemFortune: fortuneName });
@@ -1761,6 +1768,19 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       onPortraitError: ({ failedUrl, charName, isUser }) =>
         pm.evictDeadLocalBlobAndHeal(failedUrl, { name: charName || heroName, isUser }, { heroName }),
     });
+
+    // Gently trigger a background local rescan (throttled 15s) if any live character still has fallback portrait
+    if (!embedded && pm && chars.length > 0) {
+      const now = Date.now();
+      const hasMissingArt = chars.some(
+        (c) => pm.resolvePortraitForTarget({ name: c.name }, { heroName }).sourceType === 'fallback'
+      );
+      if (hasMissingArt && now - lastMissingPortraitRescanAt > 15_000) {
+        lastMissingPortraitRescanAt = now;
+        const allowRemote = (pm.getLastScanReport?.()?.officialCatalogCount || 0) === 0;
+        void pm.rescanAllPortraitSources(allowRemote);
+      }
+    }
 
     // Topbar actions (Minimize / Prev Floor / Latest Floor / Next Floor)
     shadowRoot.querySelectorAll('[data-hud-act]').forEach((btn) => {

@@ -13,7 +13,9 @@
 
 import { EXT_PROMPT_ID } from './legacyMigration.js';
 import {
+  FORTUNE_UI_REGISTRY,
   isQiyunItemSuppressed,
+  isTrueTierFortune,
   resolveFortuneVisionDomains,
   resolveUserSystemSpec,
 } from '../modules/fortuneUiRegistry.js';
@@ -285,6 +287,16 @@ export const CANONICAL_FORTUNE_BONUS_PRESETS = {
   '真·言出法随': { dc: 40, mult: 4, cultPct: 50, ignoreSuppression: true },
   '真·时间停止': { dc: 35, mult: 3, cultPct: 40, ignoreSuppression: true },
   '真·气运掠夺': { dc: 30, mult: 3, cultPct: 60, ignoreSuppression: true },
+  '真·混沌魔眼': { dc: 34, mult: 3, cultPct: 45, ignoreSuppression: true },
+  '真·荒古圣体': { dc: 36, mult: 3.5, cultPct: 80, ignoreSuppression: true },
+  '真·气运之子': { dc: 30, mult: 3, cultPct: 55, ignoreSuppression: true },
+  '真·催眠怀表': { dc: 28, mult: 2.5, cultPct: 30, ignoreSuppression: true },
+  '真·读心术': { dc: 24, mult: 2, cultPct: 25, ignoreSuppression: true },
+  '言出法随': { dc: 22, mult: 2, cultPct: 20, crossDelta: 25 },
+  '时间停止': { dc: 20, mult: 2, cultPct: 15, crossDelta: 25 },
+  '催眠怀表': { dc: 14, mult: 1.6, cultPct: 10, crossDelta: 15 },
+  '阴阳眼': { dc: 14, mult: 1.5, cultPct: 15, crossDelta: 20 },
+  '混沌魔眼': { dc: 20, mult: 2, cultPct: 25, crossDelta: 25 },
   '天命之子': { dc: 18, mult: 2, cultPct: 40, crossDelta: 20 },
   '天命反派': { dc: 16, mult: 2, cultPct: 30, crossDelta: 15 },
   '深蓝加点': { dc: 15, mult: 2, cultPct: 60, crossDelta: 15 },
@@ -312,6 +324,60 @@ export const CANONICAL_FORTUNE_BONUS_PRESETS = {
   '荒古圣体': { dc: 22, mult: 2.5, cultPct: 50, crossDelta: 30 },
   '混沌道体': { dc: 24, mult: 3, cultPct: 80, crossDelta: 30 },
 };
+
+/**
+ * Normalizes `stat_data.主角.气运` entries (handling VWD tuples, plain strings, legacy `状态` aliases,
+ * sidecar `气运补全`, and registry/preset fallback text) and computes single-source `isTrueTier` & `isActivatable`.
+ */
+export function normalizeHeroQiyunList(qiyunMap, sidecarData = null) {
+  if (!qiyunMap || typeof qiyunMap !== 'object') return [];
+  const sideComp =
+    sidecarData?.气运补全 && typeof sidecarData.气运补全 === 'object' ? sidecarData.气运补全 : {};
+  const out = [];
+
+  for (const [rawName, rawVal] of Object.entries(qiyunMap)) {
+    const name = String(rawName || '').trim();
+    if (!name || name.startsWith('$') || rawVal === null || rawVal === undefined) continue;
+    const unwrapped = safeVal(rawVal);
+    let objVal = null;
+    let rawEff = '';
+    if (typeof unwrapped === 'string') {
+      rawEff = unwrapped.trim();
+      objVal = { 类型: '被动', 效果: rawEff, 使用状态: '常驻', 压制状态: '正常' };
+    } else if (unwrapped && typeof unwrapped === 'object') {
+      objVal = unwrapped;
+      rawEff = String(safeVal(unwrapped.效果) ?? safeVal(unwrapped.描述) ?? '').trim();
+    } else {
+      continue;
+    }
+
+    const type = String(safeVal(objVal.类型) || '被动').trim();
+    const useSt = String(safeVal(objVal.使用状态) || safeVal(objVal.状态) || '常驻').trim();
+    const supSt = String(safeVal(objVal.压制状态) || '正常').trim();
+    const sideEff = String(safeVal(sideComp[name]) || '').trim();
+    const reg = FORTUNE_UI_REGISTRY[name] || FORTUNE_UI_REGISTRY[name.replace(/^真[·・]/, '')] || null;
+    const effect = rawEff || sideEff || String(reg?.subtitle || '').trim();
+    const restricted = isQiyunItemSuppressed({ 使用状态: useSt, 压制状态: supSt });
+    const isTrueTier = isTrueTierFortune(name, type, effect);
+    const isActivatable = Boolean(
+      /主动|催动|发动|施展|开启|切换|可激活/.test(`${type} ${useSt} ${effect}`) ||
+        (type && !/^(?:常驻|被动)$/.test(type))
+    );
+
+    out.push({
+      name,
+      type,
+      useSt,
+      supSt,
+      effect,
+      restricted,
+      isTrueTier,
+      isActivatable,
+      rawObj: objVal,
+    });
+  }
+  return out;
+}
 
 function hasUnboundedIgnoreSuppression(effectText, isTrue = false) {
   if (isTrue) return true;

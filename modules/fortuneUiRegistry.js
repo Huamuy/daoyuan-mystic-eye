@@ -326,7 +326,7 @@ export const FORTUNE_UI_REGISTRY = {
   '真·强制马赛克': cEntry('c1_ocular_acupoint', ['acupoint', 'domination'], '障', '剥夺或扭曲目标五感视觉焦点 · 令其招式落空失措', 'universal', 'mosaic_veil'),
   '真·强制卸妆水': cEntry('c1_ocular_acupoint', ['acupoint', 'appraisal'], '真', '涤荡一切易容幻术伪装 · 还原真容骨相与本来境界', 'universal', 'unmask_truth'),
 
-  // ======================== C2: 心渊真视与天幕回响镜 (8 items) ========================
+  // ======================== C2: 心渊真视与天幕回响镜 (10 items) ========================
   '真·好感度显示': cEntry('c2_mind_canopy', ['obsession', 'seethrough'], '心', '直视神魂本源星轨 · 100% 洞穿表里执念反差', 'universal', 'true_favor_mirror'),
   '心音共鸣': cEntry('c2_mind_canopy', ['obsession', 'seethrough'], '聆', '神识同频捕捉未宣之于口的心声涟漪', 'universal', 'heart_echo'),
   '弱点看破': cEntry('c2_mind_canopy', ['seethrough'], '破', '洞穿言行伪装下的幽微心防软肋与攻心路线', 'universal', 'see_through'),
@@ -406,6 +406,38 @@ export const FORTUNE_UI_REGISTRY = {
   '淫纹寄生': cEntry('c6_yinyang_resonance', ['resonance', 'domination'], '蔓', '活性灵纹沿经络悄然蔓延 · 汲取灵力转化为情潮', 'universal_no_pet_ero', 'crest_sync'),
   '体香追踪': cEntry('c6_yinyang_resonance', ['resonance', 'appraisal'], '香', '锁定目标独属幽兰体香灵息 · 千里追踪辨识心绪浓淡', 'female_target_only', 'scent_trace'),
 };
+
+/**
+ * Extended / Custom / True-Variant Char Vision Registry (preserves canonical 147-item `FORTUNE_UI_REGISTRY` untouched).
+ */
+export const EXTENDED_CHAR_VISION_REGISTRY = {
+  '真·阴阳眼': cEntry('c1_ocular_acupoint', ['acupoint', 'appraisal', 'obsession'], '冥', '贯通阴阳生死轮回瞳 · 无视位格洞穿神魂暗伤与执念', 'universal', 'yinyang_eye'),
+  '混沌魔眼': cEntry('c1_ocular_acupoint', ['acupoint', 'appraisal', 'seethrough'], '混', '混沌魔瞳解析灵脉死穴与万法破绽 · 洞穿心防虚实', 'universal', 'chaos_eye'),
+  '真·混沌魔眼': cEntry('c1_ocular_acupoint', ['acupoint', 'appraisal', 'seethrough', 'obsession'], '渊', '太初混沌魔眼无视位格压制 · 全维洞穿命门死穴与心渊执念', 'universal', 'chaos_eye'),
+  '读心术': cEntry('c2_mind_canopy', ['obsession', 'seethrough'], '读', '神识直探目标识海涟漪 · 实时映照潜藏心声与真伪念头', 'universal', 'mind_read'),
+  '真·读心术': cEntry('c2_mind_canopy', ['obsession', 'seethrough'], '念', '无视神魂禁制直抵识海最深处 · 洞察一切心声隐秘与执念', 'universal', 'mind_read'),
+  '催眠怀表': cEntry('c5_artifact_edict', ['domination', 'obsession'], '表', '玄金钟摆催眠法器 · 随摆锤律动瓦解心防并植入潜意识指令', 'universal_no_pet_ero', 'hypno_watch'),
+  '真·催眠怀表': cEntry('c5_artifact_edict', ['domination', 'obsession'], '钟', '太初玄金怀表无视道心壁垒 · 律动所至即时覆写认知边界', 'universal_no_pet_ero', 'hypno_watch'),
+  '真·言出法随': cEntry('c5_artifact_edict', ['domination'], '宪', '无上天宪口含天道法则 · 无视境界压制一言定乾坤', 'universal', 'heaven_edict'),
+  '真·时间停止': cEntry('c5_artifact_edict', ['domination', 'acupoint'], '宙', '太阴停宙法则凝滞十方时间长河 · 无视位格绝对时停', 'universal', 'time_freeze'),
+};
+
+/**
+ * Looks up a fortune UI registry spec across canonical 147 + extended variants (including `真·` base fallback).
+ * @param {string} fortuneName
+ */
+export function lookupFortuneUiEntry(fortuneName) {
+  const name = String(fortuneName || '').trim();
+  if (!name) return null;
+  const baseName = name.replace(/^真[·・]/, '');
+  return (
+    FORTUNE_UI_REGISTRY[name] ||
+    EXTENDED_CHAR_VISION_REGISTRY[name] ||
+    FORTUNE_UI_REGISTRY[baseName] ||
+    EXTENDED_CHAR_VISION_REGISTRY[baseName] ||
+    null
+  );
+}
 
 export const QIANYUAN_SELF_BODY_NAMES = new Set([
   '纯阳道体',
@@ -545,7 +577,7 @@ export function isGenderBenderFemaleTarget(charObj) {
 export function isCharFortuneCompatibleWithTargetExt(fortuneName, fortuneDesc, ctx = {}) {
   const name = String(fortuneName || '').trim();
   const desc = String(fortuneDesc || '').trim();
-  const reg = FORTUNE_UI_REGISTRY[name];
+  const reg = lookupFortuneUiEntry(name);
   const isPet =
     Boolean(ctx.isSpiritPet) ||
     /(?:灵宠|灵兽|妖兽|异兽|神兽|凶兽|仙禽|灵禽|兽族|妖宠)/.test(String(ctx.targetRace || ''));
@@ -618,6 +650,34 @@ export function isCharFortuneCompatibleWithTargetExt(fortuneName, fortuneDesc, c
 }
 
 /**
+ * Authoritative single-source predicate for Right L2 `真·逆天` tier classification.
+ * Aligned strictly with《道渊 5.5》749-fortune catalog (all 199 true-tier fortunes carry `真·` prefix),
+ * eliminating false positives from ordinary fortunes mentioning negative clauses like `对真·位格以下不可逆天`.
+ * @param {string} fortuneName
+ * @param {string} [fortuneType]
+ * @param {string} [fortuneEffect]
+ * @returns {boolean}
+ */
+export function isTrueTierFortune(fortuneName, fortuneType = '', fortuneEffect = '') {
+  const name = String(fortuneName || '').trim();
+  if (!name) return false;
+  if (/^真[·・]/.test(name)) return true;
+
+  const typeStr = String(fortuneType || '').trim();
+  if (/^真[·・]|真[·・]逆天|逆天气运|仙品|道源/.test(typeStr)) return true;
+
+  const eff = String(fortuneEffect || '').trim();
+  if (!eff) return false;
+  // Strip negated / bounded suppression caveats (e.g. `对真·位格无效`, `不可逆天`, `无视ΔDC≤30`)
+  const sanitized = eff
+    .replace(/(?:无法|不能|不可|难以|不得|对[^。；;，,]{0,6}?无效|[^。；;，,]{0,4}?以下|低于)[^。；;，,]{0,16}/g, '')
+    .replace(/(?:无视|越|跨|免疫)?\s*Δ?DC\s*[≤<=]+\s*\d+[^。；;，,]{0,12}?(?:压制|差|差距|屏蔽|壁垒|门槛|限制|桎梏)?/gi, '');
+  return /(?:^|[【\[（(\s，,；;。])(?:真[·・]逆天|逆天级位格|仙品位格|道源位格)|无视(?:一切|任何|所有|全部)\s*(?:Δ?DC|境界|等级|位格|阶位)\s*(?:差|差距|压制|屏蔽|壁垒|门槛|限制|桎梏)/.test(
+    sanitized
+  );
+}
+
+/**
  * Resolves the 7 Char vision micro-tab domain IDs for any `char_hud` fortune (registered or custom).
  * Note: Basic `好感度显示` strictly returns `[]` because it exclusively lights up the top `灵犀星轨` header!
  * @param {string} fortuneName
@@ -628,22 +688,22 @@ export function resolveFortuneVisionDomains(fortuneName, fortuneDesc = '') {
   const name = String(fortuneName || '').trim();
   if (!name || name === '好感度显示') return [];
 
-  const reg = FORTUNE_UI_REGISTRY[name];
+  const reg = lookupFortuneUiEntry(name);
   if (reg && reg.side === 'char_hud') {
     return Array.isArray(reg.domains) ? [...reg.domains] : [];
   }
 
-  // Fallback for custom player-created fortunes
+  // Fallback for custom player-created or variant fortunes
   const blob = `${name} ${fortuneDesc}`;
   const out = [];
-  if (/(?:重瞳|透视|阴阳眼|弱点识破|死穴|破绽)/.test(blob)) out.push('acupoint');
-  if (/(?:弱点看破|看破|心防|窥破)/.test(blob)) out.push('seethrough');
-  if (/(?:真·好感度|读心|心音|执念|心魔|恐惧|广播)/.test(blob)) out.push('obsession');
-  if (/(?:望气|鉴宝|源天|灵根|称重|品鉴)/.test(blob)) out.push('appraisal');
+  if (/(?:重瞳|魔眼|神眼|灵眸|破妄|透视|阴阳眼|弱点识破|死穴|破绽)/.test(blob)) out.push('acupoint');
+  if (/(?:弱点看破|看破|心防|窥破|魔眼|读心)/.test(blob)) out.push('seethrough');
+  if (/(?:真·好感度|读心|心音|执念|心魔|恐惧|广播|怀表|催眠)/.test(blob)) out.push('obsession');
+  if (/(?:望气|鉴宝|源天|灵根|称重|品鉴|混沌魔眼|阴阳眼)/.test(blob)) out.push('appraisal');
   if (/(?:剧透|剧本|天机|反派|气运掠夺|进度条|未来)/.test(blob)) out.push('spoiler');
-  if (/(?:言出法随|时间停止|控制|催眠|遥控|权限|烙印|印记|调教|强制)/.test(blob)) out.push('domination');
+  if (/(?:言出法随|时间停止|时停|怀表|控制|催眠|遥控|权限|烙印|印记|调教|强制)/.test(blob)) out.push('domination');
   if (/(?:双修|纯阳|媚骨|名器|炉鼎|淫纹|采补|体香)/.test(blob)) out.push('resonance');
-  return out;
+  return Array.from(new Set(out));
 }
 
 /**

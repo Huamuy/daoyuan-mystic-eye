@@ -697,6 +697,24 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     });
   };
 
+  const syncVisionTabShell = (shell) => {
+    if (!shell) return;
+    const tabBar = shell.querySelector('.nyp-vision-tabs');
+    if (!tabBar) return;
+    const maxScroll = Math.max(0, tabBar.scrollWidth - tabBar.clientWidth);
+    const isOverflowing = maxScroll > 3;
+    shell.classList.toggle('is-overflowing', isOverflowing);
+    const prevBtn = shell.querySelector('[data-vtab-step="-1"]');
+    const nextBtn = shell.querySelector('[data-vtab-step="1"]');
+    if (prevBtn) prevBtn.disabled = !isOverflowing || tabBar.scrollLeft <= 2;
+    if (nextBtn) nextBtn.disabled = !isOverflowing || tabBar.scrollLeft >= maxScroll - 2;
+  };
+
+  const syncAllVisionTabShells = () => {
+    if (!leftL2) return;
+    leftL2.querySelectorAll('.nyp-vision-tabs-shell').forEach((shell) => syncVisionTabShell(shell));
+  };
+
   const bindLeftL2Events = () => {
     if (!leftL2 || leftL2.dataset.nypL2EventsBound === '1') return;
     leftL2.dataset.nypL2EventsBound = '1';
@@ -709,6 +727,9 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     });
     leftL2.querySelectorAll('.nyp-char-detail-view').forEach((view) => {
       const charName = view.getAttribute('data-char-name') || '';
+      const tabShell = view.querySelector('.nyp-vision-tabs-shell');
+      const tabBar = view.querySelector('.nyp-vision-tabs');
+
       view.querySelectorAll('.nyp-vision-tab[data-vision-module]').forEach((tabBtn) => {
         tabBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
@@ -722,10 +743,32 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
           view.querySelectorAll('.nyp-vision-panel[data-vision-panel]').forEach((p) => {
             p.classList.toggle('is-active', p.getAttribute('data-vision-panel') === targetId);
           });
+          try {
+            tabBtn.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: reduceMotion ? 'auto' : 'smooth' });
+          } catch {}
+          setTimeout(() => syncVisionTabShell(tabShell), 60);
           callbacks.onVisionTabChange?.(charName, targetId);
         });
       });
-      const tabBar = view.querySelector('.nyp-vision-tabs');
+
+      if (tabShell && tabBar) {
+        tabShell.querySelectorAll('[data-vtab-step]').forEach((stepBtn) => {
+          stepBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            const dir = Number(stepBtn.getAttribute('data-vtab-step')) || 1;
+            const stepPx = Math.max(96, Math.round((tabBar.clientWidth || 180) * 0.65));
+            tabBar.scrollBy({ left: dir * stepPx, behavior: reduceMotion ? 'auto' : 'smooth' });
+            setTimeout(() => syncVisionTabShell(tabShell), 140);
+          });
+        });
+        tabBar.addEventListener('scroll', () => syncVisionTabShell(tabShell), { passive: true });
+        if (typeof ResizeObserver !== 'undefined') {
+          const ro = new ResizeObserver(() => syncVisionTabShell(tabShell));
+          ro.observe(tabBar);
+          railObservers.push(ro);
+        }
+      }
+
       if (tabBar && tabBar.dataset.nypWheelBound !== '1') {
         tabBar.dataset.nypWheelBound = '1';
         tabBar.addEventListener('wheel', (ev) => {
@@ -733,6 +776,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
           if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) {
             ev.preventDefault();
             tabBar.scrollLeft += ev.deltaY;
+            syncVisionTabShell(tabShell);
           }
         }, { passive: false });
       }
@@ -740,6 +784,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     leftL2.querySelectorAll('.nyp-orbit-quote, .nyp-orbit-quote-only, .nyp-desc').forEach((qEl) => {
       qEl.addEventListener('click', (ev) => { ev.stopPropagation(); qEl.classList.toggle('is-expanded'); });
     });
+    setTimeout(syncAllVisionTabShells, 40);
   };
 
   const bindRightL2Events = () => {
@@ -749,6 +794,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     rightL2.querySelectorAll('[data-nyp-right-back]').forEach((btn) => {
       btn.addEventListener('click', (ev) => { ev.stopPropagation(); closeRightUser(); });
     });
+    const scrollEl = rightL2.querySelector('.nyp-user-l2-scroll');
     const filterBtns = rightL2.querySelectorAll('.nyp-qy-filter-btn[data-qy-filter]');
     filterBtns.forEach((btn) => {
       btn.addEventListener('click', (ev) => {
@@ -761,10 +807,29 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
           const show = mode === 'all' || (mode === 'true' && isTrue) || (mode === 'active' && isAct);
           card.classList.toggle('is-filtered-out', !show);
         });
+        if (scrollEl) {
+          const maxTop = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+          if (scrollEl.scrollTop > maxTop) scrollEl.scrollTop = maxTop;
+        }
         callbacks.onQyFilterChange?.(mode);
         setTimeout(syncAllRails, 20);
       });
     });
+
+    // Right L2 "一键收起" — synchronously collapses ALL Right L2 <details> (fortunes, Dao-body, System Pivot, restricted & jade-spirit subfolds)
+    rightL2.querySelectorAll('[data-qy-act="collapse-all"]').forEach((collapseBtn) => {
+      collapseBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        rightL2
+          .querySelectorAll('.nyp-qy-acc, .nyp-qianyuan-cabin, .nyp-kunze-cabin, details.nyp-sys-cabin, .nyp-l2-subfold')
+          .forEach((det) => {
+            if (det.open) det.open = false;
+          });
+        callbacks.onCollapseAllRight?.();
+        setTimeout(syncAllRails, 30);
+      });
+    });
+
     // System Pivot Cabin tabs & collapse memory
     const sysCabin = rightL2.querySelector('details.nyp-sys-cabin');
     if (sysCabin) {
@@ -802,9 +867,13 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       });
     });
     rightL2.querySelectorAll('.nyp-l2-subfold').forEach((det) => {
-      det.addEventListener('toggle', () => setTimeout(syncAllRails, 30));
+      det.addEventListener('toggle', () => {
+        const kind = det.getAttribute('data-subfold') || '';
+        if (kind) callbacks.onSubfoldToggle?.(kind, Boolean(det.open));
+        setTimeout(syncAllRails, 30);
+      });
     });
-    syncRightRailFn = bindVerticalRail(rightL2.querySelector('.nyp-vrail-right'), rightL2.querySelector('.nyp-user-l2-scroll'));
+    syncRightRailFn = bindVerticalRail(rightL2.querySelector('.nyp-vrail-right'), scrollEl);
   };
 
   const hydrateSide = (side) => {
@@ -865,6 +934,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       item.classList.toggle('is-active', item.getAttribute('data-char-key') === charKey);
     });
     syncAllRails();
+    setTimeout(syncAllVisionTabShells, 30);
   };
 
   const openLeftChar = (charKey, sourceRowEl, opts = {}) => {
