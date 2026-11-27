@@ -2,30 +2,88 @@
  * Independent Sidecar Model Analysis Engine (`extraApiEngine.js`) for 《道渊 5.5》.
  *
  * Capabilities & Safety Redlines:
- *  - Three channels: 'st-native' (TavernHelper.generateRaw), 'openai' (OpenAI-compatible), 'gemini' (Gemini REST).
- *  - Default timeout is 180 seconds (`timeoutSec = 180`) to avoid prematurely aborting long `<think>` reasoning models
- *    or slow reverse proxies.
- *  - Smart `baseUrl` path normalization prevents duplicated `/v1/v1/` or `/v1beta/v1beta/` 404 errors regardless of
- *    whether the user enters a bare origin, `/v1`, `/v1/chat/completions`, or `/v1beta`.
- *  - Anti-reentrancy lock (`isRunning`), `<think>` / `<thought>` & code-fence stripper, strict sidecar schema guard.
- *  - `apiKey` is strictly kept in local client extension storage, never logged to console, and stripped on export.
- *  - Zero Node.js APIs (100% isomorphic browser + Node unit test runtime).
+ *  - Four channels:
+ *    1) 'st-native' (TavernHelper.generateRaw `{ ordered_prompts, should_stream: false }` / Mode 3 `TavernHelper.generate`)
+ *    2) 'openai' (OpenAI-compatible `/v1/chat/completions`)
+ *    3) 'gemini' (Gemini REST `generateContent`)
+ *    4) 'vertex' (Google Vertex AI Native `generateContent` — ZERO OpenAI conversion!
+ *       Supports Express Mode API Key + Standard GCP Project Mode with `global` strictly routed to
+ *       `aiplatform.googleapis.com` (NEVER `global-aiplatform.googleapis.com`), regional endpoints,
+ *       custom native Vertex reverse proxy, Access Token, AND zero-dependency Web Crypto RS256
+ *       Service Account JWT -> OAuth2 Bearer Token exchange with in-memory expiry cache!)
+ *  - Gemini 3.6+ / Gemini 4 Thinking Model Anti-400 Guard:
+ *    - Normalizes systemInstruction + strict user/model alternation via `normalizeMessagesForGeminiOrVertex`.
+ *    - Filters `part.thought === true` while preserving non-thought text parts (including `thoughtSignature` parts).
+ *    - If user manually enabled a trailing `assistant`/`model` prefill and Vertex/Gemini returns HTTP 400,
+ *      strips the trailing `model` turn and retries ONCE (never loops on ordinary 400s).
+ *  - Decoupled Live Connectivity Probe (`testConnection()`): sends a tiny plain-text probe
+ *    (`请仅回复：灵枢连通正常`) across ALL 4 providers and treats any non-empty text reply as success
+ *    (never runs `parseExtraModelSidecarOutput` on probe output!).
+ *  - Default timeout is 180 seconds (`timeoutSec = 180`).
+ *  - All secrets (`apiKey`, `vertexAccessToken`, `vertexServiceAccountJson`) are strictly kept in local
+ *    extension storage, never logged, and scrubbed on export/public read.
+ *  - Zero npm/Node dependencies (100% isomorphic browser + Node unit test runtime).
  */
 
+import {
+  assembleExtraModelMessages,
+  buildMode3NativeGeneratePayload,
+  normalizeMessagesForGeminiOrVertex,
+  normalizePromptManagerConfig,
+} from './promptManager.js';
 import { parseMysticEyeSidecarFromText, safeVal } from './s012Protocol.js';
 
 export const DEFAULT_EXTRA_API_TIMEOUT_SEC = 180;
 export const DEFAULT_GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
+export const DEFAULT_VERTEX_GLOBAL_HOST = 'https://aiplatform.googleapis.com';
+export const DEFAULT_VERTEX_MODEL = 'gemini-2.5-flash';
+export const CURATED_VERTEX_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-pro',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+  'gemini-3-flash-preview',
+  'gemini-3-pro-preview',
+];
+
+const VERTEX_OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';
+const VERTEX_OAUTH_SCOPE = 'https://www.googleapis.com/auth/cloud-platform';
+
+const VALID_PROVIDERS = ['st-native', 'openai', 'gemini', 'vertex'];
 
 export const DEFAULT_EXTRA_API_CONFIG = {
   enabled: false,
-  provider: 'st-native', // 'st-native' | 'openai' | 'gemini'
+  provider: 'st-native', // 'st-native' | 'openai' | 'gemini' | 'vertex'
   baseUrl: '',
   apiKey: '',
   model: '',
   autoParseOnMissing: false,
   timeoutSec: DEFAULT_EXTRA_API_TIMEOUT_SEC,
+  // Vertex AI Native fields
+  vertexAuthMode: 'express', // 'express' | 'gcp'
+  vertexMode: 'express', // alias for UI parity
+  vertexProjectId: '',
+  vertexLocation: 'global',
+  vertexAuthType: 'service-account', // 'service-account' | 'access-token'
+  vertexServiceAccountJson: '',
+  vertexAccessToken: '',
 };
+
+const VERTEX_SAFETY_SETTINGS = [
+  { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'OFF' },
+  { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'OFF' },
+  { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'OFF' },
+  { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'OFF' },
+  { category: 'HARM_CATEGORY_CIVIC_INTEGRITY', threshold: 'OFF' },
+];
+
+const GEMINI_SAFETY_SETTINGS = [
+  { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_NONE' },
+  { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_NONE' },
+  { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_NONE' },
+  { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' },
+  { category: 'HARM_CATEGORY_CIVIC_INTEGRITY', threshold: 'BLOCK_NONE' },
+];
 
 /**
  * Normalizes and validates persisted `extraApi` config with safe bounds.
@@ -33,14 +91,21 @@ export const DEFAULT_EXTRA_API_CONFIG = {
  */
 export function normalizeExtraApiConfig(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
-  const provider =
-    src.provider === 'openai' || src.provider === 'gemini' || src.provider === 'st-native'
-      ? src.provider
-      : 'st-native';
+  const rawProv = String(src.provider || '').trim();
+  const provider = VALID_PROVIDERS.includes(rawProv) ? rawProv : 'st-native';
   const parsedTimeout = Number(src.timeoutSec);
   const timeoutSec = Number.isFinite(parsedTimeout)
     ? Math.max(15, Math.min(600, Math.round(parsedTimeout)))
     : DEFAULT_EXTRA_API_TIMEOUT_SEC;
+  const rawVxMode = String(src.vertexMode || src.vertexAuthMode || '').trim();
+  const vertexAuthMode = rawVxMode === 'gcp' ? 'gcp' : 'express';
+  const vertexAuthType =
+    src.vertexAuthType === 'access-token' ? 'access-token' : 'service-account';
+  const vertexLocation =
+    typeof src.vertexLocation === 'string' && src.vertexLocation.trim()
+      ? src.vertexLocation.trim()
+      : 'global';
+
   return {
     enabled: Boolean(src.enabled),
     provider,
@@ -49,15 +114,28 @@ export function normalizeExtraApiConfig(raw) {
     model: typeof src.model === 'string' ? src.model.trim() : '',
     autoParseOnMissing: Boolean(src.autoParseOnMissing),
     timeoutSec,
+    vertexAuthMode,
+    vertexMode: vertexAuthMode,
+    vertexProjectId:
+      typeof src.vertexProjectId === 'string' ? src.vertexProjectId.trim() : '',
+    vertexLocation,
+    vertexAuthType,
+    vertexServiceAccountJson:
+      typeof src.vertexServiceAccountJson === 'string'
+        ? src.vertexServiceAccountJson.trim()
+        : '',
+    vertexAccessToken:
+      typeof src.vertexAccessToken === 'string' ? src.vertexAccessToken.trim() : '',
   };
 }
 
 /**
- * Returns an export/public-safe copy of `extraApi` config with `apiKey` scrubbed.
+ * Returns an export/public-safe copy of `extraApi` config with ALL secrets scrubbed.
  * @param {any} raw
  */
 export function sanitizeExtraApiForPublic(raw) {
   const norm = normalizeExtraApiConfig(raw);
+  const hasSa = norm.vertexServiceAccountJson.length > 0;
   return {
     enabled: norm.enabled,
     provider: norm.provider,
@@ -67,28 +145,62 @@ export function sanitizeExtraApiForPublic(raw) {
     model: norm.model,
     autoParseOnMissing: norm.autoParseOnMissing,
     timeoutSec: norm.timeoutSec,
+    vertexAuthMode: norm.vertexAuthMode,
+    vertexMode: norm.vertexAuthMode,
+    vertexProjectId: norm.vertexProjectId,
+    vertexLocation: norm.vertexLocation,
+    vertexAuthType: norm.vertexAuthType,
+    hasServiceAccount: hasSa,
+    hasVertexServiceAccount: hasSa,
+    vertexServiceAccountJson: '',
+    hasVertexAccessToken: norm.vertexAccessToken.length > 0,
+    vertexAccessToken: '',
   };
 }
 
+function normalizeVertexHostOrigin(rawBaseUrl, vertexAuthMode, vertexLocation) {
+  const trimmed = String(rawBaseUrl || '').trim();
+  if (trimmed) {
+    let host = trimmed.replace(/\/+$/, '');
+    // Strip accidental Vertex path segments if user pasted a full endpoint URL
+    host = host.replace(/\/v1(?:beta1)?\/(?:projects\/[^?#]+|publishers\/[^?#]+)(?:\?.*)?$/i, '');
+    host = host.replace(/\/v1(?:beta1)?$/i, '');
+    host = host.replace(/\/+$/, '');
+    return host;
+  }
+  if (vertexAuthMode === 'gcp') {
+    const loc = String(vertexLocation || 'global').trim().toLowerCase() || 'global';
+    // CRITICAL: `global` MUST route strictly to `https://aiplatform.googleapis.com` (NEVER `global-aiplatform.googleapis.com`)
+    if (loc === 'global') return DEFAULT_VERTEX_GLOBAL_HOST;
+    return `https://${loc}-aiplatform.googleapis.com`;
+  }
+  return DEFAULT_VERTEX_GLOBAL_HOST;
+}
+
 /**
- * Smartly normalizes user-entered `baseUrl` for OpenAI-compatible or Gemini-compatible APIs,
+ * Smartly normalizes user-entered `baseUrl` for OpenAI, Gemini, or Vertex AI native APIs,
  * preventing duplicate `/v1/v1/` or `/v1beta/v1beta/` 404 paths.
  *
- * @param {'openai' | 'gemini' | 'st-native'} provider
+ * @param {'openai' | 'gemini' | 'vertex' | 'st-native'} provider
  * @param {string} rawBaseUrl
+ * @param {{ vertexAuthMode?: 'express' | 'gcp', vertexLocation?: string }} [vertexOpts]
  * @returns {string}
  */
-export function normalizeApiBaseUrl(provider, rawBaseUrl) {
+export function normalizeApiBaseUrl(provider, rawBaseUrl, vertexOpts = {}) {
   const trimmed = String(rawBaseUrl || '').trim();
   if (provider === 'st-native') return '';
+
+  if (provider === 'vertex') {
+    const mode =
+      (vertexOpts?.vertexMode || vertexOpts?.vertexAuthMode) === 'gcp' ? 'gcp' : 'express';
+    return normalizeVertexHostOrigin(trimmed, mode, vertexOpts?.vertexLocation || 'global');
+  }
 
   if (provider === 'gemini') {
     let base = trimmed || DEFAULT_GEMINI_BASE_URL;
     base = base.replace(/\/+$/, '');
-    // Strip accidental full generateContent or /models suffix
     base = base.replace(/\/models(?:\/[^/?#]+(?::[a-zA-Z]+)?)?(?:\?.*)?$/i, '');
     base = base.replace(/\/+$/, '');
-    // Deduplicate repeated /v1beta or /v1 segments (e.g. /v1beta/v1beta)
     base = base.replace(/(\/v1beta)(\/v1beta)+$/i, '$1');
     base = base.replace(/(\/v1)(\/v1)+$/i, '$1');
     if (!/\/v1(?:beta)?$/i.test(base)) {
@@ -100,10 +212,8 @@ export function normalizeApiBaseUrl(provider, rawBaseUrl) {
   // OpenAI-compatible endpoint normalization
   if (!trimmed) return '';
   let base = trimmed.replace(/\/+$/, '');
-  // Strip accidental endpoint leaf paths (/chat/completions, /completions, /models)
   base = base.replace(/\/(?:chat\/completions|completions|models)(?:\?.*)?$/i, '');
   base = base.replace(/\/+$/, '');
-  // Deduplicate repeated /v1 segments (e.g. /v1/v1 -> /v1)
   base = base.replace(/(\/v1)(\/v1)+$/i, '$1');
   if (!/\/v1$/i.test(base)) {
     base = `${base}/v1`;
@@ -112,16 +222,46 @@ export function normalizeApiBaseUrl(provider, rawBaseUrl) {
 }
 
 /**
- * Derives exact chat & models URLs from provider + rawBaseUrl + model name.
- * @param {'openai' | 'gemini' | 'st-native'} provider
+ * Derives exact chat & models URLs from provider + rawBaseUrl + model name (+ Vertex options).
+ * @param {'openai' | 'gemini' | 'vertex' | 'st-native'} provider
  * @param {string} rawBaseUrl
  * @param {string} [modelName]
+ * @param {{ vertexMode?: 'express' | 'gcp', vertexAuthMode?: 'express' | 'gcp', vertexProjectId?: string, vertexLocation?: string }} [vertexOpts]
  */
-export function buildProviderEndpoints(provider, rawBaseUrl, modelName = '') {
-  const normalizedBase = normalizeApiBaseUrl(provider, rawBaseUrl);
+export function buildProviderEndpoints(provider, rawBaseUrl, modelName = '', vertexOpts = {}) {
+  const normalizedBase = normalizeApiBaseUrl(provider, rawBaseUrl, vertexOpts);
   if (provider === 'st-native') {
     return { normalizedBase: '', chatUrl: '', modelsUrl: '' };
   }
+
+  if (provider === 'vertex') {
+    const authMode =
+      (vertexOpts?.vertexMode || vertexOpts?.vertexAuthMode) === 'gcp' ? 'gcp' : 'express';
+    const cleanModel = String(modelName || DEFAULT_VERTEX_MODEL)
+      .trim()
+      .replace(/^(?:publishers\/google\/)?models\//i, '');
+    if (authMode === 'gcp') {
+      const projectId = String(vertexOpts?.vertexProjectId || '').trim();
+      const location = String(vertexOpts?.vertexLocation || 'global').trim() || 'global';
+      if (!projectId) {
+        return { normalizedBase, chatUrl: '', modelsUrl: '' };
+      }
+      const prefix = `${normalizedBase}/v1/projects/${encodeURIComponent(projectId)}/locations/${encodeURIComponent(location)}/publishers/google/models`;
+      return {
+        normalizedBase,
+        chatUrl: `${prefix}/${encodeURIComponent(cleanModel)}:generateContent`,
+        modelsUrl: prefix,
+      };
+    }
+    // Express Mode
+    const prefix = `${normalizedBase}/v1/publishers/google/models`;
+    return {
+      normalizedBase,
+      chatUrl: `${prefix}/${encodeURIComponent(cleanModel)}:generateContent`,
+      modelsUrl: prefix,
+    };
+  }
+
   if (provider === 'gemini') {
     const cleanModel = String(modelName || 'gemini-2.5-flash')
       .trim()
@@ -132,6 +272,7 @@ export function buildProviderEndpoints(provider, rawBaseUrl, modelName = '') {
       modelsUrl: `${normalizedBase}/models`,
     };
   }
+
   if (!normalizedBase) {
     return { normalizedBase: '', chatUrl: '', modelsUrl: '' };
   }
@@ -142,6 +283,164 @@ export function buildProviderEndpoints(provider, rawBaseUrl, modelName = '') {
   };
 }
 
+// ================= Zero-Dependency Web Crypto RS256 Service Account JWT Signer =================
+
+function bytesToBase64Url(bytes) {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  const b64 =
+    typeof btoa === 'function'
+      ? btoa(binary)
+      : Buffer.from(bytes).toString('base64');
+  return b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function stringToBase64Url(str) {
+  const bytes = new TextEncoder().encode(str);
+  return bytesToBase64Url(bytes);
+}
+
+function pemPrivateKeyToArrayBuffer(pem) {
+  const clean = String(pem || '')
+    .replace(/\\n/g, '\n')
+    .replace(/-----BEGIN [A-Z ]+-----/g, '')
+    .replace(/-----END [A-Z ]+-----/g, '')
+    .replace(/\s+/g, '');
+  if (!clean) throw new Error('Service Account JSON 缺少合法的 private_key');
+  const binStr =
+    typeof atob === 'function'
+      ? atob(clean)
+      : Buffer.from(clean, 'base64').toString('binary');
+  const out = new Uint8Array(binStr.length);
+  for (let i = 0; i < binStr.length; i += 1) {
+    out[i] = binStr.charCodeAt(i);
+  }
+  return out.buffer;
+}
+
+/**
+ * Parses and validates a GCP Service Account JSON string.
+ */
+export function parseVertexServiceAccountJson(rawJson) {
+  let obj = null;
+  try {
+    obj = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
+  } catch {
+    throw new Error('Service Account JSON 格式无效，请粘贴完整的 GCP 密钥文件内容');
+  }
+  if (!obj || typeof obj !== 'object') {
+    throw new Error('Service Account JSON 必须是对象');
+  }
+  const clientEmail = String(obj.client_email || '').trim();
+  const privateKey = String(obj.private_key || '').trim();
+  const projectId = String(obj.project_id || '').trim();
+  const tokenUri = String(obj.token_uri || VERTEX_OAUTH_TOKEN_URL).trim() || VERTEX_OAUTH_TOKEN_URL;
+  if (!clientEmail || !privateKey) {
+    throw new Error('Service Account JSON 缺少 client_email 或 private_key 字段');
+  }
+  return { clientEmail, privateKey, projectId, tokenUri };
+}
+
+/**
+ * Mints a signed RS256 JWT assertion for GCP OAuth2 exchange using native Web Crypto `crypto.subtle`
+ * (zero npm dependencies; works identically in browsers & Node 18+).
+ */
+export async function mintVertexJwtFromServiceAccount(saInput, nowSec = Math.floor(Date.now() / 1000)) {
+  const sa =
+    saInput && typeof saInput === 'object' && saInput.clientEmail && saInput.privateKey
+      ? saInput
+      : parseVertexServiceAccountJson(saInput);
+  const subtle = globalThis?.crypto?.subtle;
+  if (!subtle) {
+    throw new Error('当前环境缺少 Web Crypto (crypto.subtle)，无法签发 Service Account JWT');
+  }
+
+  const header = { alg: 'RS256', typ: 'JWT' };
+  const payload = {
+    iss: sa.clientEmail,
+    sub: sa.clientEmail,
+    scope: VERTEX_OAUTH_SCOPE,
+    aud: sa.tokenUri || VERTEX_OAUTH_TOKEN_URL,
+    iat: nowSec,
+    exp: nowSec + 3600,
+  };
+
+  const signingInput = `${stringToBase64Url(JSON.stringify(header))}.${stringToBase64Url(JSON.stringify(payload))}`;
+  const keyBuf = pemPrivateKeyToArrayBuffer(sa.privateKey);
+  const cryptoKey = await subtle.importKey(
+    'pkcs8',
+    keyBuf,
+    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sigBuf = await subtle.sign(
+    'RSASSA-PKCS1-v1_5',
+    cryptoKey,
+    new TextEncoder().encode(signingInput)
+  );
+  return `${signingInput}.${bytesToBase64Url(new Uint8Array(sigBuf))}`;
+}
+
+const standaloneVertexOAuthCache = new Map();
+
+/**
+ * Exchanges a GCP Service Account JSON for an OAuth2 Bearer access token using native Web Crypto RS256,
+ * caching the token in memory until 2 minutes prior to expiry.
+ */
+export async function mintVertexOAuthAccessTokenFromServiceAccount(
+  saInput,
+  fetchFn = typeof fetch === 'function' ? fetch.bind(globalThis) : null,
+  timeoutMs = 20_000
+) {
+  const sa =
+    saInput && typeof saInput === 'object' && saInput.clientEmail && saInput.privateKey
+      ? saInput
+      : parseVertexServiceAccountJson(saInput);
+  const cacheKey = `${sa.clientEmail}::${sa.tokenUri}`;
+  const nowMs = Date.now();
+  const cached = standaloneVertexOAuthCache.get(cacheKey);
+  if (cached && cached.accessToken && cached.expiresAtMs - nowMs > 120_000) {
+    return cached.accessToken;
+  }
+  if (!fetchFn) {
+    throw new Error('当前运行环境不支持 fetch，无法换取 Vertex OAuth2 令牌');
+  }
+  const assertion = await mintVertexJwtFromServiceAccount(sa);
+  const body = new URLSearchParams({
+    grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+    assertion,
+  }).toString();
+
+  const res = await fetchWithTimeout(
+    fetchFn,
+    sa.tokenUri || VERTEX_OAUTH_TOKEN_URL,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body,
+    },
+    timeoutMs
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Vertex OAuth2 换取令牌失败 (HTTP ${res.status}): ${errText.slice(0, 160)}`);
+  }
+  const json = await res.json();
+  const accessToken = String(json?.access_token || '').trim();
+  if (!accessToken) {
+    throw new Error('Vertex OAuth2 返回缺少 access_token');
+  }
+  const expiresInSec = Math.max(60, Number(json?.expires_in) || 3600);
+  standaloneVertexOAuthCache.set(cacheKey, {
+    accessToken,
+    expiresAtMs: nowMs + expiresInSec * 1000,
+  });
+  return accessToken;
+}
+
 /**
  * Strips `<think>...</think>`, `<thought>...</thought>`, and markdown code fences,
  * then parses and validates `<MysticEyeData>` sidecar JSON safely.
@@ -149,7 +448,7 @@ export function buildProviderEndpoints(provider, rawBaseUrl, modelName = '') {
  */
 export function parseExtraModelSidecarOutput(rawText) {
   if (!rawText || typeof rawText !== 'string') return null;
-  let cleaned = rawText
+  const cleaned = rawText
     .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '')
     .replace(/<thought\b[^>]*>[\s\S]*?<\/thought>/gi, '')
     .replace(/<think\b[^>]*>[\s\S]*$/gi, '')
@@ -159,7 +458,6 @@ export function parseExtraModelSidecarOutput(rawText) {
 
   if (!cleaned) return null;
 
-  // Try direct XML-wrapped parser first
   const wrapped = cleaned.includes('<MysticEyeData')
     ? cleaned
     : `<MysticEyeData>${cleaned}</MysticEyeData>`;
@@ -173,7 +471,6 @@ export function parseExtraModelSidecarOutput(rawText) {
     return parsed;
   }
 
-  // Fallback: locate first balanced JSON object inside prose
   const startIdx = cleaned.indexOf('{');
   const endIdx = cleaned.lastIndexOf('}');
   if (startIdx >= 0 && endIdx > startIdx) {
@@ -192,7 +489,8 @@ export function parseExtraModelSidecarOutput(rawText) {
 }
 
 /**
- * Builds a compact, token-efficient system + user prompt for independent sidecar inference.
+ * Builds a compact, token-efficient system + user prompt for independent sidecar inference
+ * (retained for backward compatibility & fallback).
  * @param {Record<string, any>} statData
  * @param {string} latestNarrativeText
  */
@@ -266,14 +564,20 @@ async function fetchWithTimeout(fetchImpl, url, init, timeoutMs) {
 }
 
 /**
- * Extracts text payload from OpenAI or Gemini JSON response cleanly.
+ * Extracts visible text payload from OpenAI, Gemini, or Vertex AI JSON response cleanly.
+ * For Gemini & Vertex AI: strictly skips `part.thought === true` reasoning chunks while keeping
+ * non-thought text parts (including parts carrying `thoughtSignature`).
  */
-function extractTextFromProviderJson(provider, json) {
+export function extractTextFromProviderJson(provider, json) {
   if (!json || typeof json !== 'object') return '';
-  if (provider === 'gemini') {
+  if (provider === 'gemini' || provider === 'vertex') {
     const parts = json?.candidates?.[0]?.content?.parts;
     if (Array.isArray(parts)) {
-      return parts.map((p) => String(p?.text || '')).join('\n');
+      return parts
+        .filter((p) => p && p.thought !== true && typeof p.text === 'string')
+        .map((p) => p.text)
+        .join('\n')
+        .trim();
     }
     return '';
   }
@@ -281,27 +585,41 @@ function extractTextFromProviderJson(provider, json) {
   if (!choice) return '';
   const content = choice?.message?.content ?? choice?.text ?? '';
   if (Array.isArray(content)) {
-    return content.map((part) => String(part?.text || part || '')).join('\n');
+    return content
+      .map((part) => (part && typeof part === 'object' ? String(part.text || '') : String(part || '')))
+      .join('\n')
+      .trim();
   }
-  return String(content || '');
+  return String(content || '').trim();
+}
+
+export function extractGeminiVertexCandidateText(json) {
+  return extractTextFromProviderJson('vertex', json);
+}
+
+function flattenMessagesToSystemAndUser(messages = []) {
+  const sysParts = [];
+  const otherParts = [];
+  for (const m of Array.isArray(messages) ? messages : []) {
+    if (!m || !String(m.content || '').trim()) continue;
+    if (m.role === 'system') sysParts.push(String(m.content).trim());
+    else otherParts.push(String(m.content).trim());
+  }
+  return {
+    systemPrompt: sysParts.join('\n\n'),
+    prompt: otherParts.join('\n\n'),
+  };
 }
 
 /**
  * Creates the independent sidecar API runner controller.
- * @param {{
- *   getSettings: () => any,
- *   getSnapshot: () => any,
- *   getLatestNarrativeText?: () => string,
- *   onSidecarParsed?: (parsed: any, meta: { floorId: string | number, model: string, provider: string }) => void,
- *   onStatusChange?: (status: any) => void,
- *   isSandbox?: boolean,
- *   fetchImpl?: typeof fetch,
- * }} opts
  */
 export function createExtraApiEngine(opts) {
   const {
     getSettings,
     getSnapshot,
+    getStContext,
+    getTavernHelper,
     getLatestNarrativeText,
     onSidecarParsed,
     onStatusChange,
@@ -316,6 +634,9 @@ export function createExtraApiEngine(opts) {
     lastRunAt: 0,
     lastModel: '',
   };
+
+  // In-memory OAuth2 access token cache keyed by Service Account email
+  let cachedVertexOAuth = { cacheKey: '', accessToken: '', expiresAtMs: 0 };
 
   function emitStatus(next) {
     status = { ...status, ...next };
@@ -332,6 +653,311 @@ export function createExtraApiEngine(opts) {
     return normalizeExtraApiConfig({ ...baseCfg, ...overrideConfig });
   }
 
+  function resolvePromptConfig(overridePromptConfig) {
+    const basePrompt = normalizePromptManagerConfig(getSettings?.()?.promptManager);
+    if (!overridePromptConfig || typeof overridePromptConfig !== 'object') return basePrompt;
+    return normalizePromptManagerConfig({ ...basePrompt, ...overridePromptConfig });
+  }
+
+  async function resolveVertexRequestHeaders(cfg, timeoutMs = 20_000) {
+    const headers = { 'Content-Type': 'application/json' };
+    if (cfg.vertexAuthMode === 'express') {
+      if (cfg.apiKey) headers['x-goog-api-key'] = cfg.apiKey;
+      return headers;
+    }
+
+    // Standard GCP Project Mode
+    if (cfg.vertexAuthType === 'access-token') {
+      const tok = cfg.vertexAccessToken || cfg.apiKey;
+      if (!tok) {
+        throw new Error('Vertex AI GCP 模式缺少 Access Token 或反代密钥');
+      }
+      if (/^ya29\.|^Bearer\s+/i.test(tok) || cfg.vertexAccessToken) {
+        headers.Authorization = /^Bearer\s+/i.test(tok) ? tok : `Bearer ${tok}`;
+      } else {
+        headers['x-goog-api-key'] = tok;
+      }
+      return headers;
+    }
+
+    // Service Account JSON -> RS256 JWT -> OAuth2 Bearer Token (cached in memory)
+    if (!cfg.vertexServiceAccountJson) {
+      throw new Error('请粘贴 GCP Service Account JSON，或切换为 Access Token / Express 模式');
+    }
+    const sa = parseVertexServiceAccountJson(cfg.vertexServiceAccountJson);
+    const cacheKey = `${sa.clientEmail}::${sa.tokenUri}`;
+    const nowMs = Date.now();
+    if (
+      cachedVertexOAuth.cacheKey === cacheKey &&
+      cachedVertexOAuth.accessToken &&
+      cachedVertexOAuth.expiresAtMs - nowMs > 120_000
+    ) {
+      headers.Authorization = `Bearer ${cachedVertexOAuth.accessToken}`;
+      return headers;
+    }
+
+    if (!fetchImpl) throw new Error('当前运行环境不支持 fetch，无法换取 Vertex OAuth2 令牌');
+    const assertion = await mintVertexJwtFromServiceAccount(sa);
+    const body = new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion,
+    }).toString();
+
+    const tokenRes = await fetchWithTimeout(
+      fetchImpl,
+      sa.tokenUri || VERTEX_OAUTH_TOKEN_URL,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body,
+      },
+      Math.min(25_000, timeoutMs)
+    );
+    if (!tokenRes.ok) {
+      const errTxt = await tokenRes.text().catch(() => '');
+      throw new Error(
+        `Vertex OAuth2 换取令牌失败 (HTTP ${tokenRes.status})${errTxt ? `：${errTxt.slice(0, 120)}` : ''}`
+      );
+    }
+    const tokenJson = await tokenRes.json();
+    const accessToken = String(tokenJson?.access_token || '').trim();
+    if (!accessToken) {
+      throw new Error('Vertex OAuth2 响应未包含 access_token');
+    }
+    const expiresInSec = Math.max(300, Number(tokenJson?.expires_in) || 3600);
+    cachedVertexOAuth = {
+      cacheKey,
+      accessToken,
+      expiresAtMs: nowMs + expiresInSec * 1000,
+    };
+    headers.Authorization = `Bearer ${accessToken}`;
+    return headers;
+  }
+
+  /**
+   * Sends a native `generateContent` request to Gemini or Vertex AI with:
+   *  - Strict role-alternation normalization (`systemInstruction` + `contents`)
+   *  - `safetySettings` OFF / BLOCK_NONE
+   *  - Single 400 retry stripping trailing `model` turn ONLY when `endedWithModelTurn === true`
+   */
+  async function sendGeminiOrVertexGenerateContent({
+    provider,
+    cfg,
+    messages,
+    temperature = 0.35,
+    topP = null,
+    maxOutputTokens = null,
+    timeoutMs = 180_000,
+  }) {
+    if (!fetchImpl) throw new Error('当前环境不支持 fetch 请求');
+
+    const effectiveVertexOpts = {
+      vertexAuthMode: cfg.vertexAuthMode,
+      vertexProjectId: cfg.vertexProjectId,
+      vertexLocation: cfg.vertexLocation,
+    };
+    // Auto-fill project_id from Service Account JSON when user left vertexProjectId empty
+    if (
+      provider === 'vertex' &&
+      effectiveVertexOpts.vertexAuthMode === 'gcp' &&
+      !effectiveVertexOpts.vertexProjectId &&
+      cfg.vertexServiceAccountJson
+    ) {
+      try {
+        const parsedSa = parseVertexServiceAccountJson(cfg.vertexServiceAccountJson);
+        if (parsedSa.projectId) effectiveVertexOpts.vertexProjectId = parsedSa.projectId;
+      } catch {
+        // validation will report clear error below
+      }
+    }
+
+    const endpoints = buildProviderEndpoints(
+      provider,
+      cfg.baseUrl,
+      cfg.model || DEFAULT_VERTEX_MODEL,
+      effectiveVertexOpts
+    );
+    if (!endpoints.chatUrl) {
+      if (provider === 'vertex' && effectiveVertexOpts.vertexAuthMode === 'gcp') {
+        throw new Error('Vertex AI 标准 GCP 模式请先填写 Project ID（或在 Service Account JSON 中包含 project_id）');
+      }
+      throw new Error('接口地址 Base URL 未配置');
+    }
+
+    const headers =
+      provider === 'vertex'
+        ? await resolveVertexRequestHeaders(cfg, timeoutMs)
+        : {
+            'Content-Type': 'application/json',
+            ...(cfg.apiKey ? { 'x-goog-api-key': cfg.apiKey } : {}),
+          };
+
+    const normalized = normalizeMessagesForGeminiOrVertex(messages);
+    const generationConfig = { temperature };
+    if (topP !== null && topP !== undefined && Number.isFinite(Number(topP))) {
+      generationConfig.topP = Number(topP);
+    }
+    if (maxOutputTokens !== null && Number.isFinite(Number(maxOutputTokens))) {
+      generationConfig.maxOutputTokens = Number(maxOutputTokens);
+    }
+
+    const buildBody = (contentsArr) => {
+      const payload = {
+        contents: contentsArr,
+        generationConfig,
+        safetySettings: provider === 'vertex' ? VERTEX_SAFETY_SETTINGS : GEMINI_SAFETY_SETTINGS,
+      };
+      if (normalized.systemInstruction) {
+        if (provider === 'vertex') {
+          payload.systemInstruction = normalized.systemInstruction;
+        } else {
+          payload.system_instruction = normalized.systemInstruction;
+        }
+      }
+      return JSON.stringify(payload);
+    };
+
+    let res = await fetchWithTimeout(
+      fetchImpl,
+      endpoints.chatUrl,
+      { method: 'POST', headers, body: buildBody(normalized.contents) },
+      timeoutMs
+    );
+
+    // Single fallback retry ONLY if HTTP 400 AND request actually ended with a manual `model` prefill turn!
+    if (res.status === 400 && normalized.endedWithModelTurn) {
+      const strippedContents = normalized.contents.slice(0, -1);
+      if (strippedContents.length > 0) {
+        res = await fetchWithTimeout(
+          fetchImpl,
+          endpoints.chatUrl,
+          { method: 'POST', headers, body: buildBody(strippedContents) },
+          timeoutMs
+        );
+      }
+    }
+
+    if (!res.ok) {
+      let detail = '';
+      try {
+        const errText = await res.text();
+        detail = errText.slice(0, 180);
+      } catch {
+        // ignore
+      }
+      const label = provider === 'vertex' ? 'Vertex AI 原生接口' : 'Gemini 接口';
+      throw new Error(`${label}返回 HTTP ${res.status}${detail ? `：${detail}` : ''}`);
+    }
+
+    const json = await res.json();
+    return {
+      text: extractTextFromProviderJson(provider, json),
+      chatUrl: endpoints.chatUrl,
+      normalizedBase: endpoints.normalizedBase,
+    };
+  }
+
+  /**
+   * Invokes `st-native` via `TavernHelper.generateRaw({ ordered_prompts, should_stream: false })`
+   * (or Mode 3 `TavernHelper.generate` when `isInUse`), falling back to `stContext.generateRaw` only if TH is absent.
+   */
+  async function sendStNativeRequest({
+    messages,
+    mode3Payload = null,
+    timeoutMs = 180_000,
+    isProbe = false,
+  }) {
+    const win = typeof window !== 'undefined' ? window : globalThis;
+    const ctx = getStContext?.() || win?.SillyTavern?.getContext?.() || null;
+
+    const withTimeout = async (promise) => {
+      let timer = null;
+      try {
+        return await Promise.race([
+          promise,
+          new Promise((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error(`酒馆原生通道请求超时 (${Math.round(timeoutMs / 1000)}s)`)),
+              timeoutMs
+            );
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+
+    const th =
+      (typeof getTavernHelper === 'function' ? getTavernHelper() : null) ||
+      win?.TavernHelper ||
+      null;
+
+    // Mode 3 (`st-preset-native-pipeline`): strictly `TavernHelper.generate` ONLY for `in_use` & non-probe
+    if (
+      !isProbe &&
+      mode3Payload &&
+      mode3Payload.isInUse &&
+      typeof th?.generate === 'function'
+    ) {
+      const res = await withTimeout(th.generate(mode3Payload.generateConfig));
+      return String(res ?? '').trim();
+    }
+
+    const orderedPrompts =
+      !isProbe && mode3Payload && !mode3Payload.isInUse
+        ? mode3Payload.orderedPromptsFallback
+        : messages;
+
+    // Preferred: TavernHelper.generateRaw({ ordered_prompts, should_stream: false })
+    if (typeof th?.generateRaw === 'function') {
+      const res = await withTimeout(
+        th.generateRaw({
+          ordered_prompts: orderedPrompts,
+          should_stream: false,
+        })
+      );
+      return String(res ?? '').trim();
+    }
+
+    // Fallback: SillyTavern.getContext().generateRaw({ systemPrompt, prompt })
+    if (typeof ctx?.generateRaw === 'function') {
+      const flat = flattenMessagesToSystemAndUser(orderedPrompts);
+      const res = await withTimeout(
+        ctx.generateRaw({
+          systemPrompt: flat.systemPrompt,
+          prompt: flat.prompt,
+        })
+      );
+      return String(res ?? '').trim();
+    }
+
+    if (isSandbox) {
+      await new Promise((r) => setTimeout(r, 120));
+      if (isProbe) return '灵枢连通正常（工坊沙盒演练）';
+      const snap = getSnapshot?.() || {};
+      const chars = [
+        ...Object.keys(snap.statData?.道侣 || {}),
+        ...Object.keys(snap.statData?.人物 || {}),
+      ]
+        .filter((n) => n && !n.startsWith('$'))
+        .slice(0, 3);
+      const simInScene = {};
+      for (const cName of chars) {
+        simInScene[cName] = {
+          模式: '情缘',
+          唤醒: 24,
+          弱点: [{ 名: '灵台微澜', 效: '独立枢机推演：气机牵引有效检定 +12%' }],
+          天机洞察: ['枢机解析｜独立模型已补全当层气机与心绪侧车洞察（沙盒演练）'],
+          攻略建议: '顺势以灵识温和探询，可稳步推进亲近契机。',
+          心声: '「方才那一瞬的气机波动，竟令我心湖微颤……」',
+        };
+      }
+      return JSON.stringify({ 在场: simInScene, 气运补全: {}, ext_panels: {} });
+    }
+
+    throw new Error('未检测到 TavernHelper.generateRaw 或 SillyTavern.generateRaw，请切换 OpenAI / Gemini / Vertex AI 接口');
+  }
+
   async function fetchAvailableModels(overrideConfig) {
     const cfg = resolveConfig(overrideConfig);
     if (cfg.provider === 'st-native') {
@@ -339,6 +965,47 @@ export function createExtraApiEngine(opts) {
         ok: true,
         models: ['(复用酒馆当前模型连接)'],
         message: '酒馆原生通道自动复用当前连接，无需拉取外部模型列表',
+      };
+    }
+
+    if (cfg.provider === 'vertex') {
+      const endpoints = buildProviderEndpoints('vertex', cfg.baseUrl, cfg.model, {
+        vertexAuthMode: cfg.vertexAuthMode,
+        vertexProjectId: cfg.vertexProjectId,
+        vertexLocation: cfg.vertexLocation,
+      });
+      if (!fetchImpl || !endpoints.modelsUrl) {
+        return {
+          ok: true,
+          models: [...CURATED_VERTEX_MODELS],
+          message: `已加载 ${CURATED_VERTEX_MODELS.length} 个 Vertex AI 常用 Gemini 模型（支持手填任意模型名）`,
+        };
+      }
+      try {
+        const headers = await resolveVertexRequestHeaders(cfg, 15_000);
+        const res = await fetchWithTimeout(fetchImpl, endpoints.modelsUrl, { method: 'GET', headers }, 15_000);
+        if (res.ok) {
+          const data = await res.json();
+          const list = Array.isArray(data?.models) ? data.models : Array.isArray(data?.publisherModels) ? data.publisherModels : [];
+          const names = list
+            .map((m) => String(m?.name || m?.id || '').replace(/^.*\/models\//i, '').trim())
+            .filter(Boolean);
+          if (names.length > 0) {
+            const merged = Array.from(new Set([...names, ...CURATED_VERTEX_MODELS]));
+            return {
+              ok: true,
+              models: merged,
+              message: `成功拉取 ${merged.length} 个 Vertex AI 模型`,
+            };
+          }
+        }
+      } catch {
+        // Vertex publisher model listing often requires elevated IAM permissions; fall back gracefully to curated list
+      }
+      return {
+        ok: true,
+        models: [...CURATED_VERTEX_MODELS],
+        message: `已载入 ${CURATED_VERTEX_MODELS.length} 个 Vertex AI 推荐模型（Endpoint：${endpoints.normalizedBase}，支持直接手填新版模型 ID）`,
       };
     }
 
@@ -389,7 +1056,10 @@ export function createExtraApiEngine(opts) {
       return {
         ok: true,
         models,
-        message: models.length > 0 ? `成功拉取 ${models.length} 个可用模型` : '接口已连通，但未返回模型列表（可手动填写模型名）',
+        message:
+          models.length > 0
+            ? `成功拉取 ${models.length} 个可用模型`
+            : '接口已连通，但未返回模型列表（可手动填写模型名）',
       };
     } catch (err) {
       return {
@@ -400,56 +1070,137 @@ export function createExtraApiEngine(opts) {
     }
   }
 
+  /**
+   * Decoupled Live Connectivity Probe across ALL 4 providers (`st-native`, `openai`, `gemini`, `vertex`).
+   * Sends a minimal live text prompt (`请仅回复：灵枢连通正常`), accepts ANY non-empty text reply as success,
+   * and NEVER passes probe output through `parseExtraModelSidecarOutput`!
+   */
   async function testConnection(overrideConfig) {
     const cfg = resolveConfig(overrideConfig);
     const t0 = Date.now();
+    const probeMessages = [{ role: 'user', content: '请仅回复：灵枢连通正常' }];
+    const probeTimeoutMs = Math.min(45_000, cfg.timeoutSec * 1000);
 
-    if (cfg.provider === 'st-native') {
-      const win = typeof window !== 'undefined' ? window : globalThis;
-      const hasTh = typeof win?.TavernHelper?.generateRaw === 'function';
-      if (hasTh) {
+    try {
+      if (cfg.provider === 'st-native') {
+        const reply = await sendStNativeRequest({
+          messages: probeMessages,
+          timeoutMs: probeTimeoutMs,
+          isProbe: true,
+        });
+        const latencyMs = Date.now() - t0;
+        const snippet = String(reply || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+        if (!snippet) {
+          return {
+            ok: false,
+            latencyMs,
+            message: '酒馆原生通道返回空文本，请检查主界面模型连接是否已就绪',
+          };
+        }
         return {
           ok: true,
-          latencyMs: Date.now() - t0,
-          message: '已就绪：检测到酒馆助手 TavernHelper.generateRaw 原生静默生成通道',
+          latencyMs,
+          replySnippet: snippet,
+          message: `酒馆原生通道实测连通 (${latencyMs}ms) · 回执：「${snippet}」`,
         };
       }
-      if (isSandbox) {
+
+      if (cfg.provider === 'vertex' || cfg.provider === 'gemini') {
+        const res = await sendGeminiOrVertexGenerateContent({
+          provider: cfg.provider,
+          cfg,
+          messages: probeMessages,
+          temperature: 0.1,
+          maxOutputTokens: 64,
+          timeoutMs: probeTimeoutMs,
+        });
+        const latencyMs = Date.now() - t0;
+        const snippet = String(res.text || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+        if (!snippet) {
+          return {
+            ok: false,
+            latencyMs,
+            message: `${cfg.provider === 'vertex' ? 'Vertex AI' : 'Gemini'} 接口返回空文本（端点：${res.chatUrl}）`,
+          };
+        }
         return {
           ok: true,
-          latencyMs: 18,
-          message: '工坊沙盒模式就绪：支持一键模拟天机推演（实机酒馆将自动调用 TavernHelper 原生通道）',
+          latencyMs,
+          replySnippet: snippet,
+          endpoint: res.chatUrl,
+          message: `${cfg.provider === 'vertex' ? 'Vertex AI 原生' : 'Gemini 原生'}连通成功 (${latencyMs}ms) · 回执：「${snippet}」`,
         };
       }
-      return {
-        ok: false,
-        latencyMs: Date.now() - t0,
-        message: '未检测到 TavernHelper.generateRaw，建议切换为 OpenAI 兼容或 Gemini 自定义接口',
-      };
-    }
 
-    const endpoints = buildProviderEndpoints(cfg.provider, cfg.baseUrl, cfg.model);
-    if (!endpoints.chatUrl) {
-      return { ok: false, latencyMs: 0, message: '请先填写接口地址 Base URL' };
-    }
+      // OpenAI-compatible live probe
+      if (!fetchImpl) {
+        return { ok: false, latencyMs: 0, message: '当前运行环境不支持 fetch 请求' };
+      }
+      const endpoints = buildProviderEndpoints('openai', cfg.baseUrl, cfg.model);
+      if (!endpoints.chatUrl) {
+        return { ok: false, latencyMs: 0, message: '请先填写接口地址 Base URL' };
+      }
+      if (!cfg.model) {
+        // If user hasn't picked a model yet, fall back to listing models to help populate
+        const modelRes = await fetchAvailableModels(cfg);
+        const latencyMs = Date.now() - t0;
+        return {
+          ok: modelRes.ok,
+          latencyMs,
+          models: modelRes.models,
+          message: modelRes.ok
+            ? `接口连通 (${latencyMs}ms) · ${modelRes.message}（请选择模型后再测实发回执）`
+            : `${modelRes.error || '请先填写模型名称'}`,
+        };
+      }
 
-    const modelRes = await fetchAvailableModels(cfg);
-    const latencyMs = Date.now() - t0;
-    if (modelRes.ok) {
+      const headers = { 'Content-Type': 'application/json' };
+      if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
+      const res = await fetchWithTimeout(
+        fetchImpl,
+        endpoints.chatUrl,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            model: cfg.model,
+            temperature: 0.1,
+            max_tokens: 64,
+            messages: probeMessages,
+          }),
+        },
+        probeTimeoutMs
+      );
+      const latencyMs = Date.now() - t0;
+      if (!res.ok) {
+        return {
+          ok: false,
+          latencyMs,
+          message: `OpenAI 兼容接口测试失败 (HTTP ${res.status} · 归一化地址：${endpoints.normalizedBase})`,
+        };
+      }
+      const json = await res.json();
+      const snippet = extractTextFromProviderJson('openai', json).replace(/\s+/g, ' ').trim().slice(0, 60);
+      if (!snippet) {
+        return { ok: false, latencyMs, message: 'OpenAI 兼容接口返回空回执' };
+      }
       return {
         ok: true,
         latencyMs,
-        modelsCount: modelRes.models.length,
-        models: modelRes.models,
-        message: `连通成功 (${latencyMs}ms) · 归一化地址：${endpoints.normalizedBase} · ${modelRes.message}`,
+        replySnippet: snippet,
+        message: `OpenAI 兼容接口连通成功 (${latencyMs}ms) · 回执：「${snippet}」`,
+      };
+    } catch (err) {
+      const latencyMs = Date.now() - t0;
+      return {
+        ok: false,
+        latencyMs,
+        message:
+          err?.name === 'AbortError'
+            ? `连通性测试超时 (${Math.round(probeTimeoutMs / 1000)}s)`
+            : err?.message || '连通性测试失败',
       };
     }
-
-    return {
-      ok: false,
-      latencyMs,
-      message: `${modelRes.error || '连通性测试失败'}（归一化地址：${endpoints.normalizedBase}）`,
-    };
   }
 
   async function runSidecarAnalysis(runOpts = {}) {
@@ -457,6 +1208,7 @@ export function createExtraApiEngine(opts) {
       return { ok: false, skipped: true, reason: '正在推演中，请勿重复提交' };
     }
     const cfg = resolveConfig(runOpts.overrideConfig);
+    const promptCfg = resolvePromptConfig(runOpts.overridePromptConfig);
     const snap = getSnapshot?.() || {};
     if (!snap.activeOnDaoyuan && !isSandbox) {
       return { ok: false, skipped: true, reason: '非《道渊》角色卡作用域' };
@@ -474,116 +1226,91 @@ export function createExtraApiEngine(opts) {
     }
 
     isRunning = true;
+    const providerLabel =
+      cfg.provider === 'st-native'
+        ? '酒馆原生通道'
+        : cfg.provider === 'vertex'
+          ? `Vertex AI (${cfg.model || DEFAULT_VERTEX_MODEL})`
+          : cfg.model || cfg.provider;
     emitStatus({
       state: 'running',
-      message: `正在通过 ${cfg.provider === 'st-native' ? '酒馆原生通道' : cfg.model || cfg.provider} 推演当层天机洞察…`,
+      message: `正在通过 ${providerLabel} 推演当层天机洞察…`,
     });
 
     try {
+      const win = typeof window !== 'undefined' ? window : globalThis;
+      const stCtx = getStContext?.() || win?.SillyTavern?.getContext?.() || null;
       const narrative =
         typeof runOpts.narrativeText === 'string'
           ? runOpts.narrativeText
           : typeof getLatestNarrativeText === 'function'
             ? getLatestNarrativeText()
             : '';
-      const { systemPrompt, userPrompt } = buildCompactSidecarAnalysisPrompt(
-        snap.statData || {},
-        narrative
-      );
+
+      const promptCtx = {
+        statData: snap.statData || {},
+        sidecarData: snap.sidecarData || {},
+        latestNarrativeText: narrative,
+        focusedSystemFortune: runOpts.focusedSystemFortune || '',
+        win,
+        stContext: stCtx,
+      };
+
+      const assembled = assembleExtraModelMessages(promptCfg, promptCtx);
+      const mode3Payload =
+        cfg.provider === 'st-native' && promptCfg.mode === 'st-preset-native-pipeline'
+          ? buildMode3NativeGeneratePayload(promptCfg, promptCtx)
+          : null;
+
       const timeoutMs = cfg.timeoutSec * 1000;
       let rawOutput = '';
 
       if (cfg.provider === 'st-native') {
-        const win = typeof window !== 'undefined' ? window : globalThis;
-        if (typeof win?.TavernHelper?.generateRaw === 'function') {
-          rawOutput = await Promise.race([
-            win.TavernHelper.generateRaw({
-              ordered_prompts: [
-                { role: 'system', content: systemPrompt },
-                { role: 'user', content: userPrompt },
-              ],
-              should_stream: false,
-            }),
-            new Promise((_, reject) =>
-              setTimeout(() => reject(new Error(`酒馆原生通道推演超时 (${cfg.timeoutSec}s)`)), timeoutMs)
-            ),
-          ]);
-        } else if (isSandbox) {
-          // Deterministic sandbox simulation so Workshop users can experience full round-trip safely
-          await new Promise((r) => setTimeout(r, 260));
-          const chars = [
-            ...Object.keys(snap.statData?.道侣 || {}),
-            ...Object.keys(snap.statData?.人物 || {}),
-          ]
-            .filter((n) => n && !n.startsWith('$'))
-            .slice(0, 3);
-          const simInScene = {};
-          for (const cName of chars) {
-            simInScene[cName] = {
-              模式: '情缘',
-              唤醒: 24,
-              弱点: [{ 名: '灵台微澜', 效: '独立枢机推演：气机牵引有效检定 +12%' }],
-              天机洞察: ['枢机解析｜独立模型已补全当层气机与心绪侧车洞察（沙盒演练）'],
-              攻略建议: '顺势以灵识温和探询，可稳步推进亲近契机。',
-              心声: '「方才那一瞬的气机波动，竟令我心湖微颤……」',
-            };
-          }
-          rawOutput = JSON.stringify({ 在场: simInScene, 气运补全: {}, ext_panels: {} });
-        } else {
-          throw new Error('未检测到 TavernHelper.generateRaw，请切换 OpenAI/Gemini 自定义接口');
-        }
-      } else {
+        rawOutput = await sendStNativeRequest({
+          messages: assembled.messages,
+          mode3Payload,
+          timeoutMs,
+          isProbe: false,
+        });
+      } else if (cfg.provider === 'vertex' || cfg.provider === 'gemini') {
+        const res = await sendGeminiOrVertexGenerateContent({
+          provider: cfg.provider,
+          cfg,
+          messages: assembled.messages,
+          temperature: assembled.temperature,
+          topP: assembled.topP,
+          timeoutMs,
+        });
+        rawOutput = res.text;
+      } else if (cfg.provider === 'openai') {
         if (!fetchImpl) throw new Error('当前环境不支持 fetch 请求');
-        const endpoints = buildProviderEndpoints(cfg.provider, cfg.baseUrl, cfg.model);
+        const endpoints = buildProviderEndpoints('openai', cfg.baseUrl, cfg.model);
         if (!endpoints.chatUrl) throw new Error('接口地址 Base URL 未配置');
-        if (cfg.provider === 'openai' && !cfg.model) {
-          throw new Error('请先选择或填写模型名称');
-        }
+        if (!cfg.model) throw new Error('请先选择或填写模型名称');
 
-        if (cfg.provider === 'openai') {
-          const headers = { 'Content-Type': 'application/json' };
-          if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
-          const res = await fetchWithTimeout(
-            fetchImpl,
-            endpoints.chatUrl,
-            {
-              method: 'POST',
-              headers,
-              body: JSON.stringify({
-                model: cfg.model,
-                temperature: 0.35,
-                messages: [
-                  { role: 'system', content: systemPrompt },
-                  { role: 'user', content: userPrompt },
-                ],
-              }),
-            },
-            timeoutMs
-          );
-          if (!res.ok) throw new Error(`OpenAI 兼容接口返回 HTTP ${res.status}`);
-          const json = await res.json();
-          rawOutput = extractTextFromProviderJson('openai', json);
-        } else if (cfg.provider === 'gemini') {
-          const headers = { 'Content-Type': 'application/json' };
-          if (cfg.apiKey) headers['x-goog-api-key'] = cfg.apiKey;
-          const res = await fetchWithTimeout(
-            fetchImpl,
-            endpoints.chatUrl,
-            {
-              method: 'POST',
-              headers,
-              body: JSON.stringify({
-                system_instruction: { parts: [{ text: systemPrompt }] },
-                contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-                generationConfig: { temperature: 0.35 },
-              }),
-            },
-            timeoutMs
-          );
-          if (!res.ok) throw new Error(`Gemini 接口返回 HTTP ${res.status}`);
-          const json = await res.json();
-          rawOutput = extractTextFromProviderJson('gemini', json);
+        const headers = { 'Content-Type': 'application/json' };
+        if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
+        const bodyObj = {
+          model: cfg.model,
+          temperature: assembled.temperature,
+          messages: assembled.messages,
+        };
+        if (assembled.topP !== null && assembled.topP !== undefined) {
+          bodyObj.top_p = assembled.topP;
         }
+        const res = await fetchWithTimeout(
+          fetchImpl,
+          endpoints.chatUrl,
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(bodyObj),
+          },
+          timeoutMs
+        );
+        if (!res.ok) throw new Error(`OpenAI 兼容接口返回 HTTP ${res.status}`);
+        const json = await res.json();
+        rawOutput = extractTextFromProviderJson('openai', json);
       }
 
       const parsed = parseExtraModelSidecarOutput(String(rawOutput || ''));
@@ -591,7 +1318,10 @@ export function createExtraApiEngine(opts) {
         throw new Error('模型返回未能解析出有效侧车 JSON 结构');
       }
 
-      const modelLabel = cfg.provider === 'st-native' ? 'st-native' : cfg.model || cfg.provider;
+      const modelLabel =
+        cfg.provider === 'st-native'
+          ? 'st-native'
+          : cfg.model || (cfg.provider === 'vertex' ? DEFAULT_VERTEX_MODEL : cfg.provider);
       onSidecarParsed?.(parsed, {
         floorId: snap.floorId ?? 'latest',
         model: modelLabel,

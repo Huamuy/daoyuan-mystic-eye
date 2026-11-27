@@ -3,12 +3,17 @@
  *
  * Allows SillyTavern worldbook scripts, regex panels, or companion themes to inspect HUD state,
  * control drawer/character views, trigger portrait rescans, invoke independent extra-model parsing,
- * and subscribe to live updates — while strictly never exposing raw API keys.
+ * manage prompt stacks / SillyTavern preset linkage, and subscribe to live updates — while strictly
+ * never exposing raw API keys, Vertex access tokens, or Service Account JSONs.
  */
 
 import { sanitizeExtraApiForPublic } from './extraApiEngine.js';
+import {
+  normalizePromptManagerConfig,
+  sanitizePromptManagerForExport,
+} from './promptManager.js';
 
-export const DAOYUAN_API_VERSION = '1.1.0';
+export const DAOYUAN_API_VERSION = '1.2.0';
 
 function safeCloneJson(val) {
   try {
@@ -57,6 +62,7 @@ export function createPluginApiBridge({ win, adapter, hud }) {
       settings: {
         ...(snap.settings || {}),
         extraApi: sanitizeExtraApiForPublic(snap.settings?.extraApi),
+        promptManager: sanitizePromptManagerForExport(snap.settings?.promptManager),
       },
     });
     return cloned || {};
@@ -128,6 +134,39 @@ export function createPluginApiBridge({ win, adapter, hud }) {
       adapter?.onUpdateSettings?.({ extraApi: next });
       emit('settings', { extraApi: sanitizeExtraApiForPublic(next) });
       return api.getApiConfig();
+    },
+    getPromptConfig: () => {
+      const settings = adapter?.getSettings?.() || adapter?.getSnapshot?.()?.settings || {};
+      return sanitizePromptManagerForExport(settings.promptManager);
+    },
+    updatePromptConfig: (partial) => {
+      if (!partial || typeof partial !== 'object') return api.getPromptConfig();
+      const current = normalizePromptManagerConfig(
+        adapter?.getSettings?.()?.promptManager || adapter?.getSnapshot?.()?.settings?.promptManager
+      );
+      const next = normalizePromptManagerConfig({ ...current, ...partial });
+      adapter?.onUpdateSettings?.({ promptManager: next });
+      emit('settings', { promptManager: sanitizePromptManagerForExport(next) });
+      return api.getPromptConfig();
+    },
+    resetCorePrompts: () => {
+      const res = adapter?.resetCorePrompts?.();
+      const out = sanitizePromptManagerForExport(res || api.getPromptConfig());
+      emit('settings', { promptManager: out });
+      return out;
+    },
+    listTavernPresets: () => {
+      return adapter?.listTavernPresets?.() || [];
+    },
+    importTavernPresetObject: (presetObj, name = '') => {
+      const res = adapter?.importTavernPresetObject?.(presetObj, name);
+      if (res?.ok) {
+        emit('settings', { promptManager: api.getPromptConfig() });
+      }
+      return res || { ok: false, error: '当前宿主不支持导入预设对象' };
+    },
+    previewAssembledPrompts: (opts = {}) => {
+      return adapter?.previewAssembledPrompts?.(opts) || null;
     },
     subscribe: (listener) => {
       if (typeof listener !== 'function') return () => {};

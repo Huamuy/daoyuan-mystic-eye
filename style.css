@@ -108,8 +108,32 @@
   min-width: 0;
 }
 
-#dyq-ext-settings-root .dyq-api-custom-only.is-hidden {
+#dyq-ext-settings-root .dyq-api-custom-only.is-hidden,
+#dyq-ext-settings-root .dyq-api-std-only.is-hidden,
+#dyq-ext-settings-root .dyq-api-vertex-only.is-hidden,
+#dyq-ext-settings-root .dyq-api-model-only.is-hidden,
+#dyq-ext-settings-root .dyq-vertex-express-only.is-hidden,
+#dyq-ext-settings-root .dyq-vertex-gcp-only.is-hidden,
+#dyq-ext-settings-root .dyq-vertex-sa-only.is-hidden,
+#dyq-ext-settings-root .dyq-vertex-token-only.is-hidden {
   display: none;
+}
+
+#dyq-ext-settings-root .dyq-vertex-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(90, 210, 186, 0.28);
+  background: rgba(9, 20, 19, 0.62);
+}
+
+#dyq-ext-settings-root .dyq-textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  min-height: 68px;
+  resize: vertical;
 }
 
 #dyq-ext-settings-root .dyq-api-status-line {
@@ -118,4 +142,5 @@
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
+
 

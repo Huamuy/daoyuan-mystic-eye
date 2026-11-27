@@ -4,7 +4,7 @@
  * never suffer duplicate prompts, duplicate floating orbs, or lost HUD coordinates.
  */
 
-const VALID_EXTRA_API_PROVIDERS = ['st-native', 'openai', 'gemini'];
+const VALID_EXTRA_API_PROVIDERS = ['st-native', 'openai', 'gemini', 'vertex'];
 
 function normalizeLegacyExtraApi(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
@@ -15,6 +15,7 @@ function normalizeLegacyExtraApi(raw) {
   const timeoutSec = Number.isFinite(rawTimeout)
     ? Math.max(15, Math.min(600, Math.round(rawTimeout)))
     : 180;
+  const vxMode = String(src.vertexMode || src.vertexAuthMode || '').trim() === 'gcp' ? 'gcp' : 'express';
   return {
     enabled: Boolean(src.enabled),
     provider,
@@ -23,6 +24,18 @@ function normalizeLegacyExtraApi(raw) {
     model: typeof src.model === 'string' ? src.model.trim() : '',
     autoParseOnMissing: Boolean(src.autoParseOnMissing),
     timeoutSec,
+    vertexAuthMode: vxMode,
+    vertexMode: vxMode,
+    vertexProjectId: typeof src.vertexProjectId === 'string' ? src.vertexProjectId.trim() : '',
+    vertexLocation:
+      typeof src.vertexLocation === 'string' && src.vertexLocation.trim()
+        ? src.vertexLocation.trim()
+        : 'global',
+    vertexAuthType: src.vertexAuthType === 'access-token' ? 'access-token' : 'service-account',
+    vertexServiceAccountJson:
+      typeof src.vertexServiceAccountJson === 'string' ? src.vertexServiceAccountJson.trim() : '',
+    vertexAccessToken:
+      typeof src.vertexAccessToken === 'string' ? src.vertexAccessToken.trim() : '',
   };
 }
 
@@ -62,7 +75,7 @@ export const LEGACY_INSIGHT_CACHE_KEYS = [
 export const SANDBOX_HUD_STORAGE_KEY = 'nyp_daoyuan_sandbox_hud_v1';
 
 export const DEFAULT_EXTENSION_SETTINGS = {
-  version: '1.1.0',
+  version: '1.2.0',
   enabled: true,
   enableDomPurifier: true,
   portraitAutoSniff: true,
@@ -81,7 +94,14 @@ export const DEFAULT_EXTENSION_SETTINGS = {
     model: '',
     autoParseOnMissing: false,
     timeoutSec: 180,
+    vertexAuthMode: 'express',
+    vertexProjectId: '',
+    vertexLocation: 'global',
+    vertexAuthType: 'service-account',
+    vertexServiceAccountJson: '',
+    vertexAccessToken: '',
   },
+  promptManager: null,
   migratedFromLegacy: false,
 };
 

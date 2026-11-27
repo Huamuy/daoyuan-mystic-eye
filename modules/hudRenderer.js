@@ -10,7 +10,15 @@
  *  - 80 Char L2 + 67 User L2 sub-instruments, Spirit-Pet universal keep + zero erotic leak, ZERO chat-input writes!
  */
 
+import { normalizeExtraApiConfig } from '../core/extraApiEngine.js';
 import { SANDBOX_HUD_STORAGE_KEY } from '../core/legacyMigration.js';
+import {
+  PROMPT_MANAGER_MACROS,
+  exportPromptManagerConfigJson,
+  extractPresetEntries,
+  normalizePromptManagerConfig,
+  resetCorePromptEntries,
+} from '../core/promptManager.js';
 import {
   computeRealHeroBonuses,
   extractRealFortuneClauses,
@@ -270,6 +278,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
   let activeLightboxEl = null;
   let activeLightboxCleanup = null;
   let isApiPopoverOpen = false;
+  let apiPopoverActiveTab = 'api';
   let apiPopoverCleanup = null;
   let apiPopoverModels = [];
   let apiPopoverStatus = { state: 'idle', message: '' };
@@ -280,6 +289,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
   let lastDrawerOpenedAt = 0;
   let justDraggedUntil = 0;
   let resizeRafId = null;
+  let openPrepRaf1 = null;
+  let openPrepRaf2 = null;
   let isDrawerOpen = !embedded ? false : true;
   let destroyed = false;
 
@@ -496,10 +507,52 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     syncDrawerOriginToOrb(mode, dPos, hudW, maxH, settings);
   }
 
-  function applyDrawerOpenVisuals(open, settings) {
+  function cancelDrawerOpenPrep() {
+    if (openPrepRaf1) {
+      win.cancelAnimationFrame?.(openPrepRaf1);
+      openPrepRaf1 = null;
+    }
+    if (openPrepRaf2) {
+      win.cancelAnimationFrame?.(openPrepRaf2);
+      openPrepRaf2 = null;
+    }
+    floatingDrawerEl?.classList?.remove('is-opening-prep');
+  }
+
+  function applyDrawerOpenVisuals(open, settings, animateOpen = true) {
     if (!floatingDrawerEl || !floatingOrbEl || !floatingBackdropEl) return;
+    cancelDrawerOpenPrep();
     const mode = getDeviceMode();
+    const wasAlreadyOpen = floatingDrawerEl.classList.contains('is-open');
     applyLayoutGeometry(mode, settings, false);
+
+    if (open && !wasAlreadyOpen && animateOpen && typeof win.requestAnimationFrame === 'function') {
+      // Pre-commit `--nyp-origin-x/y` and collapsed scale(0.08)/opacity:0 BEFORE triggering `.is-open`
+      // so the topbar never flashes at full scale on the first frame.
+      floatingDrawerEl.classList.add('is-opening-prep');
+      floatingDrawerEl.classList.remove('is-open');
+      floatingDrawerEl.inert = false;
+      floatingDrawerEl.setAttribute('aria-hidden', 'false');
+      floatingOrbEl.classList.add('is-hidden-for-drawer');
+      floatingBackdropEl.classList.add('is-open');
+      floatingBackdropEl.classList.remove('is-clickable');
+      lastDrawerOpenedAt = Date.now();
+      void floatingDrawerEl.offsetWidth;
+      openPrepRaf1 = win.requestAnimationFrame(() => {
+        openPrepRaf1 = null;
+        if (destroyed || !isDrawerOpen || !floatingDrawerEl) return;
+        floatingDrawerEl.classList.remove('is-opening-prep');
+        void floatingDrawerEl.offsetWidth;
+        floatingDrawerEl.classList.add('is-open');
+        openPrepRaf2 = win.requestAnimationFrame(() => {
+          openPrepRaf2 = null;
+          if (!destroyed && isDrawerOpen && floatingBackdropEl) {
+            floatingBackdropEl.classList.add('is-clickable');
+          }
+        });
+      });
+      return;
+    }
 
     floatingDrawerEl.classList.toggle('is-open', open);
     floatingDrawerEl.inert = !open;
@@ -508,13 +561,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     floatingBackdropEl.classList.toggle('is-open', open);
 
     if (open) {
-      lastDrawerOpenedAt = Date.now();
-      floatingBackdropEl.classList.remove('is-clickable');
-      win.requestAnimationFrame?.(() => {
-        if (!destroyed && isDrawerOpen && floatingBackdropEl) {
-          floatingBackdropEl.classList.add('is-clickable');
-        }
-      });
+      if (!wasAlreadyOpen) lastDrawerOpenedAt = Date.now();
+      floatingBackdropEl.classList.add('is-clickable');
     } else {
       floatingBackdropEl.classList.remove('is-clickable');
     }
@@ -528,7 +576,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     if (wrapEl && uiMem.leftL2Open && uiMem.activeCharKey) {
       wrapEl.__nypOpenLeftChar?.(uiMem.activeCharKey, null, { immediate: true });
     }
-    applyDrawerOpenVisuals(true, snap.settings || {});
+    applyDrawerOpenVisuals(true, snap.settings || {}, true);
     if (persist) persistHudCoordPatch({ drawerOpen: true });
     wrapEl?.__nypSyncRails?.();
   }
@@ -537,7 +585,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     closeApiPopover();
     isDrawerOpen = false;
     const snap = hostAdapter.getSnapshot();
-    applyDrawerOpenVisuals(false, snap.settings || {});
+    applyDrawerOpenVisuals(false, snap.settings || {}, false);
     if (persist) persistHudCoordPatch({ drawerOpen: false });
   }
 
@@ -755,24 +803,27 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     }
   }
 
-  function openApiPopover() {
+  function openApiPopover(initialTab = apiPopoverActiveTab) {
     if (!shadowRoot) return;
     const scrollHost = shadowRoot.querySelector('.nyp-hud-scroll');
     if (!scrollHost) return;
     closeApiPopover();
+    apiPopoverActiveTab = initialTab === 'prompts' ? 'prompts' : 'api';
 
     const snap = hostAdapter.getSnapshot();
-    const curApi = {
-      enabled: false,
-      provider: 'st-native',
-      baseUrl: '',
-      apiKey: '',
-      model: '',
-      autoParseOnMissing: false,
-      timeoutSec: 180,
-      ...(snap.settings?.extraApi || {}),
-    };
+    const curApi = normalizeExtraApiConfig(snap.settings?.extraApi);
+    let curPm = normalizePromptManagerConfig(
+      hostAdapter.getPromptConfig?.() || snap.settings?.promptManager
+    );
+    let editingEntryId = null;
+    let isCreatingEntry = false;
+    let importPickerOpen = false;
+    let previewOpen = false;
+    let previewTarget = 'extra-api';
+
     const hasSavedKey = Boolean(curApi.apiKey && String(curApi.apiKey).trim().length > 0);
+    const hasSavedVertexToken = Boolean(curApi.vertexAccessToken && String(curApi.vertexAccessToken).trim().length > 0);
+    const hasSavedVertexSa = Boolean(curApi.vertexServiceAccountJson && String(curApi.vertexServiceAccountJson).trim().length > 0);
     const liveStatus = hostAdapter.getExtraApiStatus?.() || apiPopoverStatus;
     const statusInitMsg =
       liveStatus?.message ||
@@ -782,57 +833,139 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
     const mask = doc.createElement('div');
     mask.className = 'nyp-api-popover-mask';
-    mask.innerHTML = `<div class="nyp-api-popover" role="dialog" aria-label="独立模型解析 API 枢机">
+    mask.innerHTML = `<div class="nyp-api-popover" role="dialog" aria-label="道渊枢机：API 通道与提示词管理">
       <div class="nyp-api-pop-head">
-        <span class="nyp-api-pop-title">⚙ 独立模型解析 · 枢机接口</span>
+        <span class="nyp-api-pop-title">⚙ 道渊枢机 · 通道与提示词</span>
         <button type="button" class="nyp-hud-btn" data-api-act="close">关闭 ✕</button>
       </div>
-      <div class="nyp-api-pop-row is-inline">
-        <label class="nyp-api-pop-lbl"><input type="checkbox" data-api-field="enabled"${curApi.enabled ? ' checked' : ''} /> 启用独立解析 API</label>
-        <label class="nyp-api-pop-lbl"><input type="checkbox" data-api-field="autoParseOnMissing"${curApi.autoParseOnMissing ? ' checked' : ''} /> 缺侧车时自动补全</label>
+      <div class="nyp-api-tabs" role="tablist">
+        <button type="button" class="nyp-api-tab${apiPopoverActiveTab === 'api' ? ' is-active' : ''}" data-pop-tab="api" role="tab" aria-selected="${apiPopoverActiveTab === 'api' ? 'true' : 'false'}">⚙ API 通道</button>
+        <button type="button" class="nyp-api-tab${apiPopoverActiveTab === 'prompts' ? ' is-active' : ''}" data-pop-tab="prompts" role="tab" aria-selected="${apiPopoverActiveTab === 'prompts' ? 'true' : 'false'}">📜 提示词与预设</button>
       </div>
-      <div class="nyp-api-pop-row">
-        <span class="nyp-api-pop-lbl">通道类型</span>
-        <select class="nyp-api-pop-sel" data-api-field="provider">
-          <option value="st-native"${curApi.provider === 'st-native' ? ' selected' : ''}>酒馆原生通道 (TavernHelper.generateRaw)</option>
-          <option value="openai"${curApi.provider === 'openai' ? ' selected' : ''}>OpenAI 兼容接口 (/v1/chat/completions)</option>
-          <option value="gemini"${curApi.provider === 'gemini' ? ' selected' : ''}>Gemini REST 接口 (v1beta)</option>
-        </select>
-      </div>
-      <div class="nyp-api-pop-row" data-api-custom-only>
-        <span class="nyp-api-pop-lbl">接口地址 (Base URL · 自动防重复 /v1/v1)</span>
-        <input type="url" class="nyp-api-pop-inp" data-api-field="baseUrl" value="${escapeHtml(curApi.baseUrl || '')}" placeholder="https://api.openai.com/v1 或自定义反代地址" />
-      </div>
-      <div class="nyp-api-pop-row" data-api-custom-only>
-        <span class="nyp-api-pop-lbl">API Key（仅存本地浏览器，绝不导出或打印）</span>
-        <input type="password" class="nyp-api-pop-inp" data-api-field="apiKey" value="" autocomplete="off" placeholder="${hasSavedKey ? '已保存本地密钥（留空保留原密钥，输入则更新）' : 'sk-... 或 Gemini API Key'}" />
-      </div>
-      <div class="nyp-api-pop-row" data-api-custom-only>
-        <span class="nyp-api-pop-lbl">模型名称（可一键拉取或手填）</span>
-        <div class="nyp-api-pop-combo">
-          <input type="text" class="nyp-api-pop-inp" data-api-field="model" list="nyp-api-model-datalist" value="${escapeHtml(curApi.model || '')}" placeholder="如 gpt-4o-mini / gemini-2.5-flash" />
-          <datalist id="nyp-api-model-datalist">${apiPopoverModels.map((m) => `<option value="${escapeHtml(m)}"></option>`).join('')}</datalist>
-          <button type="button" class="nyp-hud-btn" data-api-act="fetch-models">拉取模型</button>
+
+      <!-- Tab 1: API 通道（含 Google Vertex AI 原生直连） -->
+      <div class="nyp-api-tab-panel${apiPopoverActiveTab === 'api' ? ' is-active' : ''}" data-pop-panel="api">
+        <div class="nyp-api-pop-row is-inline">
+          <label class="nyp-api-pop-lbl"><input type="checkbox" data-api-field="enabled"${curApi.enabled ? ' checked' : ''} /> 启用独立解析 API</label>
+          <label class="nyp-api-pop-lbl"><input type="checkbox" data-api-field="autoParseOnMissing"${curApi.autoParseOnMissing ? ' checked' : ''} /> 缺侧车时自动补全</label>
         </div>
+        <div class="nyp-api-pop-row">
+          <span class="nyp-api-pop-lbl">通道类型</span>
+          <select class="nyp-api-pop-sel" data-api-field="provider">
+            <option value="st-native"${curApi.provider === 'st-native' ? ' selected' : ''}>酒馆原生通道 (TavernHelper.generateRaw)</option>
+            <option value="openai"${curApi.provider === 'openai' ? ' selected' : ''}>OpenAI 兼容接口 (/v1/chat/completions)</option>
+            <option value="gemini"${curApi.provider === 'gemini' ? ' selected' : ''}>Gemini REST 接口 (v1beta generateContent)</option>
+            <option value="vertex"${curApi.provider === 'vertex' ? ' selected' : ''}>Google Vertex AI 原生接口 (generateContent)</option>
+          </select>
+        </div>
+
+        <div class="nyp-api-pop-row" data-api-custom-std>
+          <span class="nyp-api-pop-lbl">接口地址 (Base URL · 自动防重复 /v1/v1)</span>
+          <input type="url" class="nyp-api-pop-inp" data-api-field="baseUrl" value="${escapeHtml(curApi.baseUrl || '')}" placeholder="https://api.openai.com/v1 或自定义反代地址" />
+        </div>
+        <div class="nyp-api-pop-row" data-api-custom-std>
+          <span class="nyp-api-pop-lbl">API Key（仅存本地浏览器，绝不导出或打印）</span>
+          <input type="password" class="nyp-api-pop-inp" data-api-field="apiKey" value="" autocomplete="off" placeholder="${hasSavedKey ? '已保存本地密钥（留空保留原密钥，输入则更新）' : 'sk-... 或 Gemini API Key'}" />
+        </div>
+
+        <!-- Vertex AI 原生专用区 -->
+        <div class="nyp-vertex-box" data-api-vertex-only style="display:none;">
+          <div class="nyp-vertex-box-head">
+            <span>☁ Google Vertex AI 原生直连（不走 OpenAI 转换）</span>
+          </div>
+          <div class="nyp-api-pop-grid2">
+            <div class="nyp-api-pop-row">
+              <span class="nyp-api-pop-lbl">接入模式</span>
+              <select class="nyp-api-pop-sel" data-api-field="vertexMode">
+                <option value="express"${curApi.vertexMode === 'express' ? ' selected' : ''}>Express 模式 (API Key)</option>
+                <option value="gcp"${curApi.vertexMode === 'gcp' ? ' selected' : ''}>标准 GCP 项目模式 (Project+Region)</option>
+              </select>
+            </div>
+            <div class="nyp-api-pop-row" data-vertex-gcp-only>
+              <span class="nyp-api-pop-lbl">鉴权方式</span>
+              <select class="nyp-api-pop-sel" data-api-field="vertexAuthType">
+                <option value="service-account"${curApi.vertexAuthType === 'service-account' ? ' selected' : ''}>Service Account JSON（自动换 Token）</option>
+                <option value="access-token"${curApi.vertexAuthType === 'access-token' ? ' selected' : ''}>OAuth2 Access Token</option>
+              </select>
+            </div>
+          </div>
+          <div class="nyp-api-pop-row" data-vertex-express-only>
+            <span class="nyp-api-pop-lbl">Vertex Express API Key（本地加密留存）</span>
+            <input type="password" class="nyp-api-pop-inp" data-api-field="vertexExpressApiKey" value="" autocomplete="off" placeholder="${hasSavedKey ? '已保存本地 Express Key（留空保留）' : 'AQ.Ab8RN6... 或 Vertex API Key'}" />
+          </div>
+          <div class="nyp-api-pop-grid2" data-vertex-gcp-only>
+            <div class="nyp-api-pop-row">
+              <span class="nyp-api-pop-lbl">GCP Project ID</span>
+              <input type="text" class="nyp-api-pop-inp" data-api-field="vertexProjectId" value="${escapeHtml(curApi.vertexProjectId || '')}" placeholder="my-gcp-project-id" />
+            </div>
+            <div class="nyp-api-pop-row">
+              <span class="nyp-api-pop-lbl">Location（新模型推荐 global）</span>
+              <input type="text" class="nyp-api-pop-inp" data-api-field="vertexLocation" value="${escapeHtml(curApi.vertexLocation || 'global')}" placeholder="global / us-central1" />
+            </div>
+          </div>
+          <div class="nyp-api-pop-chips" data-vertex-gcp-only>
+            ${['global', 'us-central1', 'asia-northeast1', 'europe-west4']
+              .map(
+                (loc) =>
+                  `<button type="button" class="nyp-api-chip${(curApi.vertexLocation || 'global') === loc ? ' is-active' : ''}" data-vertex-loc="${loc}">${loc}</button>`
+              )
+              .join('')}
+          </div>
+          <div class="nyp-api-pop-row" data-vertex-sa-only>
+            <div class="nyp-api-pop-row is-inline">
+              <span class="nyp-api-pop-lbl">Service Account JSON（纯本地 WebCrypto RS256 签发）</span>
+              <button type="button" class="nyp-pm-mini-btn" data-api-act="upload-sa">📁 导入 JSON</button>
+              <input type="file" accept=".json,application/json" style="display:none" data-api-file="sa" />
+            </div>
+            <textarea class="nyp-api-pop-ta" data-api-field="vertexServiceAccountJson" placeholder="${hasSavedVertexSa ? '已保存 Service Account JSON（留空保留原密钥，粘贴或导入则更新）' : '{"type":"service_account","project_id":"...","private_key":"-----BEGIN PRIVATE KEY-----...","client_email":"..."}'}"></textarea>
+          </div>
+          <div class="nyp-api-pop-row" data-vertex-token-only>
+            <span class="nyp-api-pop-lbl">OAuth2 Access Token（ya29...）</span>
+            <input type="password" class="nyp-api-pop-inp" data-api-field="vertexAccessToken" value="" autocomplete="off" placeholder="${hasSavedVertexToken ? '已保存本地 Access Token（留空保留）' : 'ya29.a0...'}" />
+          </div>
+          <div class="nyp-api-pop-row">
+            <span class="nyp-api-pop-lbl">自定义原生 Vertex 反代根域名（留空直连 Google 官方）</span>
+            <input type="url" class="nyp-api-pop-inp" data-api-field="vertexBaseUrl" value="${escapeHtml(curApi.baseUrl || '')}" placeholder="https://aiplatform.googleapis.com 或自建原生反代" />
+          </div>
+        </div>
+
+        <div class="nyp-api-pop-row" data-api-model-row>
+          <span class="nyp-api-pop-lbl">模型名称（可一键拉取或手填）</span>
+          <div class="nyp-api-pop-combo">
+            <input type="text" class="nyp-api-pop-inp" data-api-field="model" list="nyp-api-model-datalist" value="${escapeHtml(curApi.model || '')}" placeholder="如 gemini-2.5-flash / gemini-2.5-pro / gpt-4o-mini" />
+            <datalist id="nyp-api-model-datalist">${apiPopoverModels.map((m) => `<option value="${escapeHtml(m)}"></option>`).join('')}</datalist>
+            <button type="button" class="nyp-hud-btn" data-api-act="fetch-models">拉取模型</button>
+          </div>
+        </div>
+        <div class="nyp-api-pop-row is-inline">
+          <span class="nyp-api-pop-lbl">请求超时上限（秒，推荐 ≥180 兼容长思考模型）</span>
+          <input type="number" min="15" max="600" class="nyp-api-pop-inp" style="width:92px;" data-api-field="timeoutSec" value="${escapeHtml(curApi.timeoutSec || 180)}" />
+        </div>
+        <div class="nyp-api-pop-ops">
+          <button type="button" class="nyp-hud-btn" data-api-act="save">保存配置</button>
+          <button type="button" class="nyp-hud-btn" data-api-act="test">连通性测试</button>
+          <button type="button" class="nyp-hud-btn is-api-active" data-api-act="run-now">✦ 立即推演当层</button>
+        </div>
+        <div class="nyp-api-pop-status" data-tone="${liveStatus?.state === 'error' ? 'error' : 'info'}">${escapeHtml(statusInitMsg)}</div>
+        <div class="nyp-api-pop-note">全局脚本接口已挂载：<code>window.DaoyuanMysticEye</code>（支持外部脚本读取状态、切人、重扫立绘、提示词配置与独立解析）。</div>
       </div>
-      <div class="nyp-api-pop-row is-inline">
-        <span class="nyp-api-pop-lbl">请求超时上限（秒，推荐 ≥180 兼容长思考模型）</span>
-        <input type="number" min="15" max="600" class="nyp-api-pop-inp" style="width:92px;" data-api-field="timeoutSec" value="${escapeHtml(curApi.timeoutSec || 180)}" />
-      </div>
-      <div class="nyp-api-pop-ops">
-        <button type="button" class="nyp-hud-btn" data-api-act="save">保存配置</button>
-        <button type="button" class="nyp-hud-btn" data-api-act="test">连通性测试</button>
-        <button type="button" class="nyp-hud-btn is-api-active" data-api-act="run-now">✦ 立即推演当层</button>
-      </div>
-      <div class="nyp-api-pop-status" data-tone="${liveStatus?.state === 'error' ? 'error' : 'info'}">${escapeHtml(statusInitMsg)}</div>
-      <div class="nyp-api-pop-note">全局脚本接口已挂载：<code>window.DaoyuanMysticEye</code>（支持外部脚本读取状态、切人、重扫立绘与触发独立解析）。</div>
+
+      <!-- Tab 2: 提示词与酒馆预设联动 -->
+      <div class="nyp-api-tab-panel${apiPopoverActiveTab === 'prompts' ? ' is-active' : ''}" data-pop-panel="prompts"></div>
     </div>`;
 
     const statusBox = mask.querySelector('.nyp-api-pop-status');
     const providerSel = mask.querySelector('[data-api-field="provider"]');
-    const customRows = mask.querySelectorAll('[data-api-custom-only]');
+    const stdRows = mask.querySelectorAll('[data-api-custom-std]');
+    const vertexBox = mask.querySelector('[data-api-vertex-only]');
+    const vertexModeSel = mask.querySelector('[data-api-field="vertexMode"]');
+    const vertexAuthSel = mask.querySelector('[data-api-field="vertexAuthType"]');
+    const vertexLocInput = mask.querySelector('[data-api-field="vertexLocation"]');
+    const vertexSaFile = mask.querySelector('[data-api-file="sa"]');
+    const modelRow = mask.querySelector('[data-api-model-row]');
     const modelInput = mask.querySelector('[data-api-field="model"]');
     const modelListEl = mask.querySelector('#nyp-api-model-datalist');
+    const promptsPanelEl = mask.querySelector('[data-pop-panel="prompts"]');
 
     const setPopStatus = (msg, isErr = false) => {
       if (!statusBox) return;
@@ -840,34 +973,664 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       statusBox.setAttribute('data-tone', isErr ? 'error' : 'info');
     };
 
-    const syncCustomVisibility = () => {
-      const isNative = (providerSel?.value || 'st-native') === 'st-native';
-      customRows.forEach((row) => {
-        row.style.display = isNative ? 'none' : '';
+    const syncProviderVisibility = () => {
+      const prov = String(providerSel?.value || 'st-native');
+      const isNative = prov === 'st-native';
+      const isVertex = prov === 'vertex';
+      stdRows.forEach((row) => {
+        row.style.display = !isNative && !isVertex ? '' : 'none';
       });
+      if (vertexBox) vertexBox.style.display = isVertex ? '' : 'none';
+      if (modelRow) modelRow.style.display = isNative ? 'none' : '';
+      if (isVertex && vertexBox) {
+        const vMode = String(vertexModeSel?.value || 'express');
+        const vAuth = String(vertexAuthSel?.value || 'service-account');
+        vertexBox.querySelectorAll('[data-vertex-express-only]').forEach((el) => {
+          el.style.display = vMode === 'express' ? '' : 'none';
+        });
+        vertexBox.querySelectorAll('[data-vertex-gcp-only]').forEach((el) => {
+          el.style.display = vMode === 'gcp' ? '' : 'none';
+        });
+        vertexBox.querySelectorAll('[data-vertex-sa-only]').forEach((el) => {
+          el.style.display = vMode === 'gcp' && vAuth === 'service-account' ? '' : 'none';
+        });
+        vertexBox.querySelectorAll('[data-vertex-token-only]').forEach((el) => {
+          el.style.display = vMode === 'gcp' && vAuth === 'access-token' ? '' : 'none';
+        });
+      }
     };
-    syncCustomVisibility();
-    providerSel?.addEventListener('change', syncCustomVisibility);
+    syncProviderVisibility();
+    providerSel?.addEventListener('change', syncProviderVisibility);
+    vertexModeSel?.addEventListener('change', syncProviderVisibility);
+    vertexAuthSel?.addEventListener('change', syncProviderVisibility);
+
+    vertexSaFile?.addEventListener('change', async () => {
+      const file = vertexSaFile.files?.[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        if (!parsed.client_email || !parsed.private_key) {
+          setPopStatus('导入失败：JSON 缺少 client_email 或 private_key 字段', true);
+          return;
+        }
+        const saTa = mask.querySelector('[data-api-field="vertexServiceAccountJson"]');
+        if (saTa) saTa.value = text;
+        const projInp = mask.querySelector('[data-api-field="vertexProjectId"]');
+        if (projInp && !projInp.value && parsed.project_id) {
+          projInp.value = String(parsed.project_id);
+        }
+        setPopStatus(`已载入 Service Account：${parsed.client_email}（点击「保存配置」写入本地）`);
+      } catch (err) {
+        setPopStatus(`无法解析 Service Account JSON：${err?.message || '格式错误'}`, true);
+      } finally {
+        vertexSaFile.value = '';
+      }
+    });
 
     const readFormConfig = () => {
-      const latestSaved = hostAdapter.getSnapshot()?.settings?.extraApi || curApi;
-      const enteredKey = String(mask.querySelector('[data-api-field="apiKey"]')?.value || '').trim();
+      const latestSaved = normalizeExtraApiConfig(hostAdapter.getSnapshot()?.settings?.extraApi || curApi);
+      const prov = String(providerSel?.value || 'st-native');
+      const enteredStdKey = String(mask.querySelector('[data-api-field="apiKey"]')?.value || '').trim();
+      const enteredVertexKey = String(mask.querySelector('[data-api-field="vertexExpressApiKey"]')?.value || '').trim();
+      const enteredVertexToken = String(mask.querySelector('[data-api-field="vertexAccessToken"]')?.value || '').trim();
+      const enteredVertexSa = String(mask.querySelector('[data-api-field="vertexServiceAccountJson"]')?.value || '').trim();
       const timeoutVal = Number(mask.querySelector('[data-api-field="timeoutSec"]')?.value);
-      return {
+      const baseUrl =
+        prov === 'vertex'
+          ? String(mask.querySelector('[data-api-field="vertexBaseUrl"]')?.value || '').trim()
+          : String(mask.querySelector('[data-api-field="baseUrl"]')?.value || '').trim();
+      const apiKey =
+        prov === 'vertex'
+          ? enteredVertexKey || latestSaved.apiKey
+          : enteredStdKey || latestSaved.apiKey;
+      return normalizeExtraApiConfig({
         enabled: Boolean(mask.querySelector('[data-api-field="enabled"]')?.checked),
         autoParseOnMissing: Boolean(mask.querySelector('[data-api-field="autoParseOnMissing"]')?.checked),
-        provider: String(providerSel?.value || 'st-native'),
-        baseUrl: String(mask.querySelector('[data-api-field="baseUrl"]')?.value || '').trim(),
-        apiKey: enteredKey || String(latestSaved.apiKey || ''),
+        provider: prov,
+        baseUrl,
+        apiKey,
         model: String(modelInput?.value || '').trim(),
         timeoutSec: Number.isFinite(timeoutVal) ? Math.max(15, Math.min(600, Math.round(timeoutVal))) : 180,
-      };
+        vertexMode: String(vertexModeSel?.value || latestSaved.vertexMode || 'express'),
+        vertexAuthType: String(vertexAuthSel?.value || latestSaved.vertexAuthType || 'service-account'),
+        vertexProjectId: String(mask.querySelector('[data-api-field="vertexProjectId"]')?.value || '').trim(),
+        vertexLocation: String(vertexLocInput?.value || 'global').trim() || 'global',
+        vertexAccessToken: enteredVertexToken || latestSaved.vertexAccessToken,
+        vertexServiceAccountJson: enteredVertexSa || latestSaved.vertexServiceAccountJson,
+      });
     };
+
+    // ==================== Tab 2: Prompt Manager & ST Preset Linkage Renderer ====================
+    let pmStatusMsg = '';
+    let pmStatusIsErr = false;
+
+    const persistPm = (nextPm, statusNote = '') => {
+      curPm = normalizePromptManagerConfig(nextPm);
+      hostAdapter.onUpdateSettings?.({ promptManager: curPm });
+      if (statusNote) {
+        pmStatusMsg = statusNote;
+        pmStatusIsErr = false;
+      }
+      renderPromptsTab();
+    };
+
+    const resolveActivePresetObj = (targetName) => {
+      if (targetName === '__uploaded__') return curPm.uploadedPresetJson || null;
+      return hostAdapter.readTavernPreset?.(targetName || 'in_use') || null;
+    };
+
+    const renderPromptsTab = () => {
+      if (!promptsPanelEl) return;
+      const presetInfo = hostAdapter.listTavernPresets?.() || { names: [], activeName: '', available: false };
+      const presetNames = Array.isArray(presetInfo.names) ? presetInfo.names : [];
+      const activeTarget = curPm.presetTarget || 'in_use';
+      const activePresetObj = resolveActivePresetObj(activeTarget);
+      const extracted = activePresetObj ? extractPresetEntries(activePresetObj) : [];
+
+      const editingEntry = editingEntryId
+        ? curPm.entries.find((e) => e.id === editingEntryId) || null
+        : isCreatingEntry
+          ? {
+              id: `custom_${Date.now()}`,
+              name: '',
+              enabled: true,
+              role: 'system',
+              scope: 'extra-api',
+              position: 'relative',
+              depth: 1,
+              content: '',
+              isCore: false,
+            }
+          : null;
+
+      const modeCardsHtml = [
+        { id: 'builtin-stack', title: '模式 1 · 内置条目栈', sub: '自定义多条目顺序与 @D 深度' },
+        { id: 'st-preset-inherit', title: '模式 2 · 破限继承', sub: '自动挑酒馆破限/NSFW 跨通道生效' },
+        { id: 'st-preset-native-pipeline', title: '模式 3 · 原生管线', sub: '酒馆原生预设管线（零覆盖）' },
+      ]
+        .map(
+          (m) =>
+            `<button type="button" class="nyp-pm-mode-btn${curPm.mode === m.id ? ' is-active' : ''}" data-pm-mode="${m.id}">
+              <span class="nyp-pm-mode-title">${m.title}</span>
+              <span class="nyp-pm-mode-sub">${m.sub}</span>
+            </button>`
+        )
+        .join('');
+
+      const presetOptsHtml = [
+        `<option value="in_use"${activeTarget === 'in_use' ? ' selected' : ''}>当前酒馆启用预设${presetInfo.activeName ? `（${escapeHtml(presetInfo.activeName)}）` : ''}</option>`,
+        ...presetNames.map(
+          (n) => `<option value="${escapeHtml(n)}"${activeTarget === n ? ' selected' : ''}>${escapeHtml(n)}</option>`
+        ),
+        curPm.uploadedPresetJson
+          ? `<option value="__uploaded__"${activeTarget === '__uploaded__' ? ' selected' : ''}>本地上传：${escapeHtml(curPm.uploadedPresetName || '自定义预设')}</option>`
+          : '',
+      ].join('');
+
+      const selectedSet = new Set(curPm.selectedPresetPromptIds || []);
+      const useAutoSelect = selectedSet.size === 0;
+      const presetChecklistHtml =
+        curPm.mode === 'st-preset-inherit'
+          ? `<div class="nyp-pm-section">
+              <div class="nyp-pm-sec-head">
+                <span class="nyp-pm-sec-title">破限/NSFW 继承清单（${extracted.length} 条 · 已跳过状态栏/字数/文风/末尾预填）</span>
+                <button type="button" class="nyp-pm-mini-btn" data-pm-act="reset-preset-pick">↺ 重置智能筛选</button>
+              </div>
+              ${
+                extracted.length === 0
+                  ? '<div class="nyp-api-pop-note">尚未读取到酒馆预设条目；可点击上方「📁 上传预设 JSON」导入任意 ST 预设文件。</div>'
+                  : `<div class="nyp-pm-checklist">${extracted
+                      .map((item) => {
+                        const checked = useAutoSelect ? item.recommended : selectedSet.has(item.identifier);
+                        const badgeCls = item.recommended
+                          ? 'is-jade'
+                          : item.skipReason
+                            ? 'is-muted'
+                            : '';
+                        const badgeTxt = item.recommended
+                          ? '破限·默认继承'
+                          : item.skipReason || item.role;
+                        return `<div class="nyp-pm-check-row">
+                          <label>
+                            <input type="checkbox" data-pm-preset-id="${escapeHtml(item.identifier)}"${checked ? ' checked' : ''} />
+                            <span class="nyp-pm-check-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span>
+                          </label>
+                          <span class="nyp-pm-badge ${badgeCls}">${escapeHtml(badgeTxt)}</span>
+                        </div>`;
+                      })
+                      .join('')}</div>`
+              }
+            </div>`
+          : '';
+
+      const mode3Html =
+        curPm.mode === 'st-preset-native-pipeline'
+          ? `<div class="nyp-pm-section">
+              <div class="nyp-api-pop-row is-inline">
+                <span class="nyp-api-pop-lbl">携带最近历史消息条数 (max_chat_history)</span>
+                <input type="number" min="0" max="24" class="nyp-api-pop-inp" style="width:78px;" data-pm-field="nativeMaxChatHistory" value="${escapeHtml(curPm.nativeMaxChatHistory)}" />
+              </div>
+              <div class="nyp-api-pop-note">当前选择「当前启用预设」时走 <code>TavernHelper.generate</code> 原生管线；选择其他命名预设时走只读 <code>getPreset + generateRaw</code> 复现，绝不覆盖切换用户的酒馆预设。</div>
+            </div>`
+          : '';
+
+      const presetSectionHtml =
+        curPm.mode !== 'builtin-stack'
+          ? `<div class="nyp-pm-section">
+              <div class="nyp-pm-sec-head">
+                <span class="nyp-pm-sec-title">酒馆预设源</span>
+                <div class="nyp-pm-entry-ops">
+                  <button type="button" class="nyp-pm-mini-btn" data-pm-act="refresh-presets">⟳ 刷新</button>
+                  <button type="button" class="nyp-pm-mini-btn" data-pm-act="upload-preset">📁 上传预设 JSON</button>
+                </div>
+              </div>
+              <select class="nyp-api-pop-sel" data-pm-field="presetTarget">${presetOptsHtml}</select>
+              ${presetChecklistHtml}
+              ${mode3Html}
+            </div>`
+          : '';
+
+      const importPickerHtml = importPickerOpen
+        ? `<div class="nyp-pm-editor">
+            <div class="nyp-pm-sec-head">
+              <span class="nyp-pm-sec-title">📥 从酒馆预设挑条目克隆导入</span>
+              <button type="button" class="nyp-pm-mini-btn" data-pm-act="close-import-picker">关闭</button>
+            </div>
+            <div class="nyp-api-pop-combo">
+              <select class="nyp-api-pop-sel" data-pm-field="importSourceTarget">${presetOptsHtml}</select>
+              <button type="button" class="nyp-pm-mini-btn" data-pm-act="upload-preset">📁 上传预设</button>
+            </div>
+            ${
+              extracted.length === 0
+                ? '<div class="nyp-api-pop-note">当前所选预设暂无可导入条目，请切换预设或上传预设 JSON。</div>'
+                : `<div class="nyp-pm-checklist">${extracted
+                    .map(
+                      (item) => `<div class="nyp-pm-check-row">
+                        <label>
+                          <input type="checkbox" data-pm-clone-id="${escapeHtml(item.identifier)}"${item.recommended ? ' checked' : ''} />
+                          <span class="nyp-pm-check-name">${escapeHtml(item.name)}</span>
+                        </label>
+                        <span class="nyp-pm-badge ${item.recommended ? 'is-jade' : 'is-muted'}">${escapeHtml(item.recommended ? '破限推荐' : item.role)}</span>
+                      </div>`
+                    )
+                    .join('')}</div>
+                  <div class="nyp-api-pop-ops">
+                    <button type="button" class="nyp-hud-btn is-api-active" data-pm-act="confirm-clone-import">确认克隆导入到条目栈</button>
+                  </div>`
+            }
+          </div>`
+        : '';
+
+      const editorHtml = editingEntry
+        ? `<div class="nyp-pm-editor" data-pm-editor-id="${escapeHtml(editingEntry.id)}">
+            <div class="nyp-pm-sec-head">
+              <span class="nyp-pm-sec-title">${isCreatingEntry ? '✦ 新增提示词条目' : `编辑条目：${escapeHtml(editingEntry.name)}`}</span>
+              <button type="button" class="nyp-pm-mini-btn" data-pm-act="cancel-edit">取消</button>
+            </div>
+            <div class="nyp-api-pop-row">
+              <span class="nyp-api-pop-lbl">条目名称</span>
+              <input type="text" class="nyp-api-pop-inp" data-pm-ed="name" value="${escapeHtml(editingEntry.name)}" placeholder="如：专属破限指令 / 剧情文风补充" />
+            </div>
+            <div class="nyp-api-pop-grid2">
+              <div class="nyp-api-pop-row">
+                <span class="nyp-api-pop-lbl">角色 Role</span>
+                <select class="nyp-api-pop-sel" data-pm-ed="role">
+                  <option value="system"${editingEntry.role === 'system' ? ' selected' : ''}>system</option>
+                  <option value="user"${editingEntry.role === 'user' ? ' selected' : ''}>user</option>
+                  <option value="assistant"${editingEntry.role === 'assistant' ? ' selected' : ''}>assistant (慎用末尾预填)</option>
+                </select>
+              </div>
+              <div class="nyp-api-pop-row">
+                <span class="nyp-api-pop-lbl">作用域 Scope</span>
+                <select class="nyp-api-pop-sel" data-pm-ed="scope">
+                  <option value="extra"${editingEntry.scope === 'extra' || editingEntry.scope === 'extra-api' ? ' selected' : ''}>仅独立解析 API</option>
+                  <option value="chat"${editingEntry.scope === 'chat' || editingEntry.scope === 'main-chat' ? ' selected' : ''}>仅主对话注入</option>
+                  <option value="both"${editingEntry.scope === 'both' ? ' selected' : ''}>主对话 + 独立解析</option>
+                </select>
+              </div>
+            </div>
+            <div class="nyp-api-pop-grid2">
+              <div class="nyp-api-pop-row">
+                <span class="nyp-api-pop-lbl">插入位置</span>
+                <select class="nyp-api-pop-sel" data-pm-ed="position">
+                  <option value="system"${editingEntry.position === 'system' || editingEntry.position === 'relative' ? ' selected' : ''}>按序排列 (system/relative)</option>
+                  <option value="in_chat"${editingEntry.position === 'in_chat' || editingEntry.position === 'at_depth' ? ' selected' : ''}>按深度插入 (@D)</option>
+                </select>
+              </div>
+              <div class="nyp-api-pop-row">
+                <span class="nyp-api-pop-lbl">@D 深度（0=最末）</span>
+                <input type="number" min="0" max="99" class="nyp-api-pop-inp" data-pm-ed="depth" value="${escapeHtml(editingEntry.depth ?? 1)}" />
+              </div>
+            </div>
+            <div class="nyp-api-pop-row">
+              <span class="nyp-api-pop-lbl">一键插入实时宏</span>
+              <div class="nyp-api-pop-chips">
+                ${PROMPT_MANAGER_MACROS.map(
+                  (m) =>
+                    `<button type="button" class="nyp-api-chip" data-pm-macro="${escapeHtml(m.key)}" title="${escapeHtml(m.desc)}">${escapeHtml(m.key)}</button>`
+                ).join('')}
+              </div>
+            </div>
+            <div class="nyp-api-pop-row">
+              <span class="nyp-api-pop-lbl">提示词正文</span>
+              <textarea class="nyp-api-pop-ta" data-pm-ed="content" placeholder="支持 {{s012_auto_protocol}}、{{latest_mes}} 等实时宏...">${escapeHtml(editingEntry.content || '')}</textarea>
+            </div>
+            <div class="nyp-api-pop-ops">
+              <button type="button" class="nyp-hud-btn is-api-active" data-pm-act="save-entry">保存条目</button>
+              <button type="button" class="nyp-hud-btn" data-pm-act="cancel-edit">取消</button>
+            </div>
+          </div>`
+        : '';
+
+      const entriesHtml = curPm.entries
+        .map((entry, idx) => {
+          const scopeLbl =
+            entry.scope === 'both'
+              ? '双向'
+              : entry.scope === 'chat' || entry.scope === 'main-chat'
+                ? '主对话'
+                : '独立解析';
+          const posLbl =
+            entry.position === 'in_chat' || entry.position === 'at_depth'
+              ? `@D${entry.depth}`
+              : '顺序';
+          return `<div class="nyp-pm-entry${entry.enabled ? '' : ' is-disabled'}">
+            <div class="nyp-pm-entry-top">
+              <div class="nyp-pm-entry-left">
+                <input type="checkbox" data-pm-toggle-id="${escapeHtml(entry.id)}"${entry.enabled ? ' checked' : ''} />
+                <span class="nyp-pm-entry-name" title="${escapeHtml(entry.name)}">${escapeHtml(entry.name)}</span>
+                <span class="nyp-pm-badge is-jade">${escapeHtml(entry.role)}</span>
+                <span class="nyp-pm-badge">${scopeLbl}·${posLbl}</span>
+                ${entry.isCore ? '<span class="nyp-pm-badge is-warn">核心</span>' : ''}
+              </div>
+              <div class="nyp-pm-entry-ops">
+                <button type="button" class="nyp-pm-mini-btn" data-pm-move="${escapeHtml(entry.id)}:-1"${idx === 0 ? ' disabled' : ''} title="上移">↑</button>
+                <button type="button" class="nyp-pm-mini-btn" data-pm-move="${escapeHtml(entry.id)}:1"${idx === curPm.entries.length - 1 ? ' disabled' : ''} title="下移">↓</button>
+                <button type="button" class="nyp-pm-mini-btn" data-pm-edit="${escapeHtml(entry.id)}">编辑</button>
+                <button type="button" class="nyp-pm-mini-btn" data-pm-del="${escapeHtml(entry.id)}"${entry.isCore ? ' disabled title="核心协议条目不可删除，可关闭或恢复默认"' : ' title="删除条目"'}>删</button>
+              </div>
+            </div>
+          </div>`;
+        })
+        .join('');
+
+      let previewHtml = '';
+      if (previewOpen && typeof hostAdapter.previewAssembledPrompts === 'function') {
+        const liveFormApi = readFormConfig();
+        const pv = hostAdapter.previewAssembledPrompts({
+          promptManager: curPm,
+          provider: liveFormApi.provider,
+          target: previewTarget,
+        });
+        previewHtml = `<div class="nyp-pm-section">
+          <div class="nyp-pm-sec-head">
+            <span class="nyp-pm-sec-title">👁 实发报文预览 · ${escapeHtml(pv.summary || '')}</span>
+            <div class="nyp-pm-entry-ops">
+              <button type="button" class="nyp-pm-mini-btn" data-pm-preview-target="extra-api">${previewTarget === 'extra-api' ? '● ' : ''}独立解析</button>
+              <button type="button" class="nyp-pm-mini-btn" data-pm-preview-target="main-chat">${previewTarget === 'main-chat' ? '● ' : ''}主对话注入</button>
+              <button type="button" class="nyp-pm-mini-btn" data-pm-act="toggle-preview">收起</button>
+            </div>
+          </div>
+          <div class="nyp-api-pop-note">总字符：${pv.charCount || 0} · 估算 Token：~${pv.estimatedTokens || 0}${pv.endedWithModelTurn ? ' · ⚠ 当前以 model/assistant 结尾（新版 Gemini/Vertex 思考模型将自动降级防 400）' : ' · ✓ 以 user 收尾（兼容 Gemini 3.6+/4 与 Vertex AI）'}</div>
+          <pre class="nyp-pm-preview-box">${escapeHtml(pv.formattedText || '(空)')}</pre>
+        </div>`;
+      }
+
+      promptsPanelEl.innerHTML = `
+        <div class="nyp-pm-modes">${modeCardsHtml}</div>
+        <label class="nyp-api-pop-lbl">
+          <input type="checkbox" data-pm-field="suppressMainCoreWhenExtraEnabled"${curPm.suppressMainCoreWhenExtraEnabled !== false ? ' checked' : ''} />
+          启用独立 API 时自动抑制主对话核心协议（保留你自建的主对话自定义条目）
+        </label>
+        ${presetSectionHtml}
+        <div class="nyp-pm-section">
+          <div class="nyp-pm-sec-head">
+            <span class="nyp-pm-sec-title">提示词条目栈（${curPm.entries.length} 条）</span>
+            <div class="nyp-pm-entry-ops">
+              <button type="button" class="nyp-pm-mini-btn" data-pm-act="add-entry">+ 新增</button>
+              <button type="button" class="nyp-pm-mini-btn" data-pm-act="open-import-picker">📥 从预设挑条目</button>
+              <button type="button" class="nyp-pm-mini-btn" data-pm-act="reset-core">↺ 恢复默认核心</button>
+            </div>
+          </div>
+          ${importPickerHtml}
+          ${editorHtml}
+          <div class="nyp-pm-entry-list">${entriesHtml}</div>
+        </div>
+        <div class="nyp-api-pop-ops">
+          <button type="button" class="nyp-hud-btn is-api-active" data-pm-act="toggle-preview">👁 ${previewOpen ? '收起预览报文' : '预览实发报文'}</button>
+          <button type="button" class="nyp-hud-btn" data-pm-act="export-pm">📤 导出 JSON</button>
+          <button type="button" class="nyp-hud-btn" data-pm-act="import-pm">📥 导入 JSON</button>
+          <input type="file" accept=".json,application/json" style="display:none" data-pm-file="upload" />
+        </div>
+        ${previewHtml}
+        ${pmStatusMsg ? `<div class="nyp-api-pop-status" data-tone="${pmStatusIsErr ? 'error' : 'info'}">${escapeHtml(pmStatusMsg)}</div>` : ''}
+      `;
+    };
+
+    renderPromptsTab();
+
+    // Prompt tab change & click delegation
+    promptsPanelEl?.addEventListener('change', async (ev) => {
+      ev.stopPropagation();
+      const t = ev.target;
+      if (!t) return;
+      if (t.matches('[data-pm-file="upload"]')) {
+        const file = t.files?.[0];
+        if (!file) return;
+        try {
+          const text = await file.text();
+          const parsedObj = JSON.parse(text);
+          const res = hostAdapter.importTavernPresetObject?.(parsedObj, file.name.replace(/\.json$/i, ''));
+          if (res?.ok && res.config) {
+            curPm = normalizePromptManagerConfig(res.config);
+            pmStatusMsg =
+              res.kind === 'st-preset'
+                ? `已导入酒馆预设「${res.presetName}」（${res.entryCount || 0} 条，零密钥）`
+                : `已导入提示词配置（共 ${curPm.entries.length} 条）`;
+            pmStatusIsErr = false;
+          } else {
+            pmStatusMsg = res?.error || '未能识别该 JSON 文件格式';
+            pmStatusIsErr = true;
+          }
+          renderPromptsTab();
+        } catch (err) {
+          pmStatusMsg = `JSON 解析失败：${err?.message || '格式错误'}`;
+          pmStatusIsErr = true;
+          renderPromptsTab();
+        } finally {
+          t.value = '';
+        }
+        return;
+      }
+      if (t.matches('[data-pm-field="suppressMainCoreWhenExtraEnabled"]')) {
+        persistPm({ ...curPm, suppressMainCoreWhenExtraEnabled: Boolean(t.checked) }, '已更新主对话核心协议自动抑制策略');
+      } else if (t.matches('[data-pm-field="presetTarget"]') || t.matches('[data-pm-field="importSourceTarget"]')) {
+        persistPm({ ...curPm, presetTarget: String(t.value || 'in_use'), selectedPresetPromptIds: [] }, `已切换预设源：${t.value}`);
+      } else if (t.matches('[data-pm-field="nativeMaxChatHistory"]')) {
+        const v = Math.max(0, Math.min(24, Math.round(Number(t.value) || 0)));
+        persistPm({ ...curPm, nativeMaxChatHistory: v }, `原生管线历史消息数已设为 ${v}`);
+      } else if (t.matches('[data-pm-toggle-id]')) {
+        const id = t.getAttribute('data-pm-toggle-id');
+        const nextEntries = curPm.entries.map((e) => (e.id === id ? { ...e, enabled: Boolean(t.checked) } : e));
+        persistPm({ ...curPm, entries: nextEntries });
+      } else if (t.matches('[data-pm-preset-id]')) {
+        const checkedIds = Array.from(promptsPanelEl.querySelectorAll('[data-pm-preset-id]:checked'))
+          .map((inp) => inp.getAttribute('data-pm-preset-id'))
+          .filter(Boolean);
+        persistPm({ ...curPm, selectedPresetPromptIds: checkedIds }, `已自定义勾选 ${checkedIds.length} 条破限/预设条目`);
+      }
+    });
+
+    promptsPanelEl?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const modeBtn = ev.target.closest?.('[data-pm-mode]');
+      if (modeBtn) {
+        const mode = modeBtn.getAttribute('data-pm-mode');
+        persistPm({ ...curPm, mode }, `已切换提示词模式：${mode}`);
+        return;
+      }
+      const macroBtn = ev.target.closest?.('[data-pm-macro]');
+      if (macroBtn) {
+        const macro = macroBtn.getAttribute('data-pm-macro') || '';
+        const ta = promptsPanelEl.querySelector('[data-pm-ed="content"]');
+        if (ta && macro) {
+          const start = ta.selectionStart ?? ta.value.length;
+          const end = ta.selectionEnd ?? ta.value.length;
+          ta.value = `${ta.value.slice(0, start)}${macro}${ta.value.slice(end)}`;
+          ta.focus();
+          ta.setSelectionRange(start + macro.length, start + macro.length);
+        }
+        return;
+      }
+      const moveBtn = ev.target.closest?.('[data-pm-move]');
+      if (moveBtn) {
+        const [id, dirStr] = String(moveBtn.getAttribute('data-pm-move') || '').split(':');
+        const dir = Number(dirStr) || 0;
+        const idx = curPm.entries.findIndex((e) => e.id === id);
+        const swapIdx = idx + dir;
+        if (idx >= 0 && swapIdx >= 0 && swapIdx < curPm.entries.length) {
+          const next = [...curPm.entries];
+          const [moved] = next.splice(idx, 1);
+          next.splice(swapIdx, 0, moved);
+          persistPm({ ...curPm, entries: next });
+        }
+        return;
+      }
+      const editBtn = ev.target.closest?.('[data-pm-edit]');
+      if (editBtn) {
+        isCreatingEntry = false;
+        editingEntryId = editBtn.getAttribute('data-pm-edit') || null;
+        renderPromptsTab();
+        return;
+      }
+      const delBtn = ev.target.closest?.('[data-pm-del]');
+      if (delBtn && !delBtn.disabled) {
+        const id = delBtn.getAttribute('data-pm-del');
+        const target = curPm.entries.find((e) => e.id === id);
+        if (target && !target.isCore) {
+          persistPm({ ...curPm, entries: curPm.entries.filter((e) => e.id !== id) }, `已删除条目「${target.name}」`);
+        }
+        return;
+      }
+      const pvBtn = ev.target.closest?.('[data-pm-preview-target]');
+      if (pvBtn) {
+        previewTarget = pvBtn.getAttribute('data-pm-preview-target') || 'extra-api';
+        previewOpen = true;
+        renderPromptsTab();
+        return;
+      }
+      const actBtn = ev.target.closest?.('[data-pm-act]');
+      if (!actBtn) return;
+      const act = actBtn.getAttribute('data-pm-act');
+      if (act === 'add-entry') {
+        editingEntryId = null;
+        isCreatingEntry = true;
+        renderPromptsTab();
+      } else if (act === 'cancel-edit') {
+        editingEntryId = null;
+        isCreatingEntry = false;
+        renderPromptsTab();
+      } else if (act === 'save-entry') {
+        const editorEl = promptsPanelEl.querySelector('[data-pm-editor-id]');
+        if (!editorEl) return;
+        const id = editorEl.getAttribute('data-pm-editor-id');
+        const name = String(editorEl.querySelector('[data-pm-ed="name"]')?.value || '').trim() || '自定义条目';
+        const role = String(editorEl.querySelector('[data-pm-ed="role"]')?.value || 'system');
+        const scope = String(editorEl.querySelector('[data-pm-ed="scope"]')?.value || 'extra-api');
+        const position = String(editorEl.querySelector('[data-pm-ed="position"]')?.value || 'relative');
+        const depth = Math.max(0, Math.min(99, Math.round(Number(editorEl.querySelector('[data-pm-ed="depth"]')?.value) || 0)));
+        const content = String(editorEl.querySelector('[data-pm-ed="content"]')?.value || '');
+        const existingIdx = curPm.entries.findIndex((e) => e.id === id);
+        const nextEntries = [...curPm.entries];
+        if (existingIdx >= 0) {
+          nextEntries[existingIdx] = {
+            ...nextEntries[existingIdx],
+            name,
+            role,
+            scope,
+            position,
+            depth,
+            content,
+          };
+        } else {
+          nextEntries.push({
+            id: id || `custom_${Date.now()}`,
+            name,
+            enabled: true,
+            role,
+            scope,
+            position,
+            depth,
+            content,
+            isCore: false,
+          });
+        }
+        editingEntryId = null;
+        isCreatingEntry = false;
+        persistPm({ ...curPm, entries: nextEntries }, `已保存条目「${name}」`);
+      } else if (act === 'reset-core') {
+        const next = hostAdapter.resetCorePrompts?.() || resetCorePromptEntries(curPm);
+        curPm = normalizePromptManagerConfig(next);
+        pmStatusMsg = '已恢复核心协议默认条目（你的自定义条目均已完整保留）';
+        pmStatusIsErr = false;
+        renderPromptsTab();
+      } else if (act === 'reset-preset-pick') {
+        persistPm({ ...curPm, selectedPresetPromptIds: [] }, '已重置为智能破限/NSFW 筛选');
+      } else if (act === 'refresh-presets') {
+        pmStatusMsg = '已重新读取当前酒馆预设列表';
+        pmStatusIsErr = false;
+        renderPromptsTab();
+      } else if (act === 'upload-preset' || act === 'import-pm') {
+        promptsPanelEl.querySelector('[data-pm-file="upload"]')?.click();
+      } else if (act === 'open-import-picker') {
+        importPickerOpen = !importPickerOpen;
+        renderPromptsTab();
+      } else if (act === 'close-import-picker') {
+        importPickerOpen = false;
+        renderPromptsTab();
+      } else if (act === 'confirm-clone-import') {
+        const checkedIds = new Set(
+          Array.from(promptsPanelEl.querySelectorAll('[data-pm-clone-id]:checked')).map((i) =>
+            i.getAttribute('data-pm-clone-id')
+          )
+        );
+        const srcObj = resolveActivePresetObj(curPm.presetTarget || 'in_use');
+        const items = extractPresetEntries(srcObj).filter((it) => checkedIds.has(it.identifier));
+        if (items.length === 0) {
+          pmStatusMsg = '请至少勾选 1 条预设条目后再导入';
+          pmStatusIsErr = true;
+          renderPromptsTab();
+          return;
+        }
+        const cloned = items.map((it, idx) => ({
+          id: `cloned_${Date.now()}_${idx}`,
+          name: `[预设] ${it.name}`,
+          enabled: true,
+          role: it.role === 'assistant' ? 'system' : it.role,
+          scope: 'extra-api',
+          position: 'relative',
+          depth: 0,
+          content: it.content,
+          isCore: false,
+        }));
+        importPickerOpen = false;
+        persistPm(
+          { ...curPm, mode: 'builtin-stack', entries: [...cloned, ...curPm.entries] },
+          `已从预设克隆导入 ${cloned.length} 条至内置条目栈顶部`
+        );
+      } else if (act === 'toggle-preview') {
+        previewOpen = !previewOpen;
+        renderPromptsTab();
+      } else if (act === 'export-pm') {
+        try {
+          const jsonText = exportPromptManagerConfigJson(curPm);
+          const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = doc.createElement('a');
+          a.href = url;
+          a.download = `daoyuan-prompts-${new Date().toISOString().slice(0, 10)}.json`;
+          doc.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          pmStatusMsg = '已导出提示词配置 JSON（严格零密钥，可安全分享）';
+          pmStatusIsErr = false;
+        } catch (err) {
+          pmStatusMsg = `导出失败：${err?.message || '浏览器限制'}`;
+          pmStatusIsErr = true;
+        }
+        renderPromptsTab();
+      }
+    });
 
     mask.addEventListener('click', async (ev) => {
       ev.stopPropagation();
       if (ev.target === mask) {
         closeApiPopover();
+        return;
+      }
+      const tabBtn = ev.target.closest?.('[data-pop-tab]');
+      if (tabBtn) {
+        apiPopoverActiveTab = tabBtn.getAttribute('data-pop-tab') === 'prompts' ? 'prompts' : 'api';
+        mask.querySelectorAll('[data-pop-tab]').forEach((b) => {
+          const active = b.getAttribute('data-pop-tab') === apiPopoverActiveTab;
+          b.classList.toggle('is-active', active);
+          b.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        mask.querySelectorAll('[data-pop-panel]').forEach((p) => {
+          p.classList.toggle('is-active', p.getAttribute('data-pop-panel') === apiPopoverActiveTab);
+        });
+        if (apiPopoverActiveTab === 'prompts') renderPromptsTab();
+        return;
+      }
+      const locChip = ev.target.closest?.('[data-vertex-loc]');
+      if (locChip && vertexLocInput) {
+        const loc = locChip.getAttribute('data-vertex-loc') || 'global';
+        vertexLocInput.value = loc;
+        mask.querySelectorAll('[data-vertex-loc]').forEach((c) => {
+          c.classList.toggle('is-active', c.getAttribute('data-vertex-loc') === loc);
+        });
         return;
       }
       const actBtn = ev.target.closest?.('[data-api-act]');
@@ -877,11 +1640,17 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         closeApiPopover();
         return;
       }
+      if (act === 'upload-sa') {
+        vertexSaFile?.click();
+        return;
+      }
       const nextCfg = readFormConfig();
       if (act === 'save') {
         hostAdapter.onUpdateSettings?.({ extraApi: nextCfg });
         syncApiHeaderBtnVisual();
-        setPopStatus(`已保存配置（通道：${nextCfg.provider} · 超时 ${nextCfg.timeoutSec}s）`);
+        setPopStatus(
+          `已保存配置（通道：${nextCfg.provider}${nextCfg.provider === 'vertex' ? `·${nextCfg.vertexMode}/${nextCfg.vertexLocation}` : ''} · 超时 ${nextCfg.timeoutSec}s）`
+        );
       } else if (act === 'fetch-models') {
         if (typeof hostAdapter.fetchExtraApiModels !== 'function') {
           setPopStatus('当前环境未挂载模型拉取接口', true);
@@ -899,9 +1668,9 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             if (!nextCfg.model && res.models[0] && modelInput) {
               modelInput.value = res.models[0];
             }
-            setPopStatus(`已拉取 ${res.models.length} 个可用模型，可在输入框下拉或手填选用`);
+            setPopStatus(res.message || `已拉取 ${res.models.length} 个可用模型，可在输入框下拉或手填选用`);
           } else {
-            setPopStatus(res?.error || '未能拉取到模型列表，请检查地址与密钥', true);
+            setPopStatus(res?.error || res?.message || '未能拉取到模型列表，请检查地址与密钥', true);
           }
         } finally {
           actBtn.disabled = false;
@@ -912,7 +1681,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           return;
         }
         actBtn.disabled = true;
-        setPopStatus('正在探测接口连通性…');
+        setPopStatus('正在发送极简探针测试连通性（不强检 JSON）…');
         try {
           const res = await hostAdapter.testExtraApiConnection(nextCfg);
           setPopStatus(res?.message || (res?.ok ? '连通正常' : '连通失败'), !res?.ok);
@@ -931,10 +1700,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         try {
           const res = await hostAdapter.runExtraSidecarAnalysis({ force: true, overrideConfig: nextCfg });
           if (res?.ok) {
-            setPopStatus(`推演成功：已热回填 ${res.inSceneCount || 0} 名角色洞察，画卷已同步刷新`);
+            setPopStatus(res.message || `推演成功：已热回填 ${res.inSceneCount || 0} 名角色洞察，画卷已同步刷新`);
             void refresh(true);
           } else {
-            setPopStatus(res?.error || res?.reason || '推演未完成', true);
+            setPopStatus(res?.error || res?.message || res?.reason || '推演未完成', true);
           }
         } finally {
           actBtn.disabled = false;
@@ -2104,6 +2873,14 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         uiMem.restrictedFoldOpen = false;
         uiMem.jadeSpiritFoldOpen = false;
       },
+      onExpandAllRight: (payload) => {
+        uiMem.openQyKeys.clear();
+        for (const k of payload?.qyKeys || []) {
+          if (k) uiMem.openQyKeys.add(k);
+        }
+        if (payload?.daoBodyOpen) uiMem.daoBodyOpen = true;
+        if (payload?.sysCabinOpen) uiMem.sysCabinOpen = true;
+      },
       onSysFortuneSelect: (fortuneName) => {
         uiMem.activeSysFortune = fortuneName;
         hostAdapter.onUpdateSettings?.({ focusedSystemFortune: fortuneName });
@@ -2221,9 +2998,9 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       });
     }
 
-    // Restore L2 panes & scroll positions cleanly (Constraint #3)
+    // Restore L2 panes & scroll positions cleanly (Constraint #3) without re-triggering open zoom flash
     restoreL2AndScrollState(wrapEl, mode);
-    applyDrawerOpenVisuals(isDrawerOpen, settings || {});
+    applyDrawerOpenVisuals(isDrawerOpen, settings || {}, false);
   }
 
   // rAF-throttled viewport / visualViewport resize handler (never rebuilds ShadowRoot unless deviceMode flips!)
@@ -2320,6 +3097,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     }),
     destroy: () => {
       destroyed = true;
+      cancelDrawerOpenPrep();
       if (resizeRafId) win.cancelAnimationFrame?.(resizeRafId);
       closeApiPopover();
       closeLightbox();

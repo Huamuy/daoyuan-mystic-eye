@@ -86,6 +86,7 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
     const snap = adapter.getSnapshot();
     const s = snap.settings || {};
     const api = normalizeExtraApiConfig(s.extraApi);
+    const pm = adapter.getPromptConfig?.() || s.promptManager || { mode: 'builtin-stack', presetTarget: 'in_use', entries: [] };
 
     const chkEnabled = panelEl.querySelector('#dyq-ext-enabled');
     const chkPurifier = panelEl.querySelector('#dyq-ext-purifier');
@@ -102,7 +103,7 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
     if (selGender) selGender.value = String(s.genderFilterMode || 'male-strict-female-bi');
     if (selMaxW) selMaxW.value = String(s.hudMaxWidthPx || 940);
 
-    // Extra API controls
+    // Extra API & Vertex AI controls (100% aligned with settings.html IDs)
     const chkApiEnabled = panelEl.querySelector('#dyq-api-enabled');
     const chkApiAuto = panelEl.querySelector('#dyq-api-auto-parse');
     const selProvider = panelEl.querySelector('#dyq-api-provider');
@@ -111,26 +112,94 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
     const inpModel = panelEl.querySelector('#dyq-api-model');
     const inpTimeout = panelEl.querySelector('#dyq-api-timeout');
 
+    const selVertexMode = panelEl.querySelector('#dyq-vertex-mode');
+    const inpVertexExpressKey = panelEl.querySelector('#dyq-vertex-express-key');
+    const inpVertexProjectId = panelEl.querySelector('#dyq-vertex-project-id');
+    const inpVertexLocation = panelEl.querySelector('#dyq-vertex-location');
+    const selVertexAuth = panelEl.querySelector('#dyq-vertex-auth-type');
+    const inpVertexSaJson = panelEl.querySelector('#dyq-vertex-sa-json');
+    const inpVertexToken = panelEl.querySelector('#dyq-vertex-access-token');
+    const inpVertexBaseUrl = panelEl.querySelector('#dyq-vertex-base-url');
+
     if (chkApiEnabled) chkApiEnabled.checked = Boolean(api.enabled);
-    if (chkApiAuto) chkApiAuto.checked = api.autoParseOnMissing !== false;
+    if (chkApiAuto) chkApiAuto.checked = Boolean(api.autoParseOnMissing);
     if (selProvider) selProvider.value = api.provider;
     if (inpBaseUrl && doc.activeElement !== inpBaseUrl) inpBaseUrl.value = api.baseUrl;
     if (inpApiKey && doc.activeElement !== inpApiKey) inpApiKey.value = api.apiKey;
     if (inpModel && doc.activeElement !== inpModel) inpModel.value = api.model;
     if (inpTimeout && doc.activeElement !== inpTimeout) inpTimeout.value = String(api.timeoutSec);
 
+    if (selVertexMode) selVertexMode.value = api.vertexMode || 'express';
+    if (inpVertexExpressKey && doc.activeElement !== inpVertexExpressKey) inpVertexExpressKey.value = api.apiKey;
+    if (inpVertexProjectId && doc.activeElement !== inpVertexProjectId) inpVertexProjectId.value = api.vertexProjectId || '';
+    if (inpVertexLocation && doc.activeElement !== inpVertexLocation) inpVertexLocation.value = api.vertexLocation || 'global';
+    if (selVertexAuth) selVertexAuth.value = api.vertexAuthType || 'service-account';
+    if (inpVertexSaJson && doc.activeElement !== inpVertexSaJson) inpVertexSaJson.value = api.vertexServiceAccountJson || '';
+    if (inpVertexToken && doc.activeElement !== inpVertexToken) inpVertexToken.value = api.vertexAccessToken || '';
+    if (inpVertexBaseUrl && doc.activeElement !== inpVertexBaseUrl) inpVertexBaseUrl.value = api.baseUrl || '';
+
+    const isNative = api.provider === 'st-native';
+    const isVertex = api.provider === 'vertex';
+    panelEl.querySelectorAll('.dyq-api-std-only').forEach((el) => {
+      el.classList.toggle('is-hidden', isNative || isVertex);
+    });
+    panelEl.querySelectorAll('.dyq-api-vertex-only').forEach((el) => {
+      el.classList.toggle('is-hidden', !isVertex);
+    });
+    panelEl.querySelectorAll('.dyq-api-model-only').forEach((el) => {
+      el.classList.toggle('is-hidden', isNative);
+    });
+    if (isVertex) {
+      const isExpress = (api.vertexMode || 'express') === 'express';
+      const isSa = (api.vertexAuthType || 'service-account') === 'service-account';
+      panelEl.querySelectorAll('.dyq-vertex-express-only').forEach((el) => el.classList.toggle('is-hidden', !isExpress));
+      panelEl.querySelectorAll('.dyq-vertex-gcp-only').forEach((el) => el.classList.toggle('is-hidden', isExpress));
+      panelEl.querySelectorAll('.dyq-vertex-sa-only').forEach((el) => el.classList.toggle('is-hidden', isExpress || !isSa));
+      panelEl.querySelectorAll('.dyq-vertex-token-only').forEach((el) => el.classList.toggle('is-hidden', isExpress || isSa));
+    }
+
+    // Prompt Manager summary controls
+    const selPmMode = panelEl.querySelector('#dyq-pm-mode');
+    const selPmPreset = panelEl.querySelector('#dyq-pm-preset-target');
+    const chkPmSuppress = panelEl.querySelector('#dyq-pm-suppress-main');
+    const pmStatusEl = panelEl.querySelector('#dyq-pm-status-line');
+    if (selPmMode) selPmMode.value = pm.mode || 'builtin-stack';
+    if (chkPmSuppress) chkPmSuppress.checked = pm.suppressMainCoreWhenExtraEnabled !== false;
+    if (selPmPreset) {
+      const presetInfo = adapter.listTavernPresets?.() || { names: [], activeName: '' };
+      const targetVal = pm.presetTarget || 'in_use';
+      const opts = [
+        `<option value="in_use">当前酒馆启用预设${presetInfo.activeName ? `（${presetInfo.activeName}）` : ' (in_use)'}</option>`,
+        ...(presetInfo.names || []).map(
+          (n) => `<option value="${String(n).replace(/"/g, '&quot;')}">${String(n)}</option>`
+        ),
+        pm.uploadedPresetJson
+          ? `<option value="__uploaded__">本地上传：${String(pm.uploadedPresetName || '自定义预设')}</option>`
+          : '',
+      ].join('');
+      selPmPreset.innerHTML = opts;
+      selPmPreset.value = targetVal;
+    }
+    if (pmStatusEl) {
+      const enabledCount = Array.isArray(pm.entries) ? pm.entries.filter((e) => e.enabled).length : 0;
+      pmStatusEl.textContent = `当前模式：${pm.mode} · 启用条目 ${enabledCount}/${pm.entries?.length || 0} · 预设目标：${pm.presetTarget || 'in_use'}`;
+    }
+
     const apiState = adapter.getExtraApiStatus?.();
-    if (apiState?.running) {
+    if (apiState?.state === 'running' || apiState?.running) {
       setApiStatusLine('天机推演中… 请勿重复提交', 'running');
-    } else if (apiState?.lastError) {
-      setApiStatusLine(`上次异常：${apiState.lastError}`, 'error');
+    } else if (apiState?.state === 'error' || apiState?.lastError) {
+      setApiStatusLine(`上次异常：${apiState.message || apiState.lastError}`, 'error');
     } else if (apiState?.lastRunAt) {
       setApiStatusLine(
         `就绪 · 上次解析 ${new Date(apiState.lastRunAt).toLocaleTimeString()} · ${api.provider}${api.model ? ` / ${api.model}` : ''}`,
         'ok'
       );
     } else if (api.enabled) {
-      setApiStatusLine(`已启用独立解析（${api.provider} · 超时 ${api.timeoutSec}s）`, 'ok');
+      setApiStatusLine(
+        `已启用独立解析（${api.provider}${api.provider === 'vertex' ? `·${api.vertexMode}/${api.vertexLocation}` : ''} · 超时 ${api.timeoutSec}s）`,
+        'ok'
+      );
     } else {
       setApiStatusLine('未启用 · 默认跟随主模型与原卡 MVU 解析', 'idle');
     }
@@ -138,7 +207,7 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
     if (statusEl) {
       const chunks = getLoadedChunkNames();
       statusEl.textContent = snap.activeOnDaoyuan
-        ? `当前状态：《道渊》作用域已激活 · 最新楼层 #${snap.floorNumber} · 已挂载 ${chunks.length} 个分片`
+        ? `当前状态：《道渊》作用域已激活 · ${snap.floorLabel || '最新楼层'} · 已挂载 ${chunks.length} 个分片`
         : '当前状态：非《道渊》角色卡 · 已自动休眠并清空提示词注入';
     }
   };
@@ -148,6 +217,13 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
     const cur = normalizeExtraApiConfig(snap.settings?.extraApi);
     adapter.onUpdateSettings({
       extraApi: normalizeExtraApiConfig({ ...cur, ...partial }),
+    });
+  };
+
+  const patchPromptManager = (partial) => {
+    const cur = adapter.getPromptConfig?.() || {};
+    adapter.onUpdateSettings({
+      promptManager: { ...cur, ...partial },
     });
   };
 
@@ -173,14 +249,32 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
       patchExtraApi({ autoParseOnMissing: Boolean(t.checked) });
     } else if (t.id === 'dyq-api-provider') {
       patchExtraApi({ provider: String(t.value) });
-    } else if (t.id === 'dyq-api-base-url') {
+    } else if (t.id === 'dyq-api-base-url' || t.id === 'dyq-vertex-base-url') {
       patchExtraApi({ baseUrl: String(t.value || '').trim() });
-    } else if (t.id === 'dyq-api-key') {
+    } else if (t.id === 'dyq-api-key' || t.id === 'dyq-vertex-express-key') {
       patchExtraApi({ apiKey: String(t.value || '').trim() });
     } else if (t.id === 'dyq-api-model') {
       patchExtraApi({ model: String(t.value || '').trim() });
     } else if (t.id === 'dyq-api-timeout') {
       patchExtraApi({ timeoutSec: Number(t.value) || 180 });
+    } else if (t.id === 'dyq-vertex-mode') {
+      patchExtraApi({ vertexMode: String(t.value) });
+    } else if (t.id === 'dyq-vertex-project-id') {
+      patchExtraApi({ vertexProjectId: String(t.value || '').trim() });
+    } else if (t.id === 'dyq-vertex-location') {
+      patchExtraApi({ vertexLocation: String(t.value || 'global').trim() || 'global' });
+    } else if (t.id === 'dyq-vertex-auth-type') {
+      patchExtraApi({ vertexAuthType: String(t.value) });
+    } else if (t.id === 'dyq-vertex-sa-json') {
+      patchExtraApi({ vertexServiceAccountJson: String(t.value || '').trim() });
+    } else if (t.id === 'dyq-vertex-access-token') {
+      patchExtraApi({ vertexAccessToken: String(t.value || '').trim() });
+    } else if (t.id === 'dyq-pm-mode') {
+      patchPromptManager({ mode: String(t.value) });
+    } else if (t.id === 'dyq-pm-preset-target') {
+      patchPromptManager({ presetTarget: String(t.value), selectedPresetPromptIds: [] });
+    } else if (t.id === 'dyq-pm-suppress-main') {
+      patchPromptManager({ suppressMainCoreWhenExtraEnabled: Boolean(t.checked) });
     }
     hudInstance.refresh().then(syncFormFromSettings);
   };
@@ -205,6 +299,13 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
           // ignore
         }
       }
+    } else if (btn.id === 'dyq-pm-open-hub') {
+      hudInstance.openDrawer?.();
+      hudInstance.openApiPopover?.('prompts');
+    } else if (btn.id === 'dyq-pm-reset-core') {
+      adapter.resetCorePrompts?.();
+      syncFormFromSettings();
+      window.toastr?.success?.('已恢复核心协议默认条目（自定义条目已保留）');
     } else if (btn.id === 'dyq-api-fetch-models') {
       btn.disabled = true;
       setApiStatusLine('正在拉取模型列表…', 'running');
@@ -226,8 +327,8 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
           setApiStatusLine(res.message || `已获取 ${res.models?.length || 0} 个模型`, 'ok');
           window.toastr?.success?.(res.message || '模型列表拉取成功');
         } else {
-          setApiStatusLine(res?.message || '拉取模型列表失败', 'error');
-          window.toastr?.warning?.(res?.message || '拉取模型列表失败');
+          setApiStatusLine(res?.message || res?.error || '拉取模型列表失败', 'error');
+          window.toastr?.warning?.(res?.message || res?.error || '拉取模型列表失败');
         }
       } catch (err) {
         setApiStatusLine(err?.message || '拉取模型列表失败', 'error');
@@ -236,7 +337,7 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
       }
     } else if (btn.id === 'dyq-api-test') {
       btn.disabled = true;
-      setApiStatusLine('正在测试连通性…', 'running');
+      setApiStatusLine('正在发送极简探针测试连通性…', 'running');
       try {
         const res = await adapter.testExtraApiConnection?.();
         setApiStatusLine(res?.message || (res?.ok ? '连通正常' : '连接失败'), res?.ok ? 'ok' : 'error');
@@ -257,8 +358,8 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
           setApiStatusLine(res.message || '解析完成并已写入当前楼层', 'ok');
           window.toastr?.success?.(res.message || '独立模型天机解析完成');
         } else {
-          setApiStatusLine(res?.message || '解析未成功', 'error');
-          window.toastr?.warning?.(res?.message || '解析未成功');
+          setApiStatusLine(res?.message || res?.error || '解析未成功', 'error');
+          window.toastr?.warning?.(res?.message || res?.error || '解析未成功');
         }
       } catch (err) {
         setApiStatusLine(err?.message || '独立解析失败', 'error');
@@ -271,6 +372,7 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
   panelEl.addEventListener('change', onChange);
   panelEl.addEventListener('click', onClick);
   const offApiStatus = adapter.onExtraApiStatusChange?.(() => syncFormFromSettings());
+  const offSettings = adapter.onSettingsChanged?.(() => syncFormFromSettings());
   syncFormFromSettings();
 
   return {
@@ -278,6 +380,7 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
     cleanup: () => {
       try {
         offApiStatus?.();
+        offSettings?.();
       } catch {
         // ignore
       }
@@ -436,6 +539,7 @@ export async function bootDaoyuanMysticEyeExtension() {
       snap.settings?.enabled !== false
     );
     adapter.syncPrompt(isExtra);
+    adapter.injectMainChatPromptsOnReady?.(evData, isExtra);
   });
 
   // MVU variable events using `Mvu.events.*` constants + zod + historical typo fallback

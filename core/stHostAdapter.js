@@ -21,7 +21,17 @@ import {
   ensureAndMigrateExtensionSettings,
 } from './legacyMigration.js';
 import {
+  buildLivePayloadPreview,
+  buildMainChatTransientInjections,
+  importPromptManagerConfigJson,
+  listAvailableTavernPresets,
+  normalizePromptManagerConfig,
+  readTavernPresetByName,
+  resetCorePromptEntries,
+} from './promptManager.js';
+import {
   collectRecentCharacterSidecars,
+  injectTransientMainChatPrompts,
   isDaoyuanCardActive,
   normalizeStatDataTree,
   purifyMysticEyeDomNodes,
@@ -255,9 +265,18 @@ export function createStHostAdapter() {
 
   function getSettings() {
     const ctx = getStContext();
-    if (!ctx) return { ...DEFAULT_EXTENSION_SETTINGS, extraApi: normalizeExtraApiConfig(null) };
+    if (!ctx) {
+      return {
+        ...DEFAULT_EXTENSION_SETTINGS,
+        extraApi: normalizeExtraApiConfig(null),
+        promptManager: normalizePromptManagerConfig(null),
+      };
+    }
     if (!ctx.extensionSettings) ctx.extensionSettings = {};
-    return ensureAndMigrateExtensionSettings(ctx.extensionSettings);
+    const ensured = ensureAndMigrateExtensionSettings(ctx.extensionSettings);
+    ensured.extraApi = normalizeExtraApiConfig(ensured.extraApi);
+    ensured.promptManager = normalizePromptManagerConfig(ensured.promptManager);
+    return ensured;
   }
 
   function saveSettings(partial) {
@@ -267,12 +286,23 @@ export function createStHostAdapter() {
       if (typeof partial.focusedSystemFortune === 'string') {
         focusedSystemFortune = partial.focusedSystemFortune;
       }
-      const { focusedSystemFortune: _omit, extraApi: rawExtraApi, ...persisted } = partial;
+      const {
+        focusedSystemFortune: _omit,
+        extraApi: rawExtraApi,
+        promptManager: rawPromptManager,
+        ...persisted
+      } = partial;
       Object.assign(current, persisted);
       if (rawExtraApi && typeof rawExtraApi === 'object') {
         current.extraApi = normalizeExtraApiConfig({
           ...(current.extraApi || {}),
           ...rawExtraApi,
+        });
+      }
+      if (rawPromptManager && typeof rawPromptManager === 'object') {
+        current.promptManager = normalizePromptManagerConfig({
+          ...(current.promptManager || {}),
+          ...rawPromptManager,
         });
       }
       if (ctx?.extensionSettings) {
@@ -381,6 +411,7 @@ export function createStHostAdapter() {
     getSettings,
     getSnapshot,
     getLatestNarrativeText,
+    getStContext,
     onSidecarParsed: (parsed) => {
       const ctx = getStContext();
       const resolved = resolveLatestValidFloorSnapshot(ctx);
@@ -415,6 +446,133 @@ export function createStHostAdapter() {
       settings,
       focusedSystemFortune,
       isExtraAnalysis: isExtraAnalysis || mvuExtraAnalysisLock || extraApiEngine.isRunning(),
+      useTransientPromptManager: true,
+    });
+  }
+
+  /**
+   * Transiently injects main-chat prompt entries directly into `evData.chat` during
+   * `CHAT_COMPLETION_PROMPT_READY`. Zero `TavernHelper.injectPrompts` writes; respects
+   * `extraApi.enabled` auto-suppression of core `<MysticEyeData>` protocol while preserving
+   * user-authored custom main-chat entries.
+   * @param {any} evData
+   * @param {boolean} [isExtraAnalysis]
+   */
+  function injectMainChatPromptsOnReady(evData, isExtraAnalysis = false) {
+    const ctx = getStContext();
+    const settings = getSettings();
+    const snap = getSnapshot();
+    if (
+      !snap.activeOnDaoyuan ||
+      settings.enabled === false ||
+      settings.enableProtocolInjection === false ||
+      isExtraAnalysis ||
+      mvuExtraAnalysisLock ||
+      extraApiEngine.isRunning()
+    ) {
+      return { injectedCount: 0, skipped: true };
+    }
+    const pmCfg = normalizePromptManagerConfig(settings.promptManager);
+    const entries = buildMainChatTransientInjections({
+      promptManager: pmCfg,
+      statData: snap.statData,
+      sidecarData: snap.sidecarData,
+      latestNarrative: getLatestNarrativeText(),
+      focusedSystemFortune,
+      extraApiEnabled: Boolean(settings.extraApi?.enabled),
+    });
+    return injectTransientMainChatPrompts(evData, entries, {
+      activeOnDaoyuan: snap.activeOnDaoyuan,
+      enabled: settings.enabled !== false && settings.enableProtocolInjection !== false,
+      isExtraAnalysis: false,
+    });
+  }
+
+  function getPromptConfig() {
+    return normalizePromptManagerConfig(getSettings().promptManager);
+  }
+
+  function resetCorePrompts() {
+    const nextPm = resetCorePromptEntries(getPromptConfig());
+    saveSettings({ promptManager: nextPm });
+    syncPrompt(false);
+    for (const cb of settingsListeners) {
+      try {
+        cb({ promptManager: nextPm });
+      } catch {
+        // ignore
+      }
+    }
+    return nextPm;
+  }
+
+  function listTavernPresets() {
+    return listAvailableTavernPresets({
+      tavernHelper: win?.TavernHelper,
+      stContext: getStContext(),
+    });
+  }
+
+  function readTavernPreset(presetName) {
+    return readTavernPresetByName(presetName, {
+      tavernHelper: win?.TavernHelper,
+      stContext: getStContext(),
+    });
+  }
+
+  function importTavernPresetObject(rawObj, fallbackName = '自定义上传预设') {
+    const parsed = importPromptManagerConfigJson(rawObj, getPromptConfig(), fallbackName);
+    if (!parsed.ok) return parsed;
+    if (parsed.kind === 'prompt-manager' && parsed.config) {
+      saveSettings({ promptManager: parsed.config });
+      syncPrompt(false);
+      for (const cb of settingsListeners) {
+        try {
+          cb({ promptManager: parsed.config });
+        } catch {
+          // ignore
+        }
+      }
+    } else if (parsed.kind === 'st-preset' && parsed.presetObject) {
+      const cur = getPromptConfig();
+      const nextPm = normalizePromptManagerConfig({
+        ...cur,
+        uploadedPresetName: parsed.presetName || fallbackName,
+        uploadedPresetJson: parsed.presetObject,
+        presetTarget: '__uploaded__',
+        selectedPresetPromptIds: [],
+      });
+      saveSettings({ promptManager: nextPm });
+      syncPrompt(false);
+      for (const cb of settingsListeners) {
+        try {
+          cb({ promptManager: nextPm });
+        } catch {
+          // ignore
+        }
+      }
+      return { ...parsed, config: nextPm };
+    }
+    return parsed;
+  }
+
+  function previewAssembledPrompts(opts = {}) {
+    const settings = getSettings();
+    const snap = getSnapshot();
+    const pmCfg = normalizePromptManagerConfig(opts.promptManager || settings.promptManager);
+    const provider = opts.provider || settings.extraApi?.provider || 'st-native';
+    const target = opts.target || 'extra-api';
+    return buildLivePayloadPreview({
+      promptManager: pmCfg,
+      provider,
+      target,
+      statData: snap.statData,
+      sidecarData: snap.sidecarData,
+      latestNarrative: getLatestNarrativeText(),
+      focusedSystemFortune,
+      extraApiEnabled: Boolean(settings.extraApi?.enabled),
+      tavernHelper: win?.TavernHelper,
+      stContext: getStContext(),
     });
   }
 
@@ -494,6 +652,13 @@ export function createStHostAdapter() {
     fetchExtraApiModels: (overrideCfg) => extraApiEngine.fetchAvailableModels(overrideCfg),
     testExtraApiConnection: (overrideCfg) => extraApiEngine.testConnection(overrideCfg),
     runExtraSidecarAnalysis: (runOpts) => extraApiEngine.runSidecarAnalysis(runOpts),
+    getPromptConfig,
+    resetCorePrompts,
+    listTavernPresets,
+    readTavernPreset,
+    importTavernPresetObject,
+    previewAssembledPrompts,
+    injectMainChatPromptsOnReady,
     onUpdateSettings: (partial) => {
       saveSettings(partial);
       syncPrompt(false);

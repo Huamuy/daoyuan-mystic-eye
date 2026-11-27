@@ -1034,37 +1034,100 @@ export function buildS012MysticEyePrompt(statData, opts = {}) {
 }
 
 /**
+ * Injects transient main-chat prompt entries (from `promptManager.js`) directly into `evData.chat`
+ * by `@D` depth inside `CHAT_COMPLETION_PROMPT_READY`, WITHOUT ever mutating persistent `context.chat[i].mes`
+ * and WITHOUT calling `TavernHelper.injectPrompts` (which binds to script lifecycle rather than native ST extensions).
+ *
+ * @param {any} evData
+ * @param {Array<{ id: string, role: string, position: string, depth: number, content: string }>} entries
+ * @param {{ isDaoyuanActive: boolean, isExtraAnalysis?: boolean, enabled?: boolean }} opts
+ */
+export function injectTransientMainChatPrompts(evData, entries, opts = {}) {
+  if (!evData || !Array.isArray(evData.chat) || !Array.isArray(entries)) return 0;
+  if (!opts.isDaoyuanActive || opts.isExtraAnalysis || opts.enabled === false) return 0;
+
+  // Remove any previously injected transient entries from this extension to keep idempotency
+  for (let i = evData.chat.length - 1; i >= 0; i -= 1) {
+    if (evData.chat[i]?.__dyqTransientInject === true) {
+      evData.chat.splice(i, 1);
+    }
+  }
+
+  let injectedCount = 0;
+  const sysPrefixEntries = [];
+  const inChatEntries = [];
+
+  for (const item of entries) {
+    if (!item || !String(item.content || '').trim()) continue;
+    const role = item.role === 'user' || item.role === 'assistant' ? item.role : 'system';
+    const msgObj = {
+      role,
+      content: String(item.content).trim(),
+      __dyqTransientInject: true,
+      __dyqEntryId: item.id || '',
+    };
+    if (item.position === 'system') {
+      sysPrefixEntries.push(msgObj);
+    } else {
+      inChatEntries.push({
+        depth: Math.max(0, Math.min(20, Number.isFinite(Number(item.depth)) ? Number(item.depth) : 1)),
+        msgObj,
+      });
+    }
+  }
+
+  if (sysPrefixEntries.length > 0) {
+    // Insert right after leading system messages (or at index 0)
+    let insertAt = 0;
+    while (insertAt < evData.chat.length && evData.chat[insertAt]?.role === 'system') {
+      insertAt += 1;
+    }
+    evData.chat.splice(insertAt, 0, ...sysPrefixEntries);
+    injectedCount += sysPrefixEntries.length;
+  }
+
+  // Insert in_chat entries sorted by descending depth so higher depth sits earlier in history
+  inChatEntries.sort((a, b) => b.depth - a.depth);
+  for (const { depth, msgObj } of inChatEntries) {
+    const insertIdx = Math.max(0, evData.chat.length - depth);
+    evData.chat.splice(insertIdx, 0, msgObj);
+    injectedCount += 1;
+  }
+
+  return injectedCount;
+}
+
+/**
  * Synchronizes or clears the SillyTavern extension prompt according to card scope & settings.
+ * Native extension strictly uses `stContext.setExtensionPrompt` (NEVER `TavernHelper.injectPrompts`),
+ * and clears `EXT_PROMPT_ID` to `""` whenever transient Prompt Manager injection or Extra API handles the protocol.
  */
 export function syncExtensionPromptWithHost(params) {
-  const { stContext, tavernHelper, statData, settings, focusedSystemFortune, isExtraAnalysis } =
-    params || {};
+  const {
+    stContext,
+    statData,
+    settings,
+    focusedSystemFortune,
+    isExtraAnalysis,
+    useTransientPromptManager = false,
+  } = params || {};
 
   const activeOnDaoyuan =
     Boolean(settings?.enabled !== false) &&
     !isExtraAnalysis &&
     isDaoyuanCardActive(stContext, statData);
 
-  const promptText = activeOnDaoyuan
-    ? buildS012MysticEyePrompt(statData, { focusedSystemFortune })
-    : '';
+  const extraApiSuppressesMain =
+    Boolean(settings?.extraApi?.enabled) &&
+    settings?.promptManager?.autoSuppressMainProtocolWhenExtraEnabled !== false;
+
+  const promptText =
+    activeOnDaoyuan && !useTransientPromptManager && !extraApiSuppressesMain
+      ? buildS012MysticEyePrompt(statData, { focusedSystemFortune })
+      : '';
 
   if (stContext && typeof stContext.setExtensionPrompt === 'function') {
     stContext.setExtensionPrompt(EXT_PROMPT_ID, promptText, 1, 1);
-  } else if (tavernHelper && typeof tavernHelper.injectPrompts === 'function') {
-    if (!promptText && typeof tavernHelper.uninjectPrompts === 'function') {
-      tavernHelper.uninjectPrompts([EXT_PROMPT_ID]);
-    } else if (promptText) {
-      tavernHelper.injectPrompts([
-        {
-          id: EXT_PROMPT_ID,
-          position: 'in_chat',
-          depth: 1,
-          role: 'system',
-          content: promptText,
-        },
-      ]);
-    }
   }
 
   return { activeOnDaoyuan, promptText };
