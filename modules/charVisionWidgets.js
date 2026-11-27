@@ -801,11 +801,21 @@ function renderDomainResonance(drivers, charItem, sidecar, quadCopy, allowErotic
   </div>`;
 }
 
+function renderWidgetBadgeMarkup(badgeVal, esc) {
+  if (badgeVal === null || badgeVal === undefined || badgeVal === false || badgeVal === '') return '';
+  if (badgeVal === true) {
+    return '<span class="nyp-l2-badge-dot" aria-hidden="true"></span>';
+  }
+  const str = String(badgeVal).trim();
+  if (!str || str === '0') return '';
+  return `<span class="nyp-l2-badge-count">${esc(str.slice(0, 6))}</span>`;
+}
+
 /**
  * Renders the complete dynamic horizontal micro-tab vision cabin for Char L2 using verbatim v0.28 `.nyp-vision-*` DOM:
- *  - 0 active compatible domains -> `""` (zero empty boxes, zero fake spoilers)
- *  - 1 active compatible domain  -> `.nyp-vision-stage.is-solo` (hides redundant 1-tab bar)
- *  - >=2 active domains          -> `.nyp-vision-tabs` + `.nyp-vision-stage` (all `.nyp-vision-panel` pre-rendered for 0ms switching)
+ *  - 0 active compatible domains & 0 extraCharWidgets -> `""` (zero empty boxes, zero fake spoilers)
+ *  - 1 total entry  -> `.nyp-vision-stage.is-solo` (hides redundant 1-tab bar)
+ *  - >=2 total entries -> `.nyp-vision-tabs` + `.nyp-vision-stage` (all `.nyp-vision-panel` pre-rendered for 0ms switching)
  */
 export function renderCharDynamicVisionSection(params, escapeFn = defaultEsc) {
   const esc = typeof escapeFn === 'function' ? escapeFn : defaultEsc;
@@ -816,12 +826,29 @@ export function renderCharDynamicVisionSection(params, escapeFn = defaultEsc) {
     charItem,
     sidecar,
     activeDomainId,
+    extraCharWidgets = [],
   } = params || {};
 
   const resolved = resolveTargetActiveCharFortunes(qiyunMap, heroGender, charItem);
   const domains = resolved.activeDomains;
+  const widgetItems = Array.isArray(extraCharWidgets)
+    ? extraCharWidgets
+        .filter((w) => w && w.id)
+        .map((w) => ({
+          id: `widget:${w.id}`,
+          widgetId: String(w.id),
+          label: `${w.icon ? `${w.icon} ` : ''}${w.title || w.id}`,
+          badge: w.badge,
+          isWidget: true,
+        }))
+    : [];
 
-  if (domains.length === 0) {
+  const allEntries = [
+    ...domains.map((d) => ({ ...d, isWidget: false })),
+    ...widgetItems,
+  ];
+
+  if (allEntries.length === 0) {
     return {
       html: '',
       hasStarOrbit: resolved.hasStarOrbit,
@@ -830,7 +857,7 @@ export function renderCharDynamicVisionSection(params, escapeFn = defaultEsc) {
     };
   }
 
-  const selected = domains.find((d) => d.id === activeDomainId) || domains[0];
+  const selected = allEntries.find((d) => d.id === activeDomainId) || allEntries[0];
   const allowErotic = isEroticSubSlotAllowed(heroGender, charItem);
   const hasObsessionDomain = domains.some((d) => d.id === 'obsession');
 
@@ -841,6 +868,9 @@ export function renderCharDynamicVisionSection(params, escapeFn = defaultEsc) {
   });
 
   const renderPanelBody = (dom) => {
+    if (dom.isWidget) {
+      return `<div class="nyp-char-widget-mount" data-l2-widget-mount="${esc(dom.widgetId)}" data-char-name="${esc(charItem?.name || '')}"></div>`;
+    }
     switch (dom.id) {
       case 'acupoint':
         return renderDomainAcupoint(dom.drivers, charItem, sidecar, heroBonuses, allowErotic, esc);
@@ -885,34 +915,35 @@ export function renderCharDynamicVisionSection(params, escapeFn = defaultEsc) {
     }
   };
 
-  if (domains.length === 1) {
-    const solo = domains[0];
+  if (allEntries.length === 1) {
+    const solo = allEntries[0];
     const html = `<div class="nyp-vision-stage is-solo" data-vision-count="1">
-      <div class="nyp-vision-panel is-active" data-vision-panel="${esc(solo.id)}">
-        ${renderDriverLine(solo.drivers, esc)}
+      <div class="nyp-vision-panel is-active" data-vision-panel="${esc(solo.id)}"${solo.isWidget ? ` data-l2-widget-panel="${esc(solo.widgetId)}"` : ''}>
+        ${solo.isWidget ? '' : renderDriverLine(solo.drivers, esc)}
         ${renderPanelBody(solo)}
       </div>
     </div>`;
     return {
       html,
       hasStarOrbit: resolved.hasStarOrbit,
-      activeDomains: domains,
+      activeDomains: allEntries,
       selectedDomainId: solo.id,
     };
   }
 
-  const tabsHtml = domains
+  const tabsHtml = allEntries
     .map((dom) => {
       const isAct = dom.id === selected.id;
-      return `<button type="button" class="nyp-vision-tab${isAct ? ' is-active' : ''}" data-vision-module="${esc(dom.id)}" role="tab" aria-selected="${isAct ? 'true' : 'false'}">${esc(dom.label)}</button>`;
+      const badgeHtml = dom.isWidget ? renderWidgetBadgeMarkup(dom.badge, esc) : '';
+      return `<button type="button" class="nyp-vision-tab${isAct ? ' is-active' : ''}" data-vision-module="${esc(dom.id)}"${dom.isWidget ? ` data-l2-widget-id="${esc(dom.widgetId)}"` : ''} role="tab" aria-selected="${isAct ? 'true' : 'false'}"><span>${esc(dom.label)}</span>${badgeHtml}</button>`;
     })
     .join('');
 
-  const panelsHtml = domains
+  const panelsHtml = allEntries
     .map((dom) => {
       const isAct = dom.id === selected.id;
-      return `<div class="nyp-vision-panel${isAct ? ' is-active' : ''}" data-vision-panel="${esc(dom.id)}">
-        ${renderDriverLine(dom.drivers, esc)}
+      return `<div class="nyp-vision-panel${isAct ? ' is-active' : ''}" data-vision-panel="${esc(dom.id)}"${dom.isWidget ? ` data-l2-widget-panel="${esc(dom.widgetId)}"` : ''}>
+        ${dom.isWidget ? '' : renderDriverLine(dom.drivers, esc)}
         ${renderPanelBody(dom)}
       </div>`;
     })
@@ -925,14 +956,14 @@ export function renderCharDynamicVisionSection(params, escapeFn = defaultEsc) {
     </div>
     <button type="button" class="nyp-vtab-step is-next" data-vtab-step="1" aria-label="向右滑动视界页签" title="向右滑动视界页签">›</button>
   </div>
-  <div class="nyp-vision-stage" data-vision-count="${domains.length}">
+  <div class="nyp-vision-stage" data-vision-count="${allEntries.length}">
     ${panelsHtml}
   </div>`;
 
   return {
     html,
     hasStarOrbit: resolved.hasStarOrbit,
-    activeDomains: domains,
+    activeDomains: allEntries,
     selectedDomainId: selected.id,
   };
 }

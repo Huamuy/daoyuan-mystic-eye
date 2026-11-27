@@ -51,6 +51,14 @@ import {
 import { buildHostFloatingShellCss, buildNypShadowCss } from './nypStyles.js';
 import { createPortraitManager } from './portraitManager.js';
 import { renderUserSystemPivotCabin } from './userSystemWidgets.js';
+import {
+  createL2WidgetBridge,
+  ensureWidgetCssInShadowRoot,
+  getL2Widget,
+  getL2WidgetDebugForceUnlock,
+  getUnlockedL2Widgets,
+  listL2Widgets,
+} from './l2WidgetRegistry.js';
 
 const HOST_STYLE_ID = 'nyp-mvu-floating-host-style';
 
@@ -279,11 +287,18 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
   let shadowRoot = null;
   let activeLightboxEl = null;
   let activeLightboxCleanup = null;
+  let activeSubModalEl = null;
+  let activeSubModalCleanup = null;
   let isApiPopoverOpen = false;
   let apiPopoverActiveTab = 'api';
   let apiPopoverCleanup = null;
   let apiPopoverModels = [];
   let apiPopoverStatus = { state: 'idle', message: '' };
+
+  /** @type {Map<string, { widget: any, rootEl: HTMLElement, cleanup: (() => void) | null, ctx: any }>} */
+  const mountedUserWidgets = new Map();
+  /** @type {Map<string, { widget: any, rootEl: HTMLElement, cleanup: (() => void) | null, ctx: any }>} */
+  const mountedCharWidgets = new Map();
 
   let hostListenersBound = false;
   let lastDeviceMode = null;
@@ -303,6 +318,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     activeCharKey: '',
     activeCharName: '',
     activeVisionByChar: {},
+    activeUserL2Tab: 'qiyun',
     leftL1PresenceFilter: 'all',
     qyFilter: 'all',
     openQyKeys: new Set(),
@@ -585,6 +601,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
   }
 
   function closeFloatingDrawer(persist = true) {
+    shadowRoot?.querySelector?.('.nyp-wrap')?.__nypCancelFlip?.();
+    closeSubModal();
     closeApiPopover();
     isDrawerOpen = false;
     const snap = hostAdapter.getSnapshot();
@@ -659,11 +677,15 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     if (hostListenersBound || !floatingOrbEl || !floatingBackdropEl) return;
     hostListenersBound = true;
 
-    // Backdrop click follows 4-tier priority: Lightbox (L4) -> Pivot Hub (L2) -> Floating Drawer (L1)
+    // Backdrop click follows 4-tier priority: Lightbox (L4) -> Widget SubModal (L3.5) -> Pivot Hub (L2) -> Floating Drawer (L1)
     floatingBackdropEl.addEventListener('click', (ev) => {
       ev.stopPropagation();
       if (Date.now() - lastDrawerOpenedAt < 350) return;
       if (activeLightboxEl) return;
+      if (activeSubModalEl) {
+        closeSubModal();
+        return;
+      }
       if (isApiPopoverOpen) {
         closeApiPopover();
         return;
@@ -788,6 +810,324 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     }
   }
 
+  function closeSubModal() {
+    if (activeSubModalCleanup) {
+      try { activeSubModalCleanup(); } catch {}
+      activeSubModalCleanup = null;
+    }
+    if (activeSubModalEl) {
+      try { activeSubModalEl.remove(); } catch {}
+      activeSubModalEl = null;
+    }
+  }
+
+  function openSubModal(opts = {}) {
+    if (!shadowRoot || !doc) return;
+    shadowRoot.querySelector('.nyp-wrap')?.__nypCancelFlip?.();
+    const scrollHost = shadowRoot.querySelector('.nyp-hud-scroll');
+    if (!scrollHost) return;
+    closeSubModal();
+
+    const titleText = String(opts.title || '组件详情').trim() || '组件详情';
+    const mask = doc.createElement('div');
+    mask.className = 'nyp-widget-submodal-mask';
+    mask.setAttribute('data-widget-submodal', String(opts.widgetId || ''));
+    mask.innerHTML = `<div class="nyp-widget-submodal-card" role="dialog" aria-modal="true" aria-label="${escapeHtml(titleText)}">
+      <div class="nyp-widget-submodal-head">
+        <span class="nyp-widget-submodal-title">${escapeHtml(titleText)}</span>
+        <button type="button" class="nyp-widget-submodal-close" data-submodal-close="1" aria-label="关闭子弹窗">关闭 ✕</button>
+      </div>
+      <div class="nyp-widget-submodal-body"></div>
+    </div>`;
+
+    const bodyEl = mask.querySelector('.nyp-widget-submodal-body');
+    if (bodyEl) {
+      if (typeof opts.render === 'function') {
+        try {
+          opts.render(bodyEl, { close: closeSubModal });
+        } catch (err) {
+          bodyEl.innerHTML = `<div class="nyp-widget-err-card">子弹窗渲染异常：${escapeHtml(err?.message || '未知错误')}</div>`;
+        }
+      } else if (opts.node && typeof opts.node === 'object' && opts.node.nodeType) {
+        bodyEl.appendChild(opts.node);
+      } else if (typeof opts.html === 'string') {
+        bodyEl.innerHTML = opts.html;
+      } else if (typeof opts.content === 'string') {
+        bodyEl.textContent = opts.content;
+      }
+    }
+
+    const doClose = () => {
+      const onCloseCb = typeof opts.onClose === 'function' ? opts.onClose : null;
+      closeSubModal();
+      if (onCloseCb) {
+        try { onCloseCb(); } catch {}
+      }
+    };
+
+    mask.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (ev.target === mask || ev.target?.closest?.('[data-submodal-close="1"]')) {
+        doClose();
+      }
+    });
+
+    // L3.5 Escape handler: strictly below L4 Lightbox, above L2 Pivot Hub & Main Floating Drawer
+    const onEsc = (ev) => {
+      if (ev.key !== 'Escape' || activeLightboxEl || !activeSubModalEl) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      ev.stopImmediatePropagation?.();
+      doClose();
+    };
+    win.addEventListener?.('keydown', onEsc, true);
+    activeSubModalCleanup = () => {
+      win.removeEventListener?.('keydown', onEsc, true);
+    };
+
+    scrollHost.appendChild(mask);
+    activeSubModalEl = mask;
+  }
+
+  function unmountAllL2Widgets() {
+    for (const entry of mountedUserWidgets.values()) {
+      try { entry.cleanup?.(); } catch {}
+      try { entry.widget?.unmount?.(entry.rootEl, entry.ctx); } catch {}
+    }
+    mountedUserWidgets.clear();
+    for (const entry of mountedCharWidgets.values()) {
+      try { entry.cleanup?.(); } catch {}
+      try { entry.widget?.unmount?.(entry.rootEl, entry.ctx); } catch {}
+    }
+    mountedCharWidgets.clear();
+  }
+
+  function renderWidgetBadgeHtml(badgeVal) {
+    if (badgeVal === null || badgeVal === undefined || badgeVal === false || badgeVal === '') return '';
+    if (badgeVal === true) {
+      return '<span class="nyp-l2-badge-dot" aria-hidden="true"></span>';
+    }
+    const str = String(badgeVal).trim();
+    if (!str || str === '0') return '';
+    return `<span class="nyp-l2-badge-count">${escapeHtml(str.slice(0, 6))}</span>`;
+  }
+
+  function navigateToPeer(opts = {}) {
+    closeSubModal();
+    if (!isDrawerOpen) openFloatingDrawer(true);
+    const wrap = shadowRoot?.querySelector?.('.nyp-wrap');
+    if (!wrap) return;
+    const targetSide = opts?.side === 'user' ? 'user' : 'char';
+    const targetWidgetId = String(opts?.widgetId || '').trim();
+    if (targetSide === 'user') {
+      wrap.__nypOpenRightUser?.({ preserveScroll: false });
+      wrap.__nypActivateUserL2Tab?.(targetWidgetId || 'qiyun');
+      return;
+    }
+    const targetCharName = String(opts?.charName || '').trim();
+    const visionModule = targetWidgetId ? `widget:${targetWidgetId}` : '';
+    wrap.__nypActivateCharByName?.(targetCharName, visionModule, { preserveScroll: false });
+  }
+
+  function buildWidgetHostDeps() {
+    const getLiveSnap = () => hostAdapter.getSnapshot() || {};
+    return {
+      getStatData: () => getLiveSnap().statData || {},
+      mutateStatData: async (fn) => {
+        if (typeof hostAdapter.mutateStatDataSafeViaMvu === 'function') {
+          const res = await hostAdapter.mutateStatDataSafeViaMvu(fn);
+          if (res?.ok) {
+            void refresh(true);
+          }
+          return res;
+        }
+        return { ok: false, reason: '当前宿主未挂载 stat_data 写回接口' };
+      },
+      getWidgetState: (widgetId) =>
+        typeof hostAdapter.getL2WidgetState === 'function' ? hostAdapter.getL2WidgetState(widgetId) : {},
+      setWidgetState: (widgetId, patchOrFn) =>
+        typeof hostAdapter.setL2WidgetState === 'function'
+          ? hostAdapter.setL2WidgetState(widgetId, patchOrFn)
+          : {},
+      getUiSettings: (widgetId) =>
+        typeof hostAdapter.getL2WidgetUiSettings === 'function'
+          ? hostAdapter.getL2WidgetUiSettings(widgetId)
+          : {},
+      setUiSettings: (widgetId, patch) =>
+        typeof hostAdapter.setL2WidgetUiSettings === 'function'
+          ? hostAdapter.setL2WidgetUiSettings(widgetId, patch)
+          : {},
+      triggerImmediateAction: async (widgetId, record) => {
+        if (typeof hostAdapter.triggerImmediateL2Action === 'function') {
+          return await hostAdapter.triggerImmediateL2Action(widgetId, record);
+        }
+        return { ok: false, reason: '当前宿主未挂载即时触发通道' };
+      },
+      openSubModal,
+      closeSubModal,
+      navigateToPeer,
+      resolvePortrait: (name, opts = {}) => {
+        const snap = getLiveSnap();
+        const pm = getPortraitManagerSafe(snap.portraits);
+        const heroName = String(safeVal(snap.statData?.主角?.姓名) || '道友').trim();
+        const heroGender = String(safeVal(snap.statData?.主角?.性别) || '').trim();
+        return pm.resolvePortraitForTarget(
+          { name: name || heroName, ...(opts || {}) },
+          { heroName, heroGender }
+        );
+      },
+      notify: (level, msg) => {
+        if (typeof hostAdapter.notifyHost === 'function') {
+          hostAdapter.notifyHost(level, msg);
+        } else {
+          console.info(`[DaoyuanL2Widget][${level}] ${msg}`);
+        }
+      },
+      onWidgetStateChanged: (changedWidgetId) => {
+        refreshMountedL2WidgetsOnStateChange(changedWidgetId);
+      },
+    };
+  }
+
+  function buildWidgetCtx(side, targetCharName = '') {
+    const snap = hostAdapter.getSnapshot() || {};
+    return {
+      side,
+      targetCharName,
+      isMobileMode: getDeviceMode() === 'mobile',
+      theme: snap.settings?.theme || 'pine-gold',
+    };
+  }
+
+  function mountOrUpdateUserWidget(widgetId) {
+    if (!shadowRoot || !widgetId || widgetId === 'qiyun') return;
+    const widget = getL2Widget(widgetId);
+    if (!widget) return;
+    const slotEl = shadowRoot.querySelector(`.nyp-user-l2-widget-slot[data-user-widget-slot="${widgetId}"]`);
+    if (!slotEl) return;
+
+    ensureWidgetCssInShadowRoot(shadowRoot, widget);
+    const bridge = createL2WidgetBridge(widget, buildWidgetHostDeps());
+    const ctx = buildWidgetCtx('user', '');
+    const existing = mountedUserWidgets.get(widgetId);
+
+    if (existing && existing.rootEl === slotEl) {
+      existing.ctx = ctx;
+      if (typeof widget.update === 'function') {
+        try {
+          widget.update(slotEl, bridge, ctx);
+        } catch (err) {
+          slotEl.innerHTML = `<div class="nyp-widget-err-card">组件「${escapeHtml(widget.title)}」更新失败：${escapeHtml(err?.message || '未知异常')}</div>`;
+        }
+      }
+      return;
+    }
+
+    if (existing) {
+      try { existing.cleanup?.(); } catch {}
+      try { existing.widget?.unmount?.(existing.rootEl, existing.ctx); } catch {}
+      mountedUserWidgets.delete(widgetId);
+    }
+
+    slotEl.innerHTML = '';
+    try {
+      const cleanup = widget.mount(slotEl, bridge, ctx);
+      mountedUserWidgets.set(widgetId, {
+        widget,
+        rootEl: slotEl,
+        cleanup: typeof cleanup === 'function' ? cleanup : null,
+        ctx,
+      });
+    } catch (err) {
+      slotEl.innerHTML = `<div class="nyp-widget-err-card">组件「${escapeHtml(widget.title)}」挂载失败：${escapeHtml(err?.message || '未知异常')}</div>`;
+    }
+  }
+
+  function mountOrUpdateActiveCharWidget(charNameOverride = '', visionIdOverride = '') {
+    if (!shadowRoot) return;
+    const activeView = shadowRoot.querySelector('.nyp-char-detail-view.is-active');
+    if (!activeView) return;
+    const charName = charNameOverride || activeView.getAttribute('data-char-name') || '';
+    const activePanel =
+      (visionIdOverride
+        ? activeView.querySelector(`.nyp-vision-panel[data-vision-panel="${visionIdOverride}"]`)
+        : null) || activeView.querySelector('.nyp-vision-panel.is-active');
+    const widgetId = activePanel?.getAttribute('data-l2-widget-panel') || '';
+    if (!widgetId) return;
+
+    const widget = getL2Widget(widgetId);
+    if (!widget) return;
+    const mountEl = activePanel.querySelector(`.nyp-char-widget-mount[data-l2-widget-mount="${widgetId}"]`);
+    if (!mountEl) return;
+
+    ensureWidgetCssInShadowRoot(shadowRoot, widget);
+    const bridge = createL2WidgetBridge(widget, buildWidgetHostDeps());
+    const ctx = buildWidgetCtx('char', charName);
+    const mapKey = `${charName}::${widgetId}`;
+    const existing = mountedCharWidgets.get(mapKey);
+
+    if (existing && existing.rootEl === mountEl) {
+      existing.ctx = ctx;
+      if (typeof widget.update === 'function') {
+        try {
+          widget.update(mountEl, bridge, ctx);
+        } catch (err) {
+          mountEl.innerHTML = `<div class="nyp-widget-err-card">组件「${escapeHtml(widget.title)}」更新失败：${escapeHtml(err?.message || '未知异常')}</div>`;
+        }
+      }
+      return;
+    }
+
+    if (existing) {
+      try { existing.cleanup?.(); } catch {}
+      try { existing.widget?.unmount?.(existing.rootEl, existing.ctx); } catch {}
+      mountedCharWidgets.delete(mapKey);
+    }
+
+    mountEl.innerHTML = '';
+    try {
+      const cleanup = widget.mount(mountEl, bridge, ctx);
+      mountedCharWidgets.set(mapKey, {
+        widget,
+        rootEl: mountEl,
+        cleanup: typeof cleanup === 'function' ? cleanup : null,
+        ctx,
+      });
+    } catch (err) {
+      mountEl.innerHTML = `<div class="nyp-widget-err-card">组件「${escapeHtml(widget.title)}」挂载失败：${escapeHtml(err?.message || '未知异常')}</div>`;
+    }
+  }
+
+  function refreshMountedL2WidgetsOnStateChange(changedWidgetId) {
+    if (!shadowRoot || destroyed) return;
+    const hostDeps = buildWidgetHostDeps();
+    const widget = getL2Widget(changedWidgetId);
+    if (widget && typeof widget.getBadge === 'function') {
+      let badgeVal = null;
+      try {
+        badgeVal = widget.getBadge(createL2WidgetBridge(widget, hostDeps));
+      } catch {}
+      const badgeHtml = renderWidgetBadgeHtml(badgeVal);
+      shadowRoot
+        .querySelectorAll(
+          `.nyp-user-l2-tab[data-user-l2-tab="${changedWidgetId}"], .nyp-vision-tab[data-l2-widget-id="${changedWidgetId}"]`
+        )
+        .forEach((btn) => {
+          btn.querySelectorAll('.nyp-l2-badge-dot, .nyp-l2-badge-count').forEach((n) => n.remove());
+          if (badgeHtml) btn.insertAdjacentHTML('beforeend', badgeHtml);
+        });
+    }
+    if (mountedUserWidgets.has(changedWidgetId)) {
+      mountOrUpdateUserWidget(changedWidgetId);
+    }
+    for (const [k] of mountedCharWidgets.entries()) {
+      if (k.endsWith(`::${changedWidgetId}`)) {
+        mountOrUpdateActiveCharWidget();
+        break;
+      }
+    }
+  }
+
   function syncApiHeaderBtnVisual() {
     if (!shadowRoot) return;
     const btn = shadowRoot.querySelector('[data-hud-act="toggle-api"]');
@@ -812,6 +1152,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
   function openApiPopover(initialTab = apiPopoverActiveTab) {
     if (!shadowRoot) return;
+    shadowRoot.querySelector('.nyp-wrap')?.__nypCancelFlip?.();
     const scrollHost = shadowRoot.querySelector('.nyp-hud-scroll');
     if (!scrollHost) return;
     closeApiPopover();
@@ -1827,9 +2168,9 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       }
     });
 
-    // 4-Tier Escape stack: L4 Lightbox -> L3 Entry Editor / Import Picker / Preview -> L2 Pivot Hub
+    // 4-Tier Escape stack: L4 Lightbox -> L3.5 Widget SubModal -> L3 Entry Editor / Import Picker / Preview -> L2 Pivot Hub
     const onEsc = (ev) => {
-      if (ev.key !== 'Escape' || activeLightboxEl || !isApiPopoverOpen) return;
+      if (ev.key !== 'Escape' || activeLightboxEl || activeSubModalEl || !isApiPopoverOpen) return;
       ev.preventDefault();
       ev.stopPropagation();
       ev.stopImmediatePropagation?.();
@@ -1865,6 +2206,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
    */
   function openLightbox(payload) {
     if (!doc || !doc.body) return;
+    shadowRoot?.querySelector?.('.nyp-wrap')?.__nypCancelFlip?.();
     closeLightbox();
     // Dedupe any stale/orphan lightbox nodes in the host document before mounting at end of <body>
     doc.querySelectorAll('#nyp-global-lightbox').forEach((stale) => {
@@ -2398,6 +2740,11 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       Object.entries(snap.statData?.人物 || {}).map(([k, v]) => `${k}:${safeVal(v?.好感)}`).join(','),
     ].join('|');
     const sideDigest = Object.keys(snap.sidecarData?.在场 || {}).join(',') + '|' + Object.keys(snap.sidecarData?.ext_panels || {}).join(',');
+    const widgetDigest =
+      (getL2WidgetDebugForceUnlock() ? 'U1:' : 'U0:') +
+      listL2Widgets({ side: 'all' })
+        .map((w) => `${w.id}@${w.version}:${w.side}:${w.foldUserHeaderBlocks ? 1 : 0}`)
+        .join(',');
     return [
       mode,
       s.theme || 'pine-gold',
@@ -2418,6 +2765,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       qKeys,
       charDigest,
       sideDigest,
+      widgetDigest,
     ].join('::');
   }
 
@@ -2516,10 +2864,29 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
     // Snapshot L2 & scroll state before rebuilding ShadowRoot (Constraint #3)
     snapshotScrollAndOpenState();
+    closeSubModal();
+    unmountAllL2Widgets();
     shadowRoot?.querySelector?.('.nyp-wrap')?.__nypDestroy?.();
     lastRenderSig = nextSig;
 
     const bonuses = computeRealHeroBonuses(heroRealm, qiyunMap, sidecarData);
+    const widgetHostDeps = buildWidgetHostDeps();
+    const unlockedUserWidgets = getUnlockedL2Widgets('user', statData);
+    const unlockedCharWidgets = getUnlockedL2Widgets('char', statData).map((w) => {
+      let badge = null;
+      if (typeof w.getBadge === 'function') {
+        try {
+          badge = w.getBadge(createL2WidgetBridge(w, widgetHostDeps));
+        } catch {}
+      }
+      return { id: w.id, title: w.title, icon: w.icon, badge };
+    });
+    if (
+      uiMem.activeUserL2Tab !== 'qiyun' &&
+      !unlockedUserWidgets.some((w) => w.id === uiMem.activeUserL2Tab)
+    ) {
+      uiMem.activeUserL2Tab = 'qiyun';
+    }
 
     const hasEmotionHud = activeQiyun.some((q) => q.name === '好感度显示' || q.name === '真·好感度显示');
     const hasTrueFortune = activeQiyun.some((q) => q.name.startsWith('真·') || bonuses.ignoreSuppression);
@@ -2671,6 +3038,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             charItem: c,
             sidecar: c.sidecar,
             activeDomainId: uiMem.activeVisionByChar[c.name] || '',
+            extraCharWidgets: unlockedCharWidgets,
           },
           escapeHtml
         );
@@ -2918,6 +3286,39 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           </div>
         </div>`;
 
+    const activeUserWidget = unlockedUserWidgets.find((w) => w.id === uiMem.activeUserL2Tab) || null;
+    const shouldFoldUserQiyunInit = Boolean(activeUserWidget && activeUserWidget.foldUserHeaderBlocks);
+    const userL2TabsHtml =
+      unlockedUserWidgets.length > 0
+        ? `<div class="nyp-user-l2-tabs" role="tablist" aria-label="主角二级扩展页签">
+            <button type="button" class="nyp-user-l2-tab${!activeUserWidget ? ' is-active' : ''}" data-user-l2-tab="qiyun" data-fold-header="0" role="tab" aria-selected="${!activeUserWidget ? 'true' : 'false'}"><span class="nyp-l2-tab-ico">✦</span><span>气运录</span></button>
+            ${unlockedUserWidgets
+              .map((w) => {
+                const isAct = activeUserWidget?.id === w.id;
+                let badgeVal = null;
+                if (typeof w.getBadge === 'function') {
+                  try {
+                    badgeVal = w.getBadge(createL2WidgetBridge(w, widgetHostDeps));
+                  } catch {}
+                }
+                const badgeHtml = renderWidgetBadgeHtml(badgeVal);
+                return `<button type="button" class="nyp-user-l2-tab${isAct ? ' is-active' : ''}" data-user-l2-tab="${escapeHtml(w.id)}" data-fold-header="${w.foldUserHeaderBlocks ? '1' : '0'}" role="tab" aria-selected="${isAct ? 'true' : 'false'}"><span class="nyp-l2-tab-ico">${escapeHtml(w.icon || '◈')}</span><span>${escapeHtml(w.title)}</span>${badgeHtml}</button>`;
+              })
+              .join('')}
+          </div>`
+        : '';
+    const userWidgetSlotsHtml =
+      unlockedUserWidgets.length > 0
+        ? `<div class="nyp-user-l2-widget-stage${activeUserWidget ? ' has-active-widget' : ''}">
+            ${unlockedUserWidgets
+              .map(
+                (w) =>
+                  `<div class="nyp-user-l2-widget-slot${activeUserWidget?.id === w.id ? ' is-active' : ''}" data-user-widget-slot="${escapeHtml(w.id)}"></div>`
+              )
+              .join('')}
+          </div>`
+        : '';
+
     const shadowCss = buildNypShadowCss(themeKey, { isLatestFloor });
     const wasApiPopoverOpen = isApiPopoverOpen;
     closeApiPopover();
@@ -2992,15 +3393,19 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                         </div>
                         <button type="button" class="nyp-l2-back-btn" data-nyp-right-back title="返回道躯全像">返回 →</button>
                       </div>
+                      ${userL2TabsHtml}
                       <div class="nyp-user-l2-body-wrap">
                         <div class="nyp-user-l2-scroll">
-                          ${astrolabeHtml}
-                          ${daoBodyHtml}
-                          ${sysCabinHtml}
-                          ${qyFilterBarHtml}
-                          <div class="nyp-qy-list">${qCardsHtml}</div>
-                          ${restrictedHtml}
-                          ${jadeSlipHtml}
+                          <div class="nyp-user-l2-qiyun-wrap${shouldFoldUserQiyunInit ? ' is-folded' : ''}">
+                            ${astrolabeHtml}
+                            ${daoBodyHtml}
+                            ${sysCabinHtml}
+                            ${qyFilterBarHtml}
+                            <div class="nyp-qy-list">${qCardsHtml}</div>
+                            ${restrictedHtml}
+                            ${jadeSlipHtml}
+                          </div>
+                          ${userWidgetSlotsHtml}
                         </div>
                         <div class="nyp-vrail nyp-vrail-right" aria-label="气运法则滚动控制">
                           <button type="button" class="nyp-vrail-btn" data-rail-dir="up" title="向上滚动">▲</button>
@@ -3019,12 +3424,27 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
     const wrapEl = shadowRoot.querySelector('.nyp-wrap');
     bindDualPaneInteractions(shadowRoot, {
+      onL2Hydrated: (side) => {
+        if (side === 'right' && uiMem.activeUserL2Tab && uiMem.activeUserL2Tab !== 'qiyun') {
+          mountOrUpdateUserWidget(uiMem.activeUserL2Tab);
+        } else if (side === 'left') {
+          mountOrUpdateActiveCharWidget();
+        }
+      },
+      onUserL2TabChange: (tabId) => {
+        uiMem.activeUserL2Tab = tabId || 'qiyun';
+        if (uiMem.activeUserL2Tab !== 'qiyun') {
+          mountOrUpdateUserWidget(uiMem.activeUserL2Tab);
+        }
+      },
       onCharActiveChange: (charName, charKey) => {
         uiMem.activeCharKey = charKey;
         if (charName) uiMem.activeCharName = charName;
+        mountOrUpdateActiveCharWidget(charName);
       },
       onVisionTabChange: (charName, domainId) => {
         uiMem.activeVisionByChar[charName] = domainId;
+        mountOrUpdateActiveCharWidget(charName, domainId);
       },
       onQyFilterChange: (filterMode) => {
         uiMem.qyFilter = filterMode;
@@ -3289,8 +3709,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       destroyed = true;
       cancelDrawerOpenPrep();
       if (resizeRafId) win.cancelAnimationFrame?.(resizeRafId);
+      closeSubModal();
       closeApiPopover();
       closeLightbox();
+      unmountAllL2Widgets();
       shadowRoot?.querySelector?.('.nyp-wrap')?.__nypDestroy?.();
       if (mountResizeObserver) {
         try { mountResizeObserver.disconnect(); } catch {}

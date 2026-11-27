@@ -659,6 +659,7 @@ export function createExtraApiEngine(opts) {
     getStContext,
     getTavernHelper,
     getLatestNarrativeText,
+    getL2WidgetsPromptAddon,
     onSidecarParsed,
     onStatusChange,
     isSandbox = false,
@@ -1382,11 +1383,19 @@ export function createExtraApiEngine(opts) {
             ? getLatestNarrativeText()
             : '';
 
+      const l2WidgetsPromptAddon =
+        typeof runOpts.l2WidgetsPromptAddon === 'string'
+          ? runOpts.l2WidgetsPromptAddon
+          : typeof getL2WidgetsPromptAddon === 'function'
+            ? String(getL2WidgetsPromptAddon() || '')
+            : '';
+
       const promptCtx = {
         statData: snap.statData || {},
         sidecarData: snap.sidecarData || {},
         latestNarrativeText: narrative,
         focusedSystemFortune: runOpts.focusedSystemFortune || '',
+        l2WidgetsPromptAddon,
         win,
         stContext: stCtx,
       };

@@ -819,11 +819,25 @@ export function extractLegacyInsightFromUpdateVar(rawText) {
   return Object.keys(present).length > 0 ? { 在场: present, 气运补全: {}, ext_panels: {} } : null;
 }
 
+export const NON_CHAR_SIDECAR_META_KEYS = new Set([
+  'userSystems',
+  'l2Widgets',
+  'ext_panels',
+  '气运补全',
+  '$meta',
+]);
+
+function isReservedNonCharSidecarKey(key) {
+  const clean = String(key || '').trim();
+  if (!clean || clean.startsWith('$')) return true;
+  return NON_CHAR_SIDECAR_META_KEYS.has(clean);
+}
+
 /**
  * Parses `<MysticEyeData>{...}</MysticEyeData>` (and alias tags `<mystic_eye_data>` / `<daoyuan_qiyun>`,
  * including unclosed streaming tails) with loose JSON repair & rescue.
  * @param {string} rawText
- * @returns {{ 在场: Record<string, any>, 气运补全: Record<string, string>, ext_panels: Record<string, any> } | null}
+ * @returns {{ 在场: Record<string, any>, 气运补全: Record<string, string>, ext_panels: Record<string, any>, l2Widgets: Record<string, any>, userSystems: Record<string, any> } | null}
  */
 export function parseMysticEyeSidecarFromText(rawText) {
   const src = String(rawText || '');
@@ -859,25 +873,56 @@ export function parseMysticEyeSidecarFromText(rawText) {
   }
 
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+
+  const rawPresent = parsed.在场 && typeof parsed.在场 === 'object' && !Array.isArray(parsed.在场)
+    ? parsed.在场
+    : {};
+  const cleanPresent = {};
+  const hoistedL2Widgets =
+    parsed.l2Widgets && typeof parsed.l2Widgets === 'object' && !Array.isArray(parsed.l2Widgets)
+      ? { ...parsed.l2Widgets }
+      : {};
+  const hoistedUserSystems =
+    parsed.userSystems && typeof parsed.userSystems === 'object' && !Array.isArray(parsed.userSystems)
+      ? { ...parsed.userSystems }
+      : {};
+
+  for (const [k, v] of Object.entries(rawPresent)) {
+    if (k === 'l2Widgets' && v && typeof v === 'object' && !Array.isArray(v)) {
+      Object.assign(hoistedL2Widgets, v);
+      continue;
+    }
+    if (k === 'userSystems' && v && typeof v === 'object' && !Array.isArray(v)) {
+      Object.assign(hoistedUserSystems, v);
+      continue;
+    }
+    if (isReservedNonCharSidecarKey(k)) continue;
+    cleanPresent[k] = v;
+  }
+
   return {
-    在场: parsed.在场 && typeof parsed.在场 === 'object' ? parsed.在场 : {},
+    在场: cleanPresent,
     气运补全: parsed.气运补全 && typeof parsed.气运补全 === 'object' ? parsed.气运补全 : {},
     ext_panels:
       parsed.ext_panels && typeof parsed.ext_panels === 'object' && !Array.isArray(parsed.ext_panels)
         ? parsed.ext_panels
         : {},
+    l2Widgets: hoistedL2Widgets,
+    userSystems: hoistedUserSystems,
   };
 }
 
 /**
  * Collects sidecar insights up to 60 floors back with Swipe-level caching (`chatItem.extra.nyp_mystic_eye`).
+ * Strictly filters out non-character reserved meta-keys (`userSystems`, `l2Widgets`, `$*`) from `在场`
+ * so L2 widget payloads are NEVER misrendered as fake NPCs in the Left Pane.
  * @param {any[]} chatArr
  * @param {number} maxIdx
  * @param {number} [lookbackDepth]
  */
 export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 60) {
   if (!Array.isArray(chatArr) || chatArr.length === 0) {
-    return { 在场: {}, 气运补全: {}, ext_panels: {}, latestFloorNames: [] };
+    return { 在场: {}, 气运补全: {}, ext_panels: {}, l2Widgets: {}, userSystems: {}, latestFloorNames: [] };
   }
   const safeMax = Math.max(0, Math.min(chatArr.length - 1, Number(maxIdx)));
   const minScan = Math.max(0, safeMax - Math.max(1, lookbackDepth));
@@ -885,6 +930,8 @@ export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 
   const mergedPresent = {};
   const mergedBackfill = {};
   const mergedExtPanels = {};
+  const mergedL2Widgets = {};
+  const mergedUserSystems = {};
   let latestFloorNames = [];
 
   for (let i = minScan; i <= safeMax; i += 1) {
@@ -910,10 +957,11 @@ export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 
     }
 
     if (!parsed) continue;
-    const namesHere = Object.keys(parsed.在场 || {});
+    const namesHere = Object.keys(parsed.在场 || {}).filter((k) => !isReservedNonCharSidecarKey(k));
     if (namesHere.length > 0) latestFloorNames = namesHere;
 
     for (const [cName, cVal] of Object.entries(parsed.在场 || {})) {
+      if (isReservedNonCharSidecarKey(cName)) continue;
       if (!cVal || typeof cVal !== 'object') continue;
       mergedPresent[cName] = {
         ...(mergedPresent[cName] || {}),
@@ -922,12 +970,20 @@ export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 
     }
     Object.assign(mergedBackfill, parsed.气运补全 || {});
     Object.assign(mergedExtPanels, parsed.ext_panels || {});
+    if (parsed.l2Widgets && typeof parsed.l2Widgets === 'object') {
+      Object.assign(mergedL2Widgets, parsed.l2Widgets);
+    }
+    if (parsed.userSystems && typeof parsed.userSystems === 'object') {
+      Object.assign(mergedUserSystems, parsed.userSystems);
+    }
   }
 
   return {
     在场: mergedPresent,
     气运补全: mergedBackfill,
     ext_panels: mergedExtPanels,
+    l2Widgets: mergedL2Widgets,
+    userSystems: mergedUserSystems,
     latestFloorNames,
   };
 }

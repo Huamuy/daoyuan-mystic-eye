@@ -21,6 +21,8 @@ import {
 } from './core/s012Protocol.js';
 import { createStHostAdapter, waitMvuReadySafe } from './core/stHostAdapter.js';
 import { createDaoyuanExtensionHud } from './modules/hudRenderer.js';
+import { subscribeL2Widgets } from './modules/l2WidgetRegistry.js';
+import { bootBundledL2Widgets } from './modules/l2Widgets/index.js';
 
 let activeBootCleanup = null;
 
@@ -464,6 +466,13 @@ export async function bootDaoyuanMysticEyeExtension() {
   const adapter = createStHostAdapter();
   await adapter.ensurePortraitManager();
 
+  // Zero-config static boot for any L2Widgets bundled by the AIS Workshop
+  try {
+    bootBundledL2Widgets();
+  } catch (err) {
+    adapter.notifyHost?.('warning', `加载内置二级组件失败：${err?.message || '未知异常'}`);
+  }
+
   const hud = createDaoyuanExtensionHud(adapter);
   const settingsBinding = await mountExtensionSettingsPanel(adapter, hud);
 
@@ -519,6 +528,12 @@ export async function bootDaoyuanMysticEyeExtension() {
       })
     );
   }
+  unbinders.push(
+    subscribeL2Widgets((evt) => {
+      void hud.refresh(true);
+      apiBridge.emit('l2-widgets', evt);
+    })
+  );
 
   // Streaming MutationObserver on `#chat` for zero-flicker `<MysticEyeData>` hiding
   const chatEl = win?.document?.querySelector?.('#chat');
@@ -560,14 +575,26 @@ export async function bootDaoyuanMysticEyeExtension() {
     debouncedPortraitRescan();
   });
   onStEvent(evTypes.MESSAGE_RECEIVED || 'message_received', () => {
+    adapter.ingestLatestL2WidgetSidecars?.(null, { source: 'message-received' });
     refreshAll();
     maybeTriggerAutoExtraAnalysis();
   });
-  onStEvent(evTypes.MESSAGE_SWIPED || 'message_swiped', refreshAll);
-  onStEvent(evTypes.MESSAGE_EDITED || 'message_edited', refreshAll);
-  onStEvent(evTypes.MESSAGE_DELETED || 'message_deleted', refreshAll);
+  onStEvent(evTypes.MESSAGE_SWIPED || 'message_swiped', (messageId) => {
+    adapter.handleFloorRollback?.({ reason: 'swipe', messageId });
+    adapter.ingestLatestL2WidgetSidecars?.(null, { source: 'message-swiped' });
+    refreshAll();
+  });
+  onStEvent(evTypes.MESSAGE_EDITED || 'message_edited', () => {
+    adapter.ingestLatestL2WidgetSidecars?.(null, { source: 'message-edited' });
+    refreshAll();
+  });
+  onStEvent(evTypes.MESSAGE_DELETED || 'message_deleted', (messageId) => {
+    adapter.handleFloorRollback?.({ reason: 'delete', messageId });
+    refreshAll();
+  });
   onStEvent(evTypes.CHARACTER_MESSAGE_RENDERED || 'character_message_rendered', () => {
     adapter.runDomPurifierIfEnabled();
+    adapter.ingestLatestL2WidgetSidecars?.(null, { source: 'character-rendered' });
     refreshAll();
     debouncedPortraitRescan();
   });

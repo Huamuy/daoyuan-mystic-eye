@@ -1250,6 +1250,18 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-desktop-mode .nyp-head-art-img { -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 62%, rgba(0,0,0,0.72) 82%, rgba(0,0,0,0.18) 100%); mask-image: linear-gradient(180deg, #000 0%, #000 62%, rgba(0,0,0,0.72) 82%, rgba(0,0,0,0.18) 100%); }
   .nyp-wrap.is-desktop-mode .nyp-head-art-layer.is-left .nyp-head-art-scrim { background: linear-gradient(90deg, rgba(var(--nyp-head-scrim-rgb), 0.12) 0%, rgba(var(--nyp-head-scrim-rgb), 0.24) 42%, rgba(var(--nyp-head-scrim-rgb), 0.64) 84%, transparent 100%), linear-gradient(180deg, transparent 0%, rgba(var(--nyp-head-scrim-rgb), 0.28) 100%); }
   .nyp-wrap.is-desktop-mode .nyp-head-art-layer.is-right .nyp-head-art-scrim { background: linear-gradient(270deg, rgba(var(--nyp-head-scrim-rgb), 0.12) 0%, rgba(var(--nyp-head-scrim-rgb), 0.24) 42%, rgba(var(--nyp-head-scrim-rgb), 0.64) 84%, transparent 100%), linear-gradient(180deg, transparent 0%, rgba(var(--nyp-head-scrim-rgb), 0.28) 100%); }
+  /* v1.6 桌面端双向共享元素立绘 FLIP 归位层（纯 GPU 合成：transform + clip-path + opacity，零硬边起飞 + 落位古金细环） */
+  .nyp-flip-hidden { opacity: 0 !important; transition: none !important; }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph { position: absolute; left: 0; top: 0; z-index: 26; pointer-events: none; overflow: hidden; border: none; box-shadow: none; background: #0b1614; transform-origin: 0 0; will-change: transform, clip-path, opacity; backface-visibility: hidden; -webkit-backface-visibility: hidden; transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), clip-path 0.28s cubic-bezier(0.22, 1, 0.36, 1), -webkit-clip-path 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.08s ease-out; }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph.is-no-transition { transition: none !important; }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph.is-settling { opacity: 0; transition: opacity 0.07s ease-out !important; }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph-img { width: 100%; height: 100%; object-fit: cover; object-position: var(--nyp-art-focus, center top); display: block; pointer-events: none; user-select: none; }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph-seal { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; background: radial-gradient(circle at 38% 32%, rgba(28, 52, 47, 0.96), rgba(11, 22, 20, 0.98)); color: ${palette.goldText}; font-family: "Noto Serif SC", "Songti SC", serif; font-size: 22px; font-weight: 700; line-height: 1; user-select: none; }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph-ring { position: absolute; left: 0; top: 0; z-index: 27; pointer-events: none; border-radius: 50%; border: 1.5px solid rgba(226,194,133,0.78); box-shadow: 0 0 0 3.5px #0b1614, 0 4px 14px rgba(0,0,0,0.52); opacity: 0; transform: scale(1.06); will-change: opacity, transform; transition: opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1) 0.12s, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.06s; }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph-ring.is-visible { opacity: 1; transform: scale(1); }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph-ring.is-leaving { opacity: 0; transform: scale(1.06); transition: opacity 0.08s ease-out, transform 0.08s ease-out; }
+  .nyp-wrap.is-mobile-mode .nyp-flip-morph,
+  .nyp-wrap.is-mobile-mode .nyp-flip-morph-ring { display: none !important; }
   .nyp-wrap.is-desktop-mode .nyp-astro-dc-stack { width: 124px; }
   @media (max-width: 740px) {
     .nyp-wrap.is-desktop-mode .nyp-orbit-tiers { display: none; }
@@ -1386,13 +1398,210 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-mobile-mode .nyp-user-sum-dc { display: flex; flex-wrap: wrap; gap: 1px 5px; font-size: 11.5px; white-space: normal; line-height: 1.32; }
   .nyp-wrap.is-mobile-mode .nyp-user-sum-metrics { font-size: 11.5px; gap: 2px 6px; }
 
+  /* ==================== L2Widget Dynamic Slot Bar, Keep-Alive Stage & Sub-Modal ==================== */
+  .nyp-user-l2-tabs {
+    flex: 0 0 34px;
+    height: 34px;
+    min-height: 34px;
+    display: flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: 4px;
+    padding: 0 10px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    background: rgba(8, 16, 15, 0.72);
+    border-bottom: 1px solid rgba(226, 194, 133, 0.16);
+    position: relative;
+    z-index: 4;
+  }
+  .nyp-user-l2-tabs::-webkit-scrollbar { display: none; }
+  .nyp-user-l2-tab {
+    flex: 0 0 auto;
+    height: 25px;
+    padding: 0 9px;
+    border-radius: 6px;
+    border: 1px solid rgba(226, 194, 133, 0.18);
+    background: rgba(16, 30, 27, 0.62);
+    color: var(--nyp-text-muted, #9EB5B0);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out;
+  }
+  .nyp-user-l2-tab:hover {
+    border-color: rgba(226, 194, 133, 0.44);
+    color: var(--nyp-text-main, #EEF2EC);
+  }
+  .nyp-user-l2-tab.is-active {
+    background: linear-gradient(135deg, rgba(226, 194, 133, 0.22), rgba(90, 210, 186, 0.16));
+    border-color: rgba(226, 194, 133, 0.62);
+    color: #F6E6C2;
+    box-shadow: 0 0 0 1px rgba(226, 194, 133, 0.14) inset;
+  }
+  .nyp-l2-tab-ico {
+    font-size: 12px;
+    line-height: 1;
+    opacity: 0.92;
+  }
+  .nyp-l2-badge-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: #E88378;
+    box-shadow: 0 0 6px rgba(232, 131, 120, 0.72);
+    flex-shrink: 0;
+  }
+  .nyp-l2-badge-count {
+    min-width: 15px;
+    height: 15px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: rgba(232, 131, 120, 0.22);
+    border: 1px solid rgba(232, 131, 120, 0.56);
+    color: #FFD5CE;
+    font-size: 11.5px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+
+  .nyp-user-l2-qiyun-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .nyp-user-l2-qiyun-wrap.is-folded {
+    display: none;
+  }
+  .nyp-user-l2-widget-stage {
+    display: none;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+  .nyp-user-l2-widget-stage.has-active-widget {
+    display: flex;
+  }
+  .nyp-user-l2-widget-slot {
+    display: none;
+    min-width: 0;
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .nyp-user-l2-widget-slot.is-active {
+    display: block;
+  }
+  .nyp-char-widget-mount {
+    min-width: 0;
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .nyp-widget-err-card {
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid rgba(232, 131, 120, 0.42);
+    background: rgba(58, 22, 22, 0.45);
+    color: #F6C5BE;
+    font-size: 12px;
+    line-height: 1.5;
+  }
+
+  /* Shadow DOM L3.5 Widget Sub-Modal (strictly isolated above L2 panes & below L4 Lightbox) */
+  .nyp-widget-submodal-mask {
+    position: absolute;
+    inset: 0;
+    z-index: 68;
+    background: rgba(4, 10, 9, 0.72);
+    backdrop-filter: blur(5px);
+    -webkit-backdrop-filter: blur(5px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 12px;
+    box-sizing: border-box;
+  }
+  .nyp-widget-submodal-card {
+    width: min(92%, 520px);
+    max-height: 82%;
+    display: flex;
+    flex-direction: column;
+    border-radius: 12px;
+    border: 1px solid rgba(226, 194, 133, 0.36);
+    background: linear-gradient(165deg, rgba(16, 31, 28, 0.97), rgba(9, 19, 17, 0.98));
+    box-shadow: 0 20px 54px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(90, 210, 186, 0.12) inset;
+    overflow: hidden;
+    color: var(--nyp-text-main, #EEF2EC);
+  }
+  .nyp-widget-submodal-head {
+    flex: 0 0 auto;
+    min-height: 42px;
+    padding: 6px 10px 6px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    border-bottom: 1px solid rgba(226, 194, 133, 0.18);
+    background: rgba(11, 22, 20, 0.82);
+  }
+  .nyp-widget-submodal-title {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: #F2DFB6;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .nyp-widget-submodal-close {
+    min-width: 40px;
+    min-height: 36px;
+    padding: 0 10px;
+    border-radius: 7px;
+    border: 1px solid rgba(226, 194, 133, 0.24);
+    background: rgba(255, 255, 255, 0.04);
+    color: #D7E2DC;
+    font-size: 12.5px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 150ms ease-out, border-color 150ms ease-out;
+  }
+  .nyp-widget-submodal-close:hover {
+    background: rgba(232, 131, 120, 0.18);
+    border-color: rgba(232, 131, 120, 0.52);
+    color: #FFE4E0;
+  }
+  .nyp-widget-submodal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 12px 14px 14px;
+    font-size: 12.5px;
+    line-height: 1.55;
+  }
+  .nyp-wrap.is-mobile-mode .nyp-user-l2-tabs { padding: 0 8px; gap: 3px; }
+  .nyp-wrap.is-mobile-mode .nyp-user-l2-tab { font-size: 11.5px; padding: 0 8px; }
+  .nyp-wrap.is-mobile-mode .nyp-widget-submodal-card { width: min(94vw, 520px); max-height: 78dvh; }
+  .nyp-wrap.is-mobile-mode .nyp-widget-submodal-close { min-width: 40px; min-height: 40px; }
+
   @media (max-width: 320px) {
     .nyp-wrap.is-mobile-mode { font-size: 13px; --nyp-top-h: 78px; --nyp-avatar-sz: 42px; }
     .nyp-wrap.is-mobile-mode .nyp-char-rail-wrap { width: 46px; }
     .nyp-wrap.is-mobile-mode .nyp-rail-item { width: 40px; height: 60px; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .nyp-char-row, .nyp-layer-l1, .nyp-layer-l2, .nyp-drawer-backdrop, .nyp-char-art-img, .nyp-user-l1-img, .nyp-circle-avatar-btn, .nyp-char-detail-view, .nyp-char-l2-head, .nyp-vision-panel, .nyp-sys-panel { transition: none !important; animation: none !important; }
+    .nyp-char-row, .nyp-layer-l1, .nyp-layer-l2, .nyp-drawer-backdrop, .nyp-char-art-img, .nyp-user-l1-img, .nyp-circle-avatar-btn, .nyp-char-detail-view, .nyp-char-l2-head, .nyp-vision-panel, .nyp-sys-panel, .nyp-flip-morph, .nyp-flip-morph-ring { transition: none !important; animation: none !important; }
   }
   `;
 }

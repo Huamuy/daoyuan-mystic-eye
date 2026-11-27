@@ -39,6 +39,13 @@ import {
   purifyMysticEyeDomNodes,
   syncExtensionPromptWithHost,
 } from './s012Protocol.js';
+import {
+  L2_WIDGET_METADATA_KEY,
+  buildActiveL2WidgetsPromptAddon,
+  dispatchL2WidgetsRollbackFloor,
+  dispatchL2WidgetsSidecarIngest,
+  mutateStatDataSafe,
+} from '../modules/l2WidgetRegistry.js';
 
 const EXTRA_ANALYSIS_LOCK_TIMEOUT_MS = 180_000;
 
@@ -238,6 +245,8 @@ function mergeSidecarWithExtraOverride(baseSidecar, extraOverride) {
     在场: mergedInScene,
     气运补全: { ...(baseSidecar?.气运补全 || {}), ...(extraOverride.气运补全 || {}) },
     ext_panels: { ...(baseSidecar?.ext_panels || {}), ...(extraOverride.ext_panels || {}) },
+    l2Widgets: { ...(baseSidecar?.l2Widgets || {}), ...(extraOverride.l2Widgets || {}) },
+    userSystems: { ...(baseSidecar?.userSystems || {}), ...(extraOverride.userSystems || {}) },
     latestFloorNames: mergedLatestNames,
   };
 }
@@ -245,8 +254,8 @@ function mergeSidecarWithExtraOverride(baseSidecar, extraOverride) {
 /**
  * Creates the live SillyTavern host adapter consumed by `createDaoyuanExtensionHud`.
  */
-export function createStHostAdapter() {
-  const win = typeof window !== 'undefined' ? window : globalThis;
+export function createStHostAdapter(opts = {}) {
+  const win = opts?.win || (typeof window !== 'undefined' ? window : globalThis);
   let focusedSystemFortune = '';
   let mvuExtraAnalysisLock = false;
   let extraLockTimer = null;
@@ -418,10 +427,236 @@ export function createStHostAdapter() {
     };
   }
 
+  function notifyHost(level, msg) {
+    const cleanLevel = ['info', 'success', 'warning', 'error'].includes(level) ? level : 'info';
+    const text = String(msg || '').trim();
+    if (!text) return;
+    try {
+      if (win?.toastr && typeof win.toastr[cleanLevel] === 'function') {
+        win.toastr[cleanLevel](text);
+        return;
+      }
+    } catch {
+      // fallback below
+    }
+    console.info(`[道渊魔眼][${cleanLevel}] ${text}`);
+  }
+
+  function getL2WidgetState(widgetId) {
+    const ctx = getStContext();
+    const id = String(widgetId || '').trim();
+    if (!id) return {};
+    const store = ctx?.chatMetadata?.[L2_WIDGET_METADATA_KEY];
+    if (store && typeof store === 'object' && store[id] && typeof store[id] === 'object') {
+      try {
+        return JSON.parse(JSON.stringify(store[id]));
+      } catch {
+        return { ...store[id] };
+      }
+    }
+    return {};
+  }
+
+  function setL2WidgetState(widgetId, patchOrFn) {
+    const ctx = getStContext();
+    const id = String(widgetId || '').trim();
+    if (!id) return {};
+    const cur = getL2WidgetState(id);
+    const nextRaw =
+      typeof patchOrFn === 'function'
+        ? patchOrFn(cur)
+        : { ...cur, ...(patchOrFn && typeof patchOrFn === 'object' ? patchOrFn : {}) };
+    let safeNext = {};
+    try {
+      safeNext = JSON.parse(JSON.stringify(nextRaw && typeof nextRaw === 'object' ? nextRaw : {}));
+    } catch {
+      safeNext = {};
+    }
+    if (ctx) {
+      if (!ctx.chatMetadata || typeof ctx.chatMetadata !== 'object') {
+        ctx.chatMetadata = {};
+      }
+      if (
+        !ctx.chatMetadata[L2_WIDGET_METADATA_KEY] ||
+        typeof ctx.chatMetadata[L2_WIDGET_METADATA_KEY] !== 'object'
+      ) {
+        ctx.chatMetadata[L2_WIDGET_METADATA_KEY] = {};
+      }
+      ctx.chatMetadata[L2_WIDGET_METADATA_KEY][id] = safeNext;
+      try {
+        if (typeof ctx.saveMetadataDebounced === 'function') {
+          ctx.saveMetadataDebounced();
+        } else if (typeof ctx.saveMetadata === 'function') {
+          void ctx.saveMetadata();
+        }
+      } catch (err) {
+        notifyHost('warning', `保存组件元数据失败：${err?.message || '未知异常'}`);
+      }
+    }
+    return safeNext;
+  }
+
+  function getL2WidgetUiSettings(widgetId) {
+    const id = String(widgetId || '').trim();
+    if (!id) return {};
+    const s = getSettings();
+    const map = s.l2WidgetUiSettings && typeof s.l2WidgetUiSettings === 'object' ? s.l2WidgetUiSettings : {};
+    return map[id] && typeof map[id] === 'object' ? { ...map[id] } : {};
+  }
+
+  function setL2WidgetUiSettings(widgetId, patch) {
+    const id = String(widgetId || '').trim();
+    if (!id) return {};
+    const s = getSettings();
+    const map =
+      s.l2WidgetUiSettings && typeof s.l2WidgetUiSettings === 'object'
+        ? { ...s.l2WidgetUiSettings }
+        : {};
+    const next = {
+      ...(map[id] && typeof map[id] === 'object' ? map[id] : {}),
+      ...(patch && typeof patch === 'object' ? patch : {}),
+    };
+    map[id] = next;
+    saveSettings({ l2WidgetUiSettings: map });
+    return next;
+  }
+
+  async function mutateStatDataSafeViaMvu(mutatorFn) {
+    const mvu = win?.Mvu;
+    const isDuringExtra =
+      Boolean(mvuExtraAnalysisLock) ||
+      Boolean(typeof mvu?.isDuringExtraAnalysis === 'function' && mvu.isDuringExtraAnalysis());
+    if (isDuringExtra) {
+      const reason = 'MVU 正在进行额外模型解析，已安全拦截本次变量写入以防状态覆盖';
+      notifyHost('warning', reason);
+      return { ok: false, blocked: true, reason };
+    }
+    if (!mvu || typeof mvu.getMvuData !== 'function' || typeof mvu.replaceMvuData !== 'function') {
+      const reason = '未检测到 Mvu 接口，无法写入 stat_data';
+      notifyHost('warning', reason);
+      return { ok: false, reason };
+    }
+    let scope = { type: 'message', message_id: 'latest' };
+    let currentMvu = null;
+    try {
+      currentMvu = mvu.getMvuData(scope);
+    } catch {
+      currentMvu = null;
+    }
+    if (!currentMvu || typeof currentMvu !== 'object' || !currentMvu.stat_data) {
+      scope = { type: 'chat' };
+      currentMvu = mvu.getMvuData(scope);
+    }
+    if (!currentMvu || typeof currentMvu !== 'object') {
+      const reason = '当前楼层尚无有效 MVU stat_data 快照';
+      notifyHost('warning', reason);
+      return { ok: false, reason };
+    }
+    const nextMvu = JSON.parse(JSON.stringify(currentMvu));
+    nextMvu.stat_data = mutateStatDataSafe(nextMvu.stat_data || {}, mutatorFn);
+    await mvu.replaceMvuData(nextMvu, scope);
+    return { ok: true, statData: normalizeStatDataTree(nextMvu.stat_data) };
+  }
+
+  async function triggerImmediateL2Action(_widgetId, _record) {
+    const th = win?.TavernHelper;
+    if (typeof th?.triggerSlash === 'function') {
+      await th.triggerSlash('/trigger');
+      return { ok: true, channel: 'TavernHelper.triggerSlash' };
+    }
+    const ctx = getStContext();
+    if (typeof ctx?.generate === 'function') {
+      await ctx.generate('normal');
+      return { ok: true, channel: 'stContext.generate' };
+    }
+    notifyHost('info', '动作已加入缓冲区，等待下一轮剧情推演自动结算');
+    return { ok: true, channel: 'buffered' };
+  }
+
+  function getLatestFloorMeta() {
+    const ctx = getStContext();
+    const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
+    const resolved = resolveLatestValidFloorSnapshot(ctx);
+    const idx = resolved.displayFloorIdx >= 0 ? resolved.displayFloorIdx : chat.length - 1;
+    const msg = idx >= 0 && chat[idx] ? chat[idx] : null;
+    const swipeId = Number.isInteger(msg?.swipe_id) ? msg.swipe_id : 0;
+    return {
+      chatId: String(ctx?.chatId || ctx?.characterId || 'default'),
+      messageId: idx >= 0 ? idx : 'latest',
+      swipeId,
+    };
+  }
+
+  function buildWidgetHostDeps() {
+    return {
+      getStatData: () => getSnapshot().statData,
+      mutateStatData: mutateStatDataSafeViaMvu,
+      getWidgetState: getL2WidgetState,
+      setWidgetState: setL2WidgetState,
+      getUiSettings: getL2WidgetUiSettings,
+      setUiSettings: setL2WidgetUiSettings,
+      triggerImmediateAction: triggerImmediateL2Action,
+      resolvePortrait: (name, opts = {}) => {
+        const snap = getSnapshot();
+        const heroName = String(snap.statData?.主角?.姓名 || '主角');
+        const heroGender = String(snap.statData?.主角?.性别 || '');
+        if (portraitManager) {
+          return portraitManager.resolvePortraitForTarget(
+            { name: String(name || '').trim(), ...(opts || {}) },
+            { heroName, heroGender }
+          );
+        }
+        return { url: '', fallbackUrl: '', sourceType: 'fallback', sourceLabel: '国风灵印兜底' };
+      },
+      notify: notifyHost,
+    };
+  }
+
+  function getL2WidgetsPromptAddon() {
+    const snap = getSnapshot();
+    const mvu = win?.Mvu;
+    const isDuringExtra =
+      Boolean(mvuExtraAnalysisLock) ||
+      Boolean(typeof mvu?.isDuringExtraAnalysis === 'function' && mvu.isDuringExtraAnalysis());
+    if (!snap.activeOnDaoyuan || isDuringExtra) return '';
+    return buildActiveL2WidgetsPromptAddon({
+      statData: snap.statData,
+      hostDeps: buildWidgetHostDeps(),
+    });
+  }
+
+  function ingestLatestL2WidgetSidecars(overrideParsed = null, overrideMeta = null) {
+    const snap = getSnapshot();
+    if (!snap.activeOnDaoyuan) return { dispatchedIds: [] };
+    const meta = { ...getLatestFloorMeta(), ...(overrideMeta || {}) };
+    return dispatchL2WidgetsSidecarIngest({
+      parsedSidecar: overrideParsed || snap.sidecarData,
+      meta,
+      statData: snap.statData,
+      hostDeps: buildWidgetHostDeps(),
+    });
+  }
+
+  function handleFloorRollback(rollbackMeta = {}) {
+    const ctx = getStContext();
+    const resolved = resolveLatestValidFloorSnapshot(ctx);
+    const cacheKey = getChatFloorCacheKey(ctx, resolved.displayFloorIdx);
+    extraSidecarCache.delete(cacheKey);
+    const snap = getSnapshot();
+    if (!snap.activeOnDaoyuan) return { notifiedIds: [] };
+    const meta = { ...getLatestFloorMeta(), ...(rollbackMeta || {}) };
+    return dispatchL2WidgetsRollbackFloor({
+      meta,
+      statData: snap.statData,
+      hostDeps: buildWidgetHostDeps(),
+    });
+  }
+
   const extraApiEngine = createExtraApiEngine({
     getSettings,
     getSnapshot,
     getLatestNarrativeText,
+    getL2WidgetsPromptAddon,
     getStContext,
     onSidecarParsed: (parsed) => {
       const ctx = getStContext();
@@ -433,6 +668,7 @@ export function createStHostAdapter() {
         const firstKey = extraSidecarCache.keys().next().value;
         if (firstKey) extraSidecarCache.delete(firstKey);
       }
+      ingestLatestL2WidgetSidecars(parsed, { source: 'extra-api' });
     },
     onStatusChange: (nextStatus) => {
       for (const cb of extraApiStatusListeners) {
@@ -484,12 +720,14 @@ export function createStHostAdapter() {
       return { injectedCount: 0, skipped: true };
     }
     const pmCfg = normalizePromptManagerConfig(settings.promptManager);
+    const l2WidgetsPromptAddon = settings.extraApi?.enabled ? '' : getL2WidgetsPromptAddon();
     const entries = buildMainChatTransientInjections({
       promptManager: pmCfg,
       statData: snap.statData,
       sidecarData: snap.sidecarData,
       latestNarrative: getLatestNarrativeText(),
       focusedSystemFortune,
+      l2WidgetsPromptAddon,
       extraApiEnabled: Boolean(settings.extraApi?.enabled),
     });
     return injectTransientMainChatPrompts(evData, entries, {
@@ -593,6 +831,7 @@ export function createStHostAdapter() {
       sidecarData: snap.sidecarData,
       latestNarrative: getLatestNarrativeText(),
       focusedSystemFortune,
+      l2WidgetsPromptAddon: getL2WidgetsPromptAddon(),
       extraApiEnabled: Boolean(settings.extraApi?.enabled),
       tavernHelper: win?.TavernHelper,
       stContext: getStContext(),
@@ -730,6 +969,16 @@ export function createStHostAdapter() {
     },
     setExtraAnalysisLock,
     getExtraAnalysisLock: () => mvuExtraAnalysisLock,
+    getL2WidgetState,
+    setL2WidgetState,
+    getL2WidgetUiSettings,
+    setL2WidgetUiSettings,
+    mutateStatDataSafeViaMvu,
+    triggerImmediateL2Action,
+    getL2WidgetsPromptAddon,
+    ingestLatestL2WidgetSidecars,
+    handleFloorRollback,
+    notifyHost,
     syncPrompt,
     runDomPurifierIfEnabled,
     destroy,

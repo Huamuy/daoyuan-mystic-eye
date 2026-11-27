@@ -434,7 +434,135 @@ export function buildXianxiaCrestSvgDataUri(name, realm = '') {
 }
 
 /**
- * Verbatim v0.28 Keep-Alive L1/L2 + 56px FLIP + Vision/System Micro-Tabs + Instant Filter Controller.
+ * Pure GPU-compositor geometry calculator for bidirectional L1 <-> L2 shared-element portrait FLIP morphing.
+ *
+ * Uses uniform `scale(s)` + `clip-path: inset(t r b l round R)` anchored at `transform-origin: 0 0`
+ * so the portrait maintains an exact 1:1 aspect ratio at EVERY intermediate frame `t in [0, 1]`
+ * with zero layout reflow (`width/height/top/left` are never animated) and zero upscaling blur.
+ */
+export function computePortraitFlipGeometry(l1Rect, l2Rect, opts = {}) {
+  const invalid = { valid: false, reason: 'invalid-rect' };
+  if (!l1Rect || !l2Rect) return invalid;
+
+  const w1 = Number(l1Rect.width);
+  const h1 = Number(l1Rect.height);
+  const x1 = Number(l1Rect.left);
+  const y1 = Number(l1Rect.top);
+  const w2 = Number(l2Rect.width);
+  const h2 = Number(l2Rect.height);
+  const x2 = Number(l2Rect.left);
+  const y2 = Number(l2Rect.top);
+
+  if (
+    !Number.isFinite(w1) || !Number.isFinite(h1) || !Number.isFinite(x1) || !Number.isFinite(y1) ||
+    !Number.isFinite(w2) || !Number.isFinite(h2) || !Number.isFinite(x2) || !Number.isFinite(y2)
+  ) {
+    return invalid;
+  }
+  if (w1 < 16 || h1 < 16 || w2 < 16 || h2 < 16) {
+    return { valid: false, reason: 'rect-too-small' };
+  }
+
+  const paneW = Number(opts.paneWidth);
+  const paneH = Number(opts.paneHeight);
+  if (Number.isFinite(paneW) && Number.isFinite(paneH)) {
+    if (paneW < 120 || paneH < 120) {
+      return { valid: false, reason: 'pane-collapsed' };
+    }
+    const intersectsPane = (x, y, w, h) =>
+      x + w > 4 && x < paneW - 4 && y + h > 4 && y < paneH - 4;
+    if (!intersectsPane(x1, y1, w1, h1) || !intersectsPane(x2, y2, w2, h2)) {
+      return { valid: false, reason: 'out-of-bounds' };
+    }
+  }
+
+  const direction = opts.direction === 'l2-to-l1' ? 'l2-to-l1' : 'l1-to-l2';
+  const l1Radius = Number.isFinite(Number(opts.l1Radius)) ? Math.max(0, Number(opts.l1Radius)) : 8;
+  const isSeal = Boolean(opts.isSeal);
+  const fmt = (n) => Number(n.toFixed(3));
+
+  const useL2AsBase = w2 * h2 > w1 * h1;
+  let baseWidth;
+  let baseHeight;
+  let l1State;
+  let l2State;
+
+  if (!useL2AsBase) {
+    baseWidth = w1;
+    baseHeight = h1;
+    const scaleL2 = Math.max(w2 / w1, h2 / h1);
+    const cropW = w2 / scaleL2;
+    const cropH = h2 / scaleL2;
+    const insetX = Math.max(0, (w1 - cropW) / 2);
+    const insetTop = isSeal ? Math.max(0, (h1 - cropH) / 2) : 0;
+    const insetBottom = Math.max(0, h1 - cropH - insetTop);
+    const circleR = Math.min(cropW, cropH) / 2;
+    const txL2 = x2 - insetX * scaleL2;
+    const tyL2 = y2 - insetTop * scaleL2;
+
+    l1State = {
+      x: fmt(x1),
+      y: fmt(y1),
+      scale: 1,
+      transform: `translate3d(${fmt(x1)}px, ${fmt(y1)}px, 0) scale(1)`,
+      clipPath: `inset(0px 0px 0px 0px round ${fmt(l1Radius)}px)`,
+    };
+    l2State = {
+      x: fmt(txL2),
+      y: fmt(tyL2),
+      scale: fmt(scaleL2),
+      transform: `translate3d(${fmt(txL2)}px, ${fmt(tyL2)}px, 0) scale(${fmt(scaleL2)})`,
+      clipPath: `inset(${fmt(insetTop)}px ${fmt(insetX)}px ${fmt(insetBottom)}px ${fmt(insetX)}px round ${fmt(circleR)}px)`,
+    };
+  } else {
+    baseWidth = w2;
+    baseHeight = h2;
+    const scaleL1 = Math.max(w1 / w2, h1 / h2);
+    const cropW = w1 / scaleL1;
+    const cropH = h1 / scaleL1;
+    const insetX = Math.max(0, (w2 - cropW) / 2);
+    const insetY = Math.max(0, (h2 - cropH) / 2);
+    const rL1 = Math.min(Math.min(cropW, cropH) / 2, l1Radius / Math.max(0.05, scaleL1));
+    const txL1 = x1 - insetX * scaleL1;
+    const tyL1 = y1 - insetY * scaleL1;
+    const circleR = Math.min(w2, h2) / 2;
+
+    l1State = {
+      x: fmt(txL1),
+      y: fmt(tyL1),
+      scale: fmt(scaleL1),
+      transform: `translate3d(${fmt(txL1)}px, ${fmt(tyL1)}px, 0) scale(${fmt(scaleL1)})`,
+      clipPath: `inset(${fmt(insetY)}px ${fmt(insetX)}px ${fmt(insetY)}px ${fmt(insetX)}px round ${fmt(rL1)}px)`,
+    };
+    l2State = {
+      x: fmt(x2),
+      y: fmt(y2),
+      scale: 1,
+      transform: `translate3d(${fmt(x2)}px, ${fmt(y2)}px, 0) scale(1)`,
+      clipPath: `inset(0px 0px 0px 0px round ${fmt(circleR)}px)`,
+    };
+  }
+
+  const fromState = direction === 'l1-to-l2' ? l1State : l2State;
+  const toState = direction === 'l1-to-l2' ? l2State : l1State;
+
+  return {
+    valid: true,
+    direction,
+    useL2AsBase,
+    baseWidth: fmt(baseWidth),
+    baseHeight: fmt(baseHeight),
+    l1State,
+    l2State,
+    fromTransform: fromState.transform,
+    toTransform: toState.transform,
+    fromClipPath: fromState.clipPath,
+    toClipPath: toState.clipPath,
+  };
+}
+
+/**
+ * Verbatim v0.28 Keep-Alive L1/L2 + Shared-Element FLIP + Vision/System Micro-Tabs + Instant Filter Controller.
  * Zero chat-input box interactions.
  */
 export function bindDualPaneInteractions(root, callbacks = {}) {
@@ -456,11 +584,18 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
   try {
     reduceMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
   } catch {}
+  const isReducedMotion = () => {
+    try {
+      return Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+    } catch {
+      return reduceMotion;
+    }
+  };
 
   const animSeq = { left: 0, right: 0 };
   const flipState = {
-    left: { token: 0, proxy: null, timer: null, targetEl: null },
-    right: { token: 0, proxy: null, timer: null, targetEl: null },
+    left: { token: 0, proxy: null, ringEl: null, timer: null, fadeTimer: null, raf1: 0, raf2: 0, onEnd: null, fromEl: null, toEl: null },
+    right: { token: 0, proxy: null, ringEl: null, timer: null, fadeTimer: null, raf1: 0, raf2: 0, onEnd: null, fromEl: null, toEl: null },
   };
   let syncRightRailFn = () => {};
 
@@ -470,11 +605,26 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     const st = flipState[side];
     if (!st) return;
     st.token++;
+    if (st.raf1 && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(st.raf1);
+      st.raf1 = 0;
+    }
+    if (st.raf2 && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(st.raf2);
+      st.raf2 = 0;
+    }
     if (st.timer) { clearTimeout(st.timer); st.timer = null; }
     if (st.fadeTimer) { clearTimeout(st.fadeTimer); st.fadeTimer = null; }
+    if (st.proxy && st.onEnd) {
+      try { st.proxy.removeEventListener('transitionend', st.onEnd); } catch {}
+    }
+    st.onEnd = null;
     if (st.proxy?.parentNode) st.proxy.parentNode.removeChild(st.proxy);
     st.proxy = null;
-    if (st.targetEl) { st.targetEl.classList.remove('nyp-flip-hidden'); st.targetEl = null; }
+    if (st.ringEl?.parentNode) st.ringEl.parentNode.removeChild(st.ringEl);
+    st.ringEl = null;
+    if (st.fromEl) { st.fromEl.classList.remove('nyp-flip-hidden'); st.fromEl = null; }
+    if (st.toEl) { st.toEl.classList.remove('nyp-flip-hidden'); st.toEl = null; }
   };
 
   const getTranslateYOffset = (el) => {
@@ -500,7 +650,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     if (!paneEl || !el) return null;
     const r = el.getBoundingClientRect();
     const pr = paneEl.getBoundingClientRect();
-    if (!r || !pr || r.width < 4 || r.height < 4) return null;
+    if (!r || !pr || r.width < 12 || r.height < 12 || pr.width < 100 || pr.height < 100) return null;
     const ty = compensateLayerEl ? getTranslateYOffset(compensateLayerEl) : 0;
     const left = r.left - pr.left;
     const top = r.top - pr.top - ty;
@@ -511,10 +661,11 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       height: r.height,
       cx: left + r.width / 2,
       cy: top + r.height / 2,
+      paneWidth: pr.width,
+      paneHeight: pr.height,
     };
   };
 
-  // v1.3 Seamless compositor-only L1 <-> L2 cross-dissolve (retired floating hard-bordered circle proxy)
   const warmDecodeHeadPortraits = (containerEl) => {
     if (!containerEl) return;
     containerEl.querySelectorAll('img.nyp-head-art-img, img.nyp-circle-avatar-img').forEach((img) => {
@@ -522,6 +673,139 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
         img.decode().catch(() => {});
       }
     });
+  };
+
+  const runPortraitFlipMorph = ({ pane, side, direction, fromEl, toEl, mediaSource, l1Radius = 8 }) => {
+    if (!pane || !fromEl || !toEl) return false;
+    if (isNarrowMobile() || isReducedMotion()) return false;
+    if (typeof requestAnimationFrame !== 'function') return false;
+
+    const st = flipState[side];
+    if (!st) return false;
+    clearFlip(side);
+
+    const fromRect = getPaneRelRect(pane, fromEl);
+    const toRect = getPaneRelRect(pane, toEl);
+    if (!fromRect || !toRect) return false;
+
+    const l1Rect = direction === 'l1-to-l2' ? fromRect : toRect;
+    const l2Rect = direction === 'l1-to-l2' ? toRect : fromRect;
+    const geom = computePortraitFlipGeometry(l1Rect, l2Rect, {
+      direction,
+      paneWidth: fromRect.paneWidth,
+      paneHeight: fromRect.paneHeight,
+      l1Radius,
+      isSeal: mediaSource?.kind === 'seal',
+    });
+    if (!geom.valid) return false;
+
+    const doc = pane.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    if (!doc) return false;
+
+    const token = ++st.token;
+    const proxy = doc.createElement('div');
+    proxy.className = 'nyp-flip-morph is-no-transition';
+    proxy.setAttribute('aria-hidden', 'true');
+    proxy.setAttribute('data-flip-side', side);
+    proxy.setAttribute('data-flip-dir', direction);
+    proxy.style.width = `${geom.baseWidth}px`;
+    proxy.style.height = `${geom.baseHeight}px`;
+    proxy.style.transform = geom.fromTransform;
+    proxy.style.clipPath = geom.fromClipPath;
+    proxy.style.webkitClipPath = geom.fromClipPath;
+
+    if (mediaSource?.kind === 'image' && mediaSource.src) {
+      const img = doc.createElement('img');
+      img.className = 'nyp-flip-morph-img';
+      img.src = mediaSource.src;
+      img.alt = '';
+      img.decoding = 'sync';
+      img.referrerPolicy = 'no-referrer';
+      if (mediaSource.objectPosition) {
+        img.style.objectPosition = mediaSource.objectPosition;
+      }
+      proxy.appendChild(img);
+    } else {
+      const seal = doc.createElement('div');
+      seal.className = 'nyp-flip-morph-seal';
+      seal.textContent = String(mediaSource?.text || '灵').slice(0, 1);
+      proxy.appendChild(seal);
+    }
+
+    const ringEl = doc.createElement('div');
+    ringEl.className = 'nyp-flip-morph-ring';
+    ringEl.setAttribute('aria-hidden', 'true');
+    ringEl.style.width = `${Math.round(l2Rect.width)}px`;
+    ringEl.style.height = `${Math.round(l2Rect.height)}px`;
+    ringEl.style.left = `${Math.round(l2Rect.left)}px`;
+    ringEl.style.top = `${Math.round(l2Rect.top)}px`;
+    if (direction === 'l2-to-l1') {
+      ringEl.classList.add('is-visible');
+    }
+
+    fromEl.classList.add('nyp-flip-hidden');
+    toEl.classList.add('nyp-flip-hidden');
+    st.fromEl = fromEl;
+    st.toEl = toEl;
+    st.proxy = proxy;
+    st.ringEl = ringEl;
+
+    pane.appendChild(proxy);
+    pane.appendChild(ringEl);
+
+    const finalizeMorph = () => {
+      if (st.token !== token) return;
+      if (st.timer) { clearTimeout(st.timer); st.timer = null; }
+      if (st.proxy && st.onEnd) {
+        try { st.proxy.removeEventListener('transitionend', st.onEnd); } catch {}
+      }
+      st.onEnd = null;
+      if (st.fromEl) { st.fromEl.classList.remove('nyp-flip-hidden'); st.fromEl = null; }
+      if (st.toEl) { st.toEl.classList.remove('nyp-flip-hidden'); st.toEl = null; }
+      if (st.ringEl?.parentNode) st.ringEl.parentNode.removeChild(st.ringEl);
+      st.ringEl = null;
+      if (st.proxy) {
+        st.proxy.classList.add('is-settling');
+        st.fadeTimer = setTimeout(() => {
+          if (st.token !== token) return;
+          if (st.proxy?.parentNode) st.proxy.parentNode.removeChild(st.proxy);
+          st.proxy = null;
+          st.fadeTimer = null;
+        }, 72);
+      }
+    };
+
+    st.raf1 = requestAnimationFrame(() => {
+      st.raf1 = 0;
+      if (st.token !== token || !st.proxy) return;
+      // Flush initial FLIP start transform before enabling compositor transition
+      void st.proxy.offsetWidth;
+      st.proxy.classList.remove('is-no-transition');
+      st.raf2 = requestAnimationFrame(() => {
+        st.raf2 = 0;
+        if (st.token !== token || !st.proxy) return;
+        st.proxy.style.transform = geom.toTransform;
+        st.proxy.style.clipPath = geom.toClipPath;
+        st.proxy.style.webkitClipPath = geom.toClipPath;
+        if (st.ringEl) {
+          if (direction === 'l1-to-l2') {
+            st.ringEl.classList.add('is-visible');
+          } else {
+            st.ringEl.classList.remove('is-visible');
+            st.ringEl.classList.add('is-leaving');
+          }
+        }
+        st.onEnd = (ev) => {
+          if (ev.target === st.proxy && (ev.propertyName === 'transform' || ev.propertyName === 'clip-path')) {
+            finalizeMorph();
+          }
+        };
+        st.proxy.addEventListener('transitionend', st.onEnd);
+        st.timer = setTimeout(finalizeMorph, 340);
+      });
+    });
+
+    return true;
   };
 
   const cancelLayerTransition = (layerEl) => {
@@ -811,6 +1095,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
         syncVisionTabShell(tabShell);
         callbacks.onVisionTabChange?.(charName, targetId);
       };
+      view.__nypActivateVisionTab = activateVisionTab;
 
       view.querySelectorAll('.nyp-vision-tab[data-vision-module]').forEach((tabBtn) => {
         tabBtn.addEventListener('click', (ev) => {
@@ -1006,6 +1291,78 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       });
     }
 
+    // Right L2 Dynamic Micro-Tab Bar (34px single-line Keep-Alive switching)
+    const userTabBar = rightL2.querySelector('.nyp-user-l2-tabs');
+    const qiyunWrap = rightL2.querySelector('.nyp-user-l2-qiyun-wrap');
+    const widgetStage = rightL2.querySelector('.nyp-user-l2-widget-stage');
+    const activateUserL2Tab = (rawTabId, opts = {}) => {
+      clearFlip('right');
+      const targetId = String(rawTabId || 'qiyun').trim() || 'qiyun';
+      const tabBtns = rightL2.querySelectorAll('.nyp-user-l2-tab[data-user-l2-tab]');
+      let matchedBtn = null;
+      tabBtns.forEach((b) => {
+        const isMatch = b.getAttribute('data-user-l2-tab') === targetId;
+        if (isMatch) matchedBtn = b;
+      });
+      const resolvedId = matchedBtn ? targetId : 'qiyun';
+      tabBtns.forEach((b) => {
+        const isMatch = b.getAttribute('data-user-l2-tab') === resolvedId;
+        b.classList.toggle('is-active', isMatch);
+        b.setAttribute('aria-selected', isMatch ? 'true' : 'false');
+        if (isMatch && userTabBar && userTabBar.scrollWidth > userTabBar.clientWidth) {
+          const tLeft = b.offsetLeft;
+          const tRight = tLeft + b.offsetWidth;
+          if (tLeft < userTabBar.scrollLeft) userTabBar.scrollLeft = Math.max(0, tLeft - 8);
+          else if (tRight > userTabBar.scrollLeft + userTabBar.clientWidth) {
+            userTabBar.scrollLeft = tRight - userTabBar.clientWidth + 8;
+          }
+        }
+      });
+
+      const isWidgetTab = resolvedId !== 'qiyun';
+      const shouldFold = isWidgetTab && matchedBtn?.getAttribute('data-fold-header') === '1';
+      if (qiyunWrap) {
+        qiyunWrap.classList.toggle('is-folded', shouldFold);
+      }
+      if (widgetStage) {
+        widgetStage.classList.toggle('has-active-widget', isWidgetTab);
+        widgetStage.querySelectorAll('.nyp-user-l2-widget-slot[data-user-widget-slot]').forEach((slot) => {
+          slot.classList.toggle('is-active', isWidgetTab && slot.getAttribute('data-user-widget-slot') === resolvedId);
+        });
+      }
+      if (scrollEl && !opts.preserveScroll) {
+        scrollEl.scrollTop = 0;
+      }
+      if (!opts.silent) {
+        callbacks.onUserL2TabChange?.(resolvedId);
+      }
+      setTimeout(syncAllRails, 20);
+      return resolvedId;
+    };
+    if (userTabBar) {
+      userTabBar.querySelectorAll('.nyp-user-l2-tab[data-user-l2-tab]').forEach((tabBtn) => {
+        tabBtn.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          activateUserL2Tab(tabBtn.getAttribute('data-user-l2-tab') || 'qiyun');
+        });
+      });
+      userTabBar.addEventListener(
+        'wheel',
+        (ev) => {
+          if (userTabBar.scrollWidth <= userTabBar.clientWidth) return;
+          if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) {
+            ev.preventDefault();
+            userTabBar.scrollLeft += ev.deltaY;
+          }
+        },
+        { passive: false }
+      );
+    }
+    if (wrap) {
+      wrap.__nypActivateUserL2Tab = activateUserL2Tab;
+    }
+
     syncCollapseAllBtnState();
     syncRightRailFn = bindVerticalRail(rightL2.querySelector('.nyp-vrail-right'), scrollEl);
   };
@@ -1096,7 +1453,96 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     setTimeout(syncAllVisionTabShells, 30);
   };
 
-  const openLeftChar = (charKey, _sourceRowEl, opts = {}) => {
+  const findLeftL1RowByKey = (charKey) => {
+    if (!leftL1 || !charKey) return null;
+    const rows = leftL1.querySelectorAll('.nyp-char-row[data-char-key]');
+    for (const r of rows) {
+      if (r.getAttribute('data-char-key') === charKey) return r;
+    }
+    return null;
+  };
+
+  const resolveLeftL1Anchor = (rowEl) => {
+    if (!rowEl || rowEl.classList.contains('is-presence-hidden')) return null;
+    const isNoArt = rowEl.classList.contains('is-no-art');
+    if (!isNoArt) {
+      const artBox = rowEl.querySelector('.nyp-char-art-box');
+      const artImg = artBox?.querySelector('.nyp-char-art-img');
+      const src = artImg?.currentSrc || artImg?.getAttribute('src') || '';
+      if (artBox && src && artImg?.style?.display !== 'none') {
+        return {
+          anchorEl: artBox,
+          mediaSource: { kind: 'image', src },
+          l1Radius: 8,
+        };
+      }
+    }
+    const sealEl = rowEl.querySelector('.nyp-seal');
+    if (sealEl) {
+      return {
+        anchorEl: sealEl,
+        mediaSource: { kind: 'seal', text: (sealEl.textContent || '灵').trim() || '灵' },
+        l1Radius: 6,
+      };
+    }
+    return null;
+  };
+
+  const resolveLeftL2Anchor = (charKey) => {
+    if (!leftL2) return null;
+    let activeHead = leftL2.querySelector('.nyp-char-l2-head.is-active');
+    if (!activeHead && charKey) {
+      const heads = leftL2.querySelectorAll('.nyp-char-l2-head[data-char-key]');
+      for (const h of heads) {
+        if (h.getAttribute('data-char-key') === charKey) { activeHead = h; break; }
+      }
+    }
+    const btn = activeHead?.querySelector('.nyp-circle-avatar-btn');
+    if (!btn) return null;
+    const img = btn.querySelector('.nyp-circle-avatar-img');
+    const src = img?.currentSrc || img?.getAttribute('src') || btn.getAttribute('data-portrait-url') || '';
+    return {
+      anchorEl: btn,
+      mediaSource: src ? { kind: 'image', src } : null,
+    };
+  };
+
+  const resolveRightAnchors = () => {
+    const artWrap = rightL1?.querySelector('.nyp-user-l1-art-wrap') || null;
+    const artImg = artWrap?.querySelector('.nyp-user-l1-img') || null;
+    const avatarBtn = rightL2?.querySelector('.nyp-user-l2-head .nyp-circle-avatar-btn') || null;
+    const avatarImg = avatarBtn?.querySelector('.nyp-circle-avatar-img') || null;
+    const src =
+      artImg?.currentSrc ||
+      artImg?.getAttribute('src') ||
+      avatarImg?.currentSrc ||
+      avatarImg?.getAttribute('src') ||
+      avatarBtn?.getAttribute('data-portrait-url') ||
+      '';
+    return {
+      l1El: artWrap,
+      l2El: avatarBtn,
+      mediaSource: src ? { kind: 'image', src } : null,
+    };
+  };
+
+  const alignLeftL1RowIntoView = (rowEl) => {
+    const scrollEl = leftPane?.querySelector('.nyp-left-l1-wrap');
+    if (!scrollEl || !rowEl || rowEl.classList.contains('is-presence-hidden')) return;
+    const viewH = scrollEl.clientHeight;
+    if (viewH < 40) return;
+    const rowTop = rowEl.offsetTop;
+    const rowBot = rowTop + rowEl.offsetHeight;
+    const viewTop = scrollEl.scrollTop;
+    const viewBot = viewTop + viewH;
+    if (rowTop < viewTop + 6 || rowBot > viewBot - 6) {
+      const desired = Math.max(0, rowTop - Math.round((viewH - rowEl.offsetHeight) / 2));
+      scrollEl.scrollTop = desired;
+      syncLeftRail();
+    }
+  };
+
+  const openLeftChar = (charKey, sourceRowEl, opts = {}) => {
     if (!leftPane || !leftL2) return;
     const key = charKey || getDefaultCharKey();
     if (!key) return;
@@ -1104,6 +1550,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     const hydrated = hydrateSide('left');
     warmDecodeHeadPortraits(leftL2);
     if (leftPane.classList.contains('is-left-open')) {
+      clearFlip('left');
       if (leftPane.getAttribute('data-active-char') !== key) activateCharNodes(key, !immediate);
       return;
     }
@@ -1119,6 +1566,22 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     if (hydrated && !immediate) {
       void leftL2.offsetWidth;
     }
+    if (!mobile && !immediate) {
+      const rowEl = sourceRowEl || findLeftL1RowByKey(key);
+      const l1Anchor = resolveLeftL1Anchor(rowEl);
+      const l2Anchor = resolveLeftL2Anchor(key);
+      if (l1Anchor && l2Anchor) {
+        runPortraitFlipMorph({
+          pane: leftPane,
+          side: 'left',
+          direction: 'l1-to-l2',
+          fromEl: l1Anchor.anchorEl,
+          toEl: l2Anchor.anchorEl,
+          mediaSource: l1Anchor.mediaSource || l2Anchor.mediaSource,
+          l1Radius: l1Anchor.l1Radius,
+        });
+      }
+    }
     leftPane.classList.add('is-left-open');
     if (!mobile && leftL1) applyLayerState(leftL1, false, 'left', seq, immediate);
     applyLayerState(leftL2, true, 'left', seq, immediate);
@@ -1132,6 +1595,26 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     const mobile = isNarrowMobile();
     const seq = ++animSeq.left;
     clearFlip('left');
+    if (!mobile && !immediate) {
+      const activeKey = leftPane.getAttribute('data-active-char') || getDefaultCharKey();
+      const targetRow = findLeftL1RowByKey(activeKey);
+      if (targetRow && !targetRow.classList.contains('is-presence-hidden')) {
+        alignLeftL1RowIntoView(targetRow);
+        const l1Anchor = resolveLeftL1Anchor(targetRow);
+        const l2Anchor = resolveLeftL2Anchor(activeKey);
+        if (l1Anchor && l2Anchor) {
+          runPortraitFlipMorph({
+            pane: leftPane,
+            side: 'left',
+            direction: 'l2-to-l1',
+            fromEl: l2Anchor.anchorEl,
+            toEl: l1Anchor.anchorEl,
+            mediaSource: l1Anchor.mediaSource || l2Anchor.mediaSource,
+            l1Radius: l1Anchor.l1Radius,
+          });
+        }
+      }
+    }
     leftPane.classList.remove('is-left-open');
     applyLayerState(leftL2, false, 'left', seq, immediate);
     if (!mobile && leftL1) applyLayerState(leftL1, true, 'left', seq, immediate);
@@ -1147,6 +1630,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     const hydrated = hydrateSide('right');
     warmDecodeHeadPortraits(rightL2);
     if (rightPane.classList.contains('is-right-open')) {
+      clearFlip('right');
       if (!preserveScroll) {
         const rightScroll = rightL2.querySelector('.nyp-user-l2-scroll');
         if (rightScroll) rightScroll.scrollTop = 0;
@@ -1163,6 +1647,20 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     }
     if (hydrated && !immediate) {
       void rightL2.offsetWidth;
+    }
+    if (!mobile && !immediate) {
+      const { l1El, l2El, mediaSource } = resolveRightAnchors();
+      if (l1El && l2El && mediaSource) {
+        runPortraitFlipMorph({
+          pane: rightPane,
+          side: 'right',
+          direction: 'l1-to-l2',
+          fromEl: l1El,
+          toEl: l2El,
+          mediaSource,
+          l1Radius: 0,
+        });
+      }
     }
     rightPane.classList.add('is-right-open');
     if (!mobile && rightL1) applyLayerState(rightL1, false, 'right', seq, immediate);
@@ -1190,6 +1688,20 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     const mobile = isNarrowMobile();
     const seq = ++animSeq.right;
     clearFlip('right');
+    if (!mobile && !immediate) {
+      const { l1El, l2El, mediaSource } = resolveRightAnchors();
+      if (l1El && l2El && mediaSource) {
+        runPortraitFlipMorph({
+          pane: rightPane,
+          side: 'right',
+          direction: 'l2-to-l1',
+          fromEl: l2El,
+          toEl: l1El,
+          mediaSource,
+          l1Radius: 0,
+        });
+      }
+    }
     rightPane.classList.remove('is-right-open');
     applyLayerState(rightL2, false, 'right', seq, immediate);
     if (!mobile && rightL1) applyLayerState(rightL1, true, 'right', seq, immediate);
@@ -1246,7 +1758,33 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     wrap.__nypCloseLeftChar = closeLeftChar;
     wrap.__nypOpenRightUser = openRightUser;
     wrap.__nypCloseRightUser = closeRightUser;
+    wrap.__nypActivateCharByName = (charName, visionModuleId = '', opts = {}) => {
+      hydrateSide('left');
+      let targetKey = '';
+      if (charName) {
+        const views = leftL2?.querySelectorAll('.nyp-char-detail-view[data-char-name]') || [];
+        for (const v of views) {
+          if (v.getAttribute('data-char-name') === charName) {
+            targetKey = v.getAttribute('data-char-key') || '';
+            break;
+          }
+        }
+      }
+      if (!targetKey) targetKey = getDefaultCharKey();
+      if (!targetKey) return false;
+      openLeftChar(targetKey, null, opts);
+      if (visionModuleId) {
+        const activeView = leftL2?.querySelector(`.nyp-char-detail-view[data-char-key="${CSS?.escape ? CSS.escape(targetKey) : targetKey.replace(/"/g, '\\"')}"]`) ||
+          leftL2?.querySelector('.nyp-char-detail-view.is-active');
+        activeView?.__nypActivateVisionTab?.(visionModuleId);
+      }
+      return true;
+    };
     wrap.__nypSyncRails = syncAllRails;
+    wrap.__nypCancelFlip = (side) => {
+      if (side === 'left' || side === 'right') clearFlip(side);
+      else { clearFlip('left'); clearFlip('right'); }
+    };
     wrap.__nypDestroy = () => {
       clearFlip('left');
       clearFlip('right');

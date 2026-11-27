@@ -12,6 +12,11 @@ import {
   normalizePromptManagerConfig,
   sanitizePromptManagerForExport,
 } from './promptManager.js';
+import {
+  listL2Widgets,
+  registerL2Widget,
+  unregisterL2Widget,
+} from '../modules/l2WidgetRegistry.js';
 
 export const DAOYUAN_API_VERSION = '1.3.0';
 
@@ -221,6 +226,28 @@ export function createPluginApiBridge({ win, adapter, hud }) {
     },
     previewAssembledPrompts: (opts = {}) => {
       return adapter?.previewAssembledPrompts?.(opts) || null;
+    },
+    registerL2Widget: (widgetDef) => {
+      const registered = registerL2Widget(widgetDef);
+      emit('l2-widgets', { action: 'register', id: registered.id });
+      void hud?.refresh?.(true);
+      return {
+        id: registered.id,
+        version: registered.version,
+        title: registered.title,
+        side: registered.side,
+      };
+    },
+    unregisterL2Widget: (widgetId) => {
+      const removed = unregisterL2Widget(widgetId);
+      if (removed) {
+        emit('l2-widgets', { action: 'unregister', id: String(widgetId || '').trim() });
+        void hud?.refresh?.(true);
+      }
+      return removed;
+    },
+    listL2Widgets: (opts = {}) => {
+      return listL2Widgets({ ...(opts || {}), summaryOnly: true });
     },
     subscribe: (listener) => {
       if (typeof listener !== 'function') return () => {};

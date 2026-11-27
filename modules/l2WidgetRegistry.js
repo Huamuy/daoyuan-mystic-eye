@@ -1,0 +1,833 @@
+/**
+ * Char & User Universal L2 Dynamic Widget Registry & Isomorphic Bridge (`l2WidgetRegistry.js`)
+ * for 《道渊 5.5》 SillyTavern Native Extension & AIS Workshop Isomorphic Sandbox.
+ *
+ * Standard Single-File ES Module L2Widget Contract (`export default { ... }`):
+ *   - id: string (required, unique kebab-case e.g. 'alchemy-furnace')
+ *   - version?: string (default '1.0.0')
+ *   - title: string (required, display label on L2 micro-tab)
+ *   - icon?: string (default '◈')
+ *   - side: 'user' | 'char' | 'both' (required)
+ *   - matchFortunes?: string[] (active & non-suppressed fortune names; empty = always unlocked)
+ *   - foldUserHeaderBlocks?: boolean (when true on User L2, folds astrolabe/dao-body/filter/qy-list via Keep-Alive)
+ *   - css?: string (deduplicated injection inside Shadow DOM <style>)
+ *   - getBadge?: (bridge) => string | number | boolean | null
+ *   - mount: (rootEl, bridge, ctx) => void | (() => void)
+ *   - update?: (rootEl, bridge, ctx) => void
+ *   - unmount?: (rootEl, ctx) => void
+ *   - sidecarSpec?: {
+ *       buildPromptHint?: (bridge) => string,
+ *       onIngestSidecar?: (payload, meta, bridge) => void,
+ *       onRollbackFloor?: (meta, bridge) => void,
+ *     }
+ *
+ * Zero npm/Node dependencies — 100% browser ES Module & Node `tsx --test` isomorphic.
+ */
+
+import { isQiyunItemSuppressed } from './fortuneUiRegistry.js';
+import { safeVal } from '../core/s012Protocol.js';
+
+export const L2_WIDGET_METADATA_KEY = 'daoyuan_l2_widgets_v1';
+export const VALID_L2_WIDGET_SIDES = ['user', 'char', 'both'];
+const KEBAB_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+// Known plain string arrays in 《道渊 5.5》 stat_data that MUST NEVER be mistaken for VWD [value, desc] tuples
+const NON_VWD_ARRAY_KEYS = new Set([
+  '$器灵台词',
+  '弱点识破',
+  '天机洞察',
+  '破防建议',
+  '弱点',
+  'tags',
+  'entries',
+]);
+
+const PROTAGONIST_BOUNDED_VITALS = new Set([
+  '生命',
+  '精血',
+  '灵力',
+  '修为',
+  '神识',
+  '道心',
+]);
+
+/** @type {Map<string, any>} */
+const widgetRegistry = new Map();
+/** @type {Set<(event: { type: string, id?: string }) => void>} */
+const registryListeners = new Set();
+/** @type {Map<string, Array<any>>} */
+const pendingActionBuffers = new Map();
+/** @type {Set<string>} */
+const ingestedSidecarKeys = new Set();
+let actionSeq = 0;
+
+let globalDebugForceUnlock = false;
+
+function clonePlain(val) {
+  if (val === null || val === undefined) return val;
+  try {
+    return JSON.parse(JSON.stringify(val));
+  } catch {
+    return val;
+  }
+}
+
+function notifyRegistryChanged(type, id) {
+  for (const fn of registryListeners) {
+    try {
+      fn({ type, id });
+    } catch {
+      // isolate subscriber error
+    }
+  }
+}
+
+/**
+ * Validates a candidate L2Widget descriptor against the standard contract.
+ * @param {any} raw
+ * @returns {{ ok: boolean, error?: string, widget?: any }}
+ */
+export function validateL2Widget(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: '组件默认导出必须是一个标准对象（export default { ... }）' };
+  }
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  if (!id || !KEBAB_ID_RE.test(id)) {
+    return {
+      ok: false,
+      error: `组件 id 必须为非空短横线标识（kebab-case，如 "spirit-shop"），当前为 "${id || '(空)'}"`,
+    };
+  }
+  const title = typeof raw.title === 'string' ? raw.title.trim() : '';
+  if (!title) {
+    return { ok: false, error: `组件 "${id}" 缺少必填字段 title（页签显示标题）` };
+  }
+  const side = typeof raw.side === 'string' ? raw.side.trim() : '';
+  if (!VALID_L2_WIDGET_SIDES.includes(side)) {
+    return {
+      ok: false,
+      error: `组件 "${id}" 的 side 必须为 'user' | 'char' | 'both' 之一，当前为 "${side || '(空)'}"`,
+    };
+  }
+  if (typeof raw.mount !== 'function') {
+    return { ok: false, error: `组件 "${id}" 缺少必填渲染函数 mount(rootEl, bridge, ctx)` };
+  }
+  if (raw.update != null && typeof raw.update !== 'function') {
+    return { ok: false, error: `组件 "${id}" 的 update 必须为函数` };
+  }
+  if (raw.unmount != null && typeof raw.unmount !== 'function') {
+    return { ok: false, error: `组件 "${id}" 的 unmount 必须为函数` };
+  }
+  if (raw.getBadge != null && typeof raw.getBadge !== 'function') {
+    return { ok: false, error: `组件 "${id}" 的 getBadge 必须为函数` };
+  }
+  if (raw.matchFortunes != null && !Array.isArray(raw.matchFortunes)) {
+    return { ok: false, error: `组件 "${id}" 的 matchFortunes 必须为字符串数组` };
+  }
+  if (raw.sidecarSpec != null && typeof raw.sidecarSpec !== 'object') {
+    return { ok: false, error: `组件 "${id}" 的 sidecarSpec 必须为对象` };
+  }
+
+  const normalized = {
+    id,
+    version: typeof raw.version === 'string' && raw.version.trim() ? raw.version.trim() : '1.0.0',
+    title,
+    icon: typeof raw.icon === 'string' && raw.icon.trim() ? raw.icon.trim() : '◈',
+    side,
+    matchFortunes: Array.isArray(raw.matchFortunes)
+      ? Array.from(new Set(raw.matchFortunes.map((s) => String(s || '').trim()).filter(Boolean)))
+      : [],
+    foldUserHeaderBlocks: Boolean(raw.foldUserHeaderBlocks),
+    css: typeof raw.css === 'string' ? raw.css : '',
+    getBadge: typeof raw.getBadge === 'function' ? raw.getBadge : null,
+    mount: raw.mount,
+    update: typeof raw.update === 'function' ? raw.update : null,
+    unmount: typeof raw.unmount === 'function' ? raw.unmount : null,
+    sidecarSpec:
+      raw.sidecarSpec && typeof raw.sidecarSpec === 'object'
+        ? {
+            buildPromptHint:
+              typeof raw.sidecarSpec.buildPromptHint === 'function'
+                ? raw.sidecarSpec.buildPromptHint
+                : null,
+            onIngestSidecar:
+              typeof raw.sidecarSpec.onIngestSidecar === 'function'
+                ? raw.sidecarSpec.onIngestSidecar
+                : null,
+            onRollbackFloor:
+              typeof raw.sidecarSpec.onRollbackFloor === 'function'
+                ? raw.sidecarSpec.onRollbackFloor
+                : null,
+          }
+        : null,
+  };
+
+  return { ok: true, widget: normalized };
+}
+
+/**
+ * Registers or updates an L2Widget in the global registry.
+ */
+export function registerL2Widget(rawWidget) {
+  const checked = validateL2Widget(rawWidget);
+  if (!checked.ok || !checked.widget) {
+    throw new Error(checked.error || '无效的 L2Widget 组件定义');
+  }
+  widgetRegistry.set(checked.widget.id, checked.widget);
+  notifyRegistryChanged('register', checked.widget.id);
+  return checked.widget;
+}
+
+/**
+ * Unregisters an L2Widget by id and cleans its transient pending buffer.
+ */
+export function unregisterL2Widget(id) {
+  const cleanId = String(id || '').trim();
+  if (!cleanId || !widgetRegistry.has(cleanId)) return false;
+  widgetRegistry.delete(cleanId);
+  pendingActionBuffers.delete(cleanId);
+  notifyRegistryChanged('unregister', cleanId);
+  return true;
+}
+
+/**
+ * Clears all registered L2Widgets (primarily for test isolation or clean reloads).
+ */
+export function clearL2Widgets() {
+  widgetRegistry.clear();
+  pendingActionBuffers.clear();
+  ingestedSidecarKeys.clear();
+  notifyRegistryChanged('clear', '');
+}
+
+/**
+ * Returns a single registered L2Widget descriptor by id.
+ */
+export function getL2Widget(id) {
+  return widgetRegistry.get(String(id || '').trim()) || null;
+}
+
+/**
+ * Lists registered L2Widgets (optionally filtered by side: 'user' | 'char').
+ * @param {{ side?: 'user' | 'char' | 'all', summaryOnly?: boolean }} [opts]
+ */
+export function listL2Widgets(opts = {}) {
+  const side = opts?.side || 'all';
+  const summaryOnly = Boolean(opts?.summaryOnly);
+  const all = Array.from(widgetRegistry.values()).filter((w) => {
+    if (side === 'user') return w.side === 'user' || w.side === 'both';
+    if (side === 'char') return w.side === 'char' || w.side === 'both';
+    return true;
+  });
+  if (!summaryOnly) return all;
+  return all.map((w) => ({
+    id: w.id,
+    version: w.version,
+    title: w.title,
+    icon: w.icon,
+    side: w.side,
+    matchFortunes: [...w.matchFortunes],
+    foldUserHeaderBlocks: w.foldUserHeaderBlocks,
+    hasSidecarSpec: Boolean(w.sidecarSpec),
+  }));
+}
+
+/**
+ * Subscribes to registry mutations (register / unregister / clear / debugForceUnlock).
+ */
+export function subscribeL2Widgets(listener) {
+  if (typeof listener !== 'function') return () => {};
+  registryListeners.add(listener);
+  return () => registryListeners.delete(listener);
+}
+
+export function setL2WidgetDebugForceUnlock(enabled) {
+  const next = Boolean(enabled);
+  if (next === globalDebugForceUnlock) return next;
+  globalDebugForceUnlock = next;
+  notifyRegistryChanged('debug-unlock', next ? '1' : '0');
+  return next;
+}
+
+export function getL2WidgetDebugForceUnlock() {
+  return globalDebugForceUnlock;
+}
+
+/**
+ * Checks whether an L2Widget is unlocked for the given `statData`:
+ *  - Always unlocked when `debugForceUnlock === true` or `matchFortunes` is empty.
+ *  - Unwraps MVU VWD `[value, desc]` tuples via `safeVal`.
+ *  - Excludes suppressed / sealed / depleted fortunes via `isQiyunItemSuppressed`.
+ */
+export function isL2WidgetUnlocked(widget, statData, opts = {}) {
+  if (!widget) return false;
+  const forceUnlock = Boolean(opts?.debugForceUnlock || globalDebugForceUnlock);
+  if (forceUnlock) return true;
+  const required = Array.isArray(widget.matchFortunes) ? widget.matchFortunes : [];
+  if (required.length === 0) return true;
+
+  const qiyunMap = safeVal(statData?.主角?.气运);
+  if (!qiyunMap || typeof qiyunMap !== 'object') return false;
+
+  const wantedSet = new Set(required.map((n) => String(n || '').trim()).filter(Boolean));
+  if (wantedSet.size === 0) return true;
+
+  for (const [rawName, rawItem] of Object.entries(qiyunMap)) {
+    const qName = String(rawName || '').trim();
+    if (!qName || qName.startsWith('$') || rawItem === null || rawItem === undefined) continue;
+    if (!wantedSet.has(qName)) continue;
+
+    const unwrapped = safeVal(rawItem);
+    if (typeof unwrapped === 'string') {
+      return true;
+    }
+    if (unwrapped && typeof unwrapped === 'object') {
+      const statusObj = {
+        使用状态: String(safeVal(unwrapped.使用状态) || safeVal(unwrapped.状态) || '常驻').trim(),
+        压制状态: String(safeVal(unwrapped.压制状态) || '正常').trim(),
+      };
+      if (!isQiyunItemSuppressed(statusObj)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Resolves all unlocked widgets for a given pane side ('user' | 'char').
+ */
+export function getUnlockedL2Widgets(side, statData, opts = {}) {
+  return listL2Widgets({ side }).filter((w) => isL2WidgetUnlocked(w, statData, opts));
+}
+
+/**
+ * Deduplicated injection of a widget's scoped CSS string into the Mystic Eye ShadowRoot.
+ */
+export function ensureWidgetCssInShadowRoot(shadowRoot, widget) {
+  if (!shadowRoot || !widget || !widget.css || !widget.css.trim()) return false;
+  const doc = shadowRoot.ownerDocument || (typeof document !== 'undefined' ? document : null);
+  if (!doc) return false;
+  const selector = `style[data-l2-widget-css="${widget.id}"]`;
+  const existing = shadowRoot.querySelector(selector);
+  if (existing) {
+    if (existing.textContent !== widget.css) {
+      existing.textContent = widget.css;
+    }
+    return false;
+  }
+  const styleEl = doc.createElement('style');
+  styleEl.setAttribute('data-l2-widget-css', widget.id);
+  styleEl.textContent = widget.css;
+  shadowRoot.appendChild(styleEl);
+  return true;
+}
+
+function isLikelyVwdTuple(val, keyName = '') {
+  if (!Array.isArray(val) || val.length !== 2) return false;
+  if (NON_VWD_ARRAY_KEYS.has(keyName)) return false;
+  if (typeof val[1] !== 'string') return false;
+  const v0 = val[0];
+  return (
+    typeof v0 === 'number' ||
+    typeof v0 === 'string' ||
+    typeof v0 === 'boolean' ||
+    (v0 !== null && typeof v0 === 'object' && !Array.isArray(v0))
+  );
+}
+
+function unwrapTreeCollectingVwdMeta(node, pathKey, vwdMetaMap, keyName = '') {
+  if (isLikelyVwdTuple(node, keyName)) {
+    vwdMetaMap.set(pathKey, node[1]);
+    return unwrapTreeCollectingVwdMeta(node[0], pathKey, vwdMetaMap, keyName);
+  }
+  if (Array.isArray(node)) {
+    return node.map((item, idx) =>
+      unwrapTreeCollectingVwdMeta(item, `${pathKey}[${idx}]`, vwdMetaMap, '')
+    );
+  }
+  if (node && typeof node === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(node)) {
+      if (k === '$meta' || k.startsWith('$meta')) {
+        // Keep $meta untouched in original form
+        out[k] = clonePlain(v);
+        continue;
+      }
+      out[k] = unwrapTreeCollectingVwdMeta(v, pathKey ? `${pathKey}.${k}` : k, vwdMetaMap, k);
+    }
+    return out;
+  }
+  return node;
+}
+
+function rewrapTreeWithVwdMeta(node, pathKey, vwdMetaMap, keyName = '') {
+  const savedDesc = vwdMetaMap.get(pathKey);
+  if (node && typeof node === 'object' && !Array.isArray(node)) {
+    const out = {};
+    for (const [k, v] of Object.entries(node)) {
+      if (k === '$meta' || k.startsWith('$meta')) {
+        out[k] = clonePlain(v);
+        continue;
+      }
+      out[k] = rewrapTreeWithVwdMeta(v, pathKey ? `${pathKey}.${k}` : k, vwdMetaMap, k);
+    }
+    return savedDesc !== undefined ? [out, savedDesc] : out;
+  }
+  if (Array.isArray(node)) {
+    // If mutator explicitly wrote a valid VWD tuple itself, keep it intact
+    if (isLikelyVwdTuple(node, keyName)) {
+      return [node[0], node[1]];
+    }
+    return node.map((item, idx) =>
+      rewrapTreeWithVwdMeta(item, `${pathKey}[${idx}]`, vwdMetaMap, '')
+    );
+  }
+  return savedDesc !== undefined ? [node, savedDesc] : node;
+}
+
+/**
+ * Pure, Zod-v4-safe `stat_data` mutator used by `bridge.mutateStatData(fn)`:
+ *  1. Deep-clones raw stat_data to strip Vue Reactive / Proxy wrappers.
+ *  2. Unwraps VWD `[value, desc]` tuples into clean JS values for ergonomic mutation,
+ *     then losslessly re-wraps mutated paths back into `[nextValue, originalDesc]`.
+ *  3. Preserves original `$meta` reserved keys on every object level.
+ *  4. Auto-prunes `stat_data.主角.储物袋` items whose `数量 <= 0` (preventing Zod v4 zeroing/errors).
+ *  5. Clamps protagonist 0~100 bounded vitals (`生命`/`精血`/`灵力`/`修为`/`神识`/`道心`).
+ *
+ * @param {any} rawStatData
+ * @param {(draft: any) => any} mutatorFn
+ */
+export function mutateStatDataSafe(rawStatData, mutatorFn) {
+  if (typeof mutatorFn !== 'function') {
+    throw new Error('mutateStatData 需要传入一个修改函数 fn(statData)');
+  }
+  const clonedRaw = clonePlain(rawStatData && typeof rawStatData === 'object' ? rawStatData : {});
+  const vwdMetaMap = new Map();
+  const draft = unwrapTreeCollectingVwdMeta(clonedRaw, '', vwdMetaMap, '');
+
+  // Preserve root & hero $meta snapshots in case mutator accidentally deletes them
+  const origRootMeta = clonedRaw.$meta !== undefined ? clonePlain(clonedRaw.$meta) : undefined;
+  const origHeroMeta =
+    clonedRaw.主角 && typeof clonedRaw.主角 === 'object' && clonedRaw.主角.$meta !== undefined
+      ? clonePlain(clonedRaw.主角.$meta)
+      : undefined;
+  const origBagRaw = safeVal(clonedRaw.主角?.储物袋);
+  const origBagMeta =
+    origBagRaw && typeof origBagRaw === 'object' && origBagRaw.$meta !== undefined
+      ? clonePlain(origBagRaw.$meta)
+      : undefined;
+
+  const returned = mutatorFn(draft);
+  const mutatedDraft =
+    returned && typeof returned === 'object' && !Array.isArray(returned) ? returned : draft;
+
+  // Clamp protagonist 0~100 vitals & prune 储物袋 items with 数量 <= 0
+  if (mutatedDraft.主角 && typeof mutatedDraft.主角 === 'object') {
+    for (const vitalKey of PROTAGONIST_BOUNDED_VITALS) {
+      if (mutatedDraft.主角[vitalKey] !== undefined) {
+        const rawV = safeVal(mutatedDraft.主角[vitalKey]);
+        if (typeof rawV === 'number' && Number.isFinite(rawV)) {
+          const clamped = Math.max(0, Math.min(100, rawV));
+          if (Array.isArray(mutatedDraft.主角[vitalKey]) && mutatedDraft.主角[vitalKey].length === 2) {
+            mutatedDraft.主角[vitalKey] = [clamped, mutatedDraft.主角[vitalKey][1]];
+          } else {
+            mutatedDraft.主角[vitalKey] = clamped;
+          }
+        }
+      }
+    }
+
+    const bag = mutatedDraft.主角.储物袋;
+    if (bag && typeof bag === 'object' && !Array.isArray(bag)) {
+      for (const [itemName, itemVal] of Object.entries(bag)) {
+        if (itemName.startsWith('$')) continue;
+        if (!itemVal || typeof itemVal !== 'object') {
+          delete bag[itemName];
+          continue;
+        }
+        const qty = Number(safeVal(itemVal.数量));
+        if (!Number.isFinite(qty) || qty <= 0) {
+          delete bag[itemName];
+        }
+      }
+      if (origBagMeta !== undefined && bag.$meta === undefined) {
+        bag.$meta = origBagMeta;
+      }
+    }
+
+    if (origHeroMeta !== undefined && mutatedDraft.主角.$meta === undefined) {
+      mutatedDraft.主角.$meta = origHeroMeta;
+    }
+  }
+
+  if (origRootMeta !== undefined && mutatedDraft.$meta === undefined) {
+    mutatedDraft.$meta = origRootMeta;
+  }
+
+  return rewrapTreeWithVwdMeta(mutatedDraft, '', vwdMetaMap, '');
+}
+
+/**
+ * Returns a copy of pending actions queued for a specific widget id.
+ */
+export function getWidgetPendingBuffer(widgetId) {
+  const list = pendingActionBuffers.get(String(widgetId || '').trim());
+  return Array.isArray(list) ? clonePlain(list) : [];
+}
+
+/**
+ * Clears pending actions queued for a specific widget id (or all widgets if omitted).
+ */
+export function clearWidgetPendingBuffer(widgetId) {
+  if (!widgetId) {
+    pendingActionBuffers.clear();
+    return;
+  }
+  pendingActionBuffers.delete(String(widgetId).trim());
+}
+
+/**
+ * Builds the standardized isomorphic `bridge` instance injected into a widget's
+ * `mount / update / getBadge / sidecarSpec` hooks.
+ *
+ * @param {any} widget
+ * @param {{
+ *   getStatData?: () => any,
+ *   mutateStatData?: (fn: (draft: any) => any) => Promise<{ ok: boolean, statData?: any, blocked?: boolean, reason?: string }>,
+ *   getWidgetState?: (widgetId: string) => any,
+ *   setWidgetState?: (widgetId: string, patchOrFn: any) => any,
+ *   getUiSettings?: (widgetId: string) => any,
+ *   setUiSettings?: (widgetId: string, patch: any) => any,
+ *   triggerImmediateAction?: (widgetId: string, record: any) => Promise<any>,
+ *   openSubModal?: (opts: any) => void,
+ *   closeSubModal?: () => void,
+ *   navigateToPeer?: (opts: { side?: 'user' | 'char', charName?: string, widgetId?: string }) => void,
+ *   resolvePortrait?: (name: string, opts?: any) => any,
+ *   notify?: (level: 'info' | 'success' | 'warning' | 'error', msg: string) => void,
+ *   onWidgetStateChanged?: (widgetId: string) => void,
+ * }} [hostDeps]
+ */
+export function createL2WidgetBridge(widget, hostDeps = {}) {
+  const widgetId = widget?.id || 'unknown-widget';
+
+  const safeNotify = (level, msg) => {
+    const cleanLevel = ['info', 'success', 'warning', 'error'].includes(level) ? level : 'info';
+    const text = String(msg || '').trim();
+    if (!text) return;
+    if (typeof hostDeps.notify === 'function') {
+      try {
+        hostDeps.notify(cleanLevel, text);
+        return;
+      } catch (err) {
+        console.warn(`[L2Widget:${widgetId}] notify callback failed:`, err);
+      }
+    }
+    try {
+      const t = typeof window !== 'undefined' ? window.toastr : null;
+      if (t && typeof t[cleanLevel] === 'function') {
+        t[cleanLevel](text);
+        return;
+      }
+    } catch {
+      // fallback to console below
+    }
+    console.info(`[L2Widget:${widgetId}][${cleanLevel}] ${text}`);
+  };
+
+  return {
+    widgetId,
+    getStatData: () => {
+      try {
+        const raw = typeof hostDeps.getStatData === 'function' ? hostDeps.getStatData() : {};
+        return clonePlain(raw || {});
+      } catch (err) {
+        safeNotify('error', `读取 stat_data 失败：${err?.message || '未知异常'}`);
+        return {};
+      }
+    },
+    mutateStatData: async (fn) => {
+      if (typeof hostDeps.mutateStatData !== 'function') {
+        safeNotify('warning', '当前宿主环境不支持直接修改 stat_data');
+        return { ok: false, reason: '当前宿主不支持修改 stat_data' };
+      }
+      try {
+        return await hostDeps.mutateStatData(fn);
+      } catch (err) {
+        safeNotify('error', `修改 stat_data 失败：${err?.message || '未知异常'}`);
+        return { ok: false, error: err?.message || '修改失败' };
+      }
+    },
+    getWidgetState: () => {
+      try {
+        const st =
+          typeof hostDeps.getWidgetState === 'function' ? hostDeps.getWidgetState(widgetId) : {};
+        return clonePlain(st && typeof st === 'object' ? st : {});
+      } catch (err) {
+        safeNotify('error', `读取组件状态失败：${err?.message || '未知异常'}`);
+        return {};
+      }
+    },
+    setWidgetState: (patchOrFn) => {
+      try {
+        if (typeof hostDeps.setWidgetState === 'function') {
+          const next = hostDeps.setWidgetState(widgetId, patchOrFn);
+          hostDeps.onWidgetStateChanged?.(widgetId);
+          return clonePlain(next || {});
+        }
+        return {};
+      } catch (err) {
+        safeNotify('error', `保存组件状态失败：${err?.message || '未知异常'}`);
+        return {};
+      }
+    },
+    getUiSettings: () => {
+      try {
+        const st =
+          typeof hostDeps.getUiSettings === 'function' ? hostDeps.getUiSettings(widgetId) : {};
+        return clonePlain(st && typeof st === 'object' ? st : {});
+      } catch (err) {
+        safeNotify('error', `读取组件界面偏好失败：${err?.message || '未知异常'}`);
+        return {};
+      }
+    },
+    setUiSettings: (patch) => {
+      try {
+        if (typeof hostDeps.setUiSettings === 'function') {
+          return clonePlain(hostDeps.setUiSettings(widgetId, patch) || {});
+        }
+        return {};
+      } catch (err) {
+        safeNotify('error', `保存组件界面偏好失败：${err?.message || '未知异常'}`);
+        return {};
+      }
+    },
+    getPendingActions: () => getWidgetPendingBuffer(widgetId),
+    clearPendingActions: () => clearWidgetPendingBuffer(widgetId),
+    enqueueAction: async (record, opts = {}) => {
+      actionSeq += 1;
+      const normalized = {
+        id: `act_${Date.now()}_${actionSeq.toString(36)}`,
+        widgetId,
+        timestamp: Date.now(),
+        ...(record && typeof record === 'object' ? clonePlain(record) : { text: String(record || '') }),
+      };
+      const cur = pendingActionBuffers.get(widgetId) || [];
+      cur.push(normalized);
+      if (cur.length > 20) cur.splice(0, cur.length - 20);
+      pendingActionBuffers.set(widgetId, cur);
+
+      if (opts?.immediate) {
+        if (typeof hostDeps.triggerImmediateAction === 'function') {
+          try {
+            const triggerRes = await hostDeps.triggerImmediateAction(widgetId, normalized);
+            return { ok: true, queued: normalized, immediate: true, triggerRes };
+          } catch (err) {
+            safeNotify('error', `即时触发推演失败：${err?.message || '未知异常'}`);
+            return { ok: false, queued: normalized, immediate: true, error: err?.message };
+          }
+        }
+        safeNotify('info', `已入队「${widget?.title || widgetId}」即时操作（当前宿主未挂载自动发送）`);
+      }
+      return { ok: true, queued: normalized, immediate: Boolean(opts?.immediate) };
+    },
+    openSubModal: (opts) => {
+      if (typeof hostDeps.openSubModal === 'function') {
+        hostDeps.openSubModal({ ...(opts || {}), widgetId });
+      } else {
+        safeNotify('warning', '当前宿主未挂载 Shadow DOM 子弹窗容器');
+      }
+    },
+    closeSubModal: () => {
+      hostDeps.closeSubModal?.();
+    },
+    navigateToPeer: (opts) => {
+      if (typeof hostDeps.navigateToPeer === 'function') {
+        hostDeps.navigateToPeer(opts || {});
+      } else {
+        safeNotify('warning', '当前宿主未挂载跨栏跳转控制器');
+      }
+    },
+    resolvePortrait: (name, opts = {}) => {
+      if (typeof hostDeps.resolvePortrait === 'function') {
+        return hostDeps.resolvePortrait(name, opts);
+      }
+      return {
+        url: '',
+        fallbackUrl: '',
+        sourceType: 'fallback',
+        sourceLabel: '国风灵印兜底',
+      };
+    },
+    notify: safeNotify,
+  };
+}
+
+/**
+ * Builds the optional `<MysticEyeData>` single-channel prompt addon for active unlocked L2Widgets
+ * and any queued `pendingActionBuffers`.
+ *
+ * ZERO-INJECTION GUARANTEE:
+ *   Returns `""` when no unlocked widget emits a prompt hint AND no widget has pending actions!
+/**
+ * @param {{ statData?: any, hostDeps?: any, debugForceUnlock?: boolean }} [params]
+ */
+export function buildActiveL2WidgetsPromptAddon(params = {}) {
+  const { statData, hostDeps = {}, debugForceUnlock = false } = params || {};
+  const allWidgets = listL2Widgets({ side: 'all' });
+  if (allWidgets.length === 0) return '';
+
+  const hintBlocks = [];
+  for (const w of allWidgets) {
+    const unlocked = isL2WidgetUnlocked(w, statData, { debugForceUnlock });
+    const pending = getWidgetPendingBuffer(w.id);
+    if (!unlocked && pending.length === 0) continue;
+
+    const bridge = createL2WidgetBridge(w, hostDeps);
+    let hintText = '';
+    if (unlocked && typeof w.sidecarSpec?.buildPromptHint === 'function') {
+      try {
+        hintText = String(w.sidecarSpec.buildPromptHint(bridge) || '').trim();
+      } catch (err) {
+        bridge.notify('warning', `组件「${w.title}」生成侧车提示词失败：${err?.message || '异常'}`);
+      }
+    }
+
+    if (!hintText && pending.length === 0) continue;
+
+    const lines = [`- [${w.id}] ${w.title}：`];
+    if (hintText) lines.push(`  规则：${hintText}`);
+    if (pending.length > 0) {
+      const compactPending = pending
+        .slice(-5)
+        .map((item) => {
+          const { id: _id, widgetId: _wid, timestamp: _ts, ...rest } = item;
+          return JSON.stringify(rest);
+        })
+        .join('；');
+      lines.push(`  待结算动作缓冲：${compactPending}`);
+    }
+    hintBlocks.push(lines.join('\n'));
+  }
+
+  if (hintBlocks.length === 0) return '';
+
+  return [
+    '【魔眼二级扩展组件单通道协议（l2Widgets）】',
+    '若本轮剧情涉及以下已激活子系统或待结算动作，请在同一个 `<MysticEyeData>` JSON 根对象下追加 `"l2Widgets": { "<组件id>": { ... } }` 字段回传结算数据（严禁将组件 ID 写入 `"在场"` 人物表）：',
+    ...hintBlocks,
+  ].join('\n');
+}
+
+/**
+ * Idempotently dispatches `sidecarSpec.onIngestSidecar(payload, meta, bridge)` keyed by
+ * `(chatId, messageId, swipeId, widgetId)` so repeated refreshes never double-ingest.
+ * @param {{ parsedSidecar?: any, meta?: any, statData?: any, hostDeps?: any, debugForceUnlock?: boolean }} [params]
+ */
+export function dispatchL2WidgetsSidecarIngest(params = {}) {
+  const {
+    parsedSidecar,
+    meta = {},
+    statData,
+    hostDeps = {},
+    debugForceUnlock = false,
+  } = params || {};
+  if (!parsedSidecar || typeof parsedSidecar !== 'object') {
+    return { dispatchedIds: [] };
+  }
+  const chatId = String(meta.chatId ?? 'default');
+  const messageId = meta.messageId !== undefined && meta.messageId !== null ? String(meta.messageId) : 'latest';
+  const swipeId = meta.swipeId !== undefined && meta.swipeId !== null ? String(meta.swipeId) : '0';
+
+  const l2Bag =
+    parsedSidecar.l2Widgets && typeof parsedSidecar.l2Widgets === 'object'
+      ? parsedSidecar.l2Widgets
+      : {};
+  const userSysBag =
+    parsedSidecar.userSystems && typeof parsedSidecar.userSystems === 'object'
+      ? parsedSidecar.userSystems
+      : {};
+  const extBag =
+    parsedSidecar.ext_panels && typeof parsedSidecar.ext_panels === 'object'
+      ? parsedSidecar.ext_panels
+      : {};
+
+  const dispatchedIds = [];
+  for (const w of listL2Widgets({ side: 'all' })) {
+    if (typeof w.sidecarSpec?.onIngestSidecar !== 'function') continue;
+    const payload =
+      l2Bag[w.id] !== undefined
+        ? l2Bag[w.id]
+        : userSysBag[w.id] !== undefined
+          ? userSysBag[w.id]
+          : extBag[w.id] !== undefined
+            ? extBag[w.id]
+            : undefined;
+    if (payload === undefined) continue;
+
+    const idemKey = `${chatId}::${messageId}::${swipeId}::${w.id}`;
+    if (ingestedSidecarKeys.has(idemKey)) continue;
+
+    const unlocked = isL2WidgetUnlocked(w, statData, { debugForceUnlock });
+    const hasPending = getWidgetPendingBuffer(w.id).length > 0;
+    if (!unlocked && !hasPending) continue;
+
+    const bridge = createL2WidgetBridge(w, hostDeps);
+    try {
+      w.sidecarSpec.onIngestSidecar(clonePlain(payload), { chatId, messageId, swipeId, ...meta }, bridge);
+      ingestedSidecarKeys.add(idemKey);
+      if (ingestedSidecarKeys.size > 400) {
+        const first = ingestedSidecarKeys.values().next().value;
+        if (first) ingestedSidecarKeys.delete(first);
+      }
+      if (hasPending) {
+        clearWidgetPendingBuffer(w.id);
+      }
+      dispatchedIds.push(w.id);
+    } catch (err) {
+      bridge.notify('error', `组件「${w.title}」回填侧车数据异常：${err?.message || '未知错误'}`);
+    }
+  }
+  return { dispatchedIds };
+}
+
+/**
+ * Triggers `sidecarSpec.onRollbackFloor(meta, bridge)` on MESSAGE_SWIPED / MESSAGE_DELETED
+ * and invalidates matching idempotency keys so re-rolled floors can be cleanly re-ingested.
+ * @param {{ meta?: any, statData?: any, hostDeps?: any, debugForceUnlock?: boolean }} [params]
+ */
+export function dispatchL2WidgetsRollbackFloor(params = {}) {
+  const {
+    meta = {},
+    statData,
+    hostDeps = {},
+    debugForceUnlock = false,
+  } = params || {};
+  const chatId = String(meta.chatId ?? 'default');
+  const targetMsgNum = Number(meta.messageId);
+  const hasNum = Number.isFinite(targetMsgNum);
+
+  for (const key of Array.from(ingestedSidecarKeys)) {
+    const parts = key.split('::');
+    if (parts[0] !== chatId) continue;
+    const keyMsgNum = Number(parts[1]);
+    if (!hasNum || !Number.isFinite(keyMsgNum) || keyMsgNum >= targetMsgNum) {
+      ingestedSidecarKeys.delete(key);
+    }
+  }
+
+  const notifiedIds = [];
+  for (const w of listL2Widgets({ side: 'all' })) {
+    if (typeof w.sidecarSpec?.onRollbackFloor !== 'function') continue;
+    const unlocked = isL2WidgetUnlocked(w, statData, { debugForceUnlock });
+    if (!unlocked) continue;
+    const bridge = createL2WidgetBridge(w, hostDeps);
+    try {
+      w.sidecarSpec.onRollbackFloor({ chatId, ...meta }, bridge);
+      notifiedIds.push(w.id);
+    } catch (err) {
+      bridge.notify('warning', `组件「${w.title}」楼层回滚回调异常：${err?.message || '未知错误'}`);
+    }
+  }
+  return { notifiedIds };
+}

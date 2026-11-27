@@ -869,9 +869,11 @@ export function buildPromptMacroMap(ctx = {}) {
   const heroRealm = String(safeVal(hero.境界) || '凡人（DC:0）').trim();
   const heroIsFemale = /女|坤|雌|female/i.test(heroGender) && !/男/.test(heroGender);
 
-  const s012Prompt =
+  const baseS012Prompt =
     buildS012MysticEyePrompt(statData, { focusedSystemFortune: ctx.focusedSystemFortune || '' }) ||
     '在回复末尾输出单块 `<MysticEyeData>{"在场":{},"气运补全":{},"ext_panels":{}}</MysticEyeData>` 紧凑 JSON。';
+  const widgetAddon = typeof ctx.l2WidgetsPromptAddon === 'string' ? ctx.l2WidgetsPromptAddon.trim() : '';
+  const s012Prompt = widgetAddon ? `${baseS012Prompt}\n\n${widgetAddon}` : baseS012Prompt;
 
   const activeFortunes = [];
   for (const [qName, qVal] of Object.entries(hero.气运 || {})) {
@@ -1202,11 +1204,25 @@ export function buildMode3NativeGeneratePayload(rawPromptCfg, ctx = {}) {
  * (saving main-model tokens while still injecting any user-added custom main-chat entries).
  */
 export function buildMainChatTransientInjections(rawPromptCfg, extraApiEnabled = false, ctx = {}) {
-  const cfg = normalizePromptManagerConfig(rawPromptCfg);
-  const macroMap = buildPromptMacroMap(ctx);
-  const expandCtx = { ...ctx, _macroMap: macroMap };
+  let effectivePromptCfg = rawPromptCfg;
+  let effectiveExtraEnabled = extraApiEnabled;
+  let effectiveCtx = ctx;
+  if (
+    rawPromptCfg &&
+    typeof rawPromptCfg === 'object' &&
+    (rawPromptCfg.promptManager !== undefined || rawPromptCfg.statData !== undefined) &&
+    arguments.length === 1
+  ) {
+    effectivePromptCfg = rawPromptCfg.promptManager || rawPromptCfg.promptConfig || {};
+    effectiveExtraEnabled = Boolean(rawPromptCfg.extraApiEnabled);
+    effectiveCtx = rawPromptCfg;
+  }
+
+  const cfg = normalizePromptManagerConfig(effectivePromptCfg);
+  const macroMap = buildPromptMacroMap(effectiveCtx);
+  const expandCtx = { ...effectiveCtx, _macroMap: macroMap };
   const suppressCore =
-    Boolean(extraApiEnabled) && cfg.autoSuppressMainProtocolWhenExtraEnabled !== false;
+    Boolean(effectiveExtraEnabled) && cfg.autoSuppressMainProtocolWhenExtraEnabled !== false;
 
   const out = [];
   for (const entry of cfg.entries) {
@@ -1346,6 +1362,7 @@ export function buildLivePayloadPreview(arg1, arg2 = {}, arg3 = {}) {
       sidecarData: arg1.sidecarData,
       latestNarrativeText: arg1.latestNarrativeText || arg1.latestNarrative || '',
       focusedSystemFortune: arg1.focusedSystemFortune || '',
+      l2WidgetsPromptAddon: arg1.l2WidgetsPromptAddon || '',
       parsedPreset,
       win: arg1.win || (arg1.tavernHelper ? { TavernHelper: arg1.tavernHelper } : undefined),
       stContext: arg1.stContext,
