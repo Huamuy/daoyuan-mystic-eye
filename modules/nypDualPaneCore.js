@@ -524,32 +524,93 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     });
   };
 
-  const applyLayerState = (layerEl, active, side, seq, immediate) => {
+  const cancelLayerTransition = (layerEl) => {
     if (!layerEl) return;
+    if (layerEl._nypRaf1 && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(layerEl._nypRaf1);
+      layerEl._nypRaf1 = 0;
+    }
+    if (layerEl._nypRaf2 && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(layerEl._nypRaf2);
+      layerEl._nypRaf2 = 0;
+    }
     if (layerEl._nypHideTimer) { clearTimeout(layerEl._nypHideTimer); layerEl._nypHideTimer = null; }
     if (layerEl._nypOnEnd) { layerEl.removeEventListener('transitionend', layerEl._nypOnEnd); layerEl._nypOnEnd = null; }
+  };
+
+  const applyLayerState = (layerEl, active, side, seq, immediate) => {
+    if (!layerEl) return;
+    cancelLayerTransition(layerEl);
+
+    const useRaf = !immediate && !reduceMotion && typeof requestAnimationFrame === 'function';
 
     if (active) {
+      layerEl.classList.remove('is-leaving');
       layerEl.style.visibility = 'visible';
       layerEl.style.pointerEvents = 'auto';
-      layerEl.classList.add('is-active');
+      if (!useRaf) {
+        layerEl.classList.remove('is-entering', 'is-animating');
+        layerEl.classList.add('is-active');
+        return;
+      }
+      if (layerEl.classList.contains('is-active')) {
+        layerEl.classList.remove('is-entering', 'is-animating');
+        return;
+      }
+      layerEl.classList.add('is-entering', 'is-animating');
+      layerEl._nypRaf1 = requestAnimationFrame(() => {
+        layerEl._nypRaf1 = 0;
+        if (animSeq[side] !== seq) return;
+        layerEl._nypRaf2 = requestAnimationFrame(() => {
+          layerEl._nypRaf2 = 0;
+          if (animSeq[side] !== seq) return;
+          layerEl.classList.remove('is-entering');
+          layerEl.classList.add('is-active');
+          layerEl._nypHideTimer = setTimeout(() => {
+            layerEl.classList.remove('is-animating');
+            layerEl._nypHideTimer = null;
+          }, 310);
+        });
+      });
       return;
     }
-    layerEl.classList.remove('is-active');
-    if (immediate || reduceMotion) {
+
+    layerEl.classList.remove('is-entering');
+    if (!useRaf) {
+      layerEl.classList.remove('is-active', 'is-leaving', 'is-animating');
       layerEl.style.visibility = 'hidden';
       layerEl.style.pointerEvents = 'none';
       return;
     }
+
     layerEl.style.pointerEvents = 'none';
+    if (!layerEl.classList.contains('is-active')) {
+      layerEl.classList.remove('is-leaving', 'is-animating');
+      layerEl.style.visibility = 'hidden';
+      return;
+    }
+
+    layerEl.classList.add('is-animating', 'is-leaving');
     const finalizeHide = () => {
       if (animSeq[side] !== seq || layerEl.classList.contains('is-active')) return;
+      cancelLayerTransition(layerEl);
       layerEl.style.visibility = 'hidden';
       layerEl.style.pointerEvents = 'none';
+      layerEl.classList.remove('is-animating', 'is-leaving');
     };
-    layerEl._nypOnEnd = (ev) => { if (ev.target === layerEl) finalizeHide(); };
-    layerEl.addEventListener('transitionend', layerEl._nypOnEnd);
-    layerEl._nypHideTimer = setTimeout(finalizeHide, 310);
+
+    layerEl._nypRaf1 = requestAnimationFrame(() => {
+      layerEl._nypRaf1 = 0;
+      if (animSeq[side] !== seq) return;
+      layerEl._nypRaf2 = requestAnimationFrame(() => {
+        layerEl._nypRaf2 = 0;
+        if (animSeq[side] !== seq) return;
+        layerEl.classList.remove('is-active');
+        layerEl._nypOnEnd = (ev) => { if (ev.target === layerEl) finalizeHide(); };
+        layerEl.addEventListener('transitionend', layerEl._nypOnEnd);
+        layerEl._nypHideTimer = setTimeout(finalizeHide, 310);
+      });
+    });
   };
 
   const syncStageClasses = () => {
@@ -973,18 +1034,43 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     return leftPane?.querySelector('.nyp-char-row[data-char-key]')?.getAttribute('data-char-key') || '';
   };
 
+  const scheduleSwitchClass = (el) => {
+    if (!el) return;
+    if (el._nypSwitchRaf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(el._nypSwitchRaf);
+      el._nypSwitchRaf = 0;
+    }
+    el.classList.remove('is-switching');
+    if (typeof requestAnimationFrame === 'function') {
+      el._nypSwitchRaf = requestAnimationFrame(() => {
+        el._nypSwitchRaf = 0;
+        el.classList.add('is-switching');
+      });
+    } else {
+      el.classList.add('is-switching');
+    }
+  };
+
   const activateCharNodes = (charKey, animateSwitch) => {
     if (!leftPane || !leftL2 || !charKey) return;
     leftPane.setAttribute('data-active-char', charKey);
     leftL2.querySelectorAll('.nyp-char-l2-head').forEach((head) => {
       const match = head.getAttribute('data-char-key') === charKey;
       head.classList.toggle('is-active', match);
+      if (head._nypSwitchRaf && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(head._nypSwitchRaf);
+        head._nypSwitchRaf = 0;
+      }
       head.classList.remove('is-switching');
-      if (match && animateSwitch && !reduceMotion) { void head.offsetWidth; head.classList.add('is-switching'); }
+      if (match && animateSwitch && !reduceMotion) scheduleSwitchClass(head);
     });
     leftL2.querySelectorAll('.nyp-char-detail-view').forEach((view) => {
       const match = view.getAttribute('data-char-key') === charKey;
       view.classList.toggle('is-active', match);
+      if (view._nypSwitchRaf && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(view._nypSwitchRaf);
+        view._nypSwitchRaf = 0;
+      }
       view.classList.remove('is-switching');
       if (match) {
         const bodyEl = view.querySelector('.nyp-char-l2-body');
@@ -999,7 +1085,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
             p.classList.toggle('is-active', p.getAttribute('data-vision-panel') === firstId);
           });
         }
-        if (animateSwitch && !reduceMotion) { void view.offsetWidth; view.classList.add('is-switching'); }
+        if (animateSwitch && !reduceMotion) scheduleSwitchClass(view);
         callbacks.onCharActiveChange?.(view.getAttribute('data-char-name') || '', charKey);
       }
     });
@@ -1015,7 +1101,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     const key = charKey || getDefaultCharKey();
     if (!key) return;
     const immediate = Boolean(opts.immediate);
-    hydrateSide('left');
+    const hydrated = hydrateSide('left');
     warmDecodeHeadPortraits(leftL2);
     if (leftPane.classList.contains('is-left-open')) {
       if (leftPane.getAttribute('data-active-char') !== key) activateCharNodes(key, !immediate);
@@ -1029,6 +1115,9 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     if (!opts.preserveScroll) {
       const activeBody = leftL2.querySelector('.nyp-char-detail-view.is-active .nyp-char-l2-body');
       if (activeBody) activeBody.scrollTop = 0;
+    }
+    if (hydrated && !immediate) {
+      void leftL2.offsetWidth;
     }
     leftPane.classList.add('is-left-open');
     if (!mobile && leftL1) applyLayerState(leftL1, false, 'left', seq, immediate);
@@ -1055,7 +1144,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     if (!rightPane || !rightL2) return;
     const immediate = Boolean(opts.immediate);
     const preserveScroll = Boolean(opts.preserveScroll);
-    hydrateSide('right');
+    const hydrated = hydrateSide('right');
     warmDecodeHeadPortraits(rightL2);
     if (rightPane.classList.contains('is-right-open')) {
       if (!preserveScroll) {
@@ -1071,6 +1160,9 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     if (!preserveScroll) {
       const rightScroll = rightL2.querySelector('.nyp-user-l2-scroll');
       if (rightScroll) rightScroll.scrollTop = 0;
+    }
+    if (hydrated && !immediate) {
+      void rightL2.offsetWidth;
     }
     rightPane.classList.add('is-right-open');
     if (!mobile && rightL1) applyLayerState(rightL1, false, 'right', seq, immediate);
@@ -1158,6 +1250,10 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     wrap.__nypDestroy = () => {
       clearFlip('left');
       clearFlip('right');
+      cancelLayerTransition(leftL1);
+      cancelLayerTransition(leftL2);
+      cancelLayerTransition(rightL1);
+      cancelLayerTransition(rightL2);
       for (const ro of railObservers) {
         try { ro.disconnect(); } catch {}
       }

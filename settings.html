@@ -55,6 +55,40 @@
 
     <div class="dyq-api-box">
       <div class="dyq-api-box-head">
+        <b>🖼 主角默认图床立绘（男乾元 / 女坤泽 · 含三源容灾兜底）</b>
+      </div>
+
+      <div class="dyq-settings-field">
+        <label for="dyq-user-portrait-male">男性 User（乾元 / 未知性别默认）图床链接</label>
+        <input
+          id="dyq-user-portrait-male"
+          type="url"
+          class="text_pole"
+          placeholder="https://cdn.jsdelivr.net/gh/Huamuy/daoyuan-mystic-eye@user.img/user.man.png"
+          autocomplete="off"
+        />
+      </div>
+
+      <div class="dyq-settings-field">
+        <label for="dyq-user-portrait-female">女性 User（坤泽）图床链接</label>
+        <input
+          id="dyq-user-portrait-female"
+          type="url"
+          class="text_pole"
+          placeholder="https://cdn.jsdelivr.net/gh/Huamuy/daoyuan-mystic-eye@user.img/user.women.png"
+          autocomplete="off"
+        />
+      </div>
+
+      <div class="dyq-settings-actions">
+        <button type="button" id="dyq-user-portrait-reset" class="menu_button">
+          ↺ 恢复内置男女主角默认图床
+        </button>
+      </div>
+    </div>
+
+    <div class="dyq-api-box">
+      <div class="dyq-api-box-head">
         <b>⚙ 独立模型天机解析 API（含 Vertex AI 原生直连）</b>
       </div>
 

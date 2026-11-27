@@ -74,8 +74,28 @@ export const LEGACY_INSIGHT_CACHE_KEYS = [
 
 export const SANDBOX_HUD_STORAGE_KEY = 'nyp_daoyuan_sandbox_hud_v1';
 
+export const DEFAULT_USER_MALE_PORTRAIT_URL =
+  'https://cdn.jsdelivr.net/gh/Huamuy/daoyuan-mystic-eye@user.img/user.man.png';
+export const DEFAULT_USER_FEMALE_PORTRAIT_URL =
+  'https://cdn.jsdelivr.net/gh/Huamuy/daoyuan-mystic-eye@user.img/user.women.png';
+
+// /*__WORKSHOP_USER_PORTRAITS_START__*/
+export const DEFAULT_USER_PORTRAITS = {
+  male: "https://cdn.jsdelivr.net/gh/Huamuy/daoyuan-mystic-eye@user.img/user.man.png",
+  female: "https://cdn.jsdelivr.net/gh/Huamuy/daoyuan-mystic-eye@user.img/user.women.png",
+};
+// /*__WORKSHOP_USER_PORTRAITS_END__*/
+
+export function normalizeUserDefaultPortraitsSettings(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const male = typeof src.male === 'string' && src.male.trim() ? src.male.trim() : DEFAULT_USER_PORTRAITS.male;
+  const female =
+    typeof src.female === 'string' && src.female.trim() ? src.female.trim() : DEFAULT_USER_PORTRAITS.female;
+  return { male, female };
+}
+
 export const DEFAULT_EXTENSION_SETTINGS = {
-  version: '1.2.0',
+  version: '1.3.0',
   enabled: true,
   enableDomPurifier: true,
   portraitAutoSniff: true,
@@ -86,6 +106,10 @@ export const DEFAULT_EXTENSION_SETTINGS = {
   mobileOrbDock: { side: 'right', yRatio: 0.72 },
   desktopOrbPos: null,
   desktopDrawerPos: null,
+  userDefaultPortraits: {
+    male: DEFAULT_USER_PORTRAITS.male,
+    female: DEFAULT_USER_PORTRAITS.female,
+  },
   extraApi: {
     enabled: false,
     provider: 'st-native',
@@ -226,6 +250,9 @@ export function ensureAndMigrateExtensionSettings(extensionSettingsRoot, storage
   merged.mobileOrbDock = normExistingDock || { side: 'right', yRatio: 0.72 };
   merged.desktopOrbPos = normalizeDesktopPos(merged.desktopOrbPos);
   merged.desktopDrawerPos = normalizeDesktopPos(merged.desktopDrawerPos);
+  merged.userDefaultPortraits = normalizeUserDefaultPortraitsSettings(
+    existing.userDefaultPortraits || merged.userDefaultPortraits
+  );
   merged.extraApi = normalizeLegacyExtraApi(existing.extraApi || merged.extraApi);
 
   const localStore =

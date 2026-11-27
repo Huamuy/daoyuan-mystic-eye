@@ -1876,6 +1876,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     ensureHostStyles(themeKey);
     const pm = getPortraitManagerSafe(snap.portraits);
     const charKey = payload.isUser ? (payload.charName || '主角') : (payload.charName || payload.title || '');
+    const heroGender = String(safeVal(snap.statData?.主角?.性别) || '').trim();
     const inSceneNames = [
       ...Object.keys(snap.sidecarData?.在场 || {}),
       ...Object.keys(snap.statData?.道侣 || {}),
@@ -1973,8 +1974,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     imgEl?.addEventListener('error', () => {
       const healed = pm.evictDeadLocalBlobAndHeal(
         imgEl.getAttribute('src') || '',
-        { name: charKey, isUser: Boolean(payload.isUser) },
-        { heroName: charKey }
+        { name: charKey, isUser: Boolean(payload.isUser), gender: payload.isUser ? heroGender : undefined },
+        { heroName: charKey, heroGender }
       );
       if (healed?.url && imgEl.getAttribute('src') !== healed.url) {
         refreshPreviewImg(healed);
@@ -2172,7 +2173,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       } else if (act === 'rescan') {
         setStatus('正在同步原卡状态栏库、道渊官图库与楼层立绘…');
         const info = await pm.rescanAllPortraitSources(true);
-        const resolved = pm.resolvePortraitForTarget({ name: charKey, isUser: Boolean(payload.isUser) }, { heroName: charKey });
+        const resolved = pm.resolvePortraitForTarget(
+          { name: charKey, isUser: Boolean(payload.isUser), gender: payload.isUser ? heroGender : undefined },
+          { heroName: charKey, heroGender }
+        );
         refreshPreviewImg(resolved);
         const evictedSeg = info.evictedDirtyCount > 0 ? ` · 清退错绑 ${info.evictedDirtyCount}` : '';
         setStatus(
@@ -2183,7 +2187,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       } else if (act === 'clean-dirty') {
         setStatus('正在排查跨角色错绑与世界卡封面污染…');
         const cleanRes = await pm.cleanDirtyPortraitCaches?.({ evictSharedDuplicates: true });
-        const resolved = pm.resolvePortraitForTarget({ name: charKey, isUser: Boolean(payload.isUser) }, { heroName: charKey });
+        const resolved = pm.resolvePortraitForTarget(
+          { name: charKey, isUser: Boolean(payload.isUser), gender: payload.isUser ? heroGender : undefined },
+          { heroName: charKey, heroGender }
+        );
         refreshPreviewImg(resolved);
         setStatus(
           cleanRes && cleanRes.evictedCount > 0
@@ -2194,7 +2201,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         handlePortraitUpdate();
       } else if (act === 'reset') {
         await pm.deleteCustomPortrait(charKey);
-        const resolved = pm.resolvePortraitForTarget({ name: charKey, isUser: Boolean(payload.isUser) }, { heroName: charKey });
+        const resolved = pm.resolvePortraitForTarget(
+          { name: charKey, isUser: Boolean(payload.isUser), gender: payload.isUser ? heroGender : undefined },
+          { heroName: charKey, heroGender }
+        );
         refreshPreviewImg(resolved);
         setStatus(`已重置「${charKey}」立绘并恢复自动匹配`);
         handlePortraitUpdate();
@@ -2236,7 +2246,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       try {
         const res = await pm.importPortraitPack(files);
         packInput.value = '';
-        const resolved = pm.resolvePortraitForTarget({ name: charKey, isUser: Boolean(payload.isUser) }, { heroName: charKey });
+        const resolved = pm.resolvePortraitForTarget(
+          { name: charKey, isUser: Boolean(payload.isUser), gender: payload.isUser ? heroGender : undefined },
+          { heroName: charKey, heroGender }
+        );
         refreshPreviewImg(resolved);
         setStatus(
           `批量导入完成：成功挂载 ${res.importedCount} 项（其中 WebP 无损直存 ${res.losslessWebpCount} 项）`
@@ -2323,6 +2336,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     const snap = hostAdapter.getSnapshot();
     const pm = getPortraitManagerSafe(snap.portraits);
     const heroName = String(safeVal(snap.statData?.主角?.姓名) || '道友').trim();
+    const heroGender = String(safeVal(snap.statData?.主角?.性别) || '').trim();
     let needsStructuralRedraw = false;
 
     const patchScopeImages = (scope) => {
@@ -2331,7 +2345,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         const cName = imgEl.getAttribute('data-char-name') || '';
         const isUser = imgEl.getAttribute('data-is-user') === '1';
         if (!cName && !isUser) return;
-        const resolved = pm.resolvePortraitForTarget({ name: cName || heroName, isUser }, { heroName });
+        const resolved = pm.resolvePortraitForTarget(
+          { name: cName || heroName, isUser, gender: isUser ? heroGender : undefined },
+          { heroName, heroGender }
+        );
         if (resolved.sourceType !== 'fallback') {
           if (imgEl.getAttribute('src') !== resolved.url) {
             imgEl.setAttribute('src', resolved.url);
@@ -2389,6 +2406,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       snap.floorId || 'latest',
       snap.floorLabel || '',
       portraitRev,
+      s.userDefaultPortraits?.male || '',
+      s.userDefaultPortraits?.female || '',
       safeVal(hero.姓名),
       safeVal(hero.境界),
       safeVal(hero.性别),
@@ -2704,7 +2723,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     });
 
     // Right Pane (User L1 + User L2)
-    const userPortrait = pm.resolvePortraitForTarget({ name: heroName, isUser: true }, { heroName });
+    const userPortrait = pm.resolvePortraitForTarget(
+      { name: heroName, isUser: true, gender: heroGender },
+      { heroName, heroGender }
+    );
     const userHasRealArt = userPortrait.sourceType !== 'fallback';
     const userRings = resolveUserDualRings(hero);
     const userRingsSvg = renderUserDualRingSvg(userRings);
@@ -3055,7 +3077,11 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       },
       onAvatarZoom: (payload) => openLightbox(payload),
       onPortraitError: ({ failedUrl, charName, isUser }) =>
-        pm.evictDeadLocalBlobAndHeal(failedUrl, { name: charName || heroName, isUser }, { heroName }),
+        pm.evictDeadLocalBlobAndHeal(
+          failedUrl,
+          { name: charName || heroName, isUser, gender: isUser ? heroGender : undefined },
+          { heroName, heroGender }
+        ),
     });
 
     // Gently trigger a background local rescan (throttled 15s) if any live character still has fallback portrait

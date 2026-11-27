@@ -103,6 +103,16 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
     if (selGender) selGender.value = String(s.genderFilterMode || 'male-strict-female-bi');
     if (selMaxW) selMaxW.value = String(s.hudMaxWidthPx || 940);
 
+    const userPortraits = adapter.getUserDefaultPortraits?.() || s.userDefaultPortraits || {};
+    const inpUserMale = panelEl.querySelector('#dyq-user-portrait-male');
+    const inpUserFemale = panelEl.querySelector('#dyq-user-portrait-female');
+    if (inpUserMale && doc.activeElement !== inpUserMale) {
+      inpUserMale.value = String(userPortraits.male || '');
+    }
+    if (inpUserFemale && doc.activeElement !== inpUserFemale) {
+      inpUserFemale.value = String(userPortraits.female || '');
+    }
+
     // Extra API & Vertex AI controls (100% aligned with settings.html IDs)
     const chkApiEnabled = panelEl.querySelector('#dyq-api-enabled');
     const chkApiAuto = panelEl.querySelector('#dyq-api-auto-parse');
@@ -258,6 +268,12 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
       adapter.onUpdateSettings({ genderFilterMode: String(t.value) });
     } else if (t.id === 'dyq-ext-max-width') {
       adapter.onUpdateSettings({ hudMaxWidthPx: Number(t.value) || 940 });
+    } else if (t.id === 'dyq-user-portrait-male') {
+      adapter.setUserDefaultPortraits?.({ male: String(t.value || '').trim() });
+      hudInstance.handlePortraitUpdate?.();
+    } else if (t.id === 'dyq-user-portrait-female') {
+      adapter.setUserDefaultPortraits?.({ female: String(t.value || '').trim() });
+      hudInstance.handlePortraitUpdate?.();
     } else if (t.id === 'dyq-api-enabled') {
       patchExtraApi({ enabled: Boolean(t.checked) });
     } else if (t.id === 'dyq-api-auto-parse') {
@@ -314,6 +330,11 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
           // ignore
         }
       }
+    } else if (btn.id === 'dyq-user-portrait-reset') {
+      adapter.resetUserDefaultPortraits?.();
+      hudInstance.handlePortraitUpdate?.();
+      syncFormFromSettings();
+      window.toastr?.success?.('已恢复内置男女主角默认图床立绘');
     } else if (btn.id === 'dyq-pm-open-hub') {
       hudInstance.openDrawer?.();
       hudInstance.openApiPopover?.('prompts');

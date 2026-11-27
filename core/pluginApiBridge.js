@@ -114,6 +114,52 @@ export function createPluginApiBridge({ win, adapter, hud }) {
       emit('portrait', { charName: cleanName, bound: true });
       return bound;
     },
+    getUserDefaultPortraits: () => {
+      if (typeof adapter?.getUserDefaultPortraits === 'function') {
+        return adapter.getUserDefaultPortraits();
+      }
+      const pm = adapter?.getPortraitManager?.();
+      if (typeof pm?.getUserDefaultPortraits === 'function') {
+        return pm.getUserDefaultPortraits();
+      }
+      const s = adapter?.getSettings?.() || adapter?.getSnapshot?.()?.settings || {};
+      return {
+        male: s?.userDefaultPortraits?.male || '',
+        female: s?.userDefaultPortraits?.female || '',
+      };
+    },
+    setUserDefaultPortraits: (partial) => {
+      if (!partial || typeof partial !== 'object') return api.getUserDefaultPortraits();
+      let next = null;
+      if (typeof adapter?.setUserDefaultPortraits === 'function') {
+        next = adapter.setUserDefaultPortraits(partial);
+      } else {
+        const cur = api.getUserDefaultPortraits();
+        next = {
+          male: typeof partial.male === 'string' && partial.male.trim() ? partial.male.trim() : cur.male,
+          female: typeof partial.female === 'string' && partial.female.trim() ? partial.female.trim() : cur.female,
+        };
+        adapter?.onUpdateSettings?.({ userDefaultPortraits: next });
+        adapter?.getPortraitManager?.()?.setUserDefaultPortraits?.(next);
+      }
+      hud?.handlePortraitUpdate?.();
+      emit('portrait', { userDefaultPortraits: next });
+      emit('settings', { userDefaultPortraits: next });
+      return next;
+    },
+    resetUserDefaultPortraits: () => {
+      let next = null;
+      if (typeof adapter?.resetUserDefaultPortraits === 'function') {
+        next = adapter.resetUserDefaultPortraits();
+      } else {
+        next = adapter?.getPortraitManager?.()?.resetUserDefaultPortraits?.() || api.getUserDefaultPortraits();
+        adapter?.onUpdateSettings?.({ userDefaultPortraits: next });
+      }
+      hud?.handlePortraitUpdate?.();
+      emit('portrait', { userDefaultPortraits: next, reset: true });
+      emit('settings', { userDefaultPortraits: next });
+      return next;
+    },
     runExtraAnalysis: async (runOpts = {}) => {
       if (typeof adapter?.runExtraSidecarAnalysis !== 'function') {
         return { ok: false, error: '当前宿主未挂载独立解析引擎' };

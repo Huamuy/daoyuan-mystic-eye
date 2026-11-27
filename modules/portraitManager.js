@@ -49,6 +49,97 @@ export const OFFICIAL_IMAGES_URLS = [
   'https://raw.githubusercontent.com/YttriumCarbide/Daoyuan/main/images.json',
 ];
 
+export const DEFAULT_USER_MALE_PORTRAIT_URL =
+  'https://cdn.jsdelivr.net/gh/Huamuy/daoyuan-mystic-eye@user.img/user.man.png';
+export const DEFAULT_USER_FEMALE_PORTRAIT_URL =
+  'https://cdn.jsdelivr.net/gh/Huamuy/daoyuan-mystic-eye@user.img/user.women.png';
+
+export const DEFAULT_USER_MALE_PORTRAIT_MIRRORS = [
+  'https://cdn.jsdelivr.net/gh/Huamuy/daoyuan-mystic-eye@user.img/user.man.png',
+  'https://testingcf.jsdelivr.net/gh/Huamuy/daoyuan-mystic-eye@user.img/user.man.png',
+  'https://raw.githubusercontent.com/Huamuy/daoyuan-mystic-eye/user.img/user.man.png',
+];
+
+export const DEFAULT_USER_FEMALE_PORTRAIT_MIRRORS = [
+  'https://cdn.jsdelivr.net/gh/Huamuy/daoyuan-mystic-eye@user.img/user.women.png',
+  'https://testingcf.jsdelivr.net/gh/Huamuy/daoyuan-mystic-eye@user.img/user.women.png',
+  'https://raw.githubusercontent.com/Huamuy/daoyuan-mystic-eye/user.img/user.women.png',
+];
+
+const ST_DEFAULT_PLACEHOLDER_AVATAR_RE =
+  /(?:\/img\/ai4|user-default|default[-_]avatar|unknown[-_]avatar|anonymous|placeholder|silhouette|unsplash\.com|picsum\.photos|via\.placeholder\.com)/i;
+const USER_PORTRAIT_NON_IMAGE_EXT_RE =
+  /\.(?:js|mjs|cjs|css|html?|json|xml|txt|md|pdf|zip|rar|7z|mp3|mp4|wav|ogg|woff2?|ttf|eot)(?:[?#]|$)/i;
+const USER_PORTRAIT_TRUSTED_CDN_RE =
+  /(?:cdn\.jsdelivr\.net|testingcf\.jsdelivr\.net|gcore\.jsdelivr\.net|raw\.githubusercontent\.com)/i;
+
+export function isFemaleHeroGender(heroGender) {
+  const g = String(heroGender || '').trim();
+  return /女|坤|雌|female/i.test(g) && !/男/.test(g);
+}
+
+export function isStDefaultPlaceholderAvatar(url) {
+  const s = String(url || '').trim();
+  if (!s) return true;
+  return ST_DEFAULT_PLACEHOLDER_AVATAR_RE.test(s);
+}
+
+export function isAllowedUserPortraitUrl(url) {
+  const s = String(url || '').trim();
+  if (!s || isPlaceholderPortraitSrc(s) || isStDefaultPlaceholderAvatar(s)) return false;
+  if (/^(?:embedd?ed|javascript|vbscript):/i.test(s)) return false;
+  if (/^data:image\//i.test(s) || /^blob:/i.test(s)) return true;
+  if (/^https?:\/\//i.test(s)) {
+    if (USER_PORTRAIT_NON_IMAGE_EXT_RE.test(s)) return false;
+    try {
+      const parsed = new URL(s);
+      if (!parsed.hostname || !parsed.pathname || parsed.pathname === '/') return false;
+      if (USER_PORTRAIT_TRUSTED_CDN_RE.test(parsed.hostname)) return true;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (/^(?:\/|\.\.?\/)/.test(s)) {
+    return !USER_PORTRAIT_NON_IMAGE_EXT_RE.test(s);
+  }
+  return false;
+}
+
+export function normalizeUserDefaultPortraitsConfig(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const maleRaw = typeof src.male === 'string' ? src.male.trim() : '';
+  const femaleRaw = typeof src.female === 'string' ? src.female.trim() : '';
+  return {
+    male: maleRaw && isAllowedUserPortraitUrl(maleRaw) ? maleRaw : DEFAULT_USER_MALE_PORTRAIT_URL,
+    female: femaleRaw && isAllowedUserPortraitUrl(femaleRaw) ? femaleRaw : DEFAULT_USER_FEMALE_PORTRAIT_URL,
+  };
+}
+
+export function buildUserPortraitCandidateChain(heroGender, customConfig = null) {
+  const isFemale = isFemaleHeroGender(heroGender);
+  const mirrors = isFemale ? DEFAULT_USER_FEMALE_PORTRAIT_MIRRORS : DEFAULT_USER_MALE_PORTRAIT_MIRRORS;
+  const builtInPrimary = isFemale ? DEFAULT_USER_FEMALE_PORTRAIT_URL : DEFAULT_USER_MALE_PORTRAIT_URL;
+  const normalized = normalizeUserDefaultPortraitsConfig(customConfig);
+  const configuredPrimary = isFemale ? normalized.female : normalized.male;
+  const isCustomPrimary = Boolean(
+    configuredPrimary && configuredPrimary !== builtInPrimary && isAllowedUserPortraitUrl(configuredPrimary)
+  );
+  const out = [];
+  const pushUnique = (u) => {
+    const clean = String(u || '').trim();
+    if (clean && !out.includes(clean)) out.push(clean);
+  };
+  if (isCustomPrimary) pushUnique(configuredPrimary);
+  for (const m of mirrors) pushUnique(m);
+  return {
+    isFemale,
+    isCustomPrimary,
+    configuredPrimary: isCustomPrimary ? configuredPrimary : builtInPrimary,
+    candidates: out,
+  };
+}
+
 export const DAOYUAN_CANONICAL_CHAR_REGISTRY = [
   { id: '2', name: '林若悠' }, { id: '3', name: '宫银叶' }, { id: '6', name: '慕欣心' },
   { id: '11', name: '青衣' }, { id: '37', name: '幽悦' }, { id: '38', name: '凌月' },
@@ -763,6 +854,7 @@ export function createPortraitManager(opts = {}) {
   const dbName = opts.dbName || CUSTOM_PORTRAIT_DB_NAME;
   const autoSniff = opts.autoSniff !== false;
   const getStContext = typeof opts.getStContext === 'function' ? opts.getStContext : () => win?.SillyTavern?.getContext?.() || null;
+  let userDefaultPortraits = normalizeUserDefaultPortraitsConfig(opts.userDefaultPortraits);
 
   /** @type {Map<string, { url: string, sourceType: string, label: string, updatedAt: number }>} */
   const customMap = new Map();
@@ -1760,15 +1852,23 @@ export function createPortraitManager(opts = {}) {
       if (isUser) {
         const uAvatar = ctx?.user_avatar || win?.user_avatar || '';
         if (typeof uAvatar === 'string' && uAvatar.trim()) {
-          if (/^(?:https?:\/\/|data:image\/|\/)/.test(uAvatar)) return uAvatar;
-          return `/User Avatars/${encodeURIComponent(uAvatar)}`;
+          const resolvedAvatar = /^(?:https?:\/\/|data:image\/|\/)/.test(uAvatar)
+            ? uAvatar.trim()
+            : `/User Avatars/${encodeURIComponent(uAvatar.trim())}`;
+          if (!isStDefaultPlaceholderAvatar(resolvedAvatar) && !isGenericBannerOrCoverPortrait(resolvedAvatar)) {
+            return resolvedAvatar;
+          }
         }
         if (doc && typeof doc.querySelector === 'function') {
           const domPersonaImg =
             doc.querySelector('#user_avatar_block .avatar.selected img') ||
             doc.querySelector('#chat .mes[is_user="true"] .avatar img');
           const domSrc = domPersonaImg?.getAttribute?.('src') || domPersonaImg?.currentSrc || '';
-          if (isValidPortraitSrc(domSrc) && !isGenericBannerOrCoverPortrait(domSrc)) {
+          if (
+            isValidPortraitSrc(domSrc) &&
+            !isStDefaultPlaceholderAvatar(domSrc) &&
+            !isGenericBannerOrCoverPortrait(domSrc)
+          ) {
             return domSrc;
           }
         }
@@ -2053,9 +2153,85 @@ export function createPortraitManager(opts = {}) {
       return null;
     };
 
-    // Priority 1: User Custom Portraits
+    // Priority 1: User Custom Portraits (Manual Lightbox Upload / Custom URL Bind)
     const p1 = pickFromMap(customMap, 'custom', '本地自定义');
     if (p1) return p1;
+
+    // Protagonist dedicated priority ladder:
+    //   1. Manual Lightbox upload (`customMap` above)
+    //   2. Custom Workshop/Settings Male/Female User image-host URL (if customized away from built-in default)
+    //   3. Non-placeholder StatusBar / Native / Seed / SillyTavern Persona avatar
+    //   4. Built-in Gendered User Default Image-Host URL + 3-CDN multi-source auto-failover
+    //      (`cdn.jsdelivr.net` -> `testingcf.jsdelivr.net` -> `raw.githubusercontent.com`)
+    //   5. Built-in Ink-Seal SVG Crest Fallback
+    if (isUser) {
+      const heroGender = String(
+        heroContext?.heroGender ?? charMeta?.heroGender ?? charMeta?.gender ?? ''
+      ).trim();
+      const userChain = buildUserPortraitCandidateChain(heroGender, userDefaultPortraits);
+      const genderTag = userChain.isFemale ? '女主默认图床' : '男主默认图床';
+
+      if (
+        userChain.isCustomPrimary &&
+        userChain.configuredPrimary &&
+        !deadUrlSet.has(userChain.configuredPrimary)
+      ) {
+        return {
+          url: userChain.configuredPrimary,
+          fallbackUrl,
+          sourceType: 'user-default-custom',
+          sourceLabel: userChain.isFemale ? '女主自定义图床' : '男主自定义图床',
+          matchedKey: rawName || '主角',
+          mirrorChain: userChain.candidates,
+        };
+      }
+
+      const p2User = pickFromMap(statusBarDbMap, 'statusbar-db', '原卡状态栏库');
+      if (p2User && !isStDefaultPlaceholderAvatar(p2User.url)) return p2User;
+
+      const p3User = pickFromMap(nativeApiMap, 'native-api', '道渊原生库');
+      if (p3User && !isStDefaultPlaceholderAvatar(p3User.url)) return p3User;
+
+      const p7User = pickFromMap(seedFallbackMap, 'seed', '工坊预置立绘');
+      if (p7User && !isStDefaultPlaceholderAvatar(p7User.url)) return p7User;
+
+      const stUserAvatar = resolveStNativeAvatar(true, rawName);
+      if (
+        stUserAvatar &&
+        isValidPortraitSrc(stUserAvatar) &&
+        !isStDefaultPlaceholderAvatar(stUserAvatar) &&
+        !deadUrlSet.has(stUserAvatar)
+      ) {
+        return {
+          url: stUserAvatar,
+          fallbackUrl,
+          sourceType: 'st-avatar',
+          sourceLabel: '酒馆人设头像',
+          matchedKey: rawName || '主角',
+        };
+      }
+
+      for (let i = 0; i < userChain.candidates.length; i += 1) {
+        const candUrl = userChain.candidates[i];
+        if (!candUrl || deadUrlSet.has(candUrl)) continue;
+        return {
+          url: candUrl,
+          fallbackUrl,
+          sourceType: 'user-default-host',
+          sourceLabel: i === 0 ? genderTag : `${genderTag}·备源${i}`,
+          matchedKey: rawName || '主角',
+          mirrorChain: userChain.candidates,
+        };
+      }
+
+      return {
+        url: fallbackUrl,
+        fallbackUrl,
+        sourceType: 'fallback',
+        sourceLabel: '墨印兜底',
+        matchedKey: rawName || '主角',
+      };
+    }
 
     // Priority 2: Original Card StatusBar IndexedDB & Local Cache
     const p2 = pickFromMap(statusBarDbMap, 'statusbar-db', '原卡状态栏库');
@@ -2098,13 +2274,13 @@ export function createPortraitManager(opts = {}) {
     if (p7) return p7;
 
     // Priority 8: SillyTavern Persona Avatar (Protagonist ONLY; World-Card cover blocked for NPCs)
-    const stAvatar = resolveStNativeAvatar(isUser, rawName);
+    const stAvatar = resolveStNativeAvatar(false, rawName);
     if (stAvatar && isValidPortraitSrc(stAvatar) && !deadUrlSet.has(stAvatar)) {
       return {
         url: stAvatar,
         fallbackUrl,
         sourceType: 'st-avatar',
-        sourceLabel: isUser ? '酒馆人设头像' : '单卡专属立绘',
+        sourceLabel: '单卡专属立绘',
         matchedKey: rawName,
       };
     }
@@ -2441,6 +2617,31 @@ export function createPortraitManager(opts = {}) {
       }
       rebuildLocalLibraryIndex();
       bumpRevision('seed-update');
+    },
+    setUserDefaultPortraits: (partial) => {
+      const next = normalizeUserDefaultPortraitsConfig({
+        ...userDefaultPortraits,
+        ...(partial && typeof partial === 'object' ? partial : {}),
+      });
+      if (next.male !== userDefaultPortraits.male || next.female !== userDefaultPortraits.female) {
+        deadUrlSet.delete(next.male);
+        deadUrlSet.delete(next.female);
+        userDefaultPortraits = next;
+        bumpRevision('user-default-portraits');
+      }
+      return { ...userDefaultPortraits };
+    },
+    getUserDefaultPortraits: () => ({ ...userDefaultPortraits }),
+    resetUserDefaultPortraits: () => {
+      userDefaultPortraits = {
+        male: DEFAULT_USER_MALE_PORTRAIT_URL,
+        female: DEFAULT_USER_FEMALE_PORTRAIT_URL,
+      };
+      for (const u of [...DEFAULT_USER_MALE_PORTRAIT_MIRRORS, ...DEFAULT_USER_FEMALE_PORTRAIT_MIRRORS]) {
+        deadUrlSet.delete(u);
+      }
+      bumpRevision('user-default-portraits-reset');
+      return { ...userDefaultPortraits };
     },
     getCustomCount: () => countDistinctCanonicalKeys(customMap),
   };

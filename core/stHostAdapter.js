@@ -17,8 +17,10 @@ import { loadPortraitManager } from './chunkLoader.js';
 import { createExtraApiEngine, normalizeExtraApiConfig } from './extraApiEngine.js';
 import {
   DEFAULT_EXTENSION_SETTINGS,
+  DEFAULT_USER_PORTRAITS,
   EXT_SETTINGS_NAMESPACE,
   ensureAndMigrateExtensionSettings,
+  normalizeUserDefaultPortraitsSettings,
 } from './legacyMigration.js';
 import {
   buildLivePayloadPreview,
@@ -290,9 +292,17 @@ export function createStHostAdapter() {
         focusedSystemFortune: _omit,
         extraApi: rawExtraApi,
         promptManager: rawPromptManager,
+        userDefaultPortraits: rawUserDefaultPortraits,
         ...persisted
       } = partial;
       Object.assign(current, persisted);
+      if (rawUserDefaultPortraits && typeof rawUserDefaultPortraits === 'object') {
+        current.userDefaultPortraits = normalizeUserDefaultPortraitsSettings({
+          ...(current.userDefaultPortraits || DEFAULT_USER_PORTRAITS),
+          ...rawUserDefaultPortraits,
+        });
+        portraitManager?.setUserDefaultPortraits?.(current.userDefaultPortraits);
+      }
       if (rawExtraApi && typeof rawExtraApi === 'object') {
         current.extraApi = normalizeExtraApiConfig({
           ...(current.extraApi || {}),
@@ -345,6 +355,7 @@ export function createStHostAdapter() {
             win,
             doc: win?.document || null,
             autoSniff: settings.portraitAutoSniff !== false,
+            userDefaultPortraits: settings.userDefaultPortraits,
             getStContext,
           });
           mgr.onPortraitChange((rev, reason) => {
@@ -647,6 +658,37 @@ export function createStHostAdapter() {
     getSnapshot,
     ensurePortraitManager,
     getPortraitManager: () => portraitManager,
+    getUserDefaultPortraits: () =>
+      normalizeUserDefaultPortraitsSettings(getSettings().userDefaultPortraits),
+    setUserDefaultPortraits: (partial) => {
+      const cur = normalizeUserDefaultPortraitsSettings(getSettings().userDefaultPortraits);
+      const next = normalizeUserDefaultPortraitsSettings({
+        ...cur,
+        ...(partial && typeof partial === 'object' ? partial : {}),
+      });
+      saveSettings({ userDefaultPortraits: next });
+      for (const cb of settingsListeners) {
+        try {
+          cb({ userDefaultPortraits: next });
+        } catch {
+          // ignore
+        }
+      }
+      return next;
+    },
+    resetUserDefaultPortraits: () => {
+      const next = { ...DEFAULT_USER_PORTRAITS };
+      saveSettings({ userDefaultPortraits: next });
+      portraitManager?.resetUserDefaultPortraits?.();
+      for (const cb of settingsListeners) {
+        try {
+          cb({ userDefaultPortraits: next });
+        } catch {
+          // ignore
+        }
+      }
+      return next;
+    },
     triggerPortraitRescan,
     onPortraitChange: (cb) => {
       if (typeof cb === 'function') portraitListeners.add(cb);
