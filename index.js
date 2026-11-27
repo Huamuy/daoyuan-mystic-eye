@@ -11,7 +11,9 @@
  */
 
 import { getLoadedChunkNames } from './core/chunkLoader.js';
+import { normalizeExtraApiConfig } from './core/extraApiEngine.js';
 import { activateNativeTakeoverAndSweepLegacy } from './core/legacyMigration.js';
+import { createPluginApiBridge } from './core/pluginApiBridge.js';
 import {
   isDaoyuanCardActive,
   isExtraModelAnalysisCall,
@@ -42,7 +44,7 @@ function debounce(fn, waitMs = 90) {
 
 /**
  * Mounts `settings.html` into `#extensions_settings2` (or `#extensions_settings` fallback)
- * and wires interactive controls to `stHostAdapter` + `hudInstance`.
+ * and wires interactive controls (including independent Extra API config) to `stHostAdapter` + `hudInstance`.
  */
 async function mountExtensionSettingsPanel(adapter, hudInstance) {
   const doc = typeof document !== 'undefined' ? document : null;
@@ -73,9 +75,17 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
   if (!panelEl) return null;
   container.appendChild(panelEl);
 
+  const setApiStatusLine = (msg, tone = 'info') => {
+    const el = panelEl.querySelector('#dyq-api-status-line');
+    if (!el) return;
+    el.textContent = String(msg || '');
+    el.dataset.tone = tone;
+  };
+
   const syncFormFromSettings = () => {
     const snap = adapter.getSnapshot();
     const s = snap.settings || {};
+    const api = normalizeExtraApiConfig(s.extraApi);
 
     const chkEnabled = panelEl.querySelector('#dyq-ext-enabled');
     const chkPurifier = panelEl.querySelector('#dyq-ext-purifier');
@@ -92,12 +102,53 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
     if (selGender) selGender.value = String(s.genderFilterMode || 'male-strict-female-bi');
     if (selMaxW) selMaxW.value = String(s.hudMaxWidthPx || 940);
 
+    // Extra API controls
+    const chkApiEnabled = panelEl.querySelector('#dyq-api-enabled');
+    const chkApiAuto = panelEl.querySelector('#dyq-api-auto-parse');
+    const selProvider = panelEl.querySelector('#dyq-api-provider');
+    const inpBaseUrl = panelEl.querySelector('#dyq-api-base-url');
+    const inpApiKey = panelEl.querySelector('#dyq-api-key');
+    const inpModel = panelEl.querySelector('#dyq-api-model');
+    const inpTimeout = panelEl.querySelector('#dyq-api-timeout');
+
+    if (chkApiEnabled) chkApiEnabled.checked = Boolean(api.enabled);
+    if (chkApiAuto) chkApiAuto.checked = api.autoParseOnMissing !== false;
+    if (selProvider) selProvider.value = api.provider;
+    if (inpBaseUrl && doc.activeElement !== inpBaseUrl) inpBaseUrl.value = api.baseUrl;
+    if (inpApiKey && doc.activeElement !== inpApiKey) inpApiKey.value = api.apiKey;
+    if (inpModel && doc.activeElement !== inpModel) inpModel.value = api.model;
+    if (inpTimeout && doc.activeElement !== inpTimeout) inpTimeout.value = String(api.timeoutSec);
+
+    const apiState = adapter.getExtraApiStatus?.();
+    if (apiState?.running) {
+      setApiStatusLine('天机推演中… 请勿重复提交', 'running');
+    } else if (apiState?.lastError) {
+      setApiStatusLine(`上次异常：${apiState.lastError}`, 'error');
+    } else if (apiState?.lastRunAt) {
+      setApiStatusLine(
+        `就绪 · 上次解析 ${new Date(apiState.lastRunAt).toLocaleTimeString()} · ${api.provider}${api.model ? ` / ${api.model}` : ''}`,
+        'ok'
+      );
+    } else if (api.enabled) {
+      setApiStatusLine(`已启用独立解析（${api.provider} · 超时 ${api.timeoutSec}s）`, 'ok');
+    } else {
+      setApiStatusLine('未启用 · 默认跟随主模型与原卡 MVU 解析', 'idle');
+    }
+
     if (statusEl) {
       const chunks = getLoadedChunkNames();
       statusEl.textContent = snap.activeOnDaoyuan
-        ? `当前状态：《道渊》作用域已激活 · 已按需挂载 ${chunks.length} 个分片`
+        ? `当前状态：《道渊》作用域已激活 · 最新楼层 #${snap.floorNumber} · 已挂载 ${chunks.length} 个分片`
         : '当前状态：非《道渊》角色卡 · 已自动休眠并清空提示词注入';
     }
+  };
+
+  const patchExtraApi = (partial) => {
+    const snap = adapter.getSnapshot();
+    const cur = normalizeExtraApiConfig(snap.settings?.extraApi);
+    adapter.onUpdateSettings({
+      extraApi: normalizeExtraApiConfig({ ...cur, ...partial }),
+    });
   };
 
   const onChange = (ev) => {
@@ -116,6 +167,20 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
       adapter.onUpdateSettings({ genderFilterMode: String(t.value) });
     } else if (t.id === 'dyq-ext-max-width') {
       adapter.onUpdateSettings({ hudMaxWidthPx: Number(t.value) || 940 });
+    } else if (t.id === 'dyq-api-enabled') {
+      patchExtraApi({ enabled: Boolean(t.checked) });
+    } else if (t.id === 'dyq-api-auto-parse') {
+      patchExtraApi({ autoParseOnMissing: Boolean(t.checked) });
+    } else if (t.id === 'dyq-api-provider') {
+      patchExtraApi({ provider: String(t.value) });
+    } else if (t.id === 'dyq-api-base-url') {
+      patchExtraApi({ baseUrl: String(t.value || '').trim() });
+    } else if (t.id === 'dyq-api-key') {
+      patchExtraApi({ apiKey: String(t.value || '').trim() });
+    } else if (t.id === 'dyq-api-model') {
+      patchExtraApi({ model: String(t.value || '').trim() });
+    } else if (t.id === 'dyq-api-timeout') {
+      patchExtraApi({ timeoutSec: Number(t.value) || 180 });
     }
     hudInstance.refresh().then(syncFormFromSettings);
   };
@@ -140,16 +205,82 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
           // ignore
         }
       }
+    } else if (btn.id === 'dyq-api-fetch-models') {
+      btn.disabled = true;
+      setApiStatusLine('正在拉取模型列表…', 'running');
+      try {
+        const res = await adapter.fetchExtraApiModels?.();
+        const dl = panelEl.querySelector('#dyq-api-model-list');
+        if (dl && Array.isArray(res?.models)) {
+          dl.innerHTML = res.models
+            .slice(0, 80)
+            .map((m) => `<option value="${String(m).replace(/"/g, '&quot;')}"></option>`)
+            .join('');
+        }
+        if (res?.ok) {
+          const inpModel = panelEl.querySelector('#dyq-api-model');
+          if (inpModel && !inpModel.value && res.models?.[0]) {
+            inpModel.value = res.models[0];
+            patchExtraApi({ model: res.models[0] });
+          }
+          setApiStatusLine(res.message || `已获取 ${res.models?.length || 0} 个模型`, 'ok');
+          window.toastr?.success?.(res.message || '模型列表拉取成功');
+        } else {
+          setApiStatusLine(res?.message || '拉取模型列表失败', 'error');
+          window.toastr?.warning?.(res?.message || '拉取模型列表失败');
+        }
+      } catch (err) {
+        setApiStatusLine(err?.message || '拉取模型列表失败', 'error');
+      } finally {
+        btn.disabled = false;
+      }
+    } else if (btn.id === 'dyq-api-test') {
+      btn.disabled = true;
+      setApiStatusLine('正在测试连通性…', 'running');
+      try {
+        const res = await adapter.testExtraApiConnection?.();
+        setApiStatusLine(res?.message || (res?.ok ? '连通正常' : '连接失败'), res?.ok ? 'ok' : 'error');
+        if (res?.ok) window.toastr?.success?.(res.message);
+        else window.toastr?.warning?.(res?.message || '连通性测试失败');
+      } catch (err) {
+        setApiStatusLine(err?.message || '连通性测试失败', 'error');
+      } finally {
+        btn.disabled = false;
+      }
+    } else if (btn.id === 'dyq-api-run-now') {
+      btn.disabled = true;
+      setApiStatusLine('正在通过独立 API 补全当前楼层天机…', 'running');
+      try {
+        const res = await adapter.runExtraSidecarAnalysis?.({ force: true });
+        if (res?.ok) {
+          await hudInstance.refresh();
+          setApiStatusLine(res.message || '解析完成并已写入当前楼层', 'ok');
+          window.toastr?.success?.(res.message || '独立模型天机解析完成');
+        } else {
+          setApiStatusLine(res?.message || '解析未成功', 'error');
+          window.toastr?.warning?.(res?.message || '解析未成功');
+        }
+      } catch (err) {
+        setApiStatusLine(err?.message || '独立解析失败', 'error');
+      } finally {
+        btn.disabled = false;
+      }
     }
   };
 
   panelEl.addEventListener('change', onChange);
   panelEl.addEventListener('click', onClick);
+  const offApiStatus = adapter.onExtraApiStatusChange?.(() => syncFormFromSettings());
   syncFormFromSettings();
 
   return {
     updateStatus: syncFormFromSettings,
     cleanup: () => {
+      try {
+        offApiStatus?.();
+      } catch {
+        // ignore
+      }
       panelEl.removeEventListener('change', onChange);
       panelEl.removeEventListener('click', onClick);
       panelEl.remove();
@@ -186,6 +317,9 @@ export async function bootDaoyuanMysticEyeExtension() {
   const hud = createDaoyuanExtensionHud(adapter);
   const settingsBinding = await mountExtensionSettingsPanel(adapter, hud);
 
+  // Mount standardized global frontend JS API (`window.DaoyuanMysticEye`)
+  const apiBridge = createPluginApiBridge({ win, adapter, hud });
+
   const refreshAll = debounce(async () => {
     activateNativeTakeoverAndSweepLegacy({
       win,
@@ -196,6 +330,7 @@ export async function bootDaoyuanMysticEyeExtension() {
     adapter.runDomPurifierIfEnabled();
     await hud.refresh();
     settingsBinding?.updateStatus?.();
+    apiBridge.emit('snapshot', apiBridge.api.getSnapshot());
   }, 80);
 
   const debouncedPurify = debounce(() => {
@@ -205,14 +340,35 @@ export async function bootDaoyuanMysticEyeExtension() {
     }
   }, 60);
 
+  const maybeTriggerAutoExtraAnalysis = debounce(() => {
+    const snap = adapter.getSnapshot();
+    const extraCfg = normalizeExtraApiConfig(snap.settings?.extraApi);
+    if (!snap.activeOnDaoyuan || !extraCfg.enabled || !extraCfg.autoParseOnMissing) return;
+    void adapter.runExtraSidecarAnalysis?.({ force: false }).then((res) => {
+      if (res?.ok && !res.skipped) {
+        void hud.refresh();
+        settingsBinding?.updateStatus?.();
+      }
+    });
+  }, 420);
+
   const unbinders = [];
 
-  // Bidirectional sync when settings or portraits change asynchronously
+  // Bidirectional sync when portraits or Extra API status change asynchronously
   unbinders.push(
     adapter.onPortraitChange(() => {
       hud.handlePortraitUpdate?.();
+      apiBridge.emit('portraits', adapter.getPortraitManager?.()?.getLastScanReport?.() || {});
     })
   );
+  if (typeof adapter.onExtraApiStatusChange === 'function') {
+    unbinders.push(
+      adapter.onExtraApiStatusChange((status) => {
+        hud.handleExtraApiStatusChange?.(status);
+        apiBridge.emit('extra-api-status', status);
+      })
+    );
+  }
 
   // Streaming MutationObserver on `#chat` for zero-flicker `<MysticEyeData>` hiding
   const chatEl = win?.document?.querySelector?.('#chat');
@@ -253,7 +409,10 @@ export async function bootDaoyuanMysticEyeExtension() {
     refreshAll();
     debouncedPortraitRescan();
   });
-  onStEvent(evTypes.MESSAGE_RECEIVED || 'message_received', refreshAll);
+  onStEvent(evTypes.MESSAGE_RECEIVED || 'message_received', () => {
+    refreshAll();
+    maybeTriggerAutoExtraAnalysis();
+  });
   onStEvent(evTypes.MESSAGE_SWIPED || 'message_swiped', refreshAll);
   onStEvent(evTypes.MESSAGE_EDITED || 'message_edited', refreshAll);
   onStEvent(evTypes.MESSAGE_DELETED || 'message_deleted', refreshAll);
@@ -307,6 +466,7 @@ export async function bootDaoyuanMysticEyeExtension() {
     const onMvuEnded = () => {
       adapter.setExtraAnalysisLock(false);
       refreshAll();
+      maybeTriggerAutoExtraAnalysis();
     };
     bindMvu(mvuEvents.VARIABLE_UPDATE_ENDED, onMvuEnded);
     bindMvu('mag_variable_update_ended_for_zod', onMvuEnded);
@@ -336,6 +496,8 @@ export async function bootDaoyuanMysticEyeExtension() {
     refreshAll.cancel();
     debouncedPurify.cancel();
     debouncedPortraitRescan.cancel();
+    maybeTriggerAutoExtraAnalysis.cancel();
+    apiBridge.destroy();
     for (const off of unbinders) {
       try {
         off();
@@ -351,6 +513,7 @@ export async function bootDaoyuanMysticEyeExtension() {
   return {
     adapter,
     hud,
+    api: apiBridge.api,
     cleanup: activeBootCleanup,
   };
 }

@@ -792,7 +792,7 @@ export function createPortraitManager(opts = {}) {
   };
 
   // Zero-decode local library index & 60-slot LRU hydrated cache
-  /** @type {Array<{ id: string, key: string, normKey: string, labelHint: string, sourceType: string, url?: string, dbName?: string, storeName?: string, rawKey?: any }>} */
+  /** @type {Array<{ id: string, key: string, normKey: string, ownerName?: string, themeTag?: string, labelHint: string, sourceType: string, url?: string, dbName?: string, storeName?: string, rawKey?: any }>} */
   let localLibIndex = [];
   /** @type {Array<{ id: string, key: string, normKey: string, labelHint: string, sourceType: string, dbName: string, storeName: string, rawKey: any }>} */
   const lazyIdbEntries = [];
@@ -1825,7 +1825,13 @@ export function createPortraitManager(opts = {}) {
       if (seenKeyUrl.has(dedupeKey)) return;
       seenIds.add(item.id);
       seenKeyUrl.add(dedupeKey);
-      next.push(item);
+      const ownerName = normalizePortraitAssetKey(item.ownerName || item.normKey || item.key || '') || item.normKey || item.key || '';
+      const themeTag = String(item.themeTag || '').trim() || '默认';
+      next.push({
+        ...item,
+        ownerName,
+        themeTag,
+      });
     };
 
     const pushMapWithThemes = (mapObj, sourcePrefix, sourceType) => {
@@ -1836,27 +1842,39 @@ export function createPortraitManager(opts = {}) {
         const variants = extractPortraitVariants(raw);
         if (variants.length === 0) continue;
         const primaryUrl = pickBestVariantPortrait(raw, { name: normKey }, userPortraitPrefs) || variants[0].url;
+        const primaryVariant = variants.find((v) => v.url === primaryUrl) || variants[0];
+        const primaryTheme =
+          primaryVariant?.theme && !/^(?:default|normal|base)$/i.test(primaryVariant.theme)
+            ? primaryVariant.theme
+            : '默认';
         if (primaryUrl && !deadUrlSet.has(primaryUrl)) {
           pushItem({
             id: `${sourcePrefix}:${normKey}`,
             key: k,
             normKey,
-            labelHint: normKey,
+            ownerName: normKey,
+            themeTag: primaryTheme,
+            labelHint: primaryTheme !== '默认' ? `${normKey} · ${primaryTheme}` : normKey,
             sourceType,
             url: primaryUrl,
           });
         }
-        // Also expose up to 3 additional distinct theme variants for Lightbox browsing
+        // Expose up to 11 additional distinct theme/skin variants for character-scoped Lightbox browsing
         let extraAdded = 0;
         for (const v of variants) {
-          if (extraAdded >= 3) break;
+          if (extraAdded >= 11) break;
           if (!v.url || v.url === primaryUrl || deadUrlSet.has(v.url)) continue;
-          const themeTag = v.theme && v.theme !== 'default' ? ` · ${v.theme}` : '';
+          const tName =
+            v.theme && !/^(?:default|normal|base)$/i.test(v.theme)
+              ? v.theme
+              : v.label || `立绘${extraAdded + 2}`;
           pushItem({
             id: `${sourcePrefix}:${normKey}:v${extraAdded + 1}`,
             key: k,
             normKey,
-            labelHint: `${normKey}${themeTag}`,
+            ownerName: normKey,
+            themeTag: tName,
+            labelHint: `${normKey} · ${tName}`,
             sourceType,
             url: v.url,
           });
@@ -1872,7 +1890,9 @@ export function createPortraitManager(opts = {}) {
         id: `custom:${normKey}`,
         key: k,
         normKey,
-        labelHint: rec.label && rec.label !== k ? `${normKey}` : normKey,
+        ownerName: normKey,
+        themeTag: '自定义',
+        labelHint: `${normKey} · 自定义`,
         sourceType: 'custom',
         url: rec.url,
       });
@@ -1882,7 +1902,11 @@ export function createPortraitManager(opts = {}) {
     pushMapWithThemes(nativeApiMap, 'native', 'native-api');
 
     for (const item of lazyIdbEntries) {
-      pushItem(item);
+      pushItem({
+        ...item,
+        ownerName: normalizePortraitAssetKey(item.normKey || item.key || '') || item.normKey || item.key,
+        themeTag: item.themeTag || '本地缓存',
+      });
     }
 
     pushMapWithThemes(officialCacheMap, 'official', 'official-cache');
@@ -1895,6 +1919,8 @@ export function createPortraitManager(opts = {}) {
         id: `dom:${normKey}`,
         key: k,
         normKey,
+        ownerName: normKey,
+        themeTag: '楼层嗅探',
         labelHint: normKey,
         sourceType: 'dom-sniff',
         url: u,
@@ -1908,6 +1934,8 @@ export function createPortraitManager(opts = {}) {
         id: `seed:${normKey}`,
         key: k,
         normKey,
+        ownerName: normKey,
+        themeTag: '预置',
         labelHint: normKey,
         sourceType: 'seed',
         url: u,
@@ -2213,14 +2241,73 @@ export function createPortraitManager(opts = {}) {
     );
   }
 
-  function queryLocalLibrary(query = '', page = 1, pageSize = 12) {
+  function matchesCharacterOwner(item, targetRaw, targetNorm, targetId) {
+    if (!item) return false;
+    const owner = String(item.ownerName || item.normKey || '').trim();
+    const rawKey = String(item.key || '').trim();
+    if (targetNorm && (owner === targetNorm || item.normKey === targetNorm)) return true;
+    if (targetRaw && (owner === targetRaw || rawKey === targetRaw)) return true;
+    if (targetId && (rawKey === targetId || CANONICAL_ID_BY_NAME.get(owner) === targetId)) return true;
+    return false;
+  }
+
+  /**
+   * @param {string} [query]
+   * @param {number} [page]
+   * @param {number} [pageSize]
+   * @param {{ scope?: 'current' | 'inScene' | 'all' | string, targetName?: string, inSceneNames?: string[], themeTag?: string } | null} [filterOpts]
+   */
+  function queryLocalLibrary(query = '', page = 1, pageSize = 12, filterOpts = null) {
     const q = String(query || '').trim().toLowerCase();
-    const filtered = q
-      ? localLibIndex.filter((it) => {
-          const hay = `${it.labelHint || ''} ${it.key || ''} ${it.normKey || ''} ${CANONICAL_ID_BY_NAME.get(it.normKey) || ''}`.toLowerCase();
-          return hay.includes(q);
-        })
-      : localLibIndex;
+    const optsObj = filterOpts && typeof filterOpts === 'object' ? filterOpts : {};
+    const scope =
+      optsObj.scope === 'current' || optsObj.scope === 'inScene' || optsObj.scope === 'all'
+        ? optsObj.scope
+        : 'all';
+    const targetRaw = String(optsObj.targetName || '').trim();
+    const targetNorm = targetRaw ? normalizePortraitAssetKey(targetRaw) : '';
+    const targetId = CANONICAL_ID_BY_NAME.get(targetNorm) || CANONICAL_ID_BY_NAME.get(targetRaw) || '';
+    const themeFilter = String(optsObj.themeTag || '').trim();
+
+    const inSceneNormSet = new Set();
+    if (Array.isArray(optsObj.inSceneNames)) {
+      for (const n of optsObj.inSceneNames) {
+        const clean = String(n || '').trim();
+        if (!clean) continue;
+        inSceneNormSet.add(clean);
+        const nk = normalizePortraitAssetKey(clean);
+        if (nk) inSceneNormSet.add(nk);
+      }
+    }
+
+    const currentItems = targetRaw
+      ? localLibIndex.filter((it) => matchesCharacterOwner(it, targetRaw, targetNorm, targetId))
+      : [];
+    const inSceneItems =
+      inSceneNormSet.size > 0
+        ? localLibIndex.filter((it) => inSceneNormSet.has(it.ownerName || it.normKey) || inSceneNormSet.has(it.key))
+        : [];
+    const allItems = localLibIndex;
+
+    const scopedPool =
+      scope === 'current' ? currentItems : scope === 'inScene' ? inSceneItems : allItems;
+
+    const themeSet = new Set();
+    for (const it of scopedPool) {
+      if (it.themeTag) themeSet.add(it.themeTag);
+    }
+    const availableThemes = Array.from(themeSet);
+
+    let filtered = scopedPool;
+    if (themeFilter && themeFilter !== '全部') {
+      filtered = filtered.filter((it) => it.themeTag === themeFilter);
+    }
+    if (q) {
+      filtered = filtered.filter((it) => {
+        const hay = `${it.labelHint || ''} ${it.ownerName || ''} ${it.themeTag || ''} ${it.key || ''} ${it.normKey || ''} ${CANONICAL_ID_BY_NAME.get(it.normKey) || ''}`.toLowerCase();
+        return hay.includes(q);
+      });
+    }
 
     const total = filtered.length;
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
@@ -2231,6 +2318,13 @@ export function createPortraitManager(opts = {}) {
       page: safePage,
       totalPages,
       total,
+      scope,
+      scopeCounts: {
+        current: currentItems.length,
+        inScene: inSceneItems.length,
+        all: allItems.length,
+      },
+      availableThemes,
     };
   }
 

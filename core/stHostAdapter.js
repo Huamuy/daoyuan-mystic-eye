@@ -1,16 +1,20 @@
 /**
- * Native SillyTavern Host Bridge Adapter (`stHostAdapter.js`) for 《道渊 5.5》 v1.0.0.
+ * Native SillyTavern Host Bridge Adapter (`stHostAdapter.js`) for 《道渊 5.5》 v1.1.0.
  *
- * Strict Host Isolation Guarantees:
+ * Strict Host Isolation & Anti-Blank Guarantees:
  *  - Zero relative host script imports! Resolves via `window.SillyTavern?.getContext()`,
  *    `window.Mvu`, and `window.TavernHelper`.
  *  - Zero chat input box DOM writes!
- *  - Safe MVU read fallback: reads `Mvu.getMvuData({ type: 'message', message_id: selectedFloor })` first,
- *    then gracefully falls back to `{ type: 'chat' }` on opening floor 0, with VWD tuple `safeVal` & `$meta` stripping.
- *  - Five-Layer Portrait Manager integration (`modules/portraitManager.js`) + 45s safety timeout on extra-model lock.
+ *  - Latest-Valid-Floor Anti-Blank Anchoring: Removes manual historical floor stepping; when the user just sent
+ *    a message or AI is currently streaming and the trailing floor lacks a valid `stat_data.主角` snapshot,
+ *    automatically reverse-scans backward to anchor on the most recent floor with valid MVU state (falling back to
+ *    chat-level MVU variables on opening turn 0), preventing any mid-generation blank flash.
+ *  - Built-in Independent Extra-Model Sidecar Engine integration (`extraApiEngine.js`) with non-destructive cache
+ *    merging and 180s reasoning-model timeout tolerance.
  */
 
 import { loadPortraitManager } from './chunkLoader.js';
+import { createExtraApiEngine, normalizeExtraApiConfig } from './extraApiEngine.js';
 import {
   DEFAULT_EXTENSION_SETTINGS,
   EXT_SETTINGS_NAMESPACE,
@@ -24,7 +28,42 @@ import {
   syncExtensionPromptWithHost,
 } from './s012Protocol.js';
 
-const EXTRA_ANALYSIS_LOCK_TIMEOUT_MS = 45_000;
+const EXTRA_ANALYSIS_LOCK_TIMEOUT_MS = 180_000;
+
+function hasValidDaoyuanProtagonistStat(rawStat) {
+  if (!rawStat || typeof rawStat !== 'object') return false;
+  const hero = rawStat.主角;
+  if (!hero || typeof hero !== 'object') return false;
+  return (
+    Object.keys(hero).some((k) => !k.startsWith('$')) &&
+    (hero.姓名 !== undefined ||
+      hero.境界 !== undefined ||
+      hero.气运 !== undefined ||
+      hero.生命 !== undefined)
+  );
+}
+
+function readFloorStatRawAt(stContext, mvu, floorIdx) {
+  if (mvu && typeof mvu.getMvuData === 'function') {
+    try {
+      const msgData = mvu.getMvuData({ type: 'message', message_id: floorIdx });
+      if (hasValidDaoyuanProtagonistStat(msgData?.stat_data)) {
+        return msgData.stat_data;
+      }
+    } catch {
+      // fallback to message object variables
+    }
+  }
+  const msg = Array.isArray(stContext?.chat) ? stContext.chat[floorIdx] : null;
+  if (!msg || typeof msg !== 'object') return null;
+  const swipeId = Number.isInteger(msg.swipe_id) ? msg.swipe_id : 0;
+  const cand =
+    msg.variables?.[swipeId]?.stat_data ||
+    msg.variables?.[0]?.stat_data ||
+    msg.stat_data ||
+    null;
+  return hasValidDaoyuanProtagonistStat(cand) ? cand : null;
+}
 
 /**
  * Waits safely for `Mvu` global initialization with timeout protection.
@@ -50,34 +89,48 @@ export async function waitMvuReadySafe(timeoutMs = 3500) {
 }
 
 /**
- * Safely reads `stat_data` from MVU or chat message variables, stripped of Proxies, VWD tuples, and `$meta` keys.
+ * Reverse-scans chat messages from the end to find the latest floor containing valid `stat_data.主角`
+ * (preventing mid-send / streaming blank flashes), plus the previous valid floor for delta badges.
  * @param {any} stContext
- * @param {string | number} [floorTarget]
  */
-export function readSafeDaoyuanStatData(stContext, floorTarget = 'latest') {
+export function resolveLatestValidFloorSnapshot(stContext) {
   const win = typeof window !== 'undefined' ? window : globalThis;
   const mvu = win?.Mvu;
+  const chat = Array.isArray(stContext?.chat) ? stContext.chat : [];
 
-  let rawStat = null;
+  let latestValidIdx = -1;
+  let latestRawStat = null;
+  let prevValidIdx = -1;
+  let prevRawStat = null;
 
-  if (mvu && typeof mvu.getMvuData === 'function') {
+  for (let i = chat.length - 1; i >= 0; i -= 1) {
+    const raw = readFloorStatRawAt(stContext, mvu, i);
+    if (!raw) continue;
+    if (latestValidIdx < 0) {
+      latestValidIdx = i;
+      latestRawStat = raw;
+    } else {
+      prevValidIdx = i;
+      prevRawStat = raw;
+      break;
+    }
+  }
+
+  // Fallback to MVU latest / chat-level state when opening floor 0 hasn't stamped message variables yet
+  if (!latestRawStat && mvu && typeof mvu.getMvuData === 'function') {
     try {
-      const msgData = mvu.getMvuData({
-        type: 'message',
-        message_id: floorTarget === 'latest' ? 'latest' : Number(floorTarget),
-      });
-      if (msgData?.stat_data && typeof msgData.stat_data === 'object') {
-        rawStat = msgData.stat_data;
+      const msgLatest = mvu.getMvuData({ type: 'message', message_id: 'latest' });
+      if (hasValidDaoyuanProtagonistStat(msgLatest?.stat_data)) {
+        latestRawStat = msgLatest.stat_data;
       }
     } catch {
-      // fallback to chat-level MVU data
+      // ignore
     }
-
-    if (!rawStat) {
+    if (!latestRawStat) {
       try {
         const chatData = mvu.getMvuData({ type: 'chat' });
-        if (chatData?.stat_data && typeof chatData.stat_data === 'object') {
-          rawStat = chatData.stat_data;
+        if (hasValidDaoyuanProtagonistStat(chatData?.stat_data)) {
+          latestRawStat = chatData.stat_data;
         }
       } catch {
         // ignore
@@ -85,48 +138,96 @@ export function readSafeDaoyuanStatData(stContext, floorTarget = 'latest') {
     }
   }
 
-  if (!rawStat && typeof win?.TavernHelper?.getVariables === 'function') {
+  if (!latestRawStat && typeof win?.TavernHelper?.getVariables === 'function') {
     try {
       const vars = win.TavernHelper.getVariables({ type: 'chat' });
-      if (vars?.stat_data && typeof vars.stat_data === 'object') {
-        rawStat = vars.stat_data;
+      if (hasValidDaoyuanProtagonistStat(vars?.stat_data)) {
+        latestRawStat = vars.stat_data;
       }
     } catch {
       // ignore
     }
   }
 
-  if (!rawStat && Array.isArray(stContext?.chat) && stContext.chat.length > 0) {
-    const idx =
-      floorTarget === 'latest'
-        ? stContext.chat.length - 1
-        : Math.max(0, Math.min(stContext.chat.length - 1, Number(floorTarget) || 0));
-    for (let i = idx; i >= 0; i -= 1) {
-      const cand = stContext.chat[i]?.variables?.[0]?.stat_data || stContext.chat[i]?.stat_data;
-      if (cand && typeof cand === 'object') {
-        rawStat = cand;
+  // Fallback display floor number: prefer latestValidIdx, else last assistant message index
+  let displayFloorIdx = latestValidIdx;
+  if (displayFloorIdx < 0 && chat.length > 0) {
+    for (let i = chat.length - 1; i >= 0; i -= 1) {
+      if (chat[i] && !chat[i].is_user) {
+        displayFloorIdx = i;
         break;
       }
     }
   }
 
-  if (!rawStat) return null;
-  return normalizeStatDataTree(rawStat);
+  return {
+    latestValidIdx,
+    prevValidIdx,
+    displayFloorIdx,
+    statData: latestRawStat ? normalizeStatDataTree(latestRawStat) : null,
+    prevStatData: prevRawStat ? normalizeStatDataTree(prevRawStat) : null,
+  };
+}
+
+/**
+ * Safely reads `stat_data` from MVU or chat message variables, stripped of Proxies, VWD tuples, and `$meta` keys.
+ * When `floorTarget === 'latest'`, automatically reverse-anchors on the most recent floor with valid `stat_data.主角`
+ * so newly sent User messages or in-flight AI streams never flash the HUD empty.
+ * @param {any} stContext
+ * @param {string | number} [floorTarget]
+ */
+export function readSafeDaoyuanStatData(stContext, floorTarget = 'latest') {
+  if (floorTarget === 'latest' || floorTarget === undefined || floorTarget === null) {
+    return resolveLatestValidFloorSnapshot(stContext).statData;
+  }
+  const win = typeof window !== 'undefined' ? window : globalThis;
+  const mvu = win?.Mvu;
+  const idx = Number(floorTarget);
+  if (Number.isInteger(idx) && idx >= 0) {
+    const exact = readFloorStatRawAt(stContext, mvu, idx);
+    if (exact) return normalizeStatDataTree(exact);
+  }
+  return resolveLatestValidFloorSnapshot(stContext).statData;
 }
 
 /**
  * Scans SillyTavern `chat` messages up to 60 floors back with Swipe-level caching.
  */
-export function readAggregatedSidecarFromChat(stContext, floorTarget = 'latest') {
+export function readAggregatedSidecarFromChat(stContext, maxFloorIdx = -1) {
   const chat = Array.isArray(stContext?.chat) ? stContext.chat : [];
   if (chat.length === 0) {
     return { 在场: {}, 气运补全: {}, ext_panels: {}, latestFloorNames: [] };
   }
-  const maxIdx =
-    floorTarget === 'latest'
-      ? chat.length - 1
-      : Math.max(0, Math.min(chat.length - 1, Number(floorTarget) || 0));
-  return collectRecentCharacterSidecars(chat, maxIdx, 60);
+  const safeMaxIdx =
+    Number.isInteger(maxFloorIdx) && maxFloorIdx >= 0
+      ? Math.min(chat.length - 1, maxFloorIdx)
+      : chat.length - 1;
+  return collectRecentCharacterSidecars(chat, safeMaxIdx, 60);
+}
+
+function mergeSidecarWithExtraOverride(baseSidecar, extraOverride) {
+  if (!extraOverride || typeof extraOverride !== 'object') return baseSidecar;
+  const baseInScene = baseSidecar?.在场 || {};
+  const extraInScene = extraOverride.在场 || {};
+  const mergedInScene = { ...baseInScene };
+  for (const [k, v] of Object.entries(extraInScene)) {
+    if (!k || !v || typeof v !== 'object') continue;
+    mergedInScene[k] = mergedInScene[k]
+      ? { ...mergedInScene[k], ...v }
+      : { ...v };
+  }
+  const mergedLatestNames = Array.from(
+    new Set([
+      ...(Array.isArray(baseSidecar?.latestFloorNames) ? baseSidecar.latestFloorNames : []),
+      ...Object.keys(extraInScene),
+    ])
+  );
+  return {
+    在场: mergedInScene,
+    气运补全: { ...(baseSidecar?.气运补全 || {}), ...(extraOverride.气运补全 || {}) },
+    ext_panels: { ...(baseSidecar?.ext_panels || {}), ...(extraOverride.ext_panels || {}) },
+    latestFloorNames: mergedLatestNames,
+  };
 }
 
 /**
@@ -134,16 +235,19 @@ export function readAggregatedSidecarFromChat(stContext, floorTarget = 'latest')
  */
 export function createStHostAdapter() {
   const win = typeof window !== 'undefined' ? window : globalThis;
-  let selectedFloor = 'latest';
   let focusedSystemFortune = '';
   let mvuExtraAnalysisLock = false;
   let extraLockTimer = null;
   let portraitManager = null;
   let portraitInitPromise = null;
+  /** @type {Map<string, any>} */
+  const extraSidecarCache = new Map();
   /** @type {Set<(partial: Record<string, any>) => void>} */
   const settingsListeners = new Set();
   /** @type {Set<(rev: number, reason: string) => void>} */
   const portraitListeners = new Set();
+  /** @type {Set<(status: any) => void>} */
+  const extraApiStatusListeners = new Set();
 
   function getStContext() {
     return win?.SillyTavern?.getContext?.() || null;
@@ -151,7 +255,7 @@ export function createStHostAdapter() {
 
   function getSettings() {
     const ctx = getStContext();
-    if (!ctx) return { ...DEFAULT_EXTENSION_SETTINGS };
+    if (!ctx) return { ...DEFAULT_EXTENSION_SETTINGS, extraApi: normalizeExtraApiConfig(null) };
     if (!ctx.extensionSettings) ctx.extensionSettings = {};
     return ensureAndMigrateExtensionSettings(ctx.extensionSettings);
   }
@@ -163,8 +267,14 @@ export function createStHostAdapter() {
       if (typeof partial.focusedSystemFortune === 'string') {
         focusedSystemFortune = partial.focusedSystemFortune;
       }
-      const { focusedSystemFortune: _omit, ...persisted } = partial;
+      const { focusedSystemFortune: _omit, extraApi: rawExtraApi, ...persisted } = partial;
       Object.assign(current, persisted);
+      if (rawExtraApi && typeof rawExtraApi === 'object') {
+        current.extraApi = normalizeExtraApiConfig({
+          ...(current.extraApi || {}),
+          ...rawExtraApi,
+        });
+      }
       if (ctx?.extensionSettings) {
         ctx.extensionSettings[EXT_SETTINGS_NAMESPACE] = current;
       }
@@ -173,6 +283,26 @@ export function createStHostAdapter() {
       }
     }
     return current;
+  }
+
+  function getLatestNarrativeText() {
+    const ctx = getStContext();
+    const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
+    for (let i = chat.length - 1; i >= 0; i -= 1) {
+      const m = chat[i];
+      if (!m || m.is_user) continue;
+      const text =
+        (Array.isArray(m.swipes) && Number.isInteger(m.swipe_id) && m.swipes[m.swipe_id]) ||
+        m.mes ||
+        '';
+      if (String(text).trim()) return String(text);
+    }
+    return '';
+  }
+
+  function getChatFloorCacheKey(ctx, floorIdx) {
+    const chatKey = String(ctx?.chatId || ctx?.characterId || 'default');
+    return `${chatKey}::${floorIdx >= 0 ? floorIdx : 'latest'}`;
   }
 
   async function ensurePortraitManager() {
@@ -205,77 +335,30 @@ export function createStHostAdapter() {
     return portraitInitPromise;
   }
 
-  function getAssistantFloorIndices(ctx) {
-    const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
-    const indices = [];
-    for (let i = 0; i < chat.length; i += 1) {
-      if (chat[i] && !chat[i].is_user) indices.push(i);
-    }
-    return indices;
-  }
-
-  function getFloorOptions(ctx) {
-    const aiIndices = getAssistantFloorIndices(ctx);
-    if (aiIndices.length === 0) return [];
-    const options = [{ id: 'latest', label: `最新层 (#${aiIndices[aiIndices.length - 1]})` }];
-    const recent = aiIndices.slice(-16).reverse();
-    for (const idx of recent) {
-      options.push({ id: String(idx), label: `#${idx}` });
-    }
-    return options;
-  }
-
-  function resolveEffectiveFloorIndex(ctx) {
-    const aiIndices = getAssistantFloorIndices(ctx);
-    if (aiIndices.length === 0) return { currentIdx: -1, prevIdx: -1, canPrev: false, canNext: false, isLatest: true };
-    const latestIdx = aiIndices[aiIndices.length - 1];
-    const currentIdx =
-      selectedFloor === 'latest'
-        ? latestIdx
-        : aiIndices.includes(Number(selectedFloor))
-          ? Number(selectedFloor)
-          : latestIdx;
-    const pos = aiIndices.indexOf(currentIdx);
-    const prevIdx = pos > 0 ? aiIndices[pos - 1] : -1;
-    return {
-      currentIdx,
-      prevIdx,
-      canPrev: pos > 0,
-      canNext: pos >= 0 && pos < aiIndices.length - 1,
-      isLatest: selectedFloor === 'latest' || currentIdx === latestIdx,
-      aiIndices,
-    };
-  }
-
-  function stepFloor(delta) {
-    const ctx = getStContext();
-    const { currentIdx, aiIndices } = resolveEffectiveFloorIndex(ctx);
-    if (!aiIndices || aiIndices.length <= 1 || currentIdx < 0) return false;
-    const pos = aiIndices.indexOf(currentIdx);
-    const nextPos = Math.max(0, Math.min(aiIndices.length - 1, pos + delta));
-    if (nextPos === pos) return false;
-    selectedFloor = nextPos === aiIndices.length - 1 ? 'latest' : String(aiIndices[nextPos]);
-    return true;
-  }
-
   function getSnapshot() {
     const ctx = getStContext();
     const settings = getSettings();
-    const floorNav = resolveEffectiveFloorIndex(ctx);
-    const statData = readSafeDaoyuanStatData(ctx, selectedFloor);
-    const prevStatData = floorNav.prevIdx >= 0 ? readSafeDaoyuanStatData(ctx, floorNav.prevIdx) : null;
+    const resolved = resolveLatestValidFloorSnapshot(ctx);
+    const statData = resolved.statData;
+    const prevStatData = resolved.prevStatData;
     const activeOnDaoyuan = isDaoyuanCardActive(ctx, statData);
-    const sidecarData = activeOnDaoyuan
-      ? readAggregatedSidecarFromChat(ctx, selectedFloor)
+
+    let sidecarData = activeOnDaoyuan
+      ? readAggregatedSidecarFromChat(ctx, resolved.displayFloorIdx)
       : { 在场: {}, 气运补全: {}, ext_panels: {}, latestFloorNames: [] };
 
-    const floors = getFloorOptions(ctx);
+    if (activeOnDaoyuan) {
+      const cacheKey = getChatFloorCacheKey(ctx, resolved.displayFloorIdx);
+      const cachedExtra = extraSidecarCache.get(cacheKey);
+      if (cachedExtra) {
+        sidecarData = mergeSidecarWithExtraOverride(sidecarData, cachedExtra);
+      }
+    }
+
     const floorLabel =
-      floorNav.currentIdx >= 0
-        ? floorNav.isLatest
-          ? `最新 #${floorNav.currentIdx}`
-          : `快照 #${floorNav.currentIdx}`
-        : '开局初层';
+      resolved.displayFloorIdx >= 0
+        ? `#${resolved.displayFloorIdx} · 最新楼层`
+        : '开局初层 · 最新楼层';
 
     return {
       statData: statData || { 世界: {}, 主角: { 气运: {} } },
@@ -285,14 +368,41 @@ export function createStHostAdapter() {
       activeOnDaoyuan,
       portraits: settings.customPortraits || {},
       portraitRev: portraitManager ? portraitManager.getPortraitRevision() : 0,
-      floorId: selectedFloor,
+      floorId: resolved.displayFloorIdx >= 0 ? resolved.displayFloorIdx : 'latest',
       floorLabel,
-      isLatestFloor: floorNav.isLatest,
-      canPrevFloor: floorNav.canPrev,
-      canNextFloor: floorNav.canNext,
-      floors,
+      isLatestFloor: true,
+      canPrevFloor: false,
+      canNextFloor: false,
+      extraApiStatus: extraApiEngine.getStatus(),
     };
   }
+
+  const extraApiEngine = createExtraApiEngine({
+    getSettings,
+    getSnapshot,
+    getLatestNarrativeText,
+    onSidecarParsed: (parsed) => {
+      const ctx = getStContext();
+      const resolved = resolveLatestValidFloorSnapshot(ctx);
+      const cacheKey = getChatFloorCacheKey(ctx, resolved.displayFloorIdx);
+      extraSidecarCache.set(cacheKey, parsed);
+      // Keep cache bounded to 16 recent floors
+      if (extraSidecarCache.size > 16) {
+        const firstKey = extraSidecarCache.keys().next().value;
+        if (firstKey) extraSidecarCache.delete(firstKey);
+      }
+    },
+    onStatusChange: (nextStatus) => {
+      for (const cb of extraApiStatusListeners) {
+        try {
+          cb(nextStatus);
+        } catch {
+          // ignore
+        }
+      }
+    },
+    isSandbox: false,
+  });
 
   function syncPrompt(isExtraAnalysis = false) {
     const ctx = getStContext();
@@ -304,7 +414,7 @@ export function createStHostAdapter() {
       statData,
       settings,
       focusedSystemFortune,
-      isExtraAnalysis: isExtraAnalysis || mvuExtraAnalysisLock,
+      isExtraAnalysis: isExtraAnalysis || mvuExtraAnalysisLock || extraApiEngine.isRunning(),
     });
   }
 
@@ -322,7 +432,6 @@ export function createStHostAdapter() {
       extraLockTimer = null;
     }
     if (mvuExtraAnalysisLock) {
-      // 45s safety timeout so an aborted MVU extra-model parse can never lock prompt injection forever
       extraLockTimer = setTimeout(() => {
         mvuExtraAnalysisLock = false;
         extraLockTimer = null;
@@ -353,8 +462,10 @@ export function createStHostAdapter() {
       clearTimeout(extraLockTimer);
       extraLockTimer = null;
     }
+    extraSidecarCache.clear();
     settingsListeners.clear();
     portraitListeners.clear();
+    extraApiStatusListeners.clear();
     portraitManager?.destroy?.();
     portraitManager = null;
     portraitInitPromise = null;
@@ -375,6 +486,14 @@ export function createStHostAdapter() {
       if (typeof cb === 'function') settingsListeners.add(cb);
       return () => settingsListeners.delete(cb);
     },
+    onExtraApiStatusChange: (cb) => {
+      if (typeof cb === 'function') extraApiStatusListeners.add(cb);
+      return () => extraApiStatusListeners.delete(cb);
+    },
+    getExtraApiStatus: () => extraApiEngine.getStatus(),
+    fetchExtraApiModels: (overrideCfg) => extraApiEngine.fetchAvailableModels(overrideCfg),
+    testExtraApiConnection: (overrideCfg) => extraApiEngine.testConnection(overrideCfg),
+    runExtraSidecarAnalysis: (runOpts) => extraApiEngine.runSidecarAnalysis(runOpts),
     onUpdateSettings: (partial) => {
       saveSettings(partial);
       syncPrompt(false);
@@ -386,12 +505,8 @@ export function createStHostAdapter() {
         }
       }
     },
-    onSelectFloor: (floorId) => {
-      selectedFloor = floorId || 'latest';
-    },
-    stepFloor,
     resetFloorToLatest: () => {
-      selectedFloor = 'latest';
+      // Latest-floor-only mode: kept as no-op for caller compatibility
     },
     setExtraAnalysisLock,
     getExtraAnalysisLock: () => mvuExtraAnalysisLock,

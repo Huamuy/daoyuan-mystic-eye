@@ -1,0 +1,157 @@
+/**
+ * Standardized Global Frontend JS API Bridge (`window.DaoyuanMysticEye`) for 《道渊 5.5》.
+ *
+ * Allows SillyTavern worldbook scripts, regex panels, or companion themes to inspect HUD state,
+ * control drawer/character views, trigger portrait rescans, invoke independent extra-model parsing,
+ * and subscribe to live updates — while strictly never exposing raw API keys.
+ */
+
+import { sanitizeExtraApiForPublic } from './extraApiEngine.js';
+
+export const DAOYUAN_API_VERSION = '1.1.0';
+
+function safeCloneJson(val) {
+  try {
+    return JSON.parse(JSON.stringify(val));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Mounts `window.DaoyuanMysticEye` and returns `{ api, emit, destroy }`.
+ * @param {{
+ *   win?: Window & typeof globalThis,
+ *   adapter: any,
+ *   hud: any,
+ * }} opts
+ */
+export function createPluginApiBridge({ win, adapter, hud }) {
+  const targetWin = win || (typeof window !== 'undefined' ? window : globalThis);
+  /** @type {Set<(event: { type: string, payload?: any, timestamp: number }) => void>} */
+  const subscribers = new Set();
+
+  function emit(type, payload) {
+    const evt = { type, payload, timestamp: Date.now() };
+    for (const fn of subscribers) {
+      try {
+        fn(evt);
+      } catch {
+        // isolate subscriber errors
+      }
+    }
+  }
+
+  function getSafeSnapshot() {
+    const snap = adapter?.getSnapshot?.() || {};
+    const cloned = safeCloneJson({
+      statData: snap.statData || {},
+      sidecarData: snap.sidecarData || {},
+      activeOnDaoyuan: Boolean(snap.activeOnDaoyuan),
+      floorId: snap.floorId ?? 'latest',
+      floorLabel: snap.floorLabel || '',
+      isLatestFloor: true,
+      portraitRev: snap.portraitRev || 0,
+      extraApiStatus: adapter?.getExtraApiStatus?.() || { state: 'idle', message: '' },
+      hudState: hud?.getStateForDebug?.() || null,
+      settings: {
+        ...(snap.settings || {}),
+        extraApi: sanitizeExtraApiForPublic(snap.settings?.extraApi),
+      },
+    });
+    return cloned || {};
+  }
+
+  const api = {
+    getVersion: () => DAOYUAN_API_VERSION,
+    getSnapshot: () => getSafeSnapshot(),
+    open: () => {
+      hud?.openDrawer?.();
+      emit('drawer', { open: true });
+    },
+    close: () => {
+      hud?.closeDrawer?.();
+      emit('drawer', { open: false });
+    },
+    toggle: () => {
+      hud?.toggleMinimized?.();
+      const open = Boolean(hud?.getStateForDebug?.()?.isDrawerOpen);
+      emit('drawer', { open });
+      return open;
+    },
+    openCharacter: (charName) => {
+      hud?.openCharDetail?.(String(charName || '').trim());
+    },
+    openSystemPivot: (fortuneName) => {
+      hud?.openUserSystemPivot?.(String(fortuneName || '').trim());
+    },
+    refresh: async (force = true) => {
+      await hud?.refresh?.(Boolean(force));
+      emit('snapshot', { reason: 'manual-refresh' });
+    },
+    rescanPortraits: async (allowRemote = false) => {
+      const res = (await adapter?.triggerPortraitRescan?.(Boolean(allowRemote))) || null;
+      hud?.handlePortraitUpdate?.();
+      emit('portrait', { report: res });
+      return res;
+    },
+    bindCharacterPortrait: async (charName, url) => {
+      const cleanName = String(charName || '').trim();
+      const cleanUrl = String(url || '').trim();
+      if (!cleanName || !cleanUrl) {
+        throw new Error('bindCharacterPortrait requires non-empty charName and url');
+      }
+      const pm = await adapter?.ensurePortraitManager?.();
+      if (!pm) throw new Error('Portrait manager is unavailable');
+      const bound = await pm.bindCustomPortraitUrl(cleanName, cleanUrl);
+      hud?.handlePortraitUpdate?.();
+      emit('portrait', { charName: cleanName, bound: true });
+      return bound;
+    },
+    runExtraAnalysis: async (runOpts = {}) => {
+      if (typeof adapter?.runExtraSidecarAnalysis !== 'function') {
+        return { ok: false, error: '当前宿主未挂载独立解析引擎' };
+      }
+      const res = await adapter.runExtraSidecarAnalysis({ force: true, ...(runOpts || {}) });
+      await hud?.refresh?.(true);
+      emit('extra-api', { ok: Boolean(res?.ok), inSceneCount: res?.inSceneCount || 0 });
+      return res;
+    },
+    getApiConfig: () => {
+      const settings = adapter?.getSettings?.() || adapter?.getSnapshot?.()?.settings || {};
+      return sanitizeExtraApiForPublic(settings.extraApi);
+    },
+    updateApiConfig: (partial) => {
+      if (!partial || typeof partial !== 'object') return api.getApiConfig();
+      const current = adapter?.getSettings?.()?.extraApi || adapter?.getSnapshot?.()?.settings?.extraApi || {};
+      const next = { ...current, ...partial };
+      adapter?.onUpdateSettings?.({ extraApi: next });
+      emit('settings', { extraApi: sanitizeExtraApiForPublic(next) });
+      return api.getApiConfig();
+    },
+    subscribe: (listener) => {
+      if (typeof listener !== 'function') return () => {};
+      subscribers.add(listener);
+      return () => {
+        subscribers.delete(listener);
+      };
+    },
+  };
+
+  if (targetWin && typeof targetWin === 'object') {
+    targetWin.DaoyuanMysticEye = api;
+  }
+
+  function destroy() {
+    subscribers.clear();
+    if (targetWin && targetWin.DaoyuanMysticEye === api) {
+      try {
+        delete targetWin.DaoyuanMysticEye;
+      } catch {
+        targetWin.DaoyuanMysticEye = undefined;
+      }
+    }
+  }
+
+  return { api, emit, destroy };
+}

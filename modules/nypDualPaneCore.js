@@ -471,29 +471,50 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     if (st.targetEl) { st.targetEl.classList.remove('nyp-flip-hidden'); st.targetEl = null; }
   };
 
-  const getStageRelCenter = (el) => {
-    if (!el || !stage) return null;
+  const getPaneRelCenter = (paneEl, el) => {
+    if (!paneEl || !el) return null;
     const r = el.getBoundingClientRect();
-    const sr = stage.getBoundingClientRect();
-    if (!r || !sr || r.width < 4 || r.height < 4) return null;
-    return { cx: r.left - sr.left + r.width / 2, cy: r.top - sr.top + r.height / 2 };
+    const pr = paneEl.getBoundingClientRect();
+    if (!r || !pr || r.width < 4 || r.height < 4) return null;
+    return {
+      cx: r.left - pr.left + r.width / 2,
+      cy: r.top - pr.top + r.height / 2,
+      width: r.width,
+      height: r.height,
+    };
   };
 
+  const isRealPortraitSrc = (src) => {
+    const s = String(src || '').trim();
+    if (!s) return false;
+    if (/^data:image\/svg\+xml/i.test(s) && s.includes('nyp-crest-svg')) return false;
+    return true;
+  };
+
+  /**
+   * Pane-clipped bounded L1 <-> L2 portrait transition proxy:
+   * - Strictly mounted inside `leftPane` / `rightPane` (which has `overflow: hidden`) so it can NEVER cross the center divider.
+   * - Always uses bounded ~56px avatar geometry with gentle scale (1.0 <-> 1.18) and border-radius morph (`12px` <-> `50%`).
+   * - Automatically skipped for `.is-no-art` or ink-seal fallback targets (clean fade-only).
+   */
   const runCircularFocusProxy = (side, fromCenter, toEl, imgSrc, isOpening) => {
-    if (reduceMotion || isNarrowMobile() || !stage || !fromCenter || !toEl || !imgSrc) return;
-    const toCenter = getStageRelCenter(toEl);
+    const paneEl = side === 'left' ? leftPane : rightPane;
+    if (reduceMotion || isNarrowMobile() || !paneEl || !fromCenter || !toEl || !isRealPortraitSrc(imgSrc)) {
+      return;
+    }
+    const toCenter = getPaneRelCenter(paneEl, toEl);
     if (!toCenter) return;
     clearFlip(side);
     const st = flipState[side];
     const myToken = st.token;
 
-    const toRect = toEl.getBoundingClientRect();
-    const targetDia = Math.max(40, Math.round(toRect?.width || 56));
-    const halfDia = targetDia / 2;
+    // Strictly bounded ~56px base diameter — never inherit a ~220px `.nyp-char-art-box` width
+    const baseDia = 56;
+    const halfDia = baseDia / 2;
     const proxy = document.createElement('div');
     proxy.className = 'nyp-flip-circle';
-    proxy.style.width = `${targetDia}px`;
-    proxy.style.height = `${targetDia}px`;
+    proxy.style.width = `${baseDia}px`;
+    proxy.style.height = `${baseDia}px`;
     proxy.style.left = `${Math.round(toCenter.cx - halfDia)}px`;
     proxy.style.top = `${Math.round(toCenter.cy - halfDia)}px`;
     const img = document.createElement('img');
@@ -504,29 +525,41 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
 
     const dx = fromCenter.cx - toCenter.cx;
     const dy = fromCenter.cy - toCenter.cy;
-    proxy.style.transform = `translate3d(${dx.toFixed(1)}px,${dy.toFixed(1)}px,0) scale(${isOpening ? 1.4 : 1})`;
-    proxy.style.opacity = isOpening ? '0.96' : '0.92';
+    proxy.style.borderRadius = isOpening ? '12px' : '50%';
+    proxy.style.transform = `translate3d(${dx.toFixed(1)}px,${dy.toFixed(1)}px,0) scale(${isOpening ? 1.18 : 1})`;
+    proxy.style.opacity = isOpening ? '0.94' : '0.9';
 
-    if (isOpening) { toEl.classList.add('nyp-flip-hidden'); st.targetEl = toEl; }
+    if (isOpening) {
+      toEl.classList.add('nyp-flip-hidden');
+      st.targetEl = toEl;
+    }
     st.proxy = proxy;
-    stage.appendChild(proxy);
+    paneEl.appendChild(proxy);
 
     void proxy.offsetWidth;
-    proxy.style.transition = 'transform 0.26s cubic-bezier(0.22,1,0.36,1), opacity 0.24s cubic-bezier(0.22,1,0.36,1)';
-    proxy.style.transform = `translate3d(0px,0px,0) scale(${isOpening ? 1 : 1.28})`;
+    proxy.style.transition =
+      'transform 0.25s cubic-bezier(0.22,1,0.36,1), opacity 0.22s cubic-bezier(0.22,1,0.36,1), border-radius 0.25s cubic-bezier(0.22,1,0.36,1)';
+    proxy.style.borderRadius = isOpening ? '50%' : '12px';
+    proxy.style.transform = `translate3d(0px,0px,0) scale(${isOpening ? 1 : 1.16})`;
     if (!isOpening) proxy.style.opacity = '0';
 
     const finish = () => {
       if (st.token !== myToken) return;
-      if (st.timer) { clearTimeout(st.timer); st.timer = null; }
-      if (st.targetEl) { st.targetEl.classList.remove('nyp-flip-hidden'); st.targetEl = null; }
+      if (st.timer) {
+        clearTimeout(st.timer);
+        st.timer = null;
+      }
+      if (st.targetEl) {
+        st.targetEl.classList.remove('nyp-flip-hidden');
+        st.targetEl = null;
+      }
       if (st.proxy?.parentNode) st.proxy.parentNode.removeChild(st.proxy);
       st.proxy = null;
     };
     proxy.addEventListener('transitionend', (ev) => {
       if (ev.target === proxy && ev.propertyName === 'transform') finish();
     });
-    st.timer = setTimeout(finish, 310);
+    st.timer = setTimeout(finish, 300);
   };
 
   const applyLayerState = (layerEl, active, side, seq, immediate) => {
@@ -730,24 +763,37 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       const tabShell = view.querySelector('.nyp-vision-tabs-shell');
       const tabBar = view.querySelector('.nyp-vision-tabs');
 
+      const activateVisionTab = (targetId) => {
+        if (!targetId) return;
+        view.setAttribute('data-active-vision', targetId);
+        let activeTabEl = null;
+        view.querySelectorAll('.nyp-vision-tab[data-vision-module]').forEach((b) => {
+          const match = b.getAttribute('data-vision-module') === targetId;
+          b.classList.toggle('is-active', match);
+          b.setAttribute('aria-selected', match ? 'true' : 'false');
+          if (match) activeTabEl = b;
+        });
+        view.querySelectorAll('.nyp-vision-panel[data-vision-panel]').forEach((p) => {
+          p.classList.toggle('is-active', p.getAttribute('data-vision-panel') === targetId);
+        });
+        if (activeTabEl && tabBar && tabBar.scrollWidth > tabBar.clientWidth) {
+          const tLeft = activeTabEl.offsetLeft;
+          const tRight = tLeft + activeTabEl.offsetWidth;
+          if (tLeft < tabBar.scrollLeft) {
+            tabBar.scrollLeft = Math.max(0, tLeft - 8);
+          } else if (tRight > tabBar.scrollLeft + tabBar.clientWidth) {
+            tabBar.scrollLeft = tRight - tabBar.clientWidth + 8;
+          }
+        }
+        syncVisionTabShell(tabShell);
+        callbacks.onVisionTabChange?.(charName, targetId);
+      };
+
       view.querySelectorAll('.nyp-vision-tab[data-vision-module]').forEach((tabBtn) => {
         tabBtn.addEventListener('click', (ev) => {
+          ev.preventDefault();
           ev.stopPropagation();
-          const targetId = tabBtn.getAttribute('data-vision-module') || '';
-          view.setAttribute('data-active-vision', targetId);
-          view.querySelectorAll('.nyp-vision-tab[data-vision-module]').forEach((b) => {
-            const match = b.getAttribute('data-vision-module') === targetId;
-            b.classList.toggle('is-active', match);
-            b.setAttribute('aria-selected', match ? 'true' : 'false');
-          });
-          view.querySelectorAll('.nyp-vision-panel[data-vision-panel]').forEach((p) => {
-            p.classList.toggle('is-active', p.getAttribute('data-vision-panel') === targetId);
-          });
-          try {
-            tabBtn.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: reduceMotion ? 'auto' : 'smooth' });
-          } catch {}
-          setTimeout(() => syncVisionTabShell(tabShell), 60);
-          callbacks.onVisionTabChange?.(charName, targetId);
+          activateVisionTab(tabBtn.getAttribute('data-vision-module') || '');
         });
       });
 
@@ -948,10 +994,14 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       return;
     }
     const mobile = isNarrowMobile();
-    const srcImg = sourceRowEl?.querySelector('.nyp-char-art-img');
-    const srcArtBox = sourceRowEl?.querySelector('.nyp-char-art-box');
-    const fromCenter = !mobile && !immediate && !reduceMotion && srcImg && srcArtBox ? getStageRelCenter(srcArtBox) : null;
+    const isNoArtRow = Boolean(sourceRowEl?.classList?.contains('is-no-art'));
+    const srcImg = !isNoArtRow ? sourceRowEl?.querySelector('.nyp-char-art-img') : null;
+    const srcArtBox = !isNoArtRow ? sourceRowEl?.querySelector('.nyp-char-art-box') : null;
     const imgSrc = srcImg?.getAttribute('src') || '';
+    const fromCenter =
+      !mobile && !immediate && !reduceMotion && !isNoArtRow && srcImg && srcArtBox && isRealPortraitSrc(imgSrc)
+        ? getPaneRelCenter(leftPane, srcArtBox)
+        : null;
 
     if (mobile && rightPane?.classList.contains('is-right-open')) closeRightUser({ immediate });
     const seq = ++animSeq.left;
@@ -963,7 +1013,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     syncStageClasses();
     callbacks.onPaneOpenChange?.('left', true);
 
-    if (fromCenter && imgSrc) {
+    if (fromCenter && isRealPortraitSrc(imgSrc)) {
       void stage.offsetWidth;
       const targetAvatar = leftL2.querySelector('.nyp-char-l2-head.is-active .nyp-circle-avatar-btn');
       if (targetAvatar) runCircularFocusProxy('left', fromCenter, targetAvatar, imgSrc, true);
@@ -979,8 +1029,11 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     const activeKey = leftPane.getAttribute('data-active-char') || '';
     const srcAvatar = leftL2.querySelector('.nyp-char-l2-head.is-active .nyp-circle-avatar-btn');
     const srcImg = srcAvatar?.querySelector('img');
-    const fromCenter = !mobile && !immediate && !reduceMotion && srcAvatar && srcImg ? getStageRelCenter(srcAvatar) : null;
     const imgSrc = srcImg?.getAttribute('src') || '';
+    const fromCenter =
+      !mobile && !immediate && !reduceMotion && srcAvatar && srcImg && isRealPortraitSrc(imgSrc)
+        ? getPaneRelCenter(leftPane, srcAvatar)
+        : null;
 
     leftPane.classList.remove('is-left-open');
     applyLayerState(leftL2, false, 'left', seq, immediate);
@@ -988,14 +1041,16 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     syncStageClasses();
     callbacks.onPaneOpenChange?.('left', false);
 
-    if (fromCenter && activeKey && imgSrc) {
+    if (fromCenter && activeKey && isRealPortraitSrc(imgSrc)) {
       void stage.offsetWidth;
       let targetRow = null;
       leftPane.querySelectorAll('.nyp-char-row[data-char-key]').forEach((r) => {
         if (r.getAttribute('data-char-key') === activeKey) targetRow = r;
       });
-      const targetBox = targetRow?.querySelector('.nyp-char-art-box');
-      if (targetBox) runCircularFocusProxy('left', fromCenter, targetBox, imgSrc, false);
+      if (targetRow && !targetRow.classList.contains('is-no-art')) {
+        const targetBox = targetRow.querySelector('.nyp-char-art-box');
+        if (targetBox) runCircularFocusProxy('left', fromCenter, targetBox, imgSrc, false);
+      }
     }
     setTimeout(syncAllRails, 40);
   };
@@ -1008,8 +1063,11 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     const mobile = isNarrowMobile();
     const srcImg = rightPane.querySelector('.nyp-user-l1-img');
     const srcWrap = rightPane.querySelector('.nyp-user-l1-art-wrap');
-    const fromCenter = !mobile && !immediate && !reduceMotion && srcImg && srcWrap ? getStageRelCenter(srcWrap) : null;
     const imgSrc = srcImg?.getAttribute('src') || '';
+    const fromCenter =
+      !mobile && !immediate && !reduceMotion && srcImg && srcWrap && isRealPortraitSrc(imgSrc)
+        ? getPaneRelCenter(rightPane, srcWrap)
+        : null;
 
     if (mobile && leftPane?.classList.contains('is-left-open')) closeLeftChar({ immediate });
     const seq = ++animSeq.right;
@@ -1020,7 +1078,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     syncStageClasses();
     callbacks.onPaneOpenChange?.('right', true);
 
-    if (fromCenter && imgSrc) {
+    if (fromCenter && isRealPortraitSrc(imgSrc)) {
       void stage.offsetWidth;
       const targetAvatar = rightL2.querySelector('.nyp-user-l2-head .nyp-circle-avatar-btn');
       if (targetAvatar) runCircularFocusProxy('right', fromCenter, targetAvatar, imgSrc, true);
@@ -1036,8 +1094,11 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     clearFlip('right');
     const srcAvatar = rightL2.querySelector('.nyp-user-l2-head .nyp-circle-avatar-btn');
     const srcImg = srcAvatar?.querySelector('img');
-    const fromCenter = !mobile && !immediate && !reduceMotion && srcAvatar && srcImg ? getStageRelCenter(srcAvatar) : null;
     const imgSrc = srcImg?.getAttribute('src') || '';
+    const fromCenter =
+      !mobile && !immediate && !reduceMotion && srcAvatar && srcImg && isRealPortraitSrc(imgSrc)
+        ? getPaneRelCenter(rightPane, srcAvatar)
+        : null;
 
     rightPane.classList.remove('is-right-open');
     applyLayerState(rightL2, false, 'right', seq, immediate);
@@ -1045,7 +1106,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     syncStageClasses();
     callbacks.onPaneOpenChange?.('right', false);
 
-    if (fromCenter && imgSrc) {
+    if (fromCenter && isRealPortraitSrc(imgSrc)) {
       void stage.offsetWidth;
       const targetWrap = rightPane.querySelector('.nyp-user-l1-art-wrap');
       if (targetWrap) runCircularFocusProxy('right', fromCenter, targetWrap, imgSrc, false);

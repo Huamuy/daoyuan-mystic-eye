@@ -269,6 +269,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
   let shadowRoot = null;
   let activeLightboxEl = null;
   let activeLightboxCleanup = null;
+  let isApiPopoverOpen = false;
+  let apiPopoverCleanup = null;
+  let apiPopoverModels = [];
+  let apiPopoverStatus = { state: 'idle', message: '' };
 
   let hostListenersBound = false;
   let lastDeviceMode = null;
@@ -279,11 +283,12 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
   let isDrawerOpen = !embedded ? false : true;
   let destroyed = false;
 
-  // Persistent L2 & scroll memory across floor switches / portrait updates (Constraint #3)
+  // Persistent L2 & scroll memory across redraws / portrait updates (Constraint #3 + Clue #2)
   const uiMem = {
     leftL2Open: false,
     rightL2Open: false,
     activeCharKey: '',
+    activeCharName: '',
     activeVisionByChar: {},
     qyFilter: 'all',
     openQyKeys: new Set(),
@@ -444,12 +449,13 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     return clampCoords(Number(st.desktopDrawerPos.left), Number(st.desktopDrawerPos.top), hudW, maxH, 10);
   }
 
-  function syncDrawerOriginToOrb(mode, dPos, hudW, maxH, settings) {
+  function syncDrawerOriginToOrb(mode, dPos, _hudW, _maxH, settings) {
     if (!floatingDrawerEl || !dPos) return;
     const orbPos = getSafeOrbCoords(mode, settings);
     const { w: orbW, h: orbH } = getOrbDimensions(mode);
-    const ox = Math.max(0, Math.min(hudW, Math.round(orbPos.left + orbW / 2 - dPos.left)));
-    const oy = Math.max(0, Math.min(maxH, Math.round(orbPos.top + orbH / 2 - dPos.top)));
+    // Exact live orb center relative to drawer top-left (never clamped so radial zoom aims directly at the orb)
+    const ox = Math.round(orbPos.left + orbW / 2 - dPos.left);
+    const oy = Math.round(orbPos.top + orbH / 2 - dPos.top);
     floatingDrawerEl.style.setProperty('--nyp-origin-x', `${ox}px`);
     floatingDrawerEl.style.setProperty('--nyp-origin-y', `${oy}px`);
   }
@@ -517,12 +523,18 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
   function openFloatingDrawer(persist = true) {
     isDrawerOpen = true;
     const snap = hostAdapter.getSnapshot();
+    // Clue #2 guard: ensure remembered L2 character is hydrated & active BEFORE first visible frame
+    const wrapEl = shadowRoot?.querySelector?.('.nyp-wrap');
+    if (wrapEl && uiMem.leftL2Open && uiMem.activeCharKey) {
+      wrapEl.__nypOpenLeftChar?.(uiMem.activeCharKey, null, { immediate: true });
+    }
     applyDrawerOpenVisuals(true, snap.settings || {});
     if (persist) persistHudCoordPatch({ drawerOpen: true });
-    shadowRoot?.querySelector?.('.nyp-wrap')?.__nypSyncRails?.();
+    wrapEl?.__nypSyncRails?.();
   }
 
   function closeFloatingDrawer(persist = true) {
+    closeApiPopover();
     isDrawerOpen = false;
     const snap = hostAdapter.getSnapshot();
     applyDrawerOpenVisuals(false, snap.settings || {});
@@ -709,6 +721,244 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     }
   }
 
+  function closeApiPopover() {
+    isApiPopoverOpen = false;
+    if (apiPopoverCleanup) {
+      apiPopoverCleanup();
+      apiPopoverCleanup = null;
+    }
+    const mask = shadowRoot?.querySelector?.('.nyp-api-popover-mask');
+    if (mask) {
+      try { mask.remove(); } catch {}
+    }
+  }
+
+  function syncApiHeaderBtnVisual() {
+    if (!shadowRoot) return;
+    const btn = shadowRoot.querySelector('[data-hud-act="toggle-api"]');
+    if (!btn) return;
+    const snap = hostAdapter.getSnapshot();
+    const apiCfg = snap.settings?.extraApi || {};
+    const liveStatus = hostAdapter.getExtraApiStatus?.() || apiPopoverStatus;
+    btn.classList.toggle('is-api-active', Boolean(apiCfg.enabled));
+    btn.classList.toggle('is-api-running', liveStatus?.state === 'running');
+  }
+
+  function handleExtraApiStatusChange(status) {
+    if (destroyed) return;
+    apiPopoverStatus = status && typeof status === 'object' ? { ...status } : { state: 'idle', message: '' };
+    syncApiHeaderBtnVisual();
+    const statusBox = shadowRoot?.querySelector?.('.nyp-api-pop-status');
+    if (statusBox && apiPopoverStatus.message) {
+      statusBox.textContent = apiPopoverStatus.message;
+      statusBox.setAttribute('data-tone', apiPopoverStatus.state === 'error' ? 'error' : 'info');
+    }
+  }
+
+  function openApiPopover() {
+    if (!shadowRoot) return;
+    const scrollHost = shadowRoot.querySelector('.nyp-hud-scroll');
+    if (!scrollHost) return;
+    closeApiPopover();
+
+    const snap = hostAdapter.getSnapshot();
+    const curApi = {
+      enabled: false,
+      provider: 'st-native',
+      baseUrl: '',
+      apiKey: '',
+      model: '',
+      autoParseOnMissing: false,
+      timeoutSec: 180,
+      ...(snap.settings?.extraApi || {}),
+    };
+    const hasSavedKey = Boolean(curApi.apiKey && String(curApi.apiKey).trim().length > 0);
+    const liveStatus = hostAdapter.getExtraApiStatus?.() || apiPopoverStatus;
+    const statusInitMsg =
+      liveStatus?.message ||
+      (curApi.enabled
+        ? `当前通道：${curApi.provider === 'st-native' ? '酒馆原生通道' : `${curApi.provider} · ${curApi.model || '未指定模型'}`}（超时 ${curApi.timeoutSec || 180}s）`
+        : '独立解析未启用；开启后可由独立 API 异步补全当层侧车洞察。');
+
+    const mask = doc.createElement('div');
+    mask.className = 'nyp-api-popover-mask';
+    mask.innerHTML = `<div class="nyp-api-popover" role="dialog" aria-label="独立模型解析 API 枢机">
+      <div class="nyp-api-pop-head">
+        <span class="nyp-api-pop-title">⚙ 独立模型解析 · 枢机接口</span>
+        <button type="button" class="nyp-hud-btn" data-api-act="close">关闭 ✕</button>
+      </div>
+      <div class="nyp-api-pop-row is-inline">
+        <label class="nyp-api-pop-lbl"><input type="checkbox" data-api-field="enabled"${curApi.enabled ? ' checked' : ''} /> 启用独立解析 API</label>
+        <label class="nyp-api-pop-lbl"><input type="checkbox" data-api-field="autoParseOnMissing"${curApi.autoParseOnMissing ? ' checked' : ''} /> 缺侧车时自动补全</label>
+      </div>
+      <div class="nyp-api-pop-row">
+        <span class="nyp-api-pop-lbl">通道类型</span>
+        <select class="nyp-api-pop-sel" data-api-field="provider">
+          <option value="st-native"${curApi.provider === 'st-native' ? ' selected' : ''}>酒馆原生通道 (TavernHelper.generateRaw)</option>
+          <option value="openai"${curApi.provider === 'openai' ? ' selected' : ''}>OpenAI 兼容接口 (/v1/chat/completions)</option>
+          <option value="gemini"${curApi.provider === 'gemini' ? ' selected' : ''}>Gemini REST 接口 (v1beta)</option>
+        </select>
+      </div>
+      <div class="nyp-api-pop-row" data-api-custom-only>
+        <span class="nyp-api-pop-lbl">接口地址 (Base URL · 自动防重复 /v1/v1)</span>
+        <input type="url" class="nyp-api-pop-inp" data-api-field="baseUrl" value="${escapeHtml(curApi.baseUrl || '')}" placeholder="https://api.openai.com/v1 或自定义反代地址" />
+      </div>
+      <div class="nyp-api-pop-row" data-api-custom-only>
+        <span class="nyp-api-pop-lbl">API Key（仅存本地浏览器，绝不导出或打印）</span>
+        <input type="password" class="nyp-api-pop-inp" data-api-field="apiKey" value="" autocomplete="off" placeholder="${hasSavedKey ? '已保存本地密钥（留空保留原密钥，输入则更新）' : 'sk-... 或 Gemini API Key'}" />
+      </div>
+      <div class="nyp-api-pop-row" data-api-custom-only>
+        <span class="nyp-api-pop-lbl">模型名称（可一键拉取或手填）</span>
+        <div class="nyp-api-pop-combo">
+          <input type="text" class="nyp-api-pop-inp" data-api-field="model" list="nyp-api-model-datalist" value="${escapeHtml(curApi.model || '')}" placeholder="如 gpt-4o-mini / gemini-2.5-flash" />
+          <datalist id="nyp-api-model-datalist">${apiPopoverModels.map((m) => `<option value="${escapeHtml(m)}"></option>`).join('')}</datalist>
+          <button type="button" class="nyp-hud-btn" data-api-act="fetch-models">拉取模型</button>
+        </div>
+      </div>
+      <div class="nyp-api-pop-row is-inline">
+        <span class="nyp-api-pop-lbl">请求超时上限（秒，推荐 ≥180 兼容长思考模型）</span>
+        <input type="number" min="15" max="600" class="nyp-api-pop-inp" style="width:92px;" data-api-field="timeoutSec" value="${escapeHtml(curApi.timeoutSec || 180)}" />
+      </div>
+      <div class="nyp-api-pop-ops">
+        <button type="button" class="nyp-hud-btn" data-api-act="save">保存配置</button>
+        <button type="button" class="nyp-hud-btn" data-api-act="test">连通性测试</button>
+        <button type="button" class="nyp-hud-btn is-api-active" data-api-act="run-now">✦ 立即推演当层</button>
+      </div>
+      <div class="nyp-api-pop-status" data-tone="${liveStatus?.state === 'error' ? 'error' : 'info'}">${escapeHtml(statusInitMsg)}</div>
+      <div class="nyp-api-pop-note">全局脚本接口已挂载：<code>window.DaoyuanMysticEye</code>（支持外部脚本读取状态、切人、重扫立绘与触发独立解析）。</div>
+    </div>`;
+
+    const statusBox = mask.querySelector('.nyp-api-pop-status');
+    const providerSel = mask.querySelector('[data-api-field="provider"]');
+    const customRows = mask.querySelectorAll('[data-api-custom-only]');
+    const modelInput = mask.querySelector('[data-api-field="model"]');
+    const modelListEl = mask.querySelector('#nyp-api-model-datalist');
+
+    const setPopStatus = (msg, isErr = false) => {
+      if (!statusBox) return;
+      statusBox.textContent = msg;
+      statusBox.setAttribute('data-tone', isErr ? 'error' : 'info');
+    };
+
+    const syncCustomVisibility = () => {
+      const isNative = (providerSel?.value || 'st-native') === 'st-native';
+      customRows.forEach((row) => {
+        row.style.display = isNative ? 'none' : '';
+      });
+    };
+    syncCustomVisibility();
+    providerSel?.addEventListener('change', syncCustomVisibility);
+
+    const readFormConfig = () => {
+      const latestSaved = hostAdapter.getSnapshot()?.settings?.extraApi || curApi;
+      const enteredKey = String(mask.querySelector('[data-api-field="apiKey"]')?.value || '').trim();
+      const timeoutVal = Number(mask.querySelector('[data-api-field="timeoutSec"]')?.value);
+      return {
+        enabled: Boolean(mask.querySelector('[data-api-field="enabled"]')?.checked),
+        autoParseOnMissing: Boolean(mask.querySelector('[data-api-field="autoParseOnMissing"]')?.checked),
+        provider: String(providerSel?.value || 'st-native'),
+        baseUrl: String(mask.querySelector('[data-api-field="baseUrl"]')?.value || '').trim(),
+        apiKey: enteredKey || String(latestSaved.apiKey || ''),
+        model: String(modelInput?.value || '').trim(),
+        timeoutSec: Number.isFinite(timeoutVal) ? Math.max(15, Math.min(600, Math.round(timeoutVal))) : 180,
+      };
+    };
+
+    mask.addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      if (ev.target === mask) {
+        closeApiPopover();
+        return;
+      }
+      const actBtn = ev.target.closest?.('[data-api-act]');
+      if (!actBtn) return;
+      const act = actBtn.getAttribute('data-api-act');
+      if (act === 'close') {
+        closeApiPopover();
+        return;
+      }
+      const nextCfg = readFormConfig();
+      if (act === 'save') {
+        hostAdapter.onUpdateSettings?.({ extraApi: nextCfg });
+        syncApiHeaderBtnVisual();
+        setPopStatus(`已保存配置（通道：${nextCfg.provider} · 超时 ${nextCfg.timeoutSec}s）`);
+      } else if (act === 'fetch-models') {
+        if (typeof hostAdapter.fetchExtraApiModels !== 'function') {
+          setPopStatus('当前环境未挂载模型拉取接口', true);
+          return;
+        }
+        actBtn.disabled = true;
+        setPopStatus('正在拉取远端模型列表…');
+        try {
+          const res = await hostAdapter.fetchExtraApiModels(nextCfg);
+          if (res?.ok && Array.isArray(res.models)) {
+            apiPopoverModels = res.models;
+            if (modelListEl) {
+              modelListEl.innerHTML = res.models.map((m) => `<option value="${escapeHtml(m)}"></option>`).join('');
+            }
+            if (!nextCfg.model && res.models[0] && modelInput) {
+              modelInput.value = res.models[0];
+            }
+            setPopStatus(`已拉取 ${res.models.length} 个可用模型，可在输入框下拉或手填选用`);
+          } else {
+            setPopStatus(res?.error || '未能拉取到模型列表，请检查地址与密钥', true);
+          }
+        } finally {
+          actBtn.disabled = false;
+        }
+      } else if (act === 'test') {
+        if (typeof hostAdapter.testExtraApiConnection !== 'function') {
+          setPopStatus('当前环境未挂载连通性测试接口', true);
+          return;
+        }
+        actBtn.disabled = true;
+        setPopStatus('正在探测接口连通性…');
+        try {
+          const res = await hostAdapter.testExtraApiConnection(nextCfg);
+          setPopStatus(res?.message || (res?.ok ? '连通正常' : '连通失败'), !res?.ok);
+        } finally {
+          actBtn.disabled = false;
+        }
+      } else if (act === 'run-now') {
+        if (typeof hostAdapter.runExtraSidecarAnalysis !== 'function') {
+          setPopStatus('当前环境未挂载独立推演引擎', true);
+          return;
+        }
+        hostAdapter.onUpdateSettings?.({ extraApi: nextCfg });
+        syncApiHeaderBtnVisual();
+        actBtn.disabled = true;
+        setPopStatus('正在异步推演当前楼层侧车洞察（不干扰主对话）…');
+        try {
+          const res = await hostAdapter.runExtraSidecarAnalysis({ force: true, overrideConfig: nextCfg });
+          if (res?.ok) {
+            setPopStatus(`推演成功：已热回填 ${res.inSceneCount || 0} 名角色洞察，画卷已同步刷新`);
+            void refresh(true);
+          } else {
+            setPopStatus(res?.error || res?.reason || '推演未完成', true);
+          }
+        } finally {
+          actBtn.disabled = false;
+          syncApiHeaderBtnVisual();
+        }
+      }
+    });
+
+    const onEsc = (ev) => {
+      if (ev.key === 'Escape' && !activeLightboxEl && isApiPopoverOpen) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeApiPopover();
+      }
+    };
+    win.addEventListener?.('keydown', onEsc, true);
+    apiPopoverCleanup = () => {
+      win.removeEventListener?.('keydown', onEsc, true);
+    };
+
+    scrollHost.appendChild(mask);
+    isApiPopoverOpen = true;
+  }
+
   /**
    * Full v0.28 6-action Interactive Portrait Lightbox & Local Library Picker.
    */
@@ -725,6 +975,14 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     ensureHostStyles(themeKey);
     const pm = getPortraitManagerSafe(snap.portraits);
     const charKey = payload.isUser ? (payload.charName || '主角') : (payload.charName || payload.title || '');
+    const inSceneNames = [
+      ...Object.keys(snap.sidecarData?.在场 || {}),
+      ...Object.keys(snap.statData?.道侣 || {}),
+      ...Object.keys(snap.statData?.灵宠 || {}),
+      ...Object.keys(snap.statData?.人物 || {}),
+    ].filter((n) => n && !n.startsWith('$'));
+    let currentScope = charKey ? 'current' : 'all';
+    let currentThemeTag = '';
     let currentPage = 1;
     let currentQuery = '';
 
@@ -769,8 +1027,14 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         <button type="button" class="nyp-lb-btn" data-lb-act="export-pack">📤 导出本地立绘包 (.json)</button>
       </div>
       <div class="nyp-glb-picker" data-open="0">
+        <div class="nyp-glb-scope-tabs" role="tablist" aria-label="立绘库作用域筛选">
+          <button type="button" class="nyp-glb-scope-btn${currentScope === 'current' ? ' is-active' : ''}" data-lb-scope="current">当前角色 (0)</button>
+          <button type="button" class="nyp-glb-scope-btn${currentScope === 'inScene' ? ' is-active' : ''}" data-lb-scope="inScene">在场角色 (0)</button>
+          <button type="button" class="nyp-glb-scope-btn${currentScope === 'all' ? ' is-active' : ''}" data-lb-scope="all">全部图库 (0)</button>
+        </div>
+        <div class="nyp-glb-theme-pills" style="display:none;"></div>
         <div class="nyp-glb-pk-bar">
-          <input type="text" class="nyp-lb-inp nyp-glb-pk-inp" placeholder="按姓名 / 编号筛选本地库（留空浏览全部）" />
+          <input type="text" class="nyp-lb-inp nyp-glb-pk-inp" placeholder="按姓名 / 主题 / 编号筛选当前范围" />
           <button type="button" class="nyp-lb-btn" data-lb-act="pk-prev">◀</button>
           <span class="nyp-glb-pk-page">1/1</span>
           <button type="button" class="nyp-lb-btn" data-lb-act="pk-next">▶</button>
@@ -789,6 +1053,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     const urlInp = el.querySelector('.nyp-lb-url-inp');
     const packBar = el.querySelector('.nyp-lb-pack-bar');
     const pickerBox = el.querySelector('.nyp-glb-picker');
+    const scopeTabBtns = el.querySelectorAll('.nyp-glb-scope-btn[data-lb-scope]');
+    const themePillsEl = el.querySelector('.nyp-glb-theme-pills');
     const pkInp = el.querySelector('.nyp-glb-pk-inp');
     const pkGrid = el.querySelector('.nyp-glb-pk-grid');
     const pkPageEl = el.querySelector('.nyp-glb-pk-page');
@@ -818,11 +1084,54 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
     const renderPickerPage = async () => {
       if (!pkGrid) return;
-      const res = pm.queryLocalLibrary(currentQuery, currentPage, 12);
+      const res = pm.queryLocalLibrary(currentQuery, currentPage, 12, {
+        scope: currentScope,
+        targetName: charKey,
+        inSceneNames,
+        themeTag: currentThemeTag,
+      });
       currentPage = res.page;
+      const counts = res.scopeCounts || { current: 0, inScene: 0, all: res.total || 0 };
+      scopeTabBtns.forEach((btn) => {
+        const sc = btn.getAttribute('data-lb-scope');
+        btn.classList.toggle('is-active', sc === currentScope);
+        if (sc === 'current') btn.textContent = `当前角色 (${counts.current})`;
+        else if (sc === 'inScene') btn.textContent = `在场角色 (${counts.inScene})`;
+        else if (sc === 'all') btn.textContent = `全部图库 (${counts.all})`;
+      });
+
+      if (themePillsEl) {
+        const themes = Array.isArray(res.availableThemes) ? res.availableThemes : [];
+        if (themes.length > 0) {
+          themePillsEl.style.display = '';
+          themePillsEl.innerHTML = [
+            `<button type="button" class="nyp-glb-theme-pill${!currentThemeTag ? ' is-active' : ''}" data-lb-theme="">全部主题</button>`,
+            ...themes.slice(0, 12).map(
+              (t) =>
+                `<button type="button" class="nyp-glb-theme-pill${currentThemeTag === t ? ' is-active' : ''}" data-lb-theme="${escapeHtml(t)}">${escapeHtml(t)}</button>`
+            ),
+          ].join('');
+        } else {
+          themePillsEl.style.display = 'none';
+          themePillsEl.innerHTML = '';
+        }
+      }
+
       if (pkPageEl) pkPageEl.textContent = `${res.page}/${res.totalPages} (${res.total})`;
       if (res.items.length === 0) {
-        pkGrid.innerHTML = `<div style="grid-column:1/-1;text-align:center;color:#9EB5B0;font-size:12px;padding:12px;">当前本地库暂无匹配立绘，可先点击「📁 本地换图」或「⟳ 同步重扫」。</div>`;
+        const canSwitchAll = currentScope !== 'all' && counts.all > 0;
+        const canClearTheme = Boolean(currentThemeTag);
+        pkGrid.innerHTML = `<div class="nyp-glb-empty">
+          <div>${
+            currentScope === 'current'
+              ? `「${escapeHtml(charKey)}」在本地/官图库中暂无专属匹配立绘${currentThemeTag ? `（主题：${escapeHtml(currentThemeTag)}）` : ''}。`
+              : '当前筛选条件下暂无匹配立绘，可先点击「📁 本地换图」或「⟳ 同步重扫」。'
+          }</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
+            ${canClearTheme ? '<button type="button" class="nyp-lb-btn" data-lb-act="clear-theme">重置主题筛选</button>' : ''}
+            ${canSwitchAll ? `<button type="button" class="nyp-lb-btn" data-lb-act="scope-all">切换至全部图库 (${counts.all})</button>` : ''}
+          </div>
+        </div>`;
         return;
       }
       pkGrid.innerHTML = res.items
@@ -885,6 +1194,24 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         closeLightbox();
         return;
       }
+      const scopeBtn = ev.target.closest?.('[data-lb-scope]');
+      if (scopeBtn) {
+        const nextScope = scopeBtn.getAttribute('data-lb-scope') || 'all';
+        if (nextScope !== currentScope) {
+          currentScope = nextScope;
+          currentThemeTag = '';
+          currentPage = 1;
+          void renderPickerPage();
+        }
+        return;
+      }
+      const themeBtn = ev.target.closest?.('[data-lb-theme]');
+      if (themeBtn) {
+        currentThemeTag = themeBtn.getAttribute('data-lb-theme') || '';
+        currentPage = 1;
+        void renderPickerPage();
+        return;
+      }
       const btn = ev.target.closest?.('[data-lb-act]');
       if (!btn) return;
       const act = btn.getAttribute('data-lb-act');
@@ -899,6 +1226,15 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         cardEl?.setAttribute('data-picker-open', next);
         btn.classList.toggle('is-active', next === '1');
         if (next === '1') void renderPickerPage();
+      } else if (act === 'scope-all') {
+        currentScope = 'all';
+        currentThemeTag = '';
+        currentPage = 1;
+        void renderPickerPage();
+      } else if (act === 'clear-theme') {
+        currentThemeTag = '';
+        currentPage = 1;
+        void renderPickerPage();
       } else if (act === 'toggle-url') {
         const next = urlBar?.getAttribute('data-open') === '1' ? '0' : '1';
         urlBar?.setAttribute('data-open', next);
@@ -951,7 +1287,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         setStatus(
           cleanRes && cleanRes.evictedCount > 0
             ? `已清退 ${cleanRes.evictedCount} 项错绑/封面污染缓存，当前索引 ${cleanRes.totalIndexed} 项`
-            : `自检通过：未发现跨角色错绑或世界卡封面污染（共 ${pm.queryLocalLibrary('', 1, 1).total} 项）`
+            : `自检通过：未发现跨角色错绑或世界卡封面污染（共 ${pm.queryLocalLibrary('', 1, 1, { scope: 'all' }).total} 项）`
         );
         if (pickerBox?.getAttribute('data-open') === '1') void renderPickerPage();
         handlePortraitUpdate();
@@ -1115,13 +1451,17 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       if (tpl.content) patchScopeImages(tpl.content);
     });
 
-    // If any row previously rendered as `.is-no-art` now has real art (or vice versa), do a state-preserving refresh
+    // Only upgrade `.is-no-art` -> art via structural redraw; avoid tearing down active L2 tabs on dead-image fallback (Clue #1)
     shadowRoot.querySelectorAll('.nyp-char-row[data-char-name]').forEach((row) => {
       const cName = row.getAttribute('data-char-name') || '';
       const resolved = pm.resolvePortraitForTarget({ name: cName }, { heroName });
       const wasNoArt = row.classList.contains('is-no-art');
-      const nowHasArt = resolved.sourceType !== 'fallback';
-      if (wasNoArt === nowHasArt) needsStructuralRedraw = true;
+      const nowHasArt = resolved.sourceType !== 'fallback' && Boolean(resolved.url);
+      if (wasNoArt && nowHasArt) {
+        needsStructuralRedraw = true;
+      } else if (!wasNoArt && !nowHasArt) {
+        row.classList.add('is-no-art');
+      }
     });
 
     if (needsStructuralRedraw) {
@@ -1173,8 +1513,6 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       portraits,
       floorLabel,
       isLatestFloor = true,
-      canPrevFloor = false,
-      canNextFloor = false,
     } = snap;
 
     const themeKey = settings?.theme || 'pine-gold';
@@ -1268,10 +1606,17 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     const hasAnyOcular = hasEmotionHud || activeQiyun.some((q) => resolveFortuneVisionDomains(q.name, q.effect).length > 0);
     const hasDualAllure = activeQiyun.some((q) => resolveFortuneVisionDomains(q.name, q.effect).includes('resonance'));
 
-    if (chars.length > 0 && !chars.some((c) => c.key === uiMem.activeCharKey)) {
-      uiMem.activeCharKey = chars[0].key;
-    } else if (chars.length === 0) {
+    if (chars.length > 0) {
+      const matchedByKey = chars.find((c) => c.key === uiMem.activeCharKey);
+      const matchedByName = !matchedByKey && uiMem.activeCharName
+        ? chars.find((c) => c.name === uiMem.activeCharName)
+        : null;
+      const resolvedActive = matchedByKey || matchedByName || chars[0];
+      uiMem.activeCharKey = resolvedActive.key;
+      uiMem.activeCharName = resolvedActive.name;
+    } else {
       uiMem.activeCharKey = '';
+      uiMem.activeCharName = '';
       uiMem.leftL2Open = false;
     }
 
@@ -1280,8 +1625,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     const l2CharHeadsHtml = [];
     const l2CharViewsHtml = [];
 
-    chars.forEach((c, idx) => {
-      const isActChar = uiMem.activeCharKey ? c.key === uiMem.activeCharKey : idx === 0;
+    chars.forEach((c) => {
+      const isActChar = c.key === uiMem.activeCharKey;
       const favInfo = resolveFavDisplay(c.bondVal, { isDaolv: c.isDaolv, relationText: c.relation });
       const sealChar = extractSealChar(c.name, '灵');
       const explicitMark = String(c.sidecar?.印记 || safeVal(c.rawObj?.印记) || '').trim();
@@ -1318,27 +1663,27 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       const favChipText = hasEmotionHud
         ? `<span>${favLabelHtml}</span><strong>${escapeHtml(favInfo.displayText)}</strong>${c.bondDeltaHtml}`
         : `<span>${c.inSidecar ? '在场状态' : '名录状态'}</span><strong>${escapeHtml(c.relation)}</strong>`;
+      const realmShortL1 = c.realm.replace(/[（(][^）)]*[）)]/g, '').trim() || c.realm;
 
-      l1CharRowsHtml.push(`<button type="button" class="nyp-char-row${hasRealArt ? '' : ' is-no-art'}" data-char-key="${escapeHtml(c.key)}" data-char-name="${escapeHtml(c.name)}">
+      l1CharRowsHtml.push(`<button type="button" class="nyp-char-row${hasRealArt ? '' : ' is-no-art'}" data-char-key="${escapeHtml(c.key)}" data-char-name="${escapeHtml(c.name)}" aria-label="${escapeHtml(c.name)} · ${escapeHtml(c.rolePlain)}">
         <div class="nyp-char-art-box">${
           hasRealArt
             ? `<img class="nyp-char-art-img" src="${escapeHtml(pInfo.url)}" data-fallback-src="${escapeHtml(pInfo.fallbackUrl)}" data-char-name="${escapeHtml(c.name)}" alt="${escapeHtml(c.name)}" decoding="async" referrerpolicy="no-referrer"><div class="nyp-char-art-mask"></div>`
-            : `<div class="nyp-no-art-emblem" aria-hidden="true">${escapeHtml(sealChar)}</div>`
+            : `<div class="nyp-no-art-ornament" aria-hidden="true"></div>`
         }</div>
         <div class="nyp-char-row-top">
           <div class="nyp-char-id-line">
-            <span class="nyp-seal" aria-hidden="true">${escapeHtml(sealChar)}</span>
-            <div class="nyp-char-name-group">
-              <span class="nyp-name" data-char-name="${escapeHtml(c.name)}">${escapeHtml(c.name)}</span>
-              <span class="nyp-char-role">${escapeHtml(c.rolePlain)}</span>
-            </div>
+            <span class="nyp-seal" title="${escapeHtml(c.name)} · ${escapeHtml(c.rolePlain)}">${escapeHtml(sealChar)}</span>
+            <span class="nyp-char-role" title="${escapeHtml(c.name)} · ${escapeHtml(c.rolePlain)}">${escapeHtml(c.rolePlain)}</span>
           </div>
           <div class="nyp-c-quote">${escapeHtml(quotePlain)}</div>
-          <div class="nyp-fav-box${favInfo.isNegative ? ' is-neg' : ''}">${favChipText}</div>
         </div>
         <div class="nyp-char-row-foot">
-          <span class="nyp-char-foot-meta">${c.inSidecar ? '✦ 在场' : '◇ 远游'} · ${escapeHtml(c.realm)}</span>
-          <span class="nyp-char-foot-cta">窥视详单 →</span>
+          <div class="nyp-char-foot-left">
+            <div class="nyp-fav-box${favInfo.isNegative ? ' is-neg' : ''}">${favChipText}</div>
+            <span class="nyp-char-foot-meta">${c.inSidecar ? '✦ 在场' : '◇ 远游'} · ${escapeHtml(realmShortL1)}</span>
+          </div>
+          <span class="nyp-char-foot-cta">详单 →</span>
         </div>
       </button>`);
 
@@ -1600,20 +1945,20 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     const worldLoc = String(safeVal(world.当前地点) || '玄天界').trim();
     const worldTime = String(safeVal(world.当前时间) || '').trim();
     const metaLine = `${worldLoc}${worldTime && worldTime !== '未知' ? ` · ${worldTime}` : ''} · 危机：${crisis}`;
-    const floorTag = String(floorLabel || '最新层');
-
-    const floorBtnsHtml = `
-      <button type="button" class="nyp-hud-btn" data-hud-act="prev-floor" data-no-drag="1" title="查看上一楼层快照"${canPrevFloor ? '' : ' disabled'}>◀</button>
-      <button type="button" class="nyp-hud-btn nyp-hud-floor-tag" data-hud-act="latest-floor" data-no-drag="1" title="回到最新楼层">${escapeHtml(floorTag)}</button>
-      <button type="button" class="nyp-hud-btn" data-hud-act="next-floor" data-no-drag="1" title="查看下一楼层快照"${canNextFloor ? '' : ' disabled'}>▶</button>
+    const floorTag = String(floorLabel || '最新楼层');
+    const extraApiEnabled = Boolean(settings?.extraApi?.enabled);
+    const extraApiRunning = (hostAdapter.getExtraApiStatus?.() || apiPopoverStatus)?.state === 'running';
+    const topbarControlsHtml = `
+      <span class="nyp-hud-floor-tag" data-no-drag="1" title="已自动锁定最新有效楼层状态">${escapeHtml(floorTag)}</span>
+      <button type="button" class="nyp-hud-btn${extraApiEnabled ? ' is-api-active' : ''}${extraApiRunning ? ' is-api-running' : ''}" data-hud-act="toggle-api" data-no-drag="1" title="独立模型解析 API 枢机配置">⚙ 枢机</button>
     `;
 
     const topBarHtml = isMobile
       ? `<div class="nyp-hud-bar is-mobile-bar" data-role="hud-drag-bar">
           <div class="nyp-hud-row1">
-            <div class="nyp-hud-title">◈ 道渊·魔眼视界</div>
+            <div class="nyp-hud-title" title="道渊·魔眼视界">◈ 魔眼视界</div>
             <div class="nyp-hud-ops">
-              ${floorBtnsHtml}
+              ${topbarControlsHtml}
               <button type="button" class="nyp-hud-btn" data-hud-act="minimize" data-no-drag="1" title="收起为灵瞳悬浮球">收起 ✕</button>
             </div>
           </div>
@@ -1622,12 +1967,14 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       : `<div class="nyp-hud-bar is-desktop-bar" data-role="hud-drag-bar">
           <div class="nyp-hud-title">◈ 道渊·魔眼视界<span class="nyp-hud-meta">${escapeHtml(metaLine)}</span></div>
           <div class="nyp-hud-ops">
-            ${floorBtnsHtml}
+            ${topbarControlsHtml}
             <button type="button" class="nyp-hud-btn" data-hud-act="minimize" data-no-drag="1" title="收起为悬浮球">收起 —</button>
           </div>
         </div>`;
 
     const shadowCss = buildNypShadowCss(themeKey, { isLatestFloor });
+    const wasApiPopoverOpen = isApiPopoverOpen;
+    closeApiPopover();
 
     shadowRoot.innerHTML = `<style>${shadowCss}</style>
       <div class="nyp-hud-shell">
@@ -1637,7 +1984,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             <div class="nyp-body">
               <div class="nyp-stage" data-device-mode="${mode}">
                 ${hudBleedHtml}
-                <div class="nyp-pane nyp-pane-left">
+                <div class="nyp-pane nyp-pane-left" data-active-char="${escapeHtml(uiMem.activeCharKey)}">
                   <div class="nyp-layer-l1 is-left-l1 is-active">
                     <div class="nyp-vrail nyp-vrail-left" aria-label="角色列表滚动控制">
                       <button type="button" class="nyp-vrail-btn" data-rail-dir="up" title="向上滚动">▲</button>
@@ -1726,8 +2073,9 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
     const wrapEl = shadowRoot.querySelector('.nyp-wrap');
     bindDualPaneInteractions(shadowRoot, {
-      onCharActiveChange: (_charName, charKey) => {
+      onCharActiveChange: (charName, charKey) => {
         uiMem.activeCharKey = charKey;
+        if (charName) uiMem.activeCharName = charName;
       },
       onVisionTabChange: (charName, domainId) => {
         uiMem.activeVisionByChar[charName] = domainId;
@@ -1782,23 +2130,23 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       }
     }
 
-    // Topbar actions (Minimize / Prev Floor / Latest Floor / Next Floor)
+    // Topbar actions (Minimize / In-HUD Extra API Config Popover)
     shadowRoot.querySelectorAll('[data-hud-act]').forEach((btn) => {
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
         const act = btn.getAttribute('data-hud-act');
         if (act === 'minimize') {
           closeFloatingDrawer(true);
-        } else if (act === 'prev-floor') {
-          if (hostAdapter.stepFloor?.(-1)) void refresh(true);
-        } else if (act === 'next-floor') {
-          if (hostAdapter.stepFloor?.(1)) void refresh(true);
-        } else if (act === 'latest-floor') {
-          hostAdapter.resetFloorToLatest?.();
-          void refresh(true);
+        } else if (act === 'toggle-api') {
+          if (isApiPopoverOpen) closeApiPopover();
+          else openApiPopover();
         }
       });
     });
+
+    if (wasApiPopoverOpen) {
+      openApiPopover();
+    }
 
     // Desktop Floating Drawer Topbar Pointer Drag (works identically in ST & AIS Sandbox!)
     const dragBar = shadowRoot.querySelector('[data-role="hud-drag-bar"]');
@@ -1908,6 +2256,9 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
   return {
     refresh,
     handlePortraitUpdate,
+    handleExtraApiStatusChange,
+    openApiPopover,
+    closeApiPopover,
     setForcedDeviceMode: (nextMode) => {
       forcedDeviceMode = nextMode || null;
       void refresh(true);
@@ -1963,12 +2314,14 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     getShadowRoot: () => shadowRoot,
     getStateForDebug: () => ({
       isDrawerOpen,
+      isApiPopoverOpen,
       deviceMode: getDeviceMode(),
       uiMem: { ...uiMem, openQyKeys: Array.from(uiMem.openQyKeys) },
     }),
     destroy: () => {
       destroyed = true;
       if (resizeRafId) win.cancelAnimationFrame?.(resizeRafId);
+      closeApiPopover();
       closeLightbox();
       shadowRoot?.querySelector?.('.nyp-wrap')?.__nypDestroy?.();
       if (mountResizeObserver) {

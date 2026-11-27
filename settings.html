@@ -1,6 +1,6 @@
 <div id="dyq-ext-settings-root" class="inline-drawer dyq-settings-drawer">
   <div class="inline-drawer-toggle inline-drawer-header">
-    <b>◈ 道渊 · 魔眼万象气运视界 (v1.0.0)</b>
+    <b>◈ 道渊 · 魔眼万象气运视界 (v1.1.0)</b>
     <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
   </div>
   <div class="inline-drawer-content dyq-settings-body">
@@ -53,6 +53,63 @@
       </select>
     </div>
 
+    <div class="dyq-api-box">
+      <div class="dyq-api-box-head">
+        <b>⚙ 独立模型天机解析 API（后台异步补全侧车洞察）</b>
+      </div>
+
+      <label class="checkbox_label dyq-settings-row" for="dyq-api-enabled">
+        <input id="dyq-api-enabled" type="checkbox" />
+        <span>启用插件内置独立解析通道</span>
+      </label>
+
+      <label class="checkbox_label dyq-settings-row" for="dyq-api-auto">
+        <input id="dyq-api-auto" type="checkbox" />
+        <span>当最新楼层缺少 &lt;MysticEyeData&gt; 侧车数据时自动静默补全</span>
+      </label>
+
+      <div class="dyq-settings-field">
+        <label for="dyq-api-provider">解析接口通道</label>
+        <select id="dyq-api-provider" class="text_pole">
+          <option value="st-native">酒馆原生静默通道（TavernHelper.generateRaw）</option>
+          <option value="openai">OpenAI 兼容自定义端点（/v1/chat/completions）</option>
+          <option value="gemini">Gemini 原生兼容端点（/v1beta/models）</option>
+        </select>
+      </div>
+
+      <div class="dyq-settings-field dyq-api-custom-only">
+        <label for="dyq-api-baseurl">自定义接口地址 Base URL（自动智能去重 /v1 尾缀）</label>
+        <input id="dyq-api-baseurl" type="url" class="text_pole" placeholder="如 https://api.openai.com/v1 或反代根地址" autocomplete="off" />
+      </div>
+
+      <div class="dyq-settings-field dyq-api-custom-only">
+        <label for="dyq-api-key">API Key（严格仅存客户端本地扩展配置，绝不导出或打印）</label>
+        <input id="dyq-api-key" type="password" class="text_pole" placeholder="sk-... / AIza..." autocomplete="new-password" />
+      </div>
+
+      <div class="dyq-settings-field dyq-api-custom-only">
+        <label for="dyq-api-model">目标模型名称（可一键拉取或手填）</label>
+        <div class="dyq-api-model-row">
+          <input id="dyq-api-model" type="text" class="text_pole" list="dyq-api-model-datalist" placeholder="如 gemini-2.5-flash / deepseek-chat" autocomplete="off" />
+          <datalist id="dyq-api-model-datalist"></datalist>
+          <button type="button" id="dyq-api-fetch-models" class="menu_button">拉取模型</button>
+        </div>
+      </div>
+
+      <div class="dyq-settings-field">
+        <label for="dyq-api-timeout">推理超时上限（秒，默认 180 秒以兼容长思考链）</label>
+        <input id="dyq-api-timeout" type="number" min="15" max="600" value="180" class="text_pole" />
+      </div>
+
+      <div class="dyq-settings-actions">
+        <button type="button" id="dyq-api-test-btn" class="menu_button">测试连通</button>
+        <button type="button" id="dyq-api-run-now" class="menu_button">立即推演当层洞察</button>
+      </div>
+      <div class="dyq-api-status-line" id="dyq-api-status-line">
+        独立解析通道待命 · 全局 JS 桥接：window.DaoyuanMysticEye
+      </div>
+    </div>
+
     <div class="dyq-settings-actions">
       <button type="button" id="dyq-ext-toggle-hud" class="menu_button">
         展开 / 收起魔眼视界
@@ -66,4 +123,3 @@
     </div>
   </div>
 </div>
-

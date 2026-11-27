@@ -4,6 +4,28 @@
  * never suffer duplicate prompts, duplicate floating orbs, or lost HUD coordinates.
  */
 
+const VALID_EXTRA_API_PROVIDERS = ['st-native', 'openai', 'gemini'];
+
+function normalizeLegacyExtraApi(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const provider = VALID_EXTRA_API_PROVIDERS.includes(String(src.provider || '').trim())
+    ? String(src.provider).trim()
+    : 'st-native';
+  const rawTimeout = Number(src.timeoutSec);
+  const timeoutSec = Number.isFinite(rawTimeout)
+    ? Math.max(15, Math.min(600, Math.round(rawTimeout)))
+    : 180;
+  return {
+    enabled: Boolean(src.enabled),
+    provider,
+    baseUrl: typeof src.baseUrl === 'string' ? src.baseUrl.trim() : '',
+    apiKey: typeof src.apiKey === 'string' ? src.apiKey.trim() : '',
+    model: typeof src.model === 'string' ? src.model.trim() : '',
+    autoParseOnMissing: Boolean(src.autoParseOnMissing),
+    timeoutSec,
+  };
+}
+
 export const EXT_SETTINGS_NAMESPACE = 'daoyuan_mystic_eye';
 export const EXT_PROMPT_ID = 'dyq_daoyuan_mystic_eye_v100';
 export const LEGACY_SCRIPT_UUID = 'd5558899-mvu1-4d2e-9a77-nypdaoyuan21';
@@ -40,7 +62,7 @@ export const LEGACY_INSIGHT_CACHE_KEYS = [
 export const SANDBOX_HUD_STORAGE_KEY = 'nyp_daoyuan_sandbox_hud_v1';
 
 export const DEFAULT_EXTENSION_SETTINGS = {
-  version: '1.0.0',
+  version: '1.1.0',
   enabled: true,
   enableDomPurifier: true,
   portraitAutoSniff: true,
@@ -51,6 +73,15 @@ export const DEFAULT_EXTENSION_SETTINGS = {
   mobileOrbDock: { side: 'right', yRatio: 0.72 },
   desktopOrbPos: null,
   desktopDrawerPos: null,
+  extraApi: {
+    enabled: false,
+    provider: 'st-native',
+    baseUrl: '',
+    apiKey: '',
+    model: '',
+    autoParseOnMissing: false,
+    timeoutSec: 180,
+  },
   migratedFromLegacy: false,
 };
 
@@ -167,7 +198,7 @@ export function ensureAndMigrateExtensionSettings(extensionSettingsRoot, storage
   const merged = {
     ...DEFAULT_EXTENSION_SETTINGS,
     ...existing,
-    version: '1.0.0',
+    version: '1.1.0',
   };
 
   // Normalize any legacy v1.0.0 {edge, y} or {x, y} already saved in extensionSettings
@@ -175,6 +206,7 @@ export function ensureAndMigrateExtensionSettings(extensionSettingsRoot, storage
   merged.mobileOrbDock = normExistingDock || { side: 'right', yRatio: 0.72 };
   merged.desktopOrbPos = normalizeDesktopPos(merged.desktopOrbPos);
   merged.desktopDrawerPos = normalizeDesktopPos(merged.desktopDrawerPos);
+  merged.extraApi = normalizeLegacyExtraApi(existing.extraApi || merged.extraApi);
 
   const localStore =
     storage !== undefined
