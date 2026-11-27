@@ -24,7 +24,7 @@ import {
   buildLivePayloadPreview,
   buildMainChatTransientInjections,
   importPromptManagerConfigJson,
-  listAvailableTavernPresets,
+  inspectAvailableTavernPresets,
   normalizePromptManagerConfig,
   readTavernPresetByName,
   resetCorePromptEntries,
@@ -507,16 +507,28 @@ export function createStHostAdapter() {
   }
 
   function listTavernPresets() {
-    return listAvailableTavernPresets({
+    const pmCfg = getPromptConfig();
+    const uploadedPreset = pmCfg.uploadedPresetJson
+      ? { name: pmCfg.uploadedPresetName || '已上传预设', raw: pmCfg.uploadedPresetJson }
+      : null;
+    return inspectAvailableTavernPresets({
+      win,
       tavernHelper: win?.TavernHelper,
       stContext: getStContext(),
+      uploadedPreset,
     });
   }
 
   function readTavernPreset(presetName) {
+    const pmCfg = getPromptConfig();
+    const uploadedPreset = pmCfg.uploadedPresetJson
+      ? { name: pmCfg.uploadedPresetName || '已上传预设', raw: pmCfg.uploadedPresetJson }
+      : null;
     return readTavernPresetByName(presetName, {
+      win,
       tavernHelper: win?.TavernHelper,
       stContext: getStContext(),
+      uploadedPreset,
     });
   }
 
@@ -649,6 +661,7 @@ export function createStHostAdapter() {
       return () => extraApiStatusListeners.delete(cb);
     },
     getExtraApiStatus: () => extraApiEngine.getStatus(),
+    abortExtraApiRequest: (reason) => extraApiEngine.abortCurrentRequest(reason),
     fetchExtraApiModels: (overrideCfg) => extraApiEngine.fetchAvailableModels(overrideCfg),
     testExtraApiConnection: (overrideCfg) => extraApiEngine.testConnection(overrideCfg),
     runExtraSidecarAnalysis: (runOpts) => extraApiEngine.runSidecarAnalysis(runOpts),

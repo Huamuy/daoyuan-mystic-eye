@@ -161,15 +161,20 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
     // Prompt Manager summary controls
     const selPmMode = panelEl.querySelector('#dyq-pm-mode');
     const selPmPreset = panelEl.querySelector('#dyq-pm-preset-target');
+    const pmPresetWrap = panelEl.querySelector('#dyq-pm-preset-target-wrap');
     const chkPmSuppress = panelEl.querySelector('#dyq-pm-suppress-main');
     const pmStatusEl = panelEl.querySelector('#dyq-pm-status-line');
-    if (selPmMode) selPmMode.value = pm.mode || 'builtin-stack';
+    const pmMode = pm.mode || 'builtin-stack';
+    const isPresetMode = pmMode !== 'builtin-stack';
+    if (selPmMode) selPmMode.value = pmMode;
+    if (pmPresetWrap) pmPresetWrap.classList.toggle('is-hidden', !isPresetMode);
     if (chkPmSuppress) chkPmSuppress.checked = pm.suppressMainCoreWhenExtraEnabled !== false;
+    const presetInfo = adapter.listTavernPresets?.() || { names: [], activeName: '', currentName: '' };
+    const activePresetName = String(presetInfo.activeName || presetInfo.currentName || '').trim();
     if (selPmPreset) {
-      const presetInfo = adapter.listTavernPresets?.() || { names: [], activeName: '' };
       const targetVal = pm.presetTarget || 'in_use';
       const opts = [
-        `<option value="in_use">当前酒馆启用预设${presetInfo.activeName ? `（${presetInfo.activeName}）` : ' (in_use)'}</option>`,
+        `<option value="in_use">当前酒馆启用预设${activePresetName ? `（in_use · ${activePresetName}）` : '（in_use · 未检测到）'}</option>`,
         ...(presetInfo.names || []).map(
           (n) => `<option value="${String(n).replace(/"/g, '&quot;')}">${String(n)}</option>`
         ),
@@ -182,12 +187,22 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
     }
     if (pmStatusEl) {
       const enabledCount = Array.isArray(pm.entries) ? pm.entries.filter((e) => e.enabled).length : 0;
-      pmStatusEl.textContent = `当前模式：${pm.mode} · 启用条目 ${enabledCount}/${pm.entries?.length || 0} · 预设目标：${pm.presetTarget || 'in_use'}`;
+      const targetSummary = isPresetMode
+        ? ` · 预设目标：${pm.presetTarget === 'in_use' ? (activePresetName ? `in_use（${activePresetName}）` : 'in_use') : pm.presetTarget}`
+        : ' · 仅按内置条目栈顺序编排';
+      pmStatusEl.textContent = `当前模式：${pmMode} · 启用条目 ${enabledCount}/${pm.entries?.length || 0}${targetSummary}`;
     }
 
     const apiState = adapter.getExtraApiStatus?.();
-    if (apiState?.state === 'running' || apiState?.running) {
-      setApiStatusLine('天机推演中… 请勿重复提交', 'running');
+    const isApiRunning = Boolean(apiState?.state === 'running' || apiState?.running);
+    const btnAbort = panelEl.querySelector('#dyq-api-abort');
+    if (btnAbort) {
+      btnAbort.classList.toggle('is-hidden', !isApiRunning);
+    }
+    if (isApiRunning) {
+      setApiStatusLine(apiState?.message || '天机推演中… 可点击「⏹ 中止请求」随时取消', 'running');
+    } else if (apiState?.state === 'aborted') {
+      setApiStatusLine(apiState?.message || '已手动中止当前请求', 'idle');
     } else if (apiState?.state === 'error' || apiState?.lastError) {
       setApiStatusLine(`上次异常：${apiState.message || apiState.lastError}`, 'error');
     } else if (apiState?.lastRunAt) {
@@ -348,15 +363,25 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
       } finally {
         btn.disabled = false;
       }
+    } else if (btn.id === 'dyq-api-abort') {
+      const abortRes = adapter.abortExtraApiRequest?.('用户从扩展设置中止了当前请求');
+      syncFormFromSettings();
+      setApiStatusLine(abortRes?.message || '已中止当前请求', 'idle');
+      window.toastr?.info?.(abortRes?.message || '已中止当前请求');
     } else if (btn.id === 'dyq-api-run-now') {
       btn.disabled = true;
-      setApiStatusLine('正在通过独立 API 补全当前楼层天机…', 'running');
+      const btnAbort = panelEl.querySelector('#dyq-api-abort');
+      if (btnAbort) btnAbort.classList.remove('is-hidden');
+      setApiStatusLine('正在通过独立 API 补全当前楼层天机… 可随时中止', 'running');
       try {
         const res = await adapter.runExtraSidecarAnalysis?.({ force: true });
         if (res?.ok) {
           await hudInstance.refresh();
           setApiStatusLine(res.message || '解析完成并已写入当前楼层', 'ok');
           window.toastr?.success?.(res.message || '独立模型天机解析完成');
+        } else if (res?.aborted) {
+          setApiStatusLine(res.message || '已手动中止当前请求', 'idle');
+          window.toastr?.info?.(res.message || '已手动中止当前请求');
         } else {
           setApiStatusLine(res?.message || res?.error || '解析未成功', 'error');
           window.toastr?.warning?.(res?.message || res?.error || '解析未成功');
@@ -365,6 +390,7 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
         setApiStatusLine(err?.message || '独立解析失败', 'error');
       } finally {
         btn.disabled = false;
+        syncFormFromSettings();
       }
     }
   };

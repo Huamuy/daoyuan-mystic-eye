@@ -554,25 +554,111 @@ export function parseTavernPresetObject(rawPreset, fallbackName = '当前预设'
   };
 }
 
+function resolvePresetHostRefs(winOrOpts, stContext, uploadedPreset = null) {
+  const isOptsBag =
+    winOrOpts &&
+    typeof winOrOpts === 'object' &&
+    !('document' in winOrOpts) &&
+    !('SillyTavern' in winOrOpts) &&
+    !('TavernHelper' in winOrOpts) &&
+    ('tavernHelper' in winOrOpts || 'stContext' in winOrOpts || 'win' in winOrOpts || 'uploadedPreset' in winOrOpts);
+
+  const targetWin = isOptsBag
+    ? (winOrOpts.win || (typeof window !== 'undefined' ? window : globalThis))
+    : (winOrOpts || (typeof window !== 'undefined' ? window : globalThis));
+  const th = isOptsBag
+    ? (winOrOpts.tavernHelper || targetWin?.TavernHelper || null)
+    : (targetWin?.TavernHelper || null);
+  const ctx = isOptsBag
+    ? (winOrOpts.stContext || stContext || targetWin?.SillyTavern?.getContext?.() || null)
+    : (stContext || targetWin?.SillyTavern?.getContext?.() || null);
+  const uploaded = isOptsBag
+    ? (winOrOpts.uploadedPreset || uploadedPreset || null)
+    : (uploadedPreset || null);
+
+  return { targetWin, th, ctx, uploaded };
+}
+
 /**
- * Discovers available SillyTavern presets via `TavernHelper` -> `stContext.getPresetManager()` -> uploaded preset.
+ * Resolves the real active SillyTavern Chat Completion preset name (`in_use`)
+ * without mutating host state.
  */
-export function listAvailableTavernPresets(win, stContext, uploadedPreset = null) {
-  const targetWin = win || (typeof window !== 'undefined' ? window : globalThis);
-  const ctx = stContext || targetWin?.SillyTavern?.getContext?.() || null;
+export function detectActiveTavernPresetName(winOrOpts, stContext) {
+  const { targetWin, th, ctx } = resolvePresetHostRefs(winOrOpts, stContext);
+
+  // 1. PresetManager.getSelectedPresetName()
+  try {
+    const pm = ctx?.getPresetManager?.('openai') || ctx?.getPresetManager?.();
+    const sel = pm?.getSelectedPresetName?.();
+    if (typeof sel === 'string' && sel.trim() && sel.trim() !== 'in_use') {
+      return sel.trim();
+    }
+  } catch {
+    // ignore
+  }
+
+  // 2. TavernHelper.getPreset('in_use')?.name / getLoadedPresetName?.()
+  try {
+    const loadedName = th?.getLoadedPresetName?.() || th?.getPresetName?.('in_use');
+    if (typeof loadedName === 'string' && loadedName.trim() && loadedName.trim() !== 'in_use') {
+      return loadedName.trim();
+    }
+    const rawInUse = th?.getPreset?.('in_use');
+    const inUseName = rawInUse?.name || rawInUse?.preset_name || rawInUse?.title;
+    if (typeof inUseName === 'string' && inUseName.trim() && inUseName.trim() !== 'in_use') {
+      return inUseName.trim();
+    }
+  } catch {
+    // ignore
+  }
+
+  // 3. SillyTavern chatCompletionSettings / oai_settings
+  try {
+    const cand =
+      ctx?.chatCompletionSettings?.preset_settings_openai ||
+      ctx?.powerUserSettings?.preset_settings_openai ||
+      targetWin?.oai_settings?.preset_settings_openai;
+    if (typeof cand === 'string' && cand.trim() && cand.trim() !== 'in_use') {
+      return cand.trim();
+    }
+  } catch {
+    // ignore
+  }
+
+  // 4. Live DOM fallback: `#settings_preset_openai option:checked`
+  try {
+    const doc = targetWin?.document;
+    const opt = doc?.querySelector?.('#settings_preset_openai option:checked');
+    const txt = String(opt?.textContent || opt?.value || '').trim();
+    if (txt && txt !== 'in_use') return txt;
+  } catch {
+    // ignore
+  }
+
+  return '';
+}
+
+/**
+ * Inspects available SillyTavern presets and active preset metadata cleanly.
+ * Always returns `{ ok, names, activeName, currentName, available, hasTavernHelper, source }`.
+ */
+export function inspectAvailableTavernPresets(winOrOpts, stContext, uploadedPreset = null) {
+  const { targetWin, th, ctx, uploaded } = resolvePresetHostRefs(winOrOpts, stContext, uploadedPreset);
   const names = [];
   const seen = new Set();
+  const sources = [];
   const pushName = (n) => {
     const s = String(n || '').trim();
-    if (!s || seen.has(s)) return;
+    if (!s || s === 'in_use' || seen.has(s)) return;
     seen.add(s);
     names.push(s);
   };
 
   try {
-    const thNames = targetWin?.TavernHelper?.getPresetNames?.();
-    if (Array.isArray(thNames)) {
+    const thNames = th?.getPresetNames?.();
+    if (Array.isArray(thNames) && thNames.length > 0) {
       thNames.forEach(pushName);
+      sources.push('TavernHelper');
     }
   } catch {
     // ignore
@@ -582,6 +668,8 @@ export function listAvailableTavernPresets(win, stContext, uploadedPreset = null
     const pm = ctx?.getPresetManager?.('openai') || ctx?.getPresetManager?.();
     const list = pm?.getPresetList?.();
     if (list && typeof list === 'object') {
+      let added = 0;
+      const before = names.length;
       if (Array.isArray(list.preset_names)) {
         list.preset_names.forEach(pushName);
       } else if (list.preset_names && typeof list.preset_names === 'object') {
@@ -589,36 +677,82 @@ export function listAvailableTavernPresets(win, stContext, uploadedPreset = null
       } else if (Array.isArray(list)) {
         list.forEach(pushName);
       }
+      added = names.length - before;
+      if (added > 0) sources.push('PresetManager');
     }
   } catch {
     // ignore
   }
 
-  if (uploadedPreset?.name) {
-    pushName(`uploaded:${uploadedPreset.name}`);
+  // Live DOM fallback when SillyTavern hides PresetManager from context
+  if (names.length === 0) {
+    try {
+      const opts = targetWin?.document?.querySelectorAll?.('#settings_preset_openai option');
+      if (opts && opts.length > 0) {
+        opts.forEach((o) => {
+          const t = String(o?.textContent || o?.value || '').trim();
+          if (t) pushName(t);
+        });
+        if (names.length > 0) sources.push('DOM');
+      }
+    } catch {
+      // ignore
+    }
   }
 
-  return names;
+  if (uploaded?.name) {
+    pushName(`uploaded:${uploaded.name}`);
+    sources.push('Uploaded');
+  }
+
+  const activeName = detectActiveTavernPresetName({ win: targetWin, tavernHelper: th, stContext: ctx });
+  if (activeName && !seen.has(activeName)) {
+    names.unshift(activeName);
+    seen.add(activeName);
+  }
+
+  return {
+    ok: true,
+    names,
+    activeName,
+    currentName: activeName,
+    available: names.length > 0 || Boolean(activeName),
+    hasTavernHelper: typeof th?.getPreset === 'function' || typeof th?.getPresetNames === 'function',
+    source: sources.join('+') || (activeName ? 'in_use' : 'none'),
+  };
+}
+
+/**
+ * Discovers available SillyTavern preset names as a flat string array (backward-compatible).
+ */
+export function listAvailableTavernPresets(winOrOpts, stContext, uploadedPreset = null) {
+  return inspectAvailableTavernPresets(winOrOpts, stContext, uploadedPreset).names;
 }
 
 /**
  * Reads a specific SillyTavern preset object safely without ever mutating active presets.
  */
-export function readTavernPresetByName(presetName, win, stContext, uploadedPreset = null) {
-  const targetWin = win || (typeof window !== 'undefined' ? window : globalThis);
-  const ctx = stContext || targetWin?.SillyTavern?.getContext?.() || null;
+export function readTavernPresetByName(presetName, winOrOpts, stContext, uploadedPreset = null) {
+  const { targetWin, th, ctx, uploaded } = resolvePresetHostRefs(winOrOpts, stContext, uploadedPreset);
   const wanted = String(presetName || 'in_use').trim() || 'in_use';
+  const resolvedActiveName = wanted === 'in_use'
+    ? detectActiveTavernPresetName({ win: targetWin, tavernHelper: th, stContext: ctx })
+    : '';
 
-  if (wanted.startsWith('uploaded:') && uploadedPreset?.raw) {
-    return parseTavernPresetObject(uploadedPreset.raw, uploadedPreset.name);
+  if ((wanted === '__uploaded__' || wanted.startsWith('uploaded:')) && uploaded?.raw) {
+    return parseTavernPresetObject(uploaded.raw, uploaded.name);
   }
 
   // 1. TavernHelper.getPreset(name | 'in_use')
   try {
-    if (typeof targetWin?.TavernHelper?.getPreset === 'function') {
-      const raw = targetWin.TavernHelper.getPreset(wanted);
+    if (typeof th?.getPreset === 'function') {
+      const raw = th.getPreset(wanted);
       if (raw && typeof raw === 'object') {
-        return parseTavernPresetObject(raw, wanted === 'in_use' ? '当前正在使用的酒馆预设' : wanted);
+        const displayName =
+          wanted === 'in_use'
+            ? (resolvedActiveName || String(raw.name || '').trim() || '当前正在使用的酒馆预设')
+            : wanted;
+        return parseTavernPresetObject(raw, displayName);
       }
     }
   } catch {
@@ -630,8 +764,11 @@ export function readTavernPresetByName(presetName, win, stContext, uploadedPrese
     const pm = ctx?.getPresetManager?.('openai') || ctx?.getPresetManager?.();
     if (pm) {
       let targetName = wanted;
-      if (wanted === 'in_use' && typeof pm.getSelectedPresetName === 'function') {
-        targetName = pm.getSelectedPresetName() || '';
+      if (wanted === 'in_use') {
+        targetName =
+          (typeof pm.getSelectedPresetName === 'function' ? pm.getSelectedPresetName() : '') ||
+          resolvedActiveName ||
+          '';
       }
       const raw =
         (targetName && typeof pm.getCompletionPresetByName === 'function'
@@ -639,7 +776,7 @@ export function readTavernPresetByName(presetName, win, stContext, uploadedPrese
           : null) ||
         (typeof pm.getSelectedPreset === 'function' ? pm.getSelectedPreset() : null);
       if (raw && typeof raw === 'object') {
-        return parseTavernPresetObject(raw, targetName || '当前酒馆预设');
+        return parseTavernPresetObject(raw, targetName || resolvedActiveName || '当前酒馆预设');
       }
     }
   } catch {
@@ -647,8 +784,8 @@ export function readTavernPresetByName(presetName, win, stContext, uploadedPrese
   }
 
   // 3. Uploaded local preset fallback
-  if (uploadedPreset?.raw) {
-    return parseTavernPresetObject(uploadedPreset.raw, uploadedPreset.name);
+  if (uploaded?.raw) {
+    return parseTavernPresetObject(uploaded.raw, uploaded.name);
   }
 
   return null;

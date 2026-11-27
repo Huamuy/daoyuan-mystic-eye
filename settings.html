@@ -1,6 +1,6 @@
 <div id="dyq-ext-settings-root" class="inline-drawer dyq-settings-drawer">
   <div class="inline-drawer-toggle inline-drawer-header">
-    <b>◈ 道渊 · 魔眼万象气运视界 (v1.2.0)</b>
+    <b>◈ 道渊 · 魔眼万象气运视界 (v1.3.0)</b>
     <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
   </div>
   <div class="inline-drawer-content dyq-settings-body">
@@ -154,6 +154,7 @@
       <div class="dyq-settings-actions">
         <button type="button" id="dyq-api-test" class="menu_button">测试连通</button>
         <button type="button" id="dyq-api-run-now" class="menu_button">立即推演当层洞察</button>
+        <button type="button" id="dyq-api-abort" class="menu_button dyq-btn-abort is-hidden">⏹ 中止请求</button>
       </div>
       <div class="dyq-api-status-line" id="dyq-api-status-line">
         独立解析通道待命 · 全局 JS 桥接：window.DaoyuanMysticEye
@@ -174,7 +175,7 @@
         </select>
       </div>
 
-      <div class="dyq-settings-field">
+      <div id="dyq-pm-preset-target-wrap" class="dyq-settings-field dyq-pm-preset-only is-hidden">
         <label for="dyq-pm-preset-target">酒馆预设目标（模式 2 / 模式 3 生效）</label>
         <select id="dyq-pm-preset-target" class="text_pole">
           <option value="in_use">当前酒馆启用预设 (in_use)</option>

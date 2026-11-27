@@ -582,8 +582,64 @@ export function computeRealHeroBonuses(heroRealm, qiyunMap, sidecarData = null) 
 }
 
 /**
+ * Pure S0 helper: formats a bounded 0~100 numeric percentage safely.
+ * Returns `fallback` (without a stray `%` sign) whenever the input is missing, `—`, `未知`, or non-finite.
+ */
+export function formatBoundedPct(raw, fallback = '未知') {
+  const num = parseRealBoundedPct(raw);
+  if (num === null) return String(fallback ?? '未知');
+  return `${Math.round(num)}%`;
+}
+
+/**
+ * Checks whether a status string is a generic placeholder (`正常`, `无异常`, `无`, `未知`, etc.)
+ * that should NOT eclipse richer appearance/personality/lore quotes on L1 character cards.
+ */
+export function isGenericStatusPlaceholder(raw) {
+  const text = String(safeVal(raw) || '').trim();
+  if (!text) return true;
+  return /^(?:正常|无异常|無異常|无|無|未知|待命|平稳|平穩|无恙|無恙|良好|健康|空闲|空閒|如常|—|-)+$/.test(text);
+}
+
+/**
+ * Strips leading redundant bracketed prefixes like `【渡劫极境·法则机制】` or `[机制]` from a clause,
+ * returning a concise single label plus cleaned body text so UI never renders `[机制] 【法则机制】...`.
+ */
+export function normalizeFortuneClauseItem(rawClause, idx = 0) {
+  const defaultLabel = idx === 0 ? '机制' : idx === 1 ? '法则' : '细则';
+  const defaultCls = idx === 0 ? 'is-mech' : idx === 1 ? 'is-val' : 'is-rule';
+  let text = String(rawClause || '').trim();
+  let label = defaultLabel;
+
+  // Extract up to 2 stacked leading bracket headers (`[机制] 【渡劫极境·法则机制】...`)
+  for (let pass = 0; pass < 2; pass += 1) {
+    const m = text.match(/^(?:【([^】]{1,20})】|\[([^\]]{1,16})\]|〖([^〗]{1,20})〗)\s*[:：\-—·|｜]?\s*/);
+    if (!m) break;
+    const rawTag = String(m[1] || m[2] || m[3] || '').trim();
+    const rest = text.slice(m[0].length).trim();
+    if (!rest) break;
+    // Condense compound tags like `渡劫极境·法则机制` -> `法则机制` (keep concise 2~6 char label)
+    const parts = rawTag.split(/[·•・/|｜\s]+/).map((p) => p.trim()).filter(Boolean);
+    const picked = parts.length > 1 ? parts[parts.length - 1] : rawTag;
+    if (picked && picked.length <= 8) {
+      label = picked;
+    } else if (picked) {
+      label = picked.slice(0, 6);
+    }
+    text = rest;
+  }
+
+  return {
+    label,
+    cls: defaultCls,
+    text: text || String(rawClause || '').trim(),
+  };
+}
+
+/**
  * Pure S0 helper: splits real fortune effect description into clean clauses,
- * enriching brief chips via canonical preset lookup when the save lacks explicit numeric tags.
+ * enriching brief chips via canonical preset lookup when the save lacks explicit numeric tags
+ * and deduplicating stacked `[机制] 【法则机制】` prefixes.
  */
 export function extractRealFortuneClauses(rawEffect, fortuneName = '') {
   const cleaned = String(safeVal(rawEffect) || '').trim();
@@ -621,15 +677,24 @@ export function extractRealFortuneClauses(rawEffect, fortuneName = '') {
   }
 
   if (!cleaned) {
-    return { clauses: ['道韵内敛，随宿主本源运转生效'], explicitTags };
+    const fallbackText = '道韵内敛，随宿主本源运转生效';
+    return {
+      clauses: [fallbackText],
+      clauseItems: [{ label: '机制', cls: 'is-mech', text: fallbackText }],
+      explicitTags,
+    };
   }
-  const clauses = cleaned
+  const rawClauses = cleaned
     .split(/[；;\n。]+/)
     .map((s) => s.trim())
     .filter(Boolean);
 
+  const finalRaw = rawClauses.length > 0 ? rawClauses : [cleaned];
+  const clauseItems = finalRaw.map((cl, idx) => normalizeFortuneClauseItem(cl, idx));
+
   return {
-    clauses: clauses.length > 0 ? clauses : [cleaned],
+    clauses: clauseItems.map((it) => it.text),
+    clauseItems,
     explicitTags,
   };
 }

@@ -542,24 +542,62 @@ export function buildCompactSidecarAnalysisPrompt(statData, latestNarrativeText 
   return { systemPrompt, userPrompt };
 }
 
-async function fetchWithTimeout(fetchImpl, url, init, timeoutMs) {
+async function fetchWithTimeout(fetchImpl, url, init, timeoutMs, externalSignal = null) {
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  let timedOut = false;
+  let externallyAborted = false;
+
+  const onExternalAbort = () => {
+    externallyAborted = true;
+    try {
+      controller?.abort('manual-abort');
+    } catch {
+      // ignore
+    }
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      const err = new Error('已手动中止当前请求');
+      err.name = 'ManualAbortError';
+      err.isManualAbort = true;
+      throw err;
+    }
+    externalSignal.addEventListener?.('abort', onExternalAbort, { once: true });
+  }
+
   const timer = controller
     ? setTimeout(() => {
+        timedOut = true;
         try {
-          controller.abort();
+          controller.abort('timeout');
         } catch {
           // ignore
         }
       }, timeoutMs)
     : null;
+
   try {
     return await fetchImpl(url, {
       ...init,
       signal: controller ? controller.signal : undefined,
     });
+  } catch (err) {
+    if (externallyAborted || externalSignal?.aborted) {
+      const abortErr = new Error('已手动中止当前请求');
+      abortErr.name = 'ManualAbortError';
+      abortErr.isManualAbort = true;
+      throw abortErr;
+    }
+    if (timedOut && err && !err.isTimeout) {
+      err.isTimeout = true;
+    }
+    throw err;
   } finally {
     if (timer) clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener?.('abort', onExternalAbort);
+    }
   }
 }
 
@@ -628,8 +666,11 @@ export function createExtraApiEngine(opts) {
   } = opts || {};
 
   let isRunning = false;
+  let activeController = null;
+  let activePhase = '';
   let status = {
     state: 'idle', // 'idle' | 'running' | 'ok' | 'error'
+    phase: '',
     message: '待命',
     lastRunAt: 0,
     lastModel: '',
@@ -645,6 +686,47 @@ export function createExtraApiEngine(opts) {
     } catch {
       // ignore
     }
+  }
+
+  function beginAbortableScope(phase) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    activeController = controller;
+    activePhase = phase || 'request';
+    return controller;
+  }
+
+  function endAbortableScope(controller) {
+    if (activeController === controller) {
+      activeController = null;
+      activePhase = '';
+    }
+  }
+
+  function isManualAbortError(err, controller) {
+    return Boolean(
+      err?.isManualAbort ||
+        err?.name === 'ManualAbortError' ||
+        (controller && controller.signal?.aborted)
+    );
+  }
+
+  function abortCurrentRequest(reason = '已手动中止当前请求') {
+    const hadActive = Boolean(activeController || isRunning);
+    const ctrl = activeController;
+    activeController = null;
+    activePhase = '';
+    if (ctrl) {
+      try {
+        ctrl.abort(reason);
+      } catch {
+        // ignore
+      }
+    }
+    if (hadActive) {
+      isRunning = false;
+      emitStatus({ state: 'aborted', phase: '', message: reason });
+    }
+    return { ok: hadActive, aborted: hadActive, message: hadActive ? reason : '当前无进行中的请求' };
   }
 
   function resolveConfig(overrideConfig) {
@@ -711,7 +793,8 @@ export function createExtraApiEngine(opts) {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body,
       },
-      Math.min(25_000, timeoutMs)
+      Math.min(25_000, timeoutMs),
+      activeController?.signal || null
     );
     if (!tokenRes.ok) {
       const errTxt = await tokenRes.text().catch(() => '');
@@ -817,22 +900,25 @@ export function createExtraApiEngine(opts) {
       return JSON.stringify(payload);
     };
 
+    const extSignal = activeController?.signal || null;
     let res = await fetchWithTimeout(
       fetchImpl,
       endpoints.chatUrl,
       { method: 'POST', headers, body: buildBody(normalized.contents) },
-      timeoutMs
+      timeoutMs,
+      extSignal
     );
 
     // Single fallback retry ONLY if HTTP 400 AND request actually ended with a manual `model` prefill turn!
-    if (res.status === 400 && normalized.endedWithModelTurn) {
+    if (res.status === 400 && normalized.endedWithModelTurn && !extSignal?.aborted) {
       const strippedContents = normalized.contents.slice(0, -1);
       if (strippedContents.length > 0) {
         res = await fetchWithTimeout(
           fetchImpl,
           endpoints.chatUrl,
           { method: 'POST', headers, body: buildBody(strippedContents) },
-          timeoutMs
+          timeoutMs,
+          extSignal
         );
       }
     }
@@ -870,9 +956,17 @@ export function createExtraApiEngine(opts) {
     const win = typeof window !== 'undefined' ? window : globalThis;
     const ctx = getStContext?.() || win?.SillyTavern?.getContext?.() || null;
 
+    const extSignal = activeController?.signal || null;
     const withTimeout = async (promise) => {
       let timer = null;
+      let onAbort = null;
       try {
+        if (extSignal?.aborted) {
+          const abortErr = new Error('已手动中止当前请求');
+          abortErr.name = 'ManualAbortError';
+          abortErr.isManualAbort = true;
+          throw abortErr;
+        }
         return await Promise.race([
           promise,
           new Promise((_, reject) => {
@@ -880,10 +974,22 @@ export function createExtraApiEngine(opts) {
               () => reject(new Error(`酒馆原生通道请求超时 (${Math.round(timeoutMs / 1000)}s)`)),
               timeoutMs
             );
+            if (extSignal) {
+              onAbort = () => {
+                const abortErr = new Error('已手动中止当前请求');
+                abortErr.name = 'ManualAbortError';
+                abortErr.isManualAbort = true;
+                reject(abortErr);
+              };
+              extSignal.addEventListener?.('abort', onAbort, { once: true });
+            }
           }),
         ]);
       } finally {
         if (timer) clearTimeout(timer);
+        if (extSignal && onAbort) {
+          extSignal.removeEventListener?.('abort', onAbort);
+        }
       }
     };
 
@@ -1029,6 +1135,7 @@ export function createExtraApiEngine(opts) {
       return { ok: false, models: [], error: '当前运行环境不支持 fetch 请求' };
     }
 
+    const controller = beginAbortableScope('fetch-models');
     try {
       const headers = { Accept: 'application/json' };
       if (cfg.provider === 'openai' && cfg.apiKey) {
@@ -1037,7 +1144,7 @@ export function createExtraApiEngine(opts) {
         headers['x-goog-api-key'] = cfg.apiKey;
       }
 
-      const res = await fetchWithTimeout(fetchImpl, modelsUrl, { method: 'GET', headers }, 20_000);
+      const res = await fetchWithTimeout(fetchImpl, modelsUrl, { method: 'GET', headers }, 20_000, controller?.signal || null);
       if (!res.ok) {
         return { ok: false, models: [], error: `拉取模型列表失败 (HTTP ${res.status})` };
       }
@@ -1062,11 +1169,16 @@ export function createExtraApiEngine(opts) {
             : '接口已连通，但未返回模型列表（可手动填写模型名）',
       };
     } catch (err) {
+      if (isManualAbortError(err, controller)) {
+        return { ok: false, aborted: true, models: [], error: '已手动中止拉取模型列表' };
+      }
       return {
         ok: false,
         models: [],
         error: err?.name === 'AbortError' ? '拉取模型列表超时' : `连接异常：${err?.message || '请求失败'}`,
       };
+    } finally {
+      endAbortableScope(controller);
     }
   }
 
@@ -1081,6 +1193,8 @@ export function createExtraApiEngine(opts) {
     const probeMessages = [{ role: 'user', content: '请仅回复：灵枢连通正常' }];
     const probeTimeoutMs = Math.min(45_000, cfg.timeoutSec * 1000);
 
+    const controller = beginAbortableScope('test');
+    emitStatus({ state: 'running', phase: 'test', message: '正在测试连通性…' });
     try {
       if (cfg.provider === 'st-native') {
         const reply = await sendStNativeRequest({
@@ -1091,12 +1205,14 @@ export function createExtraApiEngine(opts) {
         const latencyMs = Date.now() - t0;
         const snippet = String(reply || '').replace(/\s+/g, ' ').trim().slice(0, 60);
         if (!snippet) {
+          emitStatus({ state: 'error', phase: '', message: '酒馆原生通道返回空文本' });
           return {
             ok: false,
             latencyMs,
             message: '酒馆原生通道返回空文本，请检查主界面模型连接是否已就绪',
           };
         }
+        emitStatus({ state: 'ok', phase: '', message: `连通正常 (${latencyMs}ms)` });
         return {
           ok: true,
           latencyMs,
@@ -1117,12 +1233,14 @@ export function createExtraApiEngine(opts) {
         const latencyMs = Date.now() - t0;
         const snippet = String(res.text || '').replace(/\s+/g, ' ').trim().slice(0, 60);
         if (!snippet) {
+          emitStatus({ state: 'error', phase: '', message: '原生接口返回空文本' });
           return {
             ok: false,
             latencyMs,
             message: `${cfg.provider === 'vertex' ? 'Vertex AI' : 'Gemini'} 接口返回空文本（端点：${res.chatUrl}）`,
           };
         }
+        emitStatus({ state: 'ok', phase: '', message: `连通正常 (${latencyMs}ms)` });
         return {
           ok: true,
           latencyMs,
@@ -1134,16 +1252,19 @@ export function createExtraApiEngine(opts) {
 
       // OpenAI-compatible live probe
       if (!fetchImpl) {
+        emitStatus({ state: 'error', phase: '', message: '当前运行环境不支持 fetch 请求' });
         return { ok: false, latencyMs: 0, message: '当前运行环境不支持 fetch 请求' };
       }
       const endpoints = buildProviderEndpoints('openai', cfg.baseUrl, cfg.model);
       if (!endpoints.chatUrl) {
+        emitStatus({ state: 'error', phase: '', message: '请先填写接口地址 Base URL' });
         return { ok: false, latencyMs: 0, message: '请先填写接口地址 Base URL' };
       }
       if (!cfg.model) {
         // If user hasn't picked a model yet, fall back to listing models to help populate
         const modelRes = await fetchAvailableModels(cfg);
         const latencyMs = Date.now() - t0;
+        emitStatus({ state: modelRes.ok ? 'ok' : 'error', phase: '', message: modelRes.ok ? '接口连通' : (modelRes.error || '请填写模型名称') });
         return {
           ok: modelRes.ok,
           latencyMs,
@@ -1169,10 +1290,12 @@ export function createExtraApiEngine(opts) {
             messages: probeMessages,
           }),
         },
-        probeTimeoutMs
+        probeTimeoutMs,
+        controller?.signal || null
       );
       const latencyMs = Date.now() - t0;
       if (!res.ok) {
+        emitStatus({ state: 'error', phase: '', message: `连通失败 HTTP ${res.status}` });
         return {
           ok: false,
           latencyMs,
@@ -1182,8 +1305,10 @@ export function createExtraApiEngine(opts) {
       const json = await res.json();
       const snippet = extractTextFromProviderJson('openai', json).replace(/\s+/g, ' ').trim().slice(0, 60);
       if (!snippet) {
+        emitStatus({ state: 'error', phase: '', message: 'OpenAI 兼容接口返回空回执' });
         return { ok: false, latencyMs, message: 'OpenAI 兼容接口返回空回执' };
       }
+      emitStatus({ state: 'ok', phase: '', message: `连通正常 (${latencyMs}ms)` });
       return {
         ok: true,
         latencyMs,
@@ -1192,14 +1317,22 @@ export function createExtraApiEngine(opts) {
       };
     } catch (err) {
       const latencyMs = Date.now() - t0;
+      if (isManualAbortError(err, controller)) {
+        emitStatus({ state: 'aborted', phase: '', message: '已手动中止连通性测试' });
+        return { ok: false, aborted: true, latencyMs, message: '已手动中止连通性测试' };
+      }
+      const errMsg =
+        err?.name === 'AbortError'
+          ? `连通性测试超时 (${Math.round(probeTimeoutMs / 1000)}s)`
+          : err?.message || '连通性测试失败';
+      emitStatus({ state: 'error', phase: '', message: errMsg });
       return {
         ok: false,
         latencyMs,
-        message:
-          err?.name === 'AbortError'
-            ? `连通性测试超时 (${Math.round(probeTimeoutMs / 1000)}s)`
-            : err?.message || '连通性测试失败',
+        message: errMsg,
       };
+    } finally {
+      endAbortableScope(controller);
     }
   }
 
@@ -1226,6 +1359,7 @@ export function createExtraApiEngine(opts) {
     }
 
     isRunning = true;
+    const controller = beginAbortableScope('analyze');
     const providerLabel =
       cfg.provider === 'st-native'
         ? '酒馆原生通道'
@@ -1234,6 +1368,7 @@ export function createExtraApiEngine(opts) {
           : cfg.model || cfg.provider;
     emitStatus({
       state: 'running',
+      phase: 'analyze',
       message: `正在通过 ${providerLabel} 推演当层天机洞察…`,
     });
 
@@ -1306,11 +1441,19 @@ export function createExtraApiEngine(opts) {
             headers,
             body: JSON.stringify(bodyObj),
           },
-          timeoutMs
+          timeoutMs,
+          controller?.signal || null
         );
         if (!res.ok) throw new Error(`OpenAI 兼容接口返回 HTTP ${res.status}`);
         const json = await res.json();
         rawOutput = extractTextFromProviderJson('openai', json);
+      }
+
+      if (controller?.signal?.aborted) {
+        const abortErr = new Error('已手动中止当前请求');
+        abortErr.name = 'ManualAbortError';
+        abortErr.isManualAbort = true;
+        throw abortErr;
       }
 
       const parsed = parseExtraModelSidecarOutput(String(rawOutput || ''));
@@ -1331,26 +1474,33 @@ export function createExtraApiEngine(opts) {
       const count = Object.keys(parsed.在场 || {}).length;
       emitStatus({
         state: 'ok',
+        phase: '',
         lastRunAt: Date.now(),
         lastModel: modelLabel,
         message: `推演完成：已热回填 ${count} 名在场角色洞察`,
       });
       return { ok: true, parsed, inSceneCount: count };
     } catch (err) {
+      if (isManualAbortError(err, controller)) {
+        emitStatus({ state: 'aborted', phase: '', message: '已手动中止当前请求' });
+        return { ok: false, aborted: true, error: '已手动中止当前请求', message: '已手动中止当前请求' };
+      }
       const msg =
         err?.name === 'AbortError'
           ? `推演超时（已达 ${cfg.timeoutSec} 秒上限）`
           : err?.message || '独立模型解析失败';
-      emitStatus({ state: 'error', message: msg });
+      emitStatus({ state: 'error', phase: '', message: msg });
       return { ok: false, error: msg };
     } finally {
+      endAbortableScope(controller);
       isRunning = false;
     }
   }
 
   return {
-    isRunning: () => isRunning,
-    getStatus: () => ({ ...status }),
+    isRunning: () => isRunning || Boolean(activeController),
+    getStatus: () => ({ ...status, activePhase, running: isRunning || Boolean(activeController) }),
+    abortCurrentRequest,
     fetchAvailableModels,
     testConnection,
     runSidecarAnalysis,

@@ -13,7 +13,7 @@ import {
   sanitizePromptManagerForExport,
 } from './promptManager.js';
 
-export const DAOYUAN_API_VERSION = '1.2.0';
+export const DAOYUAN_API_VERSION = '1.3.0';
 
 function safeCloneJson(val) {
   try {
@@ -121,6 +121,14 @@ export function createPluginApiBridge({ win, adapter, hud }) {
       const res = await adapter.runExtraSidecarAnalysis({ force: true, ...(runOpts || {}) });
       await hud?.refresh?.(true);
       emit('extra-api', { ok: Boolean(res?.ok), inSceneCount: res?.inSceneCount || 0 });
+      return res;
+    },
+    abortExtraRequest: (reason) => {
+      if (typeof adapter?.abortExtraApiRequest !== 'function') {
+        return { ok: false, aborted: false, message: '当前宿主未挂载中止接口' };
+      }
+      const res = adapter.abortExtraApiRequest(reason);
+      emit('extra-api', { aborted: Boolean(res?.aborted), message: res?.message || '' });
       return res;
     },
     getApiConfig: () => {
