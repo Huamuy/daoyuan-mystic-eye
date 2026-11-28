@@ -22,6 +22,7 @@ import {
   extractRealFortuneClauses,
   parseRealBoundedPct,
 } from '../core/s012Protocol.js';
+import { resolveSupersededFortuneSets } from './l2WidgetRegistry.js';
 
 function defaultEsc(val) {
   return String(val ?? '')
@@ -32,18 +33,29 @@ function defaultEsc(val) {
     .replace(/'/g, '&#39;');
 }
 
+function toSupersededSet(val) {
+  if (!val) return new Set();
+  if (val instanceof Set) return val;
+  if (Array.isArray(val)) return new Set(val.map((s) => String(s || '').trim()).filter(Boolean));
+  return new Set();
+}
+
 /**
- * Extracts all `user_system` fortunes held in `stat_data.主角.气运`, preserving exact order
+ * Extracts all `user_system` fortunes held in `stat_data.主角.气运`, preserving exact order,
+ * excluding any fortune superseded by an unlocked external L2 widget,
  * and marking suppressed/sealed status (`[封印]` / `[受限]`).
  * @param {Record<string, any>} qiyunMap
  * @param {Record<string, any>} [extPanelsMap]
+ * @param {{ supersededUserFortunes?: Set<string> | string[] }} [opts]
  */
-export function extractUserSystemEntries(qiyunMap, extPanelsMap = {}) {
+export function extractUserSystemEntries(qiyunMap, extPanelsMap = {}, opts = {}) {
   if (!qiyunMap || typeof qiyunMap !== 'object') return [];
+  const supersededSet = toSupersededSet(opts?.supersededUserFortunes);
   const entries = [];
 
   for (const [qName, qVal] of Object.entries(qiyunMap)) {
     if (!qName || qName.startsWith('$') || !qVal || typeof qVal !== 'object') continue;
+    if (supersededSet.has(qName)) continue;
     const spec = resolveUserSystemSpec(qName, qVal.效果);
     if (!spec) continue;
 
@@ -569,7 +581,11 @@ export function renderUserSystemPivotCabin(
 ) {
   const esc = typeof escapeFn === 'function' ? escapeFn : defaultEsc;
   const qiyunMap = statData?.主角?.气运 || {};
-  const entries = extractUserSystemEntries(qiyunMap, extPanelsMap);
+  const supersededUserFortunes =
+    opts && opts.supersededUserFortunes !== undefined
+      ? opts.supersededUserFortunes
+      : resolveSupersededFortuneSets(statData, opts).supersededUserFortunes;
+  const entries = extractUserSystemEntries(qiyunMap, extPanelsMap, { supersededUserFortunes });
 
   if (entries.length === 0) {
     return { html: '', entries: [], activeName: '' };

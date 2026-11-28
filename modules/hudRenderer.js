@@ -58,6 +58,7 @@ import {
   getL2WidgetDebugForceUnlock,
   getUnlockedL2Widgets,
   listL2Widgets,
+  resolveSupersededFortuneSets,
 } from './l2WidgetRegistry.js';
 
 const HOST_STYLE_ID = 'nyp-mvu-floating-host-style';
@@ -2733,7 +2734,14 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     const s = snap.settings || {};
     const hero = snap.statData?.主角 || {};
     const world = snap.statData?.世界 || {};
-    const qKeys = Object.keys(hero.气运 || {}).join(',');
+    const qKeys = Object.entries(hero.气运 || {})
+      .filter(([k]) => k && !k.startsWith('$'))
+      .map(([k, v]) => {
+        const uv = safeVal(v);
+        if (!uv || typeof uv !== 'object') return k;
+        return `${k}:${safeVal(uv.使用状态) || ''}:${safeVal(uv.压制状态) || ''}`;
+      })
+      .join(',');
     const charDigest = [
       Object.entries(snap.statData?.道侣 || {}).map(([k, v]) => `${k}:${safeVal(v?.亲密)}`).join(','),
       Object.entries(snap.statData?.灵宠 || {}).map(([k, v]) => `${k}:${safeVal(v?.亲密度)}`).join(','),
@@ -2743,7 +2751,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     const widgetDigest =
       (getL2WidgetDebugForceUnlock() ? 'U1:' : 'U0:') +
       listL2Widgets({ side: 'all' })
-        .map((w) => `${w.id}@${w.version}:${w.side}:${w.foldUserHeaderBlocks ? 1 : 0}`)
+        .map(
+          (w) =>
+            `${w.id}@${w.version}:${w.side}:${w.enabled !== false ? 1 : 0}:${w.supersedeBuiltin !== false ? 1 : 0}:${w.foldUserHeaderBlocks ? 1 : 0}:${(w.matchFortunes || []).join('|')}`
+        )
         .join(',');
     return [
       mode,
@@ -2881,6 +2892,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       }
       return { id: w.id, title: w.title, icon: w.icon, badge };
     });
+    const supersedeInfo = resolveSupersededFortuneSets(statData);
     if (
       uiMem.activeUserL2Tab !== 'qiyun' &&
       !unlockedUserWidgets.some((w) => w.id === uiMem.activeUserL2Tab)
@@ -3039,6 +3051,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             sidecar: c.sidecar,
             activeDomainId: uiMem.activeVisionByChar[c.name] || '',
             extraCharWidgets: unlockedCharWidgets,
+            supersededCharFortunes: supersedeInfo.supersededCharFortunes,
           },
           escapeHtml
         );
@@ -3113,7 +3126,9 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       escapeHtml
     );
 
-    const daoBodyHtml = renderSymmetricDaoBodyCabin(heroGender, qiyunMap, uiMem.daoBodyOpen, escapeHtml);
+    const daoBodyHtml = renderSymmetricDaoBodyCabin(heroGender, qiyunMap, uiMem.daoBodyOpen, escapeHtml, {
+      supersededUserFortunes: supersedeInfo.supersededUserFortunes,
+    });
 
     let sysCabinHtml = '';
     {
@@ -3122,7 +3137,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         sidecarData?.ext_panels || {},
         uiMem.activeSysFortune,
         escapeHtml,
-        { cabinOpen: uiMem.sysCabinOpen }
+        {
+          cabinOpen: uiMem.sysCabinOpen,
+          supersededUserFortunes: supersedeInfo.supersededUserFortunes,
+        }
       );
       sysCabinHtml = sysRes.html;
       if (sysRes.activeName) uiMem.activeSysFortune = sysRes.activeName;
@@ -3135,8 +3153,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           const isTrueTier = Boolean(q.isTrueTier);
           const isActivatable = Boolean(q.isActivatable);
 
+          const jumpWidget = supersedeInfo.userFortuneToWidget.get(q.name) || null;
           const { clauseItems, explicitTags } = extractRealFortuneClauses(q.effect, q.name);
-          const chips = (explicitTags.length > 0 ? explicitTags : [q.useSt || '常驻']).slice(0, 3);
+          const maxChips = jumpWidget ? 1 : 3;
+          const chips = (explicitTags.length > 0 ? explicitTags : [q.useSt || '常驻']).slice(0, maxChips);
           const chipsHtml = chips
             .map((ch, cIdx) => {
               const tone = classifyQiyunChipTone(ch);
@@ -3151,14 +3171,17 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           const fMode = uiMem.qyFilter;
           const show = fMode === 'all' || (fMode === 'true' && isTrueTier) || (fMode === 'active' && isActivatable);
           const isOpen = uiMem.openQyKeys.has(q.name);
+          const jumpBtnHtml = jumpWidget
+            ? `<button type="button" class="nyp-qy-jump-btn" data-qy-jump-widget="${escapeHtml(jumpWidget.id)}" title="直达「${escapeHtml(jumpWidget.title)}」独立面板">↗ 独立面板</button>`
+            : '';
 
-          return `<details class="nyp-qy-acc${isTrueTier ? ' is-true-tier' : ''}${!show ? ' is-filtered-out' : ''}" data-qy-key="${escapeHtml(q.name)}" data-qy-true="${isTrueTier ? '1' : '0'}" data-qy-active="${isActivatable ? '1' : '0'}"${isOpen ? ' open' : ''}>
+          return `<details class="nyp-qy-acc${isTrueTier ? ' is-true-tier' : ''}${jumpWidget ? ' has-jump' : ''}${!show ? ' is-filtered-out' : ''}" data-qy-key="${escapeHtml(q.name)}" data-qy-true="${isTrueTier ? '1' : '0'}" data-qy-active="${isActivatable ? '1' : '0'}"${isOpen ? ' open' : ''}>
             <summary class="nyp-qy-sum">
               <span class="nyp-qy-sum-left">
                 <span class="nyp-qy-name">${escapeHtml(q.name)}</span>
                 <span class="nyp-qy-chips">${chipsHtml}</span>
               </span>
-              <span class="nyp-qy-sum-right"><span class="nyp-qy-chev">▾</span></span>
+              <span class="nyp-qy-sum-right">${jumpBtnHtml}<span class="nyp-qy-chev">▾</span></span>
             </summary>
             <div class="nyp-qy-drawer">${clausesHtml}</div>
           </details>`;

@@ -1120,7 +1120,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-sys-title { font-family: "Noto Serif SC", serif; font-size: 12.5px; font-weight: 700; color: #E2C285; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .nyp-sys-submeta { font-size: 11.5px; color: #9EB5B0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .nyp-sys-sum-right { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
-  .nyp-sys-count { font-size: 11.5px; font-weight: 600; color: #5AD2BA; white-space: nowrap; }
+  .nyp-sys-count { font-size: 11.5px; font-weight: 600; color: #5AD2BA; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .nyp-sys-cabin[open] > .nyp-sys-sum .nyp-qy-chev { transform: rotate(180deg); color: #E2C285; }
   .nyp-sys-body { padding: 7px 8px 8px; border-top: 1px solid rgba(226,194,133,0.16); display: flex; flex-direction: column; gap: 7px; background: rgba(9,17,15,0.52); min-width: 0; max-width: 100%; }
   .nyp-sys-tabs { display: flex; align-items: center; flex-wrap: nowrap; gap: 4px; min-width: 0; max-width: 100%; width: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding: 2px; border-radius: 7px; background: rgba(8,15,14,0.68); border: 1px solid rgba(226,194,133,0.18); }
@@ -1227,6 +1227,12 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-qy-chip.is-violet { background: rgba(178,157,242,0.15); border-color: rgba(178,157,242,0.38); color: #B29DF2; }
   .nyp-qy-chip.is-wide-only { display: none; }
   .nyp-qy-sum-right { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .nyp-qy-acc.has-jump .nyp-qy-name { min-width: 64px; }
+  .nyp-qy-acc.has-jump .nyp-qy-chips { flex-shrink: 0; overflow: visible; }
+  .nyp-qy-jump-btn { cursor: pointer; display: inline-flex; align-items: center; justify-content: center; min-height: 24px; padding: 0 7px; border-radius: 5px; border: 1px solid rgba(226,194,133,0.42); background: rgba(226,194,133,0.10); color: #E2C285; font-size: 11.5px; font-weight: 600; line-height: 1; white-space: nowrap; flex-shrink: 0; touch-action: manipulation; transition: background 0.16s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.16s cubic-bezier(0.16, 1, 0.3, 1), color 0.16s ease, transform 0.12s ease; }
+  .nyp-qy-jump-btn:hover { background: rgba(226,194,133,0.22); border-color: #E2C285; color: #F5E6C4; }
+  .nyp-qy-jump-btn:active { transform: scale(0.96); }
+  .nyp-qy-jump-btn:focus-visible { outline: 1.5px solid #5AD2BA; outline-offset: 1px; }
   .nyp-qy-chev { font-size: 11.5px; color: rgba(226,194,133,0.72); transition: transform 0.18s ease, color 0.18s ease; display: inline-block; flex-shrink: 0; }
   .nyp-qy-acc[open] .nyp-qy-chev { transform: rotate(180deg); color: #E2C285; }
   .nyp-qy-drawer { padding: 6px 9px 8px 11px; border-top: 1px dashed rgba(226,194,133,0.16); background: rgba(8,16,14,0.48); display: flex; flex-direction: column; gap: 4px; min-width: 0; }

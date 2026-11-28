@@ -9,6 +9,8 @@
  *   - icon?: string (default '◈')
  *   - side: 'user' | 'char' | 'both' (required)
  *   - matchFortunes?: string[] (active & non-suppressed fortune names; empty = always unlocked)
+ *   - enabled?: boolean (default true; disabled widgets never unlock or supersede built-in panels)
+ *   - supersedeBuiltin?: boolean (default true; set false to keep built-in panels alongside this widget)
  *   - foldUserHeaderBlocks?: boolean (when true on User L2, folds astrolabe/dao-body/filter/qy-list via Keep-Alive)
  *   - css?: string (deduplicated injection inside Shadow DOM <style>)
  *   - getBadge?: (bridge) => string | number | boolean | null
@@ -137,6 +139,8 @@ export function validateL2Widget(raw) {
     matchFortunes: Array.isArray(raw.matchFortunes)
       ? Array.from(new Set(raw.matchFortunes.map((s) => String(s || '').trim()).filter(Boolean)))
       : [],
+    enabled: raw.enabled !== false,
+    supersedeBuiltin: raw.supersedeBuiltin !== false,
     foldUserHeaderBlocks: Boolean(raw.foldUserHeaderBlocks),
     css: typeof raw.css === 'string' ? raw.css : '',
     getBadge: typeof raw.getBadge === 'function' ? raw.getBadge : null,
@@ -208,6 +212,21 @@ export function getL2Widget(id) {
 }
 
 /**
+ * Enables or disables a registered L2Widget in place, immediately releasing or activating
+ * dynamic supersede without needing to unregister its descriptor.
+ */
+export function setL2WidgetEnabled(id, enabled) {
+  const cleanId = String(id || '').trim();
+  const widget = widgetRegistry.get(cleanId);
+  if (!widget) return false;
+  const next = Boolean(enabled);
+  if (widget.enabled === next) return true;
+  widget.enabled = next;
+  notifyRegistryChanged('toggle', cleanId);
+  return true;
+}
+
+/**
  * Lists registered L2Widgets (optionally filtered by side: 'user' | 'char').
  * @param {{ side?: 'user' | 'char' | 'all', summaryOnly?: boolean }} [opts]
  */
@@ -226,6 +245,8 @@ export function listL2Widgets(opts = {}) {
     title: w.title,
     icon: w.icon,
     side: w.side,
+    enabled: w.enabled !== false,
+    supersedeBuiltin: w.supersedeBuiltin !== false,
     matchFortunes: [...w.matchFortunes],
     foldUserHeaderBlocks: w.foldUserHeaderBlocks,
     hasSidecarSpec: Boolean(w.sidecarSpec),
@@ -260,7 +281,7 @@ export function getL2WidgetDebugForceUnlock() {
  *  - Excludes suppressed / sealed / depleted fortunes via `isQiyunItemSuppressed`.
  */
 export function isL2WidgetUnlocked(widget, statData, opts = {}) {
-  if (!widget) return false;
+  if (!widget || widget.enabled === false) return false;
   const forceUnlock = Boolean(opts?.debugForceUnlock || globalDebugForceUnlock);
   if (forceUnlock) return true;
   const required = Array.isArray(widget.matchFortunes) ? widget.matchFortunes : [];
@@ -299,6 +320,85 @@ export function isL2WidgetUnlocked(widget, statData, opts = {}) {
  */
 export function getUnlockedL2Widgets(side, statData, opts = {}) {
   return listL2Widgets({ side }).filter((w) => isL2WidgetUnlocked(w, statData, opts));
+}
+
+function isFortuneItemSuppressedInStatData(qiyunMap, fortuneName) {
+  if (!qiyunMap || typeof qiyunMap !== 'object') return false;
+  if (!Object.prototype.hasOwnProperty.call(qiyunMap, fortuneName)) return false;
+  const rawItem = qiyunMap[fortuneName];
+  if (rawItem === null || rawItem === undefined) return false;
+  const unwrapped = safeVal(rawItem);
+  if (!unwrapped || typeof unwrapped !== 'object') return false;
+  return isQiyunItemSuppressed({
+    使用状态: String(safeVal(unwrapped.使用状态) || safeVal(unwrapped.状态) || '常驻').trim(),
+    压制状态: String(safeVal(unwrapped.压制状态) || '正常').trim(),
+  });
+}
+
+/**
+ * Computes the live Dynamic Supersede fortune sets from all currently registered, enabled,
+ * and gate-unlocked external `.js` L2 widgets (unless opted out via `supersedeBuiltin: false`).
+ *
+ * Rules:
+ *  - Widgets with empty `matchFortunes: []` NEVER supersede any built-in fortune.
+ *  - Disabled (`enabled === false`) or gate-locked widgets NEVER supersede any built-in fortune.
+ *  - Individual fortunes currently in a suppressed/sealed state (when not `debugForceUnlock`)
+ *    are excluded from supersede so built-in panels continue showing their `[封印]` / `[受限]` fallback.
+ *
+ * @param {any} statData
+ * @param {{ debugForceUnlock?: boolean }} [opts]
+ * @returns {{
+ *   supersededUserFortunes: Set<string>,
+ *   supersededCharFortunes: Set<string>,
+ *   userFortuneToWidget: Map<string, { id: string, title: string, icon: string }>,
+ * }}
+ */
+export function resolveSupersededFortuneSets(statData, opts = {}) {
+  const supersededUserFortunes = new Set();
+  const supersededCharFortunes = new Set();
+  const userFortuneToWidget = new Map();
+
+  const forceUnlock = Boolean(opts?.debugForceUnlock || globalDebugForceUnlock);
+  const qiyunMap = safeVal(statData?.主角?.气运);
+
+  for (const w of widgetRegistry.values()) {
+    if (!w || w.enabled === false) continue;
+    if (w.supersedeBuiltin === false) continue;
+    const matchList = Array.isArray(w.matchFortunes) ? w.matchFortunes : [];
+    if (matchList.length === 0) continue;
+    if (!isL2WidgetUnlocked(w, statData, opts)) continue;
+
+    const coversUser = w.side === 'user' || w.side === 'both';
+    const coversChar = w.side === 'char' || w.side === 'both';
+
+    for (const rawName of matchList) {
+      const fName = String(rawName || '').trim();
+      if (!fName || fName.startsWith('$')) continue;
+      // Suppressed individual fortunes fall back to built-in panels to display [封印]/[受限]
+      if (!forceUnlock && isFortuneItemSuppressedInStatData(qiyunMap, fName)) {
+        continue;
+      }
+      if (coversUser) {
+        supersededUserFortunes.add(fName);
+        if (!userFortuneToWidget.has(fName)) {
+          userFortuneToWidget.set(fName, {
+            id: w.id,
+            title: w.title,
+            icon: w.icon || '◈',
+          });
+        }
+      }
+      if (coversChar) {
+        supersededCharFortunes.add(fName);
+      }
+    }
+  }
+
+  return {
+    supersededUserFortunes,
+    supersededCharFortunes,
+    userFortuneToWidget,
+  };
 }
 
 /**
@@ -679,6 +779,7 @@ export function buildActiveL2WidgetsPromptAddon(params = {}) {
 
   const hintBlocks = [];
   for (const w of allWidgets) {
+    if (w.enabled === false) continue;
     const unlocked = isL2WidgetUnlocked(w, statData, { debugForceUnlock });
     const pending = getWidgetPendingBuffer(w.id);
     if (!unlocked && pending.length === 0) continue;
@@ -754,6 +855,7 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
 
   const dispatchedIds = [];
   for (const w of listL2Widgets({ side: 'all' })) {
+    if (w.enabled === false) continue;
     if (typeof w.sidecarSpec?.onIngestSidecar !== 'function') continue;
     const payload =
       l2Bag[w.id] !== undefined
@@ -818,6 +920,7 @@ export function dispatchL2WidgetsRollbackFloor(params = {}) {
 
   const notifiedIds = [];
   for (const w of listL2Widgets({ side: 'all' })) {
+    if (w.enabled === false) continue;
     if (typeof w.sidecarSpec?.onRollbackFloor !== 'function') continue;
     const unlocked = isL2WidgetUnlocked(w, statData, { debugForceUnlock });
     if (!unlocked) continue;

@@ -9,7 +9,7 @@
  */
 export default {
   id: 'xiuzhen-chat-group',
-  version: '1.0.1',
+  version: '1.0.2',
   title: '诸天聊天群',
   icon: '💬',
   side: 'user',
@@ -661,6 +661,9 @@ export default {
       color: #f1eadc;
       font-size: 12.5px;
       outline: none;
+      user-select: text;
+      -webkit-user-select: text;
+      pointer-events: auto;
     }
     .dyw-xzcg-input:focus {
       border-color: rgba(235, 200, 130, 0.72);
@@ -686,8 +689,38 @@ export default {
     .dyw-xzcg-send-btn:hover {
       filter: brightness(1.06);
     }
+    .dyw-xzcg-send-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+      filter: none;
+    }
     .is-mobile-mode .dyw-xzcg-send-btn {
       min-height: 40px;
+    }
+    .dyw-xzcg-typing-banner {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 7px 11px;
+      border-radius: 8px;
+      border: 1px solid rgba(90, 210, 186, 0.34);
+      background: rgba(14, 34, 32, 0.88);
+      color: #b7efe3;
+      font-size: 12px;
+      font-weight: 600;
+      word-break: break-word;
+    }
+    .dyw-xzcg-typing-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #6ee7cf;
+      flex: 0 0 auto;
+      animation: dyw-xzcg-pulse 1.2s ease-in-out infinite;
+    }
+    @keyframes dyw-xzcg-pulse {
+      0%, 100% { opacity: 0.35; transform: scale(0.88); }
+      50% { opacity: 1; transform: scale(1.12); }
     }
 
     /* Secondary Sub-Views (World Bounties, Sect Sign-in, Members, Inbox) */
@@ -858,6 +891,9 @@ export default {
       color: #f2eadb;
       font-size: 12.5px;
       outline: none;
+      user-select: text;
+      -webkit-user-select: text;
+      pointer-events: auto;
     }
     .dyw-xzcg-stones-mini {
       display: grid;
@@ -1143,13 +1179,24 @@ export default {
 
     const ensureState = () => {
       const st = bridge.getWidgetState() || {};
-      if (st.initialized) return st;
+      if (st.initialized) {
+        if (st.awaitingReply && Date.now() - Number(st.awaitingSince || 0) > 25000) {
+          return bridge.setWidgetState((prev) => ({
+            ...prev,
+            awaitingReply: false,
+            awaitingSince: 0,
+          }));
+        }
+        return st;
+      }
       const seeded = {
         initialized: true,
         activeChannel: 'chat',
         rosterExpanded: false,
         lotusOpen: false,
-        bufferOnly: true,
+        bufferOnly: false,
+        awaitingReply: false,
+        awaitingSince: 0,
         points: 80,
         lastSignInTime: '',
         unreadCount: 1,
@@ -1170,12 +1217,14 @@ export default {
       return bridge.setWidgetState(seeded);
     };
 
-    // Local runtime state for Big-Screen Modal anti-collision routing
+    // Local runtime state for Big-Screen Modal anti-collision routing & waiting guard
     let bigScreenOpen = false;
     let bigScreenBodyEl = null;
     let bigScreenPanel = null; // null | { kind: 'send-packet' | 'show-treasure' | 'packet-detail' | 'treasure-detail' | 'member-card', data?: any }
     let bigScreenEscHandler = null;
     let draftInputValue = '';
+    let isDispatchingImmediate = false;
+    let awaitingReplyTimer = null;
 
     const getAllRosterMembers = (stat) => {
       const list = CORE_MEMBERS.map((m) => ({
@@ -1243,9 +1292,99 @@ export default {
       });
     };
 
+    const clearAwaitingTimer = () => {
+      if (awaitingReplyTimer !== null) {
+        clearTimeout(awaitingReplyTimer);
+        awaitingReplyTimer = null;
+      }
+    };
+
+    const isWaitingImmediateReply = () => {
+      const st = ensureState();
+      return Boolean(isDispatchingImmediate || (!st.bufferOnly && st.awaitingReply));
+    };
+
+    const scrollFeedToBottom = (scopeEl) => {
+      if (!scopeEl) return;
+      const applyScroll = () => {
+        const feedEl = scopeEl.querySelector('[data-chat-feed="1"]');
+        if (feedEl) {
+          feedEl.scrollTop = feedEl.scrollHeight;
+        }
+      };
+      applyScroll();
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(applyScroll);
+      }
+    };
+
+    const isEditingInside = (containerEl) => {
+      if (!containerEl) return false;
+      const rootNode = containerEl.getRootNode?.();
+      const active = rootNode && 'activeElement' in rootNode ? rootNode.activeElement : null;
+      if (!active || !containerEl.contains(active)) return false;
+      const tag = String(active.tagName || '').toUpperCase();
+      return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
+    };
+
+    const isolateFormControls = (scopeEl) => {
+      if (!scopeEl) return;
+      scopeEl
+        .querySelectorAll('.dyw-xzcg-input, .dyw-xzcg-field-input, .dyw-xzcg-select, textarea')
+        .forEach((ctrl) => {
+          if (ctrl._dywXzcgKeyIsolated) return;
+          ctrl._dywXzcgKeyIsolated = true;
+          ['keydown', 'keyup', 'keypress'].forEach((evtName) => {
+            ctrl.addEventListener(evtName, (ev) => {
+              if (ev.key === 'Escape') return;
+              ev.stopPropagation();
+            });
+          });
+        });
+    };
+
     const dispatchAction = async (record) => {
       const st = ensureState();
-      await bridge.enqueueAction(record, { immediate: !st.bufferOnly });
+      const immediate = !st.bufferOnly;
+      if (!immediate) {
+        return await bridge.enqueueAction(record, { immediate: false });
+      }
+      isDispatchingImmediate = true;
+      clearAwaitingTimer();
+      bridge.setWidgetState((prev) => ({
+        ...prev,
+        awaitingReply: true,
+        awaitingSince: Date.now(),
+      }));
+      refreshAllViews();
+
+      let enqueueRes = null;
+      try {
+        enqueueRes = await bridge.enqueueAction(record, { immediate: true });
+      } finally {
+        isDispatchingImmediate = false;
+        const ch = enqueueRes?.triggerRes?.channel;
+        const isSandbox = Boolean(enqueueRes?.triggerRes?.sandbox);
+        if (!enqueueRes?.ok || ch === 'buffered') {
+          bridge.setWidgetState((prev) => ({ ...prev, awaitingReply: false, awaitingSince: 0 }));
+          refreshAllViews();
+        } else {
+          const timeoutMs = isSandbox ? 1800 : 22000;
+          awaitingReplyTimer = setTimeout(() => {
+            awaitingReplyTimer = null;
+            const cur = bridge.getWidgetState() || {};
+            if (cur.awaitingReply) {
+              bridge.setWidgetState((prev) => ({
+                ...prev,
+                awaitingReply: false,
+                awaitingSince: 0,
+              }));
+              refreshAllViews();
+            }
+          }, timeoutMs);
+        }
+      }
+      return enqueueRes;
     };
 
     const refreshAllViews = () => {
@@ -1255,8 +1394,26 @@ export default {
       }
     };
 
+    const passiveUpdateViews = () => {
+      const st = ensureState();
+      if (!st.awaitingReply) {
+        clearAwaitingTimer();
+        isDispatchingImmediate = false;
+      }
+      if (!isEditingInside(rootEl)) {
+        renderInlineView();
+      }
+      if (bigScreenOpen && bigScreenBodyEl && !isEditingInside(bigScreenBodyEl)) {
+        renderBigScreenView();
+      }
+    };
+
     // Action: Send chat message
     const handleSendChat = async (rawText) => {
+      if (isWaitingImmediateReply()) {
+        bridge.notify('info', '诸天群友正在神念传音，请稍候...');
+        return;
+      }
       const text = String(rawText || '').trim();
       if (!text) {
         bridge.notify('warning', '请先输入传讯内容');
@@ -1820,8 +1977,13 @@ export default {
             targetWrap.style.display = modeSel.value === 'exclusive' ? '' : 'none';
           }
         });
+        isolateFormControls(containerEl);
         containerEl.querySelector('[data-cancel="1"]')?.addEventListener('click', () => onDone());
         containerEl.querySelector('[data-submit="1"]')?.addEventListener('click', async () => {
+          if (isWaitingImmediateReply()) {
+            bridge.notify('info', '诸天群友正在神念传音，请稍候...');
+            return;
+          }
           const mode = containerEl.querySelector('[data-f="mode"]')?.value || 'lucky';
           const targetName = containerEl.querySelector('[data-f="target"]')?.value || '';
           const itemKey = containerEl.querySelector('[data-f="item"]')?.value || '';
@@ -1883,8 +2045,13 @@ export default {
           </div>
         `;
 
+        isolateFormControls(containerEl);
         containerEl.querySelector('[data-cancel="1"]')?.addEventListener('click', () => onDone());
         containerEl.querySelector('[data-submit="1"]')?.addEventListener('click', async () => {
+          if (isWaitingImmediateReply()) {
+            bridge.notify('info', '诸天群友正在神念传音，请稍候...');
+            return;
+          }
           const idx = Number(containerEl.querySelector('[data-f="choice"]')?.value ?? -1);
           const pick = choices[idx];
           if (!pick) return;
@@ -2276,7 +2443,14 @@ export default {
         `
             : ''
         }
-        <div class="dyw-xzcg-feed" data-chat-feed="1">${feedHtml}</div>
+        <div class="dyw-xzcg-feed" data-chat-feed="1">
+          ${feedHtml}
+          ${
+            !st.bufferOnly && (st.awaitingReply || isDispatchingImmediate)
+              ? `<div class="dyw-xzcg-typing-banner" data-typing-banner="1" role="status" aria-live="polite"><span class="dyw-xzcg-typing-dot"></span><span>✦ 诸天群友正在神念传音...</span></div>`
+              : ''
+          }
+        </div>
         ${
           st.lotusOpen
             ? `<div class="dyw-xzcg-lotus-drawer">
@@ -2304,7 +2478,7 @@ export default {
         <div class="dyw-xzcg-composer">
           <button type="button" class="dyw-xzcg-lotus-btn ${st.lotusOpen ? 'is-active' : ''}" data-act="toggle-lotus" aria-label="快捷水群与签到">${SVG_LOTUS}</button>
           <input type="text" class="dyw-xzcg-input" data-chat-input="1" value="${esc(draftInputValue)}" placeholder="请输入传讯内容..." />
-          <button type="button" class="dyw-xzcg-send-btn" data-act="send-chat">${SVG_SEND}<span>传讯</span></button>
+          <button type="button" class="dyw-xzcg-send-btn" data-act="send-chat" ${!st.bufferOnly && (st.awaitingReply || isDispatchingImmediate) ? 'disabled' : ''}>${SVG_SEND}<span>${!st.bufferOnly && (st.awaitingReply || isDispatchingImmediate) ? '传音中' : '传讯'}</span></button>
         </div>
       `;
     };
@@ -2465,6 +2639,8 @@ export default {
         });
       });
 
+      isolateFormControls(scopeEl);
+
       const inputEl = scopeEl.querySelector('[data-chat-input="1"]');
       const sendBtn = scopeEl.querySelector('[data-act="send-chat"]');
       if (inputEl) {
@@ -2472,7 +2648,9 @@ export default {
           draftInputValue = inputEl.value;
         });
         inputEl.addEventListener('keydown', (ev) => {
-          if (ev.key === 'Enter' && !ev.shiftKey) {
+          if (ev.key === 'Escape') return;
+          ev.stopPropagation();
+          if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && ev.keyCode !== 229) {
             ev.preventDefault();
             void handleSendChat(inputEl.value);
           }
@@ -2482,6 +2660,8 @@ export default {
         const val = inputEl ? inputEl.value : draftInputValue;
         void handleSendChat(val);
       });
+
+      scrollFeedToBottom(scopeEl);
     };
 
     // Big-Screen Multi-Column Renderer (runs inside bridge.openSubModal without nesting)
@@ -2646,8 +2826,11 @@ export default {
     };
 
     renderInlineView();
-    rootEl._dywXzcgRender = refreshAllViews;
-    rootEl._dywXzcgCleanup = cleanupBigScreenListeners;
+    rootEl._dywXzcgRender = passiveUpdateViews;
+    rootEl._dywXzcgCleanup = () => {
+      clearAwaitingTimer();
+      cleanupBigScreenListeners();
+    };
   },
 
   update(rootEl) {
@@ -2664,7 +2847,58 @@ export default {
     buildPromptHint(bridge) {
       const pending = bridge.getPendingActions();
       if (!pending.length) return '';
-      return '本轮主角在「真·诸天聊天群」有待结算互动，请在 <MysticEyeData> 的 l2Widgets["xiuzhen-chat-group"] 返回 { "replies": [{ "sender": "群友道号", "rank": "境界", "text": "鲜活水群回复" }], "packetClaims": [{ "packetId": "可选", "name": "抢包群友", "detail": "抢得数额" }], "incomingPacket": { "sender": "发包人", "rank": "境界", "title": "红包标题", "stone": "下品灵石", "qty": 80 } }。';
+
+      const unwrap = (v) =>
+        Array.isArray(v) && v.length === 2 && typeof v[1] === 'string' ? v[0] : v;
+      const stat = bridge.getStatData() || {};
+      const st = bridge.getWidgetState() || {};
+
+      const heroName = String(unwrap(stat?.主角?.姓名) || '主角');
+      const heroRealm = String(unwrap(stat?.主角?.境界) || '未知境界');
+
+      const companionNames = Object.keys(unwrap(stat?.道侣) || {})
+        .filter((k) => k && !k.startsWith('$'))
+        .slice(0, 6);
+      const rosterSummary = [
+        '九天玄女(真仙)',
+        '清虚仙子(大乘)',
+        '凤焰仙尊(合体)',
+        '天南老魔(化神)',
+        '玄天剑君(合体)',
+        ...companionNames.map((n) => `${n}(道侣)`),
+      ].join('、');
+
+      const msgs = Array.isArray(st.messages) ? st.messages.slice(-6) : [];
+      const recentSummary =
+        msgs.length > 0
+          ? msgs
+              .map((m) => {
+                if (m.type === 'redpacket') {
+                  return `${m.sender || '群友'}发红包「${m.packetTitle || '红包'}」(${m.opened ? '已拆' : '未拆'})`;
+                }
+                if (m.type === 'treasure') {
+                  return `${m.sender || '群友'}晒宝「${m.treasureName || '灵宝'}」`;
+                }
+                if (m.type === 'system') {
+                  return `[系统]${String(m.text || '').slice(0, 32)}`;
+                }
+                return `${m.sender || '群友'}:${String(m.text || '').slice(0, 48)}`;
+              })
+              .join(' | ')
+          : '暂无历史发言';
+
+      const pendingSummary = pending
+        .slice(-5)
+        .map((p) => String(p?.text || p?.kind || '群内互动').slice(0, 72))
+        .join('；');
+
+      return [
+        `本轮主角「${heroName}」（${heroRealm}）在「真·诸天聊天群」触发互动。`,
+        `核心群友与在场道侣：${rosterSummary}。`,
+        `近期群聊（最近6条）：${recentSummary}。`,
+        `本轮主角动作：${pendingSummary}。`,
+        '请针对主角刚发的话或红包/晒宝精准接梗水群、抢包吐槽或反向发红包，并在 <MysticEyeData> 的 l2Widgets["xiuzhen-chat-group"] 返回：{ "replies": [{ "sender": "群友道号", "rank": "境界", "text": "鲜活水群回复" }], "packetClaims": [{ "packetId": "可选", "name": "抢包群友", "detail": "抢得数额" }], "incomingPacket": { "sender": "发包人", "rank": "境界", "title": "红包标题", "stone": "下品灵石", "qty": 80 } }。',
+      ].join('\n');
     },
 
     onIngestSidecar(payload, meta, bridge) {
@@ -2777,6 +3011,8 @@ export default {
           ...prev,
           messages: mergedMsgs,
           unreadCount: Number(prev?.unreadCount || 0) + newMessages.length,
+          awaitingReply: false,
+          awaitingSince: 0,
           floorSnapshots,
           pendingRefunds: [],
           inboxLogs: nextLogs.slice(0, 24),
@@ -2898,6 +3134,8 @@ export default {
           bounties: nextBounties,
           points: Math.max(0, Number(prev?.points || 0) + totalPointsDelta),
           lastSignInTime: restoreSignIn !== null ? restoreSignIn : prev?.lastSignInTime || '',
+          awaitingReply: false,
+          awaitingSince: 0,
           floorSnapshots: nextSnapshots,
           pendingRefunds: [],
           rollbacks: nextRollbacks.slice(-12),

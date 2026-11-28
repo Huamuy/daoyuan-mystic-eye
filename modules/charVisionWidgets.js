@@ -27,6 +27,7 @@ import {
   parseRealDcNumber,
   safeVal,
 } from '../core/s012Protocol.js';
+import { resolveSupersededFortuneSets } from './l2WidgetRegistry.js';
 
 function defaultEsc(val) {
   return String(val ?? '')
@@ -83,14 +84,29 @@ export function isEroticSubSlotAllowed(heroGender, charItem) {
   return true;
 }
 
+function toSupersededCharSet(val) {
+  if (!val) return new Set();
+  if (val instanceof Set) return val;
+  if (Array.isArray(val)) return new Set(val.map((s) => String(s || '').trim()).filter(Boolean));
+  return new Set();
+}
+
 /**
  * Resolves all active & target-compatible `char_hud` fortunes for a specific target character,
  * returning `hasStarOrbit` (`好感度显示` / `真·好感度显示` / `情绪感知` / `善恶感知`) and ordered micro-tab domain descriptors.
+ *
+ * HARD REDLINE: `hasStarOrbit` is ALWAYS evaluated BEFORE filtering `supersededCharFortunes`
+ * so external Char widgets can NEVER break the core L1/L2 favorability & Star-Orbit gate.
  */
-export function resolveTargetActiveCharFortunes(qiyunMap, heroGender, charItem) {
+export function resolveTargetActiveCharFortunes(qiyunMap, heroGender, charItem, opts = {}) {
   if (!qiyunMap || typeof qiyunMap !== 'object') {
     return { hasStarOrbit: false, activeDomains: [], driverMap: {} };
   }
+
+  const supersededSet =
+    opts && opts.supersededCharFortunes !== undefined
+      ? toSupersededCharSet(opts.supersededCharFortunes)
+      : resolveSupersededFortuneSets({ 主角: { 气运: qiyunMap, 性别: heroGender } }, opts).supersededCharFortunes;
 
   const targetCtx = {
     heroGender,
@@ -130,6 +146,7 @@ export function resolveTargetActiveCharFortunes(qiyunMap, heroGender, charItem) 
       continue;
     }
 
+    // Evaluate Star-Orbit master gate BEFORE Dynamic Supersede filtering (never suppressed by external plugins)
     if (
       qName === '好感度显示' ||
       qName === '真·好感度显示' ||
@@ -137,6 +154,10 @@ export function resolveTargetActiveCharFortunes(qiyunMap, heroGender, charItem) 
       qName === '善恶感知'
     ) {
       hasStarOrbit = true;
+    }
+
+    if (supersededSet.has(qName)) {
+      continue;
     }
 
     const domains = resolveFortuneVisionDomains(qName, effectiveDesc);
@@ -827,9 +848,12 @@ export function renderCharDynamicVisionSection(params, escapeFn = defaultEsc) {
     sidecar,
     activeDomainId,
     extraCharWidgets = [],
+    supersededCharFortunes,
   } = params || {};
 
-  const resolved = resolveTargetActiveCharFortunes(qiyunMap, heroGender, charItem);
+  const resolved = resolveTargetActiveCharFortunes(qiyunMap, heroGender, charItem, {
+    supersededCharFortunes,
+  });
   const domains = resolved.activeDomains;
   const widgetItems = Array.isArray(extraCharWidgets)
     ? extraCharWidgets

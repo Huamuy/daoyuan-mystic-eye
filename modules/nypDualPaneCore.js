@@ -9,6 +9,7 @@ import {
   KUNZE_SELF_BODY_NAMES,
   QIANYUAN_SELF_BODY_NAMES,
 } from './fortuneUiRegistry.js';
+import { resolveSupersededFortuneSets } from './l2WidgetRegistry.js';
 export {
   NYP_THEME_PALETTES,
   buildHostFloatingShellCss,
@@ -358,15 +359,26 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
   </div>`;
 }
 
-export function renderSymmetricDaoBodyCabin(heroGender, qiyunMap, openState = true, esc = escapeNypHtml) {
+export function renderSymmetricDaoBodyCabin(heroGender, qiyunMap, openState = true, esc = escapeNypHtml, opts = {}) {
   if (!qiyunMap || typeof qiyunMap !== 'object') return '';
   const hg = String(heroGender || '').trim();
   const isFemale = /女|坤|雌|female/i.test(hg) && !/男/.test(hg);
   const targetSet = isFemale ? KUNZE_SELF_BODY_NAMES : QIANYUAN_SELF_BODY_NAMES;
+  const rawSuperseded =
+    opts && opts.supersededUserFortunes !== undefined
+      ? opts.supersededUserFortunes
+      : resolveSupersededFortuneSets({ 主角: { 气运: qiyunMap, 性别: heroGender } }, opts).supersededUserFortunes;
+  const supersededSet =
+    rawSuperseded instanceof Set
+      ? rawSuperseded
+      : Array.isArray(rawSuperseded)
+        ? new Set(rawSuperseded.map((s) => String(s || '').trim()).filter(Boolean))
+        : new Set();
   const entries = [];
 
   for (const [name, q] of Object.entries(qiyunMap)) {
     if (!name || name.startsWith('$') || !q || typeof q !== 'object') continue;
+    if (supersededSet.has(name)) continue;
     const desc = String(q.效果 || '').trim();
     const isHit = targetSet.has(name) || (isFemale && /[（(]M[)）]/i.test(`${name} ${desc}`));
     if (!isHit) continue;
@@ -1500,6 +1512,17 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
         { passive: false }
       );
     }
+    rightL2.querySelectorAll('[data-qy-jump-widget]').forEach((jumpBtn) => {
+      jumpBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const targetWidgetId = jumpBtn.getAttribute('data-qy-jump-widget') || '';
+        if (targetWidgetId) {
+          activateUserL2Tab(targetWidgetId);
+        }
+      });
+    });
+
     if (wrap) {
       wrap.__nypActivateUserL2Tab = activateUserL2Tab;
     }

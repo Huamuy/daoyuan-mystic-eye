@@ -15,6 +15,7 @@ import {
 import {
   listL2Widgets,
   registerL2Widget,
+  setL2WidgetEnabled,
   unregisterL2Widget,
 } from '../modules/l2WidgetRegistry.js';
 
@@ -236,7 +237,17 @@ export function createPluginApiBridge({ win, adapter, hud }) {
         version: registered.version,
         title: registered.title,
         side: registered.side,
+        enabled: registered.enabled !== false,
+        supersedeBuiltin: registered.supersedeBuiltin !== false,
       };
+    },
+    setL2WidgetEnabled: (widgetId, enabled) => {
+      const updated = setL2WidgetEnabled(widgetId, enabled);
+      if (updated) {
+        emit('l2-widgets', { action: 'toggle', id: String(widgetId || '').trim(), enabled: Boolean(enabled) });
+        void hud?.refresh?.(true);
+      }
+      return updated;
     },
     unregisterL2Widget: (widgetId) => {
       const removed = unregisterL2Widget(widgetId);

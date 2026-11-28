@@ -19,6 +19,7 @@ import {
   resolveFortuneVisionDomains,
   resolveUserSystemSpec,
 } from '../modules/fortuneUiRegistry.js';
+import { resolveSupersededFortuneSets } from '../modules/l2WidgetRegistry.js';
 
 export const MAX_S2_EXT_PANEL_SLOTS = 3;
 
@@ -1059,15 +1060,29 @@ export function sanitizeTransientPromptChat(
   return changed;
 }
 
+function toProtocolFortuneSet(val) {
+  if (!val) return new Set();
+  if (val instanceof Set) return val;
+  if (Array.isArray(val)) return new Set(val.map((s) => String(s || '').trim()).filter(Boolean));
+  return new Set();
+}
+
 /**
- * Selects at most `MAX_S2_EXT_PANEL_SLOTS` (3) active S2 dynamic-list system fortunes.
+ * Selects at most `MAX_S2_EXT_PANEL_SLOTS` (3) active S2 dynamic-list system fortunes,
+ * skipping any fortune superseded by an unlocked external User L2 widget so prompt generation
+ * delegates cleanly to the widget's own single-channel `sidecarSpec`.
  */
-export function selectFocusedS2Fortunes(qiyunMap, focusedFortuneName = '') {
+export function selectFocusedS2Fortunes(qiyunMap, focusedFortuneName = '', opts = {}) {
   const entries = qiyunMap && typeof qiyunMap === 'object' ? Object.entries(qiyunMap) : [];
+  const supersededUserSet =
+    opts && opts.supersededUserFortunes !== undefined
+      ? toProtocolFortuneSet(opts.supersededUserFortunes)
+      : resolveSupersededFortuneSets({ 主角: { 气运: qiyunMap } }, opts).supersededUserFortunes;
   const candidates = [];
 
   for (const [qName, qVal] of entries) {
     if (!qName || qName.startsWith('$') || isQiyunItemSuppressed(qVal)) continue;
+    if (supersededUserSet.has(qName)) continue;
     const spec = resolveUserSystemSpec(qName, safeVal(qVal?.效果));
     if (spec && spec.protocolTier === 'S2' && spec.s2Hint) {
       candidates.push(spec);
@@ -1095,6 +1110,16 @@ export function buildS012MysticEyePrompt(statData, opts = {}) {
   const heroGender = String(safeVal(statData?.主角?.性别) || '未知').trim();
   const heroIsFemale = /女|坤|雌|female/i.test(heroGender) && !/男/.test(heroGender);
 
+  const liveSupersede = resolveSupersededFortuneSets(statData, opts);
+  const supersededUserSet =
+    opts && opts.supersededUserFortunes !== undefined
+      ? toProtocolFortuneSet(opts.supersededUserFortunes)
+      : liveSupersede.supersededUserFortunes;
+  const supersededCharSet =
+    opts && opts.supersededCharFortunes !== undefined
+      ? toProtocolFortuneSet(opts.supersededCharFortunes)
+      : liveSupersede.supersededCharFortunes;
+
   let hasStarOrbit = false;
   const activeDomains = new Set();
   const missingEffectNames = [];
@@ -1104,15 +1129,19 @@ export function buildS012MysticEyePrompt(statData, opts = {}) {
     if (qName === '好感度显示' || qName === '真·好感度显示') {
       hasStarOrbit = true;
     }
-    for (const dom of resolveFortuneVisionDomains(qName, safeVal(qVal?.效果))) {
-      activeDomains.add(dom);
+    if (!supersededCharSet.has(qName)) {
+      for (const dom of resolveFortuneVisionDomains(qName, safeVal(qVal?.效果))) {
+        activeDomains.add(dom);
+      }
     }
     if (!String(safeVal(qVal?.效果) || '').trim()) {
       missingEffectNames.push(qName);
     }
   }
 
-  const s2Focused = selectFocusedS2Fortunes(qiyunMap, opts.focusedSystemFortune || '');
+  const s2Focused = selectFocusedS2Fortunes(qiyunMap, opts.focusedSystemFortune || '', {
+    supersededUserFortunes: supersededUserSet,
+  });
 
   if (!hasStarOrbit && activeDomains.size === 0 && s2Focused.length === 0 && missingEffectNames.length === 0) {
     return '';
