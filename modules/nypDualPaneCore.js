@@ -765,6 +765,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       if (st.ringEl?.parentNode) st.ringEl.parentNode.removeChild(st.ringEl);
       st.ringEl = null;
       if (st.proxy) {
+        st.proxy.classList.remove('is-gliding');
         st.proxy.classList.add('is-settling');
         st.fadeTimer = setTimeout(() => {
           if (st.token !== token) return;
@@ -784,6 +785,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       st.raf2 = requestAnimationFrame(() => {
         st.raf2 = 0;
         if (st.token !== token || !st.proxy) return;
+        st.proxy.classList.add('is-gliding');
         st.proxy.style.transform = geom.toTransform;
         st.proxy.style.clipPath = geom.toClipPath;
         st.proxy.style.webkitClipPath = geom.toClipPath;
@@ -910,6 +912,27 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
   };
 
   const railObservers = [];
+  const pendingObserverRafs = new Set();
+
+  const observeWithRafCoalescing = (targetEl, cb) => {
+    if (!targetEl || typeof ResizeObserver === 'undefined') return;
+    let rafId = 0;
+    const ro = new ResizeObserver(() => {
+      if (rafId) return;
+      if (typeof requestAnimationFrame === 'function') {
+        rafId = requestAnimationFrame(() => {
+          pendingObserverRafs.delete(rafId);
+          rafId = 0;
+          cb();
+        });
+        pendingObserverRafs.add(rafId);
+      } else {
+        cb();
+      }
+    });
+    ro.observe(targetEl);
+    railObservers.push(ro);
+  };
 
   const bindVerticalRail = (railEl, scrollEl) => {
     if (!railEl || !scrollEl) return () => {};
@@ -972,11 +995,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       });
     }
 
-    if (typeof ResizeObserver !== 'undefined') {
-      const ro = new ResizeObserver(() => syncThumb());
-      ro.observe(scrollEl);
-      railObservers.push(ro);
-    }
+    observeWithRafCoalescing(scrollEl, syncThumb);
 
     syncThumb();
     return syncThumb;
@@ -985,11 +1004,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
   const syncLeftRail = bindVerticalRail(stage.querySelector('.nyp-vrail-left'), stage.querySelector('.nyp-left-l1-wrap'));
   const syncAllRails = () => { syncLeftRail(); syncRightRailFn(); };
 
-  if (typeof ResizeObserver !== 'undefined') {
-    const stageRo = new ResizeObserver(() => syncAllRails());
-    stageRo.observe(stage);
-    railObservers.push(stageRo);
-  }
+  observeWithRafCoalescing(stage, syncAllRails);
 
   const bindAvatarAndImgEvents = (scope) => {
     scope.querySelectorAll('img[data-fallback-src], .nyp-head-art-img, .nyp-hud-bleed-img').forEach((imgEl) => {
@@ -1116,11 +1131,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
           });
         });
         tabBar.addEventListener('scroll', () => syncVisionTabShell(tabShell), { passive: true });
-        if (typeof ResizeObserver !== 'undefined') {
-          const ro = new ResizeObserver(() => syncVisionTabShell(tabShell));
-          ro.observe(tabBar);
-          railObservers.push(ro);
-        }
+        observeWithRafCoalescing(tabBar, () => syncVisionTabShell(tabShell));
       }
 
       if (tabBar && tabBar.dataset.nypWheelBound !== '1') {
@@ -1391,44 +1402,66 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     return leftPane?.querySelector('.nyp-char-row[data-char-key]')?.getAttribute('data-char-key') || '';
   };
 
-  const scheduleSwitchClass = (el) => {
+  let switchSeq = 0;
+
+  const cancelSwitchClass = (el) => {
     if (!el) return;
     if (el._nypSwitchRaf && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(el._nypSwitchRaf);
       el._nypSwitchRaf = 0;
     }
+    if (el._nypSwitchTimer) {
+      clearTimeout(el._nypSwitchTimer);
+      el._nypSwitchTimer = null;
+    }
     el.classList.remove('is-switching');
+  };
+
+  const clearAllLeftSwitchClasses = () => {
+    switchSeq += 1;
+    if (!leftL2) return;
+    leftL2.querySelectorAll('.nyp-char-l2-head, .nyp-char-detail-view').forEach((el) => cancelSwitchClass(el));
+  };
+
+  const scheduleSwitchClass = (el, seq) => {
+    if (!el) return;
+    cancelSwitchClass(el);
+    // Force synchronous reflow so rapid side-rail clicks cleanly restart keyframes without truncation
+    void el.offsetWidth;
+    const arm = () => {
+      if (seq !== switchSeq) return;
+      el.classList.add('is-switching');
+      el._nypSwitchTimer = setTimeout(() => {
+        el._nypSwitchTimer = null;
+        if (seq !== switchSeq) return;
+        el.classList.remove('is-switching');
+      }, 240);
+    };
     if (typeof requestAnimationFrame === 'function') {
       el._nypSwitchRaf = requestAnimationFrame(() => {
         el._nypSwitchRaf = 0;
-        el.classList.add('is-switching');
+        arm();
       });
     } else {
-      el.classList.add('is-switching');
+      arm();
     }
   };
 
   const activateCharNodes = (charKey, animateSwitch) => {
     if (!leftPane || !leftL2 || !charKey) return;
+    const seq = ++switchSeq;
+    const shouldAnimate = Boolean(animateSwitch) && !isReducedMotion();
     leftPane.setAttribute('data-active-char', charKey);
     leftL2.querySelectorAll('.nyp-char-l2-head').forEach((head) => {
       const match = head.getAttribute('data-char-key') === charKey;
       head.classList.toggle('is-active', match);
-      if (head._nypSwitchRaf && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(head._nypSwitchRaf);
-        head._nypSwitchRaf = 0;
-      }
-      head.classList.remove('is-switching');
-      if (match && animateSwitch && !reduceMotion) scheduleSwitchClass(head);
+      cancelSwitchClass(head);
+      if (match && shouldAnimate) scheduleSwitchClass(head, seq);
     });
     leftL2.querySelectorAll('.nyp-char-detail-view').forEach((view) => {
       const match = view.getAttribute('data-char-key') === charKey;
       view.classList.toggle('is-active', match);
-      if (view._nypSwitchRaf && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(view._nypSwitchRaf);
-        view._nypSwitchRaf = 0;
-      }
-      view.classList.remove('is-switching');
+      cancelSwitchClass(view);
       if (match) {
         const bodyEl = view.querySelector('.nyp-char-l2-body');
         if (bodyEl) bodyEl.scrollTop = 0;
@@ -1442,7 +1475,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
             p.classList.toggle('is-active', p.getAttribute('data-vision-panel') === firstId);
           });
         }
-        if (animateSwitch && !reduceMotion) scheduleSwitchClass(view);
+        if (shouldAnimate) scheduleSwitchClass(view, seq);
         callbacks.onCharActiveChange?.(view.getAttribute('data-char-name') || '', charKey);
       }
     });
@@ -1537,7 +1570,12 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     const viewBot = viewTop + viewH;
     if (rowTop < viewTop + 6 || rowBot > viewBot - 6) {
       const desired = Math.max(0, rowTop - Math.round((viewH - rowEl.offsetHeight) / 2));
+      // Enforce instant synchronous scrollTop write & layout flush before getBoundingClientRect()
+      const prevBehavior = scrollEl.style.scrollBehavior;
+      if (prevBehavior && prevBehavior !== 'auto') scrollEl.style.scrollBehavior = 'auto';
       scrollEl.scrollTop = desired;
+      void scrollEl.offsetHeight;
+      if (prevBehavior && prevBehavior !== 'auto') scrollEl.style.scrollBehavior = prevBehavior;
       syncLeftRail();
     }
   };
@@ -1595,6 +1633,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     const mobile = isNarrowMobile();
     const seq = ++animSeq.left;
     clearFlip('left');
+    clearAllLeftSwitchClasses();
     if (!mobile && !immediate) {
       const activeKey = leftPane.getAttribute('data-active-char') || getDefaultCharKey();
       const targetRow = findLeftL1RowByKey(activeKey);
@@ -1788,10 +1827,15 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     wrap.__nypDestroy = () => {
       clearFlip('left');
       clearFlip('right');
+      clearAllLeftSwitchClasses();
       cancelLayerTransition(leftL1);
       cancelLayerTransition(leftL2);
       cancelLayerTransition(rightL1);
       cancelLayerTransition(rightL2);
+      for (const rafId of pendingObserverRafs) {
+        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
+      }
+      pendingObserverRafs.clear();
       for (const ro of railObservers) {
         try { ro.disconnect(); } catch {}
       }

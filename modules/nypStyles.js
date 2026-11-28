@@ -630,6 +630,19 @@ export function buildNypShadowCss(themeKey, opts = {}) {
 
   return `
   @keyframes nypCharSwitch { from { opacity: 0.22; } to { opacity: 1; } }
+  @keyframes nypFlipGlideFocus {
+    0% { filter: blur(0px) brightness(1); transform: scale(1); }
+    36% { filter: blur(4px) brightness(1.03); transform: scale(1.03); }
+    88%, 100% { filter: blur(0px) brightness(1); transform: scale(1); }
+  }
+  @keyframes nypRailAvatarFocus {
+    0% { opacity: 0.38; filter: blur(3.5px) brightness(1.03); transform: scale(1.03); }
+    100% { opacity: 1; filter: blur(0px) brightness(1); transform: scale(1); }
+  }
+  @keyframes nypRailHeadArtFocus {
+    0% { opacity: 0.28; filter: blur(3.5px) brightness(1.04) contrast(1.02); transform: scale(1.03); }
+    100% { opacity: 0.62; filter: blur(0px) brightness(1.04) contrast(1.02); transform: scale(1); }
+  }
   @keyframes nypTabFade { from { opacity: 0; } to { opacity: 1; } }
   @keyframes nypApiPulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(90,210,186,0.34); } 50% { box-shadow: 0 0 0 4px rgba(90,210,186,0.08); } }
   *, *::before, *::after { box-sizing: border-box; }
@@ -1250,16 +1263,40 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-desktop-mode .nyp-head-art-img { -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 62%, rgba(0,0,0,0.72) 82%, rgba(0,0,0,0.18) 100%); mask-image: linear-gradient(180deg, #000 0%, #000 62%, rgba(0,0,0,0.72) 82%, rgba(0,0,0,0.18) 100%); }
   .nyp-wrap.is-desktop-mode .nyp-head-art-layer.is-left .nyp-head-art-scrim { background: linear-gradient(90deg, rgba(var(--nyp-head-scrim-rgb), 0.12) 0%, rgba(var(--nyp-head-scrim-rgb), 0.24) 42%, rgba(var(--nyp-head-scrim-rgb), 0.64) 84%, transparent 100%), linear-gradient(180deg, transparent 0%, rgba(var(--nyp-head-scrim-rgb), 0.28) 100%); }
   .nyp-wrap.is-desktop-mode .nyp-head-art-layer.is-right .nyp-head-art-scrim { background: linear-gradient(270deg, rgba(var(--nyp-head-scrim-rgb), 0.12) 0%, rgba(var(--nyp-head-scrim-rgb), 0.24) 42%, rgba(var(--nyp-head-scrim-rgb), 0.64) 84%, transparent 100%), linear-gradient(180deg, transparent 0%, rgba(var(--nyp-head-scrim-rgb), 0.28) 100%); }
-  /* v1.6 桌面端双向共享元素立绘 FLIP 归位层（纯 GPU 合成：transform + clip-path + opacity，零硬边起飞 + 落位古金细环） */
+  /* v1.6/v1.7 桌面端双向共享元素立绘 FLIP 归位层 + 克制微景深(4px)镜头拉焦与锚点豁免 */
   .nyp-flip-hidden { opacity: 0 !important; transition: none !important; }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph { position: absolute; left: 0; top: 0; z-index: 26; pointer-events: none; overflow: hidden; border: none; box-shadow: none; background: #0b1614; transform-origin: 0 0; will-change: transform, clip-path, opacity; backface-visibility: hidden; -webkit-backface-visibility: hidden; transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), clip-path 0.28s cubic-bezier(0.22, 1, 0.36, 1), -webkit-clip-path 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.08s ease-out; }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph.is-no-transition { transition: none !important; }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph.is-settling { opacity: 0; transition: opacity 0.07s ease-out !important; }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph-img { width: 100%; height: 100%; object-fit: cover; object-position: var(--nyp-art-focus, center top); display: block; pointer-events: none; user-select: none; }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph-seal { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; background: radial-gradient(circle at 38% 32%, rgba(28, 52, 47, 0.96), rgba(11, 22, 20, 0.98)); color: ${palette.goldText}; font-family: "Noto Serif SC", "Songti SC", serif; font-size: 22px; font-weight: 700; line-height: 1; user-select: none; }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph.is-gliding .nyp-flip-morph-img,
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph.is-gliding .nyp-flip-morph-seal { animation: nypFlipGlideFocus 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards; will-change: filter, transform; }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph.is-settling .nyp-flip-morph-img,
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph.is-settling .nyp-flip-morph-seal { animation: none; filter: none; transform: none; }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph-ring { position: absolute; left: 0; top: 0; z-index: 27; pointer-events: none; border-radius: 50%; border: 1.5px solid rgba(226,194,133,0.78); box-shadow: 0 0 0 3.5px #0b1614, 0 4px 14px rgba(0,0,0,0.52); opacity: 0; transform: scale(1.06); will-change: opacity, transform; transition: opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1) 0.12s, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.06s; }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph-ring.is-visible { opacity: 1; transform: scale(1); }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph-ring.is-leaving { opacity: 0; transform: scale(1.06); transition: opacity 0.08s ease-out, transform 0.08s ease-out; }
+  /* 桌面端底层非随行立绘 4px 景深散景呼吸（仅作用立绘图元，绝不模糊正文排版） */
+  .nyp-wrap.is-desktop-mode .nyp-char-art-img { transition: transform 0.32s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s ease, filter 0.2s cubic-bezier(0.22, 1, 0.36, 1); }
+  .nyp-wrap.is-desktop-mode .nyp-user-l1-img { transition: transform 0.34s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s ease, filter 0.2s cubic-bezier(0.22, 1, 0.36, 1); }
+  .nyp-wrap.is-desktop-mode .nyp-head-art-img { transition: opacity 0.22s cubic-bezier(0.16, 1, 0.3, 1), filter 0.22s cubic-bezier(0.22, 1, 0.36, 1); }
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-entering .nyp-char-art-box:not(.nyp-flip-hidden) .nyp-char-art-img,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-entering .nyp-user-l1-art-wrap:not(.nyp-flip-hidden) .nyp-user-l1-img { filter: blur(4px) brightness(0.96); transition: none !important; }
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-leaving .nyp-char-art-box:not(.nyp-flip-hidden) .nyp-char-art-img,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-leaving .nyp-user-l1-art-wrap:not(.nyp-flip-hidden) .nyp-user-l1-img { filter: blur(4px) brightness(0.96); }
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-head-art-img { filter: blur(4px) brightness(1.04) contrast(1.02); transition: none !important; }
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-head-art-img { filter: blur(4px) brightness(1.04) contrast(1.02); }
+  /* 边界守卫 1：起止共享锚点 (.nyp-flip-hidden) 与二级目标圆头像严格豁免底层散景，防 280ms 交接揭开时滤镜层销毁闪动 */
+  .nyp-wrap.is-desktop-mode .nyp-flip-hidden,
+  .nyp-wrap.is-desktop-mode .nyp-flip-hidden *,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-circle-avatar-btn,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-circle-avatar-btn,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-circle-avatar-img,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-circle-avatar-img { filter: none !important; }
+  /* 边界守卫 2：左栏 L2 侧轨切人柔焦定焦（3.5px -> 0px）+ 圆头像内部图元 1.03x 防暗圈补偿 */
+  .nyp-wrap.is-desktop-mode .nyp-char-l2-head.is-switching .nyp-circle-avatar-img { animation: nypRailAvatarFocus 0.2s cubic-bezier(0.22, 1, 0.36, 1) both; will-change: filter, transform, opacity; }
+  .nyp-wrap.is-desktop-mode .nyp-char-l2-head.is-switching .nyp-head-art-img { animation: nypRailHeadArtFocus 0.2s cubic-bezier(0.22, 1, 0.36, 1) both; will-change: filter, transform, opacity; }
   .nyp-wrap.is-mobile-mode .nyp-flip-morph,
   .nyp-wrap.is-mobile-mode .nyp-flip-morph-ring { display: none !important; }
   .nyp-wrap.is-desktop-mode .nyp-astro-dc-stack { width: 124px; }
@@ -1291,7 +1328,10 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-mobile-mode .nyp-hud-bleed-img,
   .nyp-wrap.is-mobile-mode .nyp-char-art-img,
   .nyp-wrap.is-mobile-mode .nyp-user-l1-img,
+  .nyp-wrap.is-mobile-mode .nyp-circle-avatar-img,
   .nyp-wrap.is-mobile-mode .nyp-orbit-svg { filter: none !important; }
+  .nyp-wrap.is-mobile-mode .nyp-char-l2-head.is-switching .nyp-circle-avatar-img,
+  .nyp-wrap.is-mobile-mode .nyp-char-l2-head.is-switching .nyp-head-art-img { animation: none !important; filter: none !important; }
 
   .nyp-wrap.is-mobile-mode .nyp-c-quote,
   .nyp-wrap.is-mobile-mode .nyp-char-foot-meta,
@@ -1601,7 +1641,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     .nyp-wrap.is-mobile-mode .nyp-rail-item { width: 40px; height: 60px; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .nyp-char-row, .nyp-layer-l1, .nyp-layer-l2, .nyp-drawer-backdrop, .nyp-char-art-img, .nyp-user-l1-img, .nyp-circle-avatar-btn, .nyp-char-detail-view, .nyp-char-l2-head, .nyp-vision-panel, .nyp-sys-panel, .nyp-flip-morph, .nyp-flip-morph-ring { transition: none !important; animation: none !important; }
+    .nyp-char-row, .nyp-layer-l1, .nyp-layer-l2, .nyp-drawer-backdrop, .nyp-char-art-img, .nyp-user-l1-img, .nyp-head-art-img, .nyp-circle-avatar-btn, .nyp-circle-avatar-img, .nyp-char-detail-view, .nyp-char-l2-head, .nyp-vision-panel, .nyp-sys-panel, .nyp-flip-morph-img, .nyp-flip-morph-seal, .nyp-flip-morph, .nyp-flip-morph-ring { transition: none !important; animation: none !important; }
+    .nyp-char-art-img, .nyp-user-l1-img, .nyp-circle-avatar-img, .nyp-flip-morph-img, .nyp-flip-morph-seal { filter: none !important; }
   }
   `;
 }
