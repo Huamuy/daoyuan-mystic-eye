@@ -721,10 +721,24 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
         if (typeof hostDeps.triggerImmediateAction === 'function') {
           try {
             const triggerRes = await hostDeps.triggerImmediateAction(widgetId, normalized);
+            if (triggerRes && triggerRes.ok === false) {
+              const errMsg = String(triggerRes.error || triggerRes.reason || '即时推演请求失败');
+              if (!triggerRes.notified) {
+                safeNotify('error', `即时推演失败：${errMsg}`);
+              }
+              return {
+                ok: false,
+                queued: normalized,
+                immediate: true,
+                triggerRes,
+                error: errMsg,
+              };
+            }
             return { ok: true, queued: normalized, immediate: true, triggerRes };
           } catch (err) {
-            safeNotify('error', `即时触发推演失败：${err?.message || '未知异常'}`);
-            return { ok: false, queued: normalized, immediate: true, error: err?.message };
+            const errMsg = err?.message || '未知异常';
+            safeNotify('error', `即时触发推演失败：${errMsg}`);
+            return { ok: false, queued: normalized, immediate: true, error: errMsg };
           }
         }
         safeNotify('info', `已入队「${widget?.title || widgetId}」即时操作（当前宿主未挂载自动发送）`);
@@ -738,8 +752,8 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
         safeNotify('warning', '当前宿主未挂载 Shadow DOM 子弹窗容器');
       }
     },
-    closeSubModal: () => {
-      hostDeps.closeSubModal?.();
+    closeSubModal: (closeOpts) => {
+      hostDeps.closeSubModal?.(closeOpts);
     },
     navigateToPeer: (opts) => {
       if (typeof hostDeps.navigateToPeer === 'function') {
@@ -764,29 +778,88 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
 }
 
 /**
+ * Checks whether a DOM node is an interactive form/editable control whose keyboard
+ * input and live focus must be protected from SillyTavern global hotkeys & passive redraws.
+ * @param {any} el
+ * @returns {boolean}
+ */
+export function isWidgetFormControlElement(el) {
+  if (!el || typeof el !== 'object') return false;
+  const tag = String(el.tagName || '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (el.isContentEditable === true) return true;
+  if (typeof el.getAttribute === 'function') {
+    const ce = el.getAttribute('contenteditable');
+    if (ce !== null && ce !== undefined) {
+      const low = String(ce).trim().toLowerCase();
+      if (low === '' || low === 'true' || low === 'plaintext-only') return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Detects whether `shadowRoot.activeElement` (descending nested shadow roots if any)
+ * currently resides on an interactive form control inside `containerEl` (or anywhere in `shadowRoot` when `containerEl` is omitted).
+ * @param {ShadowRoot | Document | any} shadowRoot
+ * @param {HTMLElement | null} [containerEl]
+ * @returns {boolean}
+ */
+export function detectWidgetActiveInput(shadowRoot, containerEl = null) {
+  if (!shadowRoot || typeof shadowRoot !== 'object') return false;
+  let active = shadowRoot.activeElement || null;
+  let guard = 0;
+  while (active && active.shadowRoot && active.shadowRoot.activeElement && guard < 4) {
+    active = active.shadowRoot.activeElement;
+    guard += 1;
+  }
+  if (!active || !isWidgetFormControlElement(active)) return false;
+  if (!containerEl) return true;
+  if (containerEl === active) return true;
+  try {
+    return typeof containerEl.contains === 'function' ? containerEl.contains(active) : false;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Builds the optional `<MysticEyeData>` single-channel prompt addon for active unlocked L2Widgets
  * and any queued `pendingActionBuffers`.
  *
  * ZERO-INJECTION GUARANTEE:
  *   Returns `""` when no unlocked widget emits a prompt hint AND no widget has pending actions!
-/**
- * @param {{ statData?: any, hostDeps?: any, debugForceUnlock?: boolean }} [params]
+ *
+ * @param {{ statData?: any, hostDeps?: any, debugForceUnlock?: boolean, onlyPending?: boolean, targetWidgetId?: string }} [params]
  */
 export function buildActiveL2WidgetsPromptAddon(params = {}) {
-  const { statData, hostDeps = {}, debugForceUnlock = false } = params || {};
+  const {
+    statData,
+    hostDeps = {},
+    debugForceUnlock = false,
+    onlyPending = false,
+    targetWidgetId = '',
+  } = params || {};
   const allWidgets = listL2Widgets({ side: 'all' });
   if (allWidgets.length === 0) return '';
 
+  const cleanTargetId = String(targetWidgetId || '').trim();
   const hintBlocks = [];
   for (const w of allWidgets) {
     if (w.enabled === false) continue;
-    const unlocked = isL2WidgetUnlocked(w, statData, { debugForceUnlock });
     const pending = getWidgetPendingBuffer(w.id);
+    if (onlyPending && pending.length === 0 && (!cleanTargetId || w.id !== cleanTargetId)) {
+      continue;
+    }
+    if (cleanTargetId && onlyPending && w.id !== cleanTargetId && pending.length === 0) {
+      continue;
+    }
+    const unlocked = isL2WidgetUnlocked(w, statData, { debugForceUnlock });
     if (!unlocked && pending.length === 0) continue;
 
     const bridge = createL2WidgetBridge(w, hostDeps);
     let hintText = '';
-    if (unlocked && typeof w.sidecarSpec?.buildPromptHint === 'function') {
+    if ((unlocked || pending.length > 0) && typeof w.sidecarSpec?.buildPromptHint === 'function') {
       try {
         hintText = String(w.sidecarSpec.buildPromptHint(bridge) || '').trim();
       } catch (err) {
@@ -822,7 +895,9 @@ export function buildActiveL2WidgetsPromptAddon(params = {}) {
 
 /**
  * Idempotently dispatches `sidecarSpec.onIngestSidecar(payload, meta, bridge)` keyed by
- * `(chatId, messageId, swipeId, widgetId)` so repeated refreshes never double-ingest.
+ * `(chatId, messageId, swipeId, widgetId)` (or `...::requestId` for immediate/manual runs)
+ * so repeated passive refreshes never double-ingest while multiple immediate actions on the
+ * same floor each settle cleanly.
  * @param {{ parsedSidecar?: any, meta?: any, statData?: any, hostDeps?: any, debugForceUnlock?: boolean }} [params]
  */
 export function dispatchL2WidgetsSidecarIngest(params = {}) {
@@ -839,6 +914,10 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
   const chatId = String(meta.chatId ?? 'default');
   const messageId = meta.messageId !== undefined && meta.messageId !== null ? String(meta.messageId) : 'latest';
   const swipeId = meta.swipeId !== undefined && meta.swipeId !== null ? String(meta.swipeId) : '0';
+  const reqId =
+    meta.requestId !== undefined && meta.requestId !== null && String(meta.requestId).trim()
+      ? String(meta.requestId).trim()
+      : '';
 
   const l2Bag =
     parsedSidecar.l2Widgets && typeof parsedSidecar.l2Widgets === 'object'
@@ -867,7 +946,9 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
             : undefined;
     if (payload === undefined) continue;
 
-    const idemKey = `${chatId}::${messageId}::${swipeId}::${w.id}`;
+    const idemKey = reqId
+      ? `${chatId}::${messageId}::${swipeId}::${w.id}::${reqId}`
+      : `${chatId}::${messageId}::${swipeId}::${w.id}`;
     if (ingestedSidecarKeys.has(idemKey)) continue;
 
     const unlocked = isL2WidgetUnlocked(w, statData, { debugForceUnlock });

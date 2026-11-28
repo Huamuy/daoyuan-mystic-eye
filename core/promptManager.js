@@ -75,7 +75,7 @@ export const DEFAULT_CORE_PROMPT_ENTRIES = [
     content: [
       '你是《道渊 5.5》魔眼万象气运侧车推演引擎。',
       '输出要求：你必须仅输出一段严格合法的 `<MysticEyeData>{...}</MysticEyeData>` 紧凑 JSON（严禁输出任何解释性散文、思考总结或 Markdown 代码块围栏）。',
-      '底层 JSON 结构示例：{"在场":{"角色名":{"性别":"女","模式":"情缘","唤醒":0,"状态简评":"...","印记":"未镌刻","弱点识破":["部位｜反应"],"弱点看破":"...","破防建议":"...","天机洞察":["..."]}},"气运补全":{},"ext_panels":{}}',
+      '底层 JSON 结构示例：{"在场":{"角色名":{"性别":"女","模式":"情缘","唤醒":0,"状态简评":"...","印记":"未镌刻","弱点识破":["部位｜反应"],"弱点看破":"...","破防建议":"...","天机洞察":["..."]}},"气运补全":{},"ext_panels":{},"l2Widgets":{}}',
       '{{quadrant_rules}}',
       '{{s012_auto_protocol}}',
     ].join('\n'),
@@ -1016,15 +1016,36 @@ export function normalizeMessagesForGeminiOrVertex(messages = []) {
   };
 }
 
+function ensureL2WidgetsAddonInMessages(messages, rawAddon) {
+  const addon = String(rawAddon || '').trim();
+  if (!addon || !Array.isArray(messages) || messages.length === 0) return messages;
+  const alreadyIncluded = messages.some(
+    (m) =>
+      typeof m?.content === 'string' &&
+      (m.content.includes(addon) || m.content.includes('【魔眼二级扩展组件单通道协议（l2Widgets）】'))
+  );
+  if (alreadyIncluded) return messages;
+  const next = messages.map((m) => ({ ...m }));
+  for (let i = next.length - 1; i >= 0; i -= 1) {
+    if (next[i].role === 'system') {
+      next[i].content = `${next[i].content}\n\n${addon}`;
+      return next;
+    }
+  }
+  next.unshift({ role: 'system', content: addon });
+  return next;
+}
+
 /**
  * Assembles the exact `{ role, content }[]` prompt array for Extra-Model sidecar inference
  * across Mode 1 (`builtin-stack`) and Mode 2 (`st-preset-inherit`), guaranteeing a `user`-ending
- * turn by default (Gemini 3.6+/4 anti-400 safe!).
+ * turn by default (Gemini 3.6+/4 anti-400 safe!) and guaranteeing `l2WidgetsPromptAddon` is never dropped.
  */
 export function assembleExtraModelMessages(rawPromptCfg, ctx = {}) {
   const cfg = normalizePromptManagerConfig(rawPromptCfg);
   const macroMap = buildPromptMacroMap(ctx);
   const expandCtx = { ...ctx, _macroMap: macroMap };
+  const l2Addon = typeof ctx.l2WidgetsPromptAddon === 'string' ? ctx.l2WidgetsPromptAddon.trim() : '';
 
   const activeExtraEntries = cfg.entries.filter(
     (e) => e.enabled && (e.scope === 'extra' || e.scope === 'both')
@@ -1032,15 +1053,22 @@ export function assembleExtraModelMessages(rawPromptCfg, ctx = {}) {
 
   // Mode 1: Built-in visual entry stack
   if (cfg.mode === 'builtin-stack') {
-    const messages = activeExtraEntries
+    const rawMessages = activeExtraEntries
       .map((e) => ({
         role: e.role,
         content: expandPromptMacros(e.content, expandCtx).trim(),
       }))
       .filter((m) => m.content.length > 0);
 
-    if (messages.length === 0) {
+    if (rawMessages.length === 0) {
       // Safe fallback to default core extra entries
+      const fallbackMsgs = ensureL2WidgetsAddonInMessages(
+        DEFAULT_CORE_PROMPT_ENTRIES.filter((e) => e.scope === 'extra').map((e) => ({
+          role: e.role,
+          content: expandPromptMacros(e.content, expandCtx).trim(),
+        })),
+        l2Addon
+      );
       return {
         mode: 'builtin-stack',
         presetName: '',
@@ -1048,10 +1076,7 @@ export function assembleExtraModelMessages(rawPromptCfg, ctx = {}) {
         inheritedCount: 0,
         temperature: 0.35,
         topP: null,
-        messages: DEFAULT_CORE_PROMPT_ENTRIES.filter((e) => e.scope === 'extra').map((e) => ({
-          role: e.role,
-          content: expandPromptMacros(e.content, expandCtx).trim(),
-        })),
+        messages: fallbackMsgs,
       };
     }
 
@@ -1062,7 +1087,7 @@ export function assembleExtraModelMessages(rawPromptCfg, ctx = {}) {
       inheritedCount: 0,
       temperature: 0.35,
       topP: null,
-      messages,
+      messages: ensureL2WidgetsAddonInMessages(rawMessages, l2Addon),
     };
   }
 
@@ -1126,7 +1151,10 @@ export function assembleExtraModelMessages(rawPromptCfg, ctx = {}) {
     }))
     .filter((m) => m.content.length > 0);
 
-  const messages = [...inheritedPrefix, ...part2System, ...part3User, ...manualTrailingPrefills];
+  const messages = ensureL2WidgetsAddonInMessages(
+    [...inheritedPrefix, ...part2System, ...part3User, ...manualTrailingPrefills],
+    l2Addon
+  );
   const temperature =
     cfg.inheritTemperature && parsedPreset?.temperature !== null && parsedPreset?.temperature !== undefined
       ? parsedPreset.temperature
@@ -1158,6 +1186,7 @@ export function buildMode3NativeGeneratePayload(rawPromptCfg, ctx = {}) {
   const macroMap = buildPromptMacroMap(ctx);
   const expandCtx = { ...ctx, _macroMap: macroMap };
   const isInUse = !cfg.selectedPresetName || cfg.selectedPresetName === 'in_use';
+  const l2Addon = typeof ctx.l2WidgetsPromptAddon === 'string' ? ctx.l2WidgetsPromptAddon.trim() : '';
 
   const coreSys =
     cfg.entries.find((e) => e.id === CORE_EXTRA_SYSTEM_ENTRY_ID && e.enabled) ||
@@ -1166,8 +1195,16 @@ export function buildMode3NativeGeneratePayload(rawPromptCfg, ctx = {}) {
     cfg.entries.find((e) => e.id === CORE_EXTRA_USER_ENTRY_ID && e.enabled) ||
     DEFAULT_CORE_PROMPT_ENTRIES.find((e) => e.id === CORE_EXTRA_USER_ENTRY_ID);
 
-  const sysText = expandPromptMacros(coreSys.content, expandCtx).trim();
+  let sysText = expandPromptMacros(coreSys.content, expandCtx).trim();
   const userInput = expandPromptMacros(coreUser.content, expandCtx).trim();
+  if (
+    l2Addon &&
+    !sysText.includes(l2Addon) &&
+    !sysText.includes('【魔眼二级扩展组件单通道协议（l2Widgets）】') &&
+    !userInput.includes(l2Addon)
+  ) {
+    sysText = `${sysText}\n\n${l2Addon}`;
+  }
 
   const injects = [
     {
@@ -1196,6 +1233,43 @@ export function buildMode3NativeGeneratePayload(rawPromptCfg, ctx = {}) {
     },
     orderedPromptsFallback: fallbackAssembled.messages,
   };
+}
+
+/**
+ * Builds ultra-lightweight messages specifically for floorless `enqueueAction(rec, { immediate: true })`
+ * live L2 widget settlement. Requests ONLY `<MysticEyeData>{"l2Widgets":{...}}</MysticEyeData>`
+ * without generating narrative story prose.
+ */
+export function buildImmediateL2ActionMessages(ctx = {}) {
+  const macroMap = buildPromptMacroMap(ctx);
+  const l2Addon = String(ctx.l2WidgetsPromptAddon || '').trim();
+  const targetWidgetId = String(ctx.widgetId || '').trim();
+  const recentText = String(macroMap['{{latest_mes}}'] || '').slice(-900);
+  const statSnap = String(macroMap['{{stat_snapshot}}'] || '');
+
+  const systemContent = [
+    '你是《道渊 5.5》魔眼二级扩展组件即时推演引擎（仅结算扩展交互，绝不续写主线剧情）。',
+    '输出要求：你必须仅输出一段严格合法的 `<MysticEyeData>{"l2Widgets":{...}}</MysticEyeData>` 紧凑 JSON（严禁输出解释文字、Markdown 代码块围栏或续写小说正文）。',
+    targetWidgetId
+      ? `本次即时推演优先结算目标组件键名："${targetWidgetId}"，请务必在 "l2Widgets" 对象下返回该键的完整结算载荷。`
+      : '请依据下方待结算动作缓冲，在 "l2Widgets" 对象下返回对应组件 ID 的完整结算载荷。',
+    l2Addon,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const userContent = [
+    statSnap ? `【主角与世界简况】\n${statSnap}` : '',
+    recentText ? `【最近剧情语境参考】\n${recentText}` : '',
+    '请立即依据待结算动作缓冲完成本次扩展组件实时回包，仅输出 `<MysticEyeData>{"l2Widgets":{...}}</MysticEyeData>`：',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  return [
+    { role: 'system', content: systemContent },
+    { role: 'user', content: userContent },
+  ];
 }
 
 /**
@@ -1317,6 +1391,8 @@ export function assembleExtraModelPromptMessages(opts = {}) {
     statData: opts.statData,
     sidecarData: opts.sidecarData,
     latestNarrativeText: opts.latestNarrativeText || opts.latestNarrative || '',
+    focusedSystemFortune: opts.focusedSystemFortune || '',
+    l2WidgetsPromptAddon: opts.l2WidgetsPromptAddon || '',
     parsedPreset: opts.presetObj ? parseTavernPresetObject(opts.presetObj, opts.presetObj.name) : opts.parsedPreset,
   };
   return assembleExtraModelMessages(rawCfg, ctx);

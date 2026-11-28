@@ -14,7 +14,12 @@
  */
 
 import { loadPortraitManager } from './chunkLoader.js';
-import { createExtraApiEngine, normalizeExtraApiConfig } from './extraApiEngine.js';
+import {
+  createExtraApiEngine,
+  invokeSilentStGeneration,
+  normalizeExtraApiConfig,
+  parseExtraModelSidecarOutput,
+} from './extraApiEngine.js';
 import {
   DEFAULT_EXTENSION_SETTINGS,
   DEFAULT_USER_PORTRAITS,
@@ -23,6 +28,7 @@ import {
   normalizeUserDefaultPortraitsSettings,
 } from './legacyMigration.js';
 import {
+  buildImmediateL2ActionMessages,
   buildLivePayloadPreview,
   buildMainChatTransientInjections,
   importPromptManagerConfigJson,
@@ -269,6 +275,22 @@ export function createStHostAdapter(opts = {}) {
   const portraitListeners = new Set();
   /** @type {Set<(status: any) => void>} */
   const extraApiStatusListeners = new Set();
+  /** @type {Set<(widgetId: string) => void>} */
+  const widgetStateListeners = new Set();
+  /** @type {Set<string>} */
+  const inFlightImmediateWidgets = new Set();
+
+  function emitWidgetStateChanged(widgetId) {
+    const cleanId = String(widgetId || '').trim();
+    if (!cleanId) return;
+    for (const cb of widgetStateListeners) {
+      try {
+        cb(cleanId);
+      } catch {
+        // ignore
+      }
+    }
+  }
 
   function getStContext() {
     return win?.SillyTavern?.getContext?.() || null;
@@ -558,19 +580,113 @@ export function createStHostAdapter(opts = {}) {
     return { ok: true, statData: normalizeStatDataTree(nextMvu.stat_data) };
   }
 
-  async function triggerImmediateL2Action(_widgetId, _record) {
-    const th = win?.TavernHelper;
-    if (typeof th?.triggerSlash === 'function') {
-      await th.triggerSlash('/trigger');
-      return { ok: true, channel: 'TavernHelper.triggerSlash' };
+  async function triggerImmediateL2Action(widgetId, record) {
+    const cleanWidgetId = String(widgetId || '').trim();
+    if (!cleanWidgetId) {
+      return { ok: false, error: '无效的组件 ID' };
     }
-    const ctx = getStContext();
-    if (typeof ctx?.generate === 'function') {
-      await ctx.generate('normal');
-      return { ok: true, channel: 'stContext.generate' };
+    if (inFlightImmediateWidgets.has(cleanWidgetId)) {
+      const msg = '当前组件正在等待上一条即时推演回包，请稍候再试';
+      notifyHost('warning', msg);
+      return { ok: false, busy: true, error: msg, notified: true };
     }
-    notifyHost('info', '动作已加入缓冲区，等待下一轮剧情推演自动结算');
-    return { ok: true, channel: 'buffered' };
+
+    const snap = getSnapshot();
+    if (!snap.activeOnDaoyuan) {
+      const msg = '当前非《道渊》角色卡作用域，无法触发即时推演';
+      notifyHost('warning', msg);
+      return { ok: false, error: msg, notified: true };
+    }
+
+    const settings = getSettings();
+    const extraCfg = normalizeExtraApiConfig(settings.extraApi);
+    const requestId = String(record?.id || `imm_${Date.now()}`).trim();
+    const l2Addon = getL2WidgetsPromptAddon({
+      ignoreExtraLock: true,
+      onlyPending: true,
+      targetWidgetId: cleanWidgetId,
+    });
+
+    inFlightImmediateWidgets.add(cleanWidgetId);
+    try {
+      // Channel 1: Independent Extra API enabled -> lightweight `<MysticEyeData>` request via extraApiEngine
+      if (extraCfg.enabled) {
+        const res = await extraApiEngine.runImmediateWidgetAnalysis({
+          widgetId: cleanWidgetId,
+          requestId,
+          l2WidgetsPromptAddon: l2Addon,
+        });
+        if (!res?.ok) {
+          const msg = String(res?.error || '独立接口即时推演失败');
+          notifyHost('error', `即时推演失败：${msg}（待办动作已保留在队列中）`);
+          return { ok: false, error: msg, channel: res?.channel || 'extra-api', notified: true };
+        }
+        return {
+          ok: true,
+          channel: res.channel || `extra-api:${extraCfg.provider}`,
+          parsed: res.parsed,
+          requestId,
+        };
+      }
+
+      // Channel 2: SillyTavern silent native generation (`TavernHelper.generateRaw` -> `stContext.generateQuietPrompt`)
+      // STRICT REDLINE: Never touch the main chat composer DOM, never invoke `/trigger` or `generate('normal')`!
+      const messages = buildImmediateL2ActionMessages({
+        statData: snap.statData || {},
+        latestNarrativeText: getLatestNarrativeText(),
+        l2WidgetsPromptAddon: l2Addon,
+        widgetId: cleanWidgetId,
+      });
+      const timeoutMs = Math.min(180_000, Math.max(15_000, (Number(extraCfg.timeoutSec) || 120) * 1000));
+      const silentRes = await invokeSilentStGeneration({
+        messages,
+        tavernHelper: win?.TavernHelper || null,
+        stContext: getStContext(),
+        timeoutMs,
+      });
+
+      const parsed = parseExtraModelSidecarOutput(String(silentRes.text || ''));
+      if (!parsed) {
+        const msg = '静默推演返回未能解析出有效侧车 JSON（待办动作已保留在队列中，可重试）';
+        notifyHost('error', msg);
+        return { ok: false, error: msg, channel: silentRes.channel, notified: true };
+      }
+
+      const ctx = getStContext();
+      const resolved = resolveLatestValidFloorSnapshot(ctx);
+      const cacheKey = getChatFloorCacheKey(ctx, resolved.displayFloorIdx);
+      const prevCached = extraSidecarCache.get(cacheKey);
+      extraSidecarCache.set(
+        cacheKey,
+        prevCached ? mergeSidecarWithExtraOverride(prevCached, parsed) : parsed
+      );
+      if (extraSidecarCache.size > 16) {
+        const firstKey = extraSidecarCache.keys().next().value;
+        if (firstKey) extraSidecarCache.delete(firstKey);
+      }
+
+      const ingestRes = ingestLatestL2WidgetSidecars(parsed, {
+        source: 'immediate-st-quiet',
+        requestId,
+        widgetId: cleanWidgetId,
+      });
+      for (const wid of new Set([cleanWidgetId, ...(ingestRes?.dispatchedIds || [])])) {
+        emitWidgetStateChanged(wid);
+      }
+      return {
+        ok: true,
+        channel: silentRes.channel,
+        parsed,
+        dispatchedIds: ingestRes?.dispatchedIds || [],
+        requestId,
+      };
+    } catch (err) {
+      const msg = err?.message || '免推楼层静默推演异常';
+      notifyHost('error', `即时推演失败：${msg}（待办动作已保留在队列中）`);
+      return { ok: false, error: msg, notified: true };
+    } finally {
+      inFlightImmediateWidgets.delete(cleanWidgetId);
+    }
   }
 
   function getLatestFloorMeta() {
@@ -596,6 +712,7 @@ export function createStHostAdapter(opts = {}) {
       getUiSettings: getL2WidgetUiSettings,
       setUiSettings: setL2WidgetUiSettings,
       triggerImmediateAction: triggerImmediateL2Action,
+      onWidgetStateChanged: emitWidgetStateChanged,
       resolvePortrait: (name, opts = {}) => {
         const snap = getSnapshot();
         const heroName = String(snap.statData?.主角?.姓名 || '主角');
@@ -612,16 +729,19 @@ export function createStHostAdapter(opts = {}) {
     };
   }
 
-  function getL2WidgetsPromptAddon() {
+  function getL2WidgetsPromptAddon(addonOpts = {}) {
     const snap = getSnapshot();
+    const ignoreExtraLock = Boolean(addonOpts && typeof addonOpts === 'object' && addonOpts.ignoreExtraLock);
     const mvu = win?.Mvu;
     const isDuringExtra =
       Boolean(mvuExtraAnalysisLock) ||
       Boolean(typeof mvu?.isDuringExtraAnalysis === 'function' && mvu.isDuringExtraAnalysis());
-    if (!snap.activeOnDaoyuan || isDuringExtra) return '';
+    if (!snap.activeOnDaoyuan || (!ignoreExtraLock && isDuringExtra)) return '';
     return buildActiveL2WidgetsPromptAddon({
       statData: snap.statData,
       hostDeps: buildWidgetHostDeps(),
+      onlyPending: Boolean(addonOpts && typeof addonOpts === 'object' && addonOpts.onlyPending),
+      targetWidgetId: String(addonOpts && typeof addonOpts === 'object' ? addonOpts.targetWidgetId || '' : ''),
     });
   }
 
@@ -629,12 +749,16 @@ export function createStHostAdapter(opts = {}) {
     const snap = getSnapshot();
     if (!snap.activeOnDaoyuan) return { dispatchedIds: [] };
     const meta = { ...getLatestFloorMeta(), ...(overrideMeta || {}) };
-    return dispatchL2WidgetsSidecarIngest({
+    const res = dispatchL2WidgetsSidecarIngest({
       parsedSidecar: overrideParsed || snap.sidecarData,
       meta,
       statData: snap.statData,
       hostDeps: buildWidgetHostDeps(),
     });
+    for (const wid of res?.dispatchedIds || []) {
+      emitWidgetStateChanged(wid);
+    }
+    return res;
   }
 
   function handleFloorRollback(rollbackMeta = {}) {
@@ -658,17 +782,31 @@ export function createStHostAdapter(opts = {}) {
     getLatestNarrativeText,
     getL2WidgetsPromptAddon,
     getStContext,
-    onSidecarParsed: (parsed) => {
+    onSidecarParsed: (parsed, meta = {}) => {
       const ctx = getStContext();
       const resolved = resolveLatestValidFloorSnapshot(ctx);
       const cacheKey = getChatFloorCacheKey(ctx, resolved.displayFloorIdx);
-      extraSidecarCache.set(cacheKey, parsed);
+      const prevCached = extraSidecarCache.get(cacheKey);
+      extraSidecarCache.set(
+        cacheKey,
+        prevCached ? mergeSidecarWithExtraOverride(prevCached, parsed) : parsed
+      );
       // Keep cache bounded to 16 recent floors
       if (extraSidecarCache.size > 16) {
         const firstKey = extraSidecarCache.keys().next().value;
         if (firstKey) extraSidecarCache.delete(firstKey);
       }
-      ingestLatestL2WidgetSidecars(parsed, { source: 'extra-api' });
+      const ingestRes = ingestLatestL2WidgetSidecars(parsed, {
+        source: meta?.source || 'extra-api',
+        requestId: meta?.requestId || '',
+        widgetId: meta?.widgetId || '',
+      });
+      if (meta?.widgetId) {
+        emitWidgetStateChanged(meta.widgetId);
+      }
+      for (const wid of ingestRes?.dispatchedIds || []) {
+        emitWidgetStateChanged(wid);
+      }
     },
     onStatusChange: (nextStatus) => {
       for (const cb of extraApiStatusListeners) {
@@ -941,11 +1079,16 @@ export function createStHostAdapter(opts = {}) {
       if (typeof cb === 'function') extraApiStatusListeners.add(cb);
       return () => extraApiStatusListeners.delete(cb);
     },
+    onL2WidgetStateChange: (cb) => {
+      if (typeof cb === 'function') widgetStateListeners.add(cb);
+      return () => widgetStateListeners.delete(cb);
+    },
     getExtraApiStatus: () => extraApiEngine.getStatus(),
     abortExtraApiRequest: (reason) => extraApiEngine.abortCurrentRequest(reason),
     fetchExtraApiModels: (overrideCfg) => extraApiEngine.fetchAvailableModels(overrideCfg),
     testExtraApiConnection: (overrideCfg) => extraApiEngine.testConnection(overrideCfg),
     runExtraSidecarAnalysis: (runOpts) => extraApiEngine.runSidecarAnalysis(runOpts),
+    runImmediateL2WidgetAnalysis: (runOpts) => extraApiEngine.runImmediateWidgetAnalysis(runOpts),
     getPromptConfig,
     resetCorePrompts,
     listTavernPresets,

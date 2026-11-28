@@ -1329,8 +1329,21 @@ export default {
 
     const isolateFormControls = (scopeEl) => {
       if (!scopeEl) return;
+      if (!scopeEl._dywXzcgKeyDelegated) {
+        scopeEl._dywXzcgKeyDelegated = true;
+        ['keydown', 'keyup', 'keypress'].forEach((evtName) => {
+          scopeEl.addEventListener(evtName, (ev) => {
+            if (ev.key === 'Escape') return;
+            const origin = (typeof ev.composedPath === 'function' ? ev.composedPath()[0] : null) || ev.target;
+            const tag = String(origin?.tagName || '').toUpperCase();
+            if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || origin?.isContentEditable) {
+              ev.stopPropagation();
+            }
+          });
+        });
+      }
       scopeEl
-        .querySelectorAll('.dyw-xzcg-input, .dyw-xzcg-field-input, .dyw-xzcg-select, textarea')
+        .querySelectorAll('.dyw-xzcg-input, .dyw-xzcg-field-input, .dyw-xzcg-select, input, select, textarea')
         .forEach((ctrl) => {
           if (ctrl._dywXzcgKeyIsolated) return;
           ctrl._dywXzcgKeyIsolated = true;

@@ -528,6 +528,13 @@ export async function bootDaoyuanMysticEyeExtension() {
       })
     );
   }
+  if (typeof adapter.onL2WidgetStateChange === 'function') {
+    unbinders.push(
+      adapter.onL2WidgetStateChange((widgetId) => {
+        hud.refreshMountedL2Widget?.(widgetId);
+      })
+    );
+  }
   unbinders.push(
     subscribeL2Widgets((evt) => {
       void hud.refresh(true);

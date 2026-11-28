@@ -27,6 +27,7 @@
 
 import {
   assembleExtraModelMessages,
+  buildImmediateL2ActionMessages,
   buildMode3NativeGeneratePayload,
   normalizeMessagesForGeminiOrVertex,
   normalizePromptManagerConfig,
@@ -441,9 +442,21 @@ export async function mintVertexOAuthAccessTokenFromServiceAccount(
   return accessToken;
 }
 
+function hasValidSidecarPayload(parsed) {
+  if (!parsed || typeof parsed !== 'object') return false;
+  return (
+    Object.keys(parsed.在场 || {}).length > 0 ||
+    Object.keys(parsed.气运补全 || {}).length > 0 ||
+    Object.keys(parsed.ext_panels || {}).length > 0 ||
+    Object.keys(parsed.l2Widgets || {}).length > 0 ||
+    Object.keys(parsed.userSystems || {}).length > 0
+  );
+}
+
 /**
  * Strips `<think>...</think>`, `<thought>...</thought>`, and markdown code fences,
- * then parses and validates `<MysticEyeData>` sidecar JSON safely.
+ * then parses and validates `<MysticEyeData>` OR bare JSON sidecar payloads safely
+ * (supporting `在场`, `气运补全`, `ext_panels`, `l2Widgets`, and `userSystems`).
  * @param {string} rawText
  */
 export function parseExtraModelSidecarOutput(rawText) {
@@ -462,12 +475,7 @@ export function parseExtraModelSidecarOutput(rawText) {
     ? cleaned
     : `<MysticEyeData>${cleaned}</MysticEyeData>`;
   const parsed = parseMysticEyeSidecarFromText(wrapped);
-  if (
-    parsed &&
-    (Object.keys(parsed.在场 || {}).length > 0 ||
-      Object.keys(parsed.气运补全 || {}).length > 0 ||
-      Object.keys(parsed.ext_panels || {}).length > 0)
-  ) {
+  if (hasValidSidecarPayload(parsed)) {
     return parsed;
   }
 
@@ -476,16 +484,117 @@ export function parseExtraModelSidecarOutput(rawText) {
   if (startIdx >= 0 && endIdx > startIdx) {
     const slice = cleaned.slice(startIdx, endIdx + 1);
     const secondTry = parseMysticEyeSidecarFromText(`<MysticEyeData>${slice}</MysticEyeData>`);
-    if (
-      secondTry &&
-      (Object.keys(secondTry.在场 || {}).length > 0 ||
-        Object.keys(secondTry.气运补全 || {}).length > 0 ||
-        Object.keys(secondTry.ext_panels || {}).length > 0)
-    ) {
+    if (hasValidSidecarPayload(secondTry)) {
       return secondTry;
     }
   }
   return null;
+}
+
+/**
+ * Invokes SillyTavern's silent generation channel WITHOUT ever touching the main chat composer DOM,
+ * invoking `/trigger`, calling `generate('normal')`, or pushing a new chat floor.
+ * Priority: `TavernHelper.generateRaw` -> `SillyTavern.getContext().generateQuietPrompt` -> `stContext.generateRaw`.
+ * @param {{ messages?: Array<{ role: string, content: string }>, tavernHelper?: any, stContext?: any, timeoutMs?: number, signal?: AbortSignal | null }} [opts]
+ */
+export async function invokeSilentStGeneration({
+  messages = [],
+  tavernHelper = null,
+  stContext = null,
+  timeoutMs = 120_000,
+  signal = null,
+} = {}) {
+  const win = typeof window !== 'undefined' ? window : globalThis;
+  const th = tavernHelper || win?.TavernHelper || null;
+  const ctx = stContext || win?.SillyTavern?.getContext?.() || null;
+
+  const withTimeout = async (promise) => {
+    let timer = null;
+    let onAbort = null;
+    try {
+      if (signal?.aborted) {
+        const abortErr = new Error('已手动中止当前请求');
+        abortErr.name = 'ManualAbortError';
+        abortErr.isManualAbort = true;
+        throw abortErr;
+      }
+      return await Promise.race([
+        promise,
+        new Promise((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`静默推演请求超时 (${Math.max(1, Math.round(timeoutMs / 1000))}s)`)),
+            timeoutMs
+          );
+          if (signal) {
+            onAbort = () => {
+              const abortErr = new Error('已手动中止当前请求');
+              abortErr.name = 'ManualAbortError';
+              abortErr.isManualAbort = true;
+              reject(abortErr);
+            };
+            signal.addEventListener?.('abort', onAbort, { once: true });
+          }
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (signal && onAbort) {
+        signal.removeEventListener?.('abort', onAbort);
+      }
+    }
+  };
+
+  // Priority 1: TavernHelper.generateRaw({ ordered_prompts, should_stream: false })
+  if (typeof th?.generateRaw === 'function') {
+    const res = await withTimeout(
+      th.generateRaw({
+        ordered_prompts: messages,
+        should_stream: false,
+      })
+    );
+    return { text: String(res ?? '').trim(), channel: 'TavernHelper.generateRaw' };
+  }
+
+  // Priority 2: SillyTavern.getContext().generateQuietPrompt
+  if (typeof ctx?.generateQuietPrompt === 'function') {
+    const flat = flattenMessagesToSystemAndUser(messages);
+    const quietPrompt = [flat.systemPrompt, flat.prompt].filter(Boolean).join('\n\n');
+    let res;
+    if (ctx.generateQuietPrompt.length >= 2) {
+      res = await withTimeout(ctx.generateQuietPrompt(quietPrompt, false, false));
+    } else {
+      try {
+        res = await withTimeout(
+          ctx.generateQuietPrompt({
+            quietPrompt,
+            quietToLoud: false,
+            skipWIAN: false,
+          })
+        );
+      } catch (err) {
+        if (err instanceof TypeError) {
+          res = await withTimeout(ctx.generateQuietPrompt(quietPrompt, false, false));
+        } else {
+          throw err;
+        }
+      }
+    }
+    return { text: String(res ?? '').trim(), channel: 'stContext.generateQuietPrompt' };
+  }
+
+  // Priority 3: SillyTavern.getContext().generateRaw({ systemPrompt, prompt })
+  if (typeof ctx?.generateRaw === 'function') {
+    const flat = flattenMessagesToSystemAndUser(messages);
+    const res = await withTimeout(
+      ctx.generateRaw({
+        systemPrompt: flat.systemPrompt,
+        prompt: flat.prompt,
+      })
+    );
+    return { text: String(res ?? '').trim(), channel: 'stContext.generateRaw' };
+  }
+
+  throw new Error('未检测到 TavernHelper.generateRaw 或 SillyTavern.generateQuietPrompt，无法发起免推楼层静默推演');
 }
 
 /**
@@ -663,10 +772,11 @@ export function createExtraApiEngine(opts) {
     onSidecarParsed,
     onStatusChange,
     isSandbox = false,
-    fetchImpl = typeof fetch === 'function' ? fetch.bind(globalThis) : null,
+    fetchImpl = typeof fetch === 'function' ? (...args) => globalThis.fetch(...args) : null,
   } = opts || {};
 
   let isRunning = false;
+  let isImmediateRunning = false;
   let activeController = null;
   let activePhase = '';
   let status = {
@@ -1015,27 +1125,20 @@ export function createExtraApiEngine(opts) {
         ? mode3Payload.orderedPromptsFallback
         : messages;
 
-    // Preferred: TavernHelper.generateRaw({ ordered_prompts, should_stream: false })
-    if (typeof th?.generateRaw === 'function') {
-      const res = await withTimeout(
-        th.generateRaw({
-          ordered_prompts: orderedPrompts,
-          should_stream: false,
-        })
-      );
-      return String(res ?? '').trim();
-    }
-
-    // Fallback: SillyTavern.getContext().generateRaw({ systemPrompt, prompt })
-    if (typeof ctx?.generateRaw === 'function') {
-      const flat = flattenMessagesToSystemAndUser(orderedPrompts);
-      const res = await withTimeout(
-        ctx.generateRaw({
-          systemPrompt: flat.systemPrompt,
-          prompt: flat.prompt,
-        })
-      );
-      return String(res ?? '').trim();
+    // Preferred: TavernHelper.generateRaw / stContext.generateQuietPrompt / stContext.generateRaw
+    if (
+      typeof th?.generateRaw === 'function' ||
+      typeof ctx?.generateQuietPrompt === 'function' ||
+      typeof ctx?.generateRaw === 'function'
+    ) {
+      const silentRes = await invokeSilentStGeneration({
+        messages: orderedPrompts,
+        tavernHelper: th,
+        stContext: ctx,
+        timeoutMs,
+        signal: extSignal,
+      });
+      return silentRes.text;
     }
 
     if (isSandbox) {
@@ -1059,10 +1162,10 @@ export function createExtraApiEngine(opts) {
           心声: '「方才那一瞬的气机波动，竟令我心湖微颤……」',
         };
       }
-      return JSON.stringify({ 在场: simInScene, 气运补全: {}, ext_panels: {} });
+      return JSON.stringify({ 在场: simInScene, 气运补全: {}, ext_panels: {}, l2Widgets: {} });
     }
 
-    throw new Error('未检测到 TavernHelper.generateRaw 或 SillyTavern.generateRaw，请切换 OpenAI / Gemini / Vertex AI 接口');
+    throw new Error('未检测到 TavernHelper.generateRaw 或 SillyTavern.generateQuietPrompt，请切换 OpenAI / Gemini / Vertex AI 接口');
   }
 
   async function fetchAvailableModels(overrideConfig) {
@@ -1387,7 +1490,7 @@ export function createExtraApiEngine(opts) {
         typeof runOpts.l2WidgetsPromptAddon === 'string'
           ? runOpts.l2WidgetsPromptAddon
           : typeof getL2WidgetsPromptAddon === 'function'
-            ? String(getL2WidgetsPromptAddon() || '')
+            ? String(getL2WidgetsPromptAddon({ ignoreExtraLock: true }) || '')
             : '';
 
       const promptCtx = {
@@ -1478,17 +1581,22 @@ export function createExtraApiEngine(opts) {
         floorId: snap.floorId ?? 'latest',
         model: modelLabel,
         provider: cfg.provider,
+        requestId: runOpts.requestId || (force ? `extra_force_${Date.now()}` : ''),
       });
 
       const count = Object.keys(parsed.在场 || {}).length;
+      const l2Count = Object.keys(parsed.l2Widgets || {}).length;
       emitStatus({
         state: 'ok',
         phase: '',
         lastRunAt: Date.now(),
         lastModel: modelLabel,
-        message: `推演完成：已热回填 ${count} 名在场角色洞察`,
+        message:
+          count > 0 || l2Count === 0
+            ? `推演完成：已热回填 ${count} 名在场角色洞察${l2Count > 0 ? ` · ${l2Count} 项扩展数据` : ''}`
+            : `推演完成：已热回填 ${l2Count} 项扩展组件数据`,
       });
-      return { ok: true, parsed, inSceneCount: count };
+      return { ok: true, parsed, inSceneCount: count, l2WidgetCount: l2Count };
     } catch (err) {
       if (isManualAbortError(err, controller)) {
         emitStatus({ state: 'aborted', phase: '', message: '已手动中止当前请求' });
@@ -1506,6 +1614,129 @@ export function createExtraApiEngine(opts) {
     }
   }
 
+  /**
+   * Lightweight, floorless immediate L2 widget settlement through the configured Extra API channel.
+   * Requests ONLY `<MysticEyeData>{"l2Widgets":{...}}</MysticEyeData>` for pending L2 widgets,
+   * never skips when `在场` already exists, and accepts both tagged and bare JSON outputs.
+   */
+  async function runImmediateWidgetAnalysis(runOpts = {}) {
+    if (isImmediateRunning) {
+      return { ok: false, busy: true, error: '正在等待上一条即时推演回包，请稍候再试' };
+    }
+    const cfg = resolveConfig(runOpts.overrideConfig);
+    const snap = getSnapshot?.() || {};
+    if (!snap.activeOnDaoyuan && !isSandbox) {
+      return { ok: false, error: '非《道渊》角色卡作用域' };
+    }
+
+    isImmediateRunning = true;
+    const widgetId = String(runOpts.widgetId || '').trim();
+    const requestId = String(runOpts.requestId || `imm_${Date.now()}`).trim();
+    const timeoutMs = Math.min(180_000, Math.max(15_000, (Number(cfg.timeoutSec) || 120) * 1000));
+
+    try {
+      const narrative =
+        typeof runOpts.narrativeText === 'string'
+          ? runOpts.narrativeText
+          : typeof getLatestNarrativeText === 'function'
+            ? getLatestNarrativeText()
+            : '';
+      const l2WidgetsPromptAddon =
+        typeof runOpts.l2WidgetsPromptAddon === 'string'
+          ? runOpts.l2WidgetsPromptAddon
+          : typeof getL2WidgetsPromptAddon === 'function'
+            ? String(getL2WidgetsPromptAddon({ ignoreExtraLock: true, onlyPending: true, targetWidgetId: widgetId }) || '')
+            : '';
+
+      const messages = buildImmediateL2ActionMessages({
+        statData: snap.statData || {},
+        latestNarrativeText: narrative,
+        l2WidgetsPromptAddon,
+        widgetId,
+      });
+
+      let rawOutput = '';
+      if (cfg.provider === 'st-native') {
+        rawOutput = await sendStNativeRequest({
+          messages,
+          mode3Payload: null,
+          timeoutMs,
+          isProbe: false,
+        });
+      } else if (cfg.provider === 'vertex' || cfg.provider === 'gemini') {
+        const res = await sendGeminiOrVertexGenerateContent({
+          provider: cfg.provider,
+          cfg,
+          messages,
+          temperature: 0.45,
+          topP: null,
+          timeoutMs,
+        });
+        rawOutput = res.text;
+      } else if (cfg.provider === 'openai') {
+        if (!fetchImpl) throw new Error('当前环境不支持 fetch 请求');
+        const endpoints = buildProviderEndpoints('openai', cfg.baseUrl, cfg.model);
+        if (!endpoints.chatUrl) throw new Error('接口地址 Base URL 未配置');
+        if (!cfg.model) throw new Error('请先选择或填写模型名称');
+
+        const headers = { 'Content-Type': 'application/json' };
+        if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
+        const res = await fetchWithTimeout(
+          fetchImpl,
+          endpoints.chatUrl,
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              model: cfg.model,
+              temperature: 0.45,
+              messages,
+            }),
+          },
+          timeoutMs,
+          null
+        );
+        if (!res.ok) throw new Error(`OpenAI 兼容接口返回 HTTP ${res.status}`);
+        const json = await res.json();
+        rawOutput = extractTextFromProviderJson('openai', json);
+      }
+
+      const parsed = parseExtraModelSidecarOutput(String(rawOutput || ''));
+      if (!parsed) {
+        throw new Error('即时推演返回未能解析出有效侧车 JSON 结构');
+      }
+
+      const modelLabel =
+        cfg.provider === 'st-native'
+          ? 'st-native'
+          : cfg.model || (cfg.provider === 'vertex' ? DEFAULT_VERTEX_MODEL : cfg.provider);
+      onSidecarParsed?.(parsed, {
+        floorId: snap.floorId ?? 'latest',
+        model: modelLabel,
+        provider: cfg.provider,
+        source: 'immediate-extra-api',
+        requestId,
+        widgetId,
+      });
+
+      return {
+        ok: true,
+        parsed,
+        channel: `extra-api:${cfg.provider}`,
+        requestId,
+        l2WidgetCount: Object.keys(parsed.l2Widgets || {}).length,
+      };
+    } catch (err) {
+      const msg =
+        err?.name === 'AbortError' || err?.isTimeout
+          ? `即时推演超时（已达 ${Math.round(timeoutMs / 1000)} 秒上限）`
+          : err?.message || '独立模型即时推演失败';
+      return { ok: false, error: msg, channel: `extra-api:${cfg.provider}` };
+    } finally {
+      isImmediateRunning = false;
+    }
+  }
+
   return {
     isRunning: () => isRunning || Boolean(activeController),
     getStatus: () => ({ ...status, activePhase, running: isRunning || Boolean(activeController) }),
@@ -1513,5 +1744,6 @@ export function createExtraApiEngine(opts) {
     fetchAvailableModels,
     testConnection,
     runSidecarAnalysis,
+    runImmediateWidgetAnalysis,
   };
 }

@@ -627,9 +627,14 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   const headBg = palette.bgEnd || '#0E1C1A';
   const cardBg = palette.bgStart || '#11211F';
   const scrimRgb = hexToRgbTriplet(headBg, '14, 28, 26');
+  const cardRgb = hexToRgbTriplet(cardBg, '17, 33, 31');
 
   return `
   @keyframes nypCharSwitch { from { opacity: 0.22; } to { opacity: 1; } }
+  @keyframes nypSubModalPop {
+    from { opacity: 0; transform: translateY(6px) scale(0.985); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
   @keyframes nypFlipGlideFocus {
     0% { filter: blur(0px); }
     18% { filter: blur(1.8px); }
@@ -1575,12 +1580,12 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     line-height: 1.5;
   }
 
-  /* Shadow DOM L3.5 Widget Sub-Modal (strictly isolated above L2 panes & below L4 Lightbox) */
+  /* Shadow DOM L3.5 Widget Sub-Modal & 2-Level Stack (strictly theme-aware, %-sized, below L4 Lightbox) */
   .nyp-widget-submodal-mask {
     position: absolute;
     inset: 0;
     z-index: 68;
-    background: rgba(4, 10, 9, 0.72);
+    background: rgba(${scrimRgb}, 0.72);
     backdrop-filter: blur(5px);
     -webkit-backdrop-filter: blur(5px);
     display: flex;
@@ -1589,17 +1594,29 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     padding: 12px;
     box-sizing: border-box;
   }
+  .nyp-widget-submodal-mask.is-stacked {
+    z-index: 74;
+    background: rgba(${scrimRgb}, 0.78);
+    padding: 16px;
+  }
   .nyp-widget-submodal-card {
     width: min(92%, 520px);
     max-height: 82%;
     display: flex;
     flex-direction: column;
     border-radius: 12px;
-    border: 1px solid rgba(226, 194, 133, 0.36);
-    background: linear-gradient(165deg, rgba(16, 31, 28, 0.97), rgba(9, 19, 17, 0.98));
-    box-shadow: 0 20px 54px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(90, 210, 186, 0.12) inset;
+    border: 1px solid ${palette.borderMain};
+    background: linear-gradient(165deg, rgba(${cardRgb}, 0.97), rgba(${scrimRgb}, 0.98));
+    box-shadow: 0 20px 54px rgba(0, 0, 0, 0.56), 0 0 0 1px ${palette.topbarBorder} inset;
     overflow: hidden;
     color: var(--nyp-text-main, #EEF2EC);
+    animation: nypSubModalPop 165ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  .nyp-widget-submodal-mask.is-stacked .nyp-widget-submodal-card {
+    width: min(86%, 440px);
+    max-height: 76%;
+    border-color: ${palette.accentGold};
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.66), 0 0 0 1px ${palette.borderMain} inset;
   }
   .nyp-widget-submodal-head {
     flex: 0 0 auto;
@@ -1609,13 +1626,13 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    border-bottom: 1px solid rgba(226, 194, 133, 0.18);
-    background: rgba(11, 22, 20, 0.82);
+    border-bottom: 1px solid ${palette.topbarBorder};
+    background: ${palette.topbarBg};
   }
   .nyp-widget-submodal-title {
     font-size: 13.5px;
     font-weight: 700;
-    color: #F2DFB6;
+    color: ${palette.goldText};
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1625,10 +1642,12 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     min-height: 36px;
     padding: 0 10px;
     border-radius: 7px;
-    border: 1px solid rgba(226, 194, 133, 0.24);
+    border: 1px solid ${palette.topbarBorder};
     background: rgba(255, 255, 255, 0.04);
     color: #D7E2DC;
     font-size: 12.5px;
+    white-space: nowrap;
+    flex-shrink: 0;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
@@ -1650,8 +1669,39 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   }
   .nyp-wrap.is-mobile-mode .nyp-user-l2-tabs { padding: 0 8px; gap: 3px; }
   .nyp-wrap.is-mobile-mode .nyp-user-l2-tab { font-size: 11.5px; padding: 0 8px; }
-  .nyp-wrap.is-mobile-mode .nyp-widget-submodal-card { width: min(94vw, 520px); max-height: 78dvh; }
-  .nyp-wrap.is-mobile-mode .nyp-widget-submodal-close { min-width: 40px; min-height: 40px; }
+  .nyp-hud-scroll.is-mobile-mode .nyp-widget-submodal-mask,
+  .nyp-hud-scroll.is-mobile-mode .nyp-widget-submodal-mask.is-stacked,
+  .nyp-wrap.is-mobile-mode .nyp-widget-submodal-mask,
+  .nyp-wrap.is-mobile-mode .nyp-widget-submodal-mask.is-stacked,
+  .nyp-widget-submodal-mask.is-mobile-mode,
+  .nyp-widget-submodal-mask.is-mobile-mode.is-stacked {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: rgba(${scrimRgb}, 0.86);
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-widget-submodal-mask.is-stacked,
+  .nyp-widget-submodal-mask.is-mobile-mode.is-stacked {
+    background: rgba(${scrimRgb}, 0.9);
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-widget-submodal-card,
+  .nyp-wrap.is-mobile-mode .nyp-widget-submodal-card,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-widget-submodal-card {
+    width: 94%;
+    max-width: 520px;
+    max-height: 84%;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-widget-submodal-mask.is-stacked .nyp-widget-submodal-card,
+  .nyp-widget-submodal-mask.is-mobile-mode.is-stacked .nyp-widget-submodal-card {
+    width: 88%;
+    max-width: 440px;
+    max-height: 78%;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-widget-submodal-close,
+  .nyp-wrap.is-mobile-mode .nyp-widget-submodal-close,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-widget-submodal-close {
+    min-width: 40px;
+    min-height: 40px;
+  }
 
   @media (max-width: 320px) {
     .nyp-wrap.is-mobile-mode { font-size: 13px; --nyp-top-h: 78px; --nyp-avatar-sz: 42px; }
@@ -1659,7 +1709,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     .nyp-wrap.is-mobile-mode .nyp-rail-item { width: 40px; height: 60px; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .nyp-char-row, .nyp-layer-l1, .nyp-layer-l2, .nyp-left-l2-lower, .nyp-user-l2-tabs, .nyp-user-l2-body-wrap, .nyp-drawer-backdrop, .nyp-char-art-img, .nyp-user-l1-img, .nyp-head-art-img, .nyp-circle-avatar-btn, .nyp-circle-avatar-img, .nyp-char-detail-view, .nyp-char-l2-head, .nyp-vision-panel, .nyp-sys-panel, .nyp-flip-morph-stage, .nyp-flip-morph-img, .nyp-flip-morph-unmasked, .nyp-flip-morph, .nyp-flip-morph-ring { transition: none !important; animation: none !important; }
+    .nyp-char-row, .nyp-layer-l1, .nyp-layer-l2, .nyp-left-l2-lower, .nyp-user-l2-tabs, .nyp-user-l2-body-wrap, .nyp-drawer-backdrop, .nyp-char-art-img, .nyp-user-l1-img, .nyp-head-art-img, .nyp-circle-avatar-btn, .nyp-circle-avatar-img, .nyp-char-detail-view, .nyp-char-l2-head, .nyp-vision-panel, .nyp-sys-panel, .nyp-flip-morph-stage, .nyp-flip-morph-img, .nyp-flip-morph-unmasked, .nyp-flip-morph, .nyp-flip-morph-ring, .nyp-widget-submodal-card { transition: none !important; animation: none !important; }
     .nyp-char-art-img, .nyp-user-l1-img, .nyp-circle-avatar-img, .nyp-flip-morph-stage, .nyp-flip-morph-img { filter: none !important; }
   }
   `;

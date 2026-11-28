@@ -53,10 +53,12 @@ import { createPortraitManager } from './portraitManager.js';
 import { renderUserSystemPivotCabin } from './userSystemWidgets.js';
 import {
   createL2WidgetBridge,
+  detectWidgetActiveInput,
   ensureWidgetCssInShadowRoot,
   getL2Widget,
   getL2WidgetDebugForceUnlock,
   getUnlockedL2Widgets,
+  isWidgetFormControlElement,
   listL2Widgets,
   resolveSupersededFortuneSets,
 } from './l2WidgetRegistry.js';
@@ -288,8 +290,16 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
   let shadowRoot = null;
   let activeLightboxEl = null;
   let activeLightboxCleanup = null;
-  let activeSubModalEl = null;
-  let activeSubModalCleanup = null;
+  /** @type {Array<{ id: string, maskEl: HTMLElement, onClose: (() => void) | null, stacked: boolean }>} */
+  const subModalStack = [];
+  let subModalSeq = 0;
+  let subModalEscCleanup = null;
+  let shadowRootGuardCleanup = null;
+  let deferredPassiveHudRefresh = false;
+  let deferredPassivePortraitUpdate = false;
+  const deferredPassiveUserWidgetIds = new Set();
+  const deferredPassiveCharWidgetKeys = new Set();
+  let focusOutFlushTimer = null;
   let isApiPopoverOpen = false;
   let apiPopoverActiveTab = 'api';
   let apiPopoverCleanup = null;
@@ -603,7 +613,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
   function closeFloatingDrawer(persist = true) {
     shadowRoot?.querySelector?.('.nyp-wrap')?.__nypCancelFlip?.();
-    closeSubModal();
+    closeSubModal({ all: true });
     closeApiPopover();
     isDrawerOpen = false;
     const snap = hostAdapter.getSnapshot();
@@ -669,21 +679,116 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       if (embedded) floatingDrawerEl.classList.add('is-sandbox-scoped');
       parentContainer.appendChild(floatingDrawerEl);
       shadowRoot = floatingDrawerEl.shadowRoot || floatingDrawerEl.attachShadow({ mode: 'open' });
+      bindShadowRootInputGuards(shadowRoot);
+    } else if (shadowRoot && !shadowRootGuardCleanup) {
+      bindShadowRootInputGuards(shadowRoot);
     }
 
     bindPersistentHostListenersOnce();
+  }
+
+  function isEventFromFormControl(ev) {
+    if (!ev) return false;
+    const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [ev.target];
+    for (const node of path) {
+      if (node === shadowRoot || node === floatingDrawerEl || node === doc || node === win) break;
+      if (isWidgetFormControlElement(node)) return true;
+    }
+    return isWidgetFormControlElement(ev.target);
+  }
+
+  function hasAnyActiveWidgetInput() {
+    if (!shadowRoot) return false;
+    for (const entry of mountedUserWidgets.values()) {
+      if (detectWidgetActiveInput(shadowRoot, entry.rootEl)) return true;
+    }
+    for (const entry of mountedCharWidgets.values()) {
+      if (detectWidgetActiveInput(shadowRoot, entry.rootEl)) return true;
+    }
+    for (const item of subModalStack) {
+      if (detectWidgetActiveInput(shadowRoot, item.maskEl)) return true;
+    }
+    return false;
+  }
+
+  function flushDeferredPassiveUpdates() {
+    if (destroyed || !shadowRoot) return;
+    if (hasAnyActiveWidgetInput()) return;
+
+    if (deferredPassiveHudRefresh) {
+      const needPortrait = deferredPassivePortraitUpdate;
+      deferredPassiveHudRefresh = false;
+      deferredPassivePortraitUpdate = false;
+      deferredPassiveUserWidgetIds.clear();
+      deferredPassiveCharWidgetKeys.clear();
+      void refresh(needPortrait, { bypassFocusGuard: true });
+      return;
+    }
+
+    if (deferredPassivePortraitUpdate) {
+      deferredPassivePortraitUpdate = false;
+      handlePortraitUpdate();
+    }
+
+    if (deferredPassiveUserWidgetIds.size > 0) {
+      const ids = Array.from(deferredPassiveUserWidgetIds);
+      deferredPassiveUserWidgetIds.clear();
+      for (const wid of ids) {
+        if (mountedUserWidgets.has(wid)) {
+          mountOrUpdateUserWidget(wid, { reason: 'active' });
+        }
+      }
+    }
+
+    if (deferredPassiveCharWidgetKeys.size > 0) {
+      deferredPassiveCharWidgetKeys.clear();
+      mountOrUpdateActiveCharWidget('', '', { reason: 'active' });
+    }
+  }
+
+  function bindShadowRootInputGuards(sr) {
+    if (!sr || typeof sr.addEventListener !== 'function') return;
+    if (shadowRootGuardCleanup) {
+      try { shadowRootGuardCleanup(); } catch {}
+      shadowRootGuardCleanup = null;
+    }
+    // Host-level bubble guard: stops non-Escape key events from form controls inside ShadowRoot
+    // from leaking to SillyTavern global keyboard shortcuts while preserving internal widget handlers.
+    const onKeyBubble = (ev) => {
+      if (!ev || ev.key === 'Escape') return;
+      if (isEventFromFormControl(ev)) {
+        ev.stopPropagation();
+      }
+    };
+    const onFocusOut = () => {
+      if (focusOutFlushTimer) clearTimeout(focusOutFlushTimer);
+      focusOutFlushTimer = setTimeout(() => {
+        focusOutFlushTimer = null;
+        flushDeferredPassiveUpdates();
+      }, 24);
+    };
+    sr.addEventListener('keydown', onKeyBubble, false);
+    sr.addEventListener('keyup', onKeyBubble, false);
+    sr.addEventListener('keypress', onKeyBubble, false);
+    sr.addEventListener('focusout', onFocusOut, false);
+    shadowRootGuardCleanup = () => {
+      sr.removeEventListener('keydown', onKeyBubble, false);
+      sr.removeEventListener('keyup', onKeyBubble, false);
+      sr.removeEventListener('keypress', onKeyBubble, false);
+      sr.removeEventListener('focusout', onFocusOut, false);
+    };
   }
 
   function bindPersistentHostListenersOnce() {
     if (hostListenersBound || !floatingOrbEl || !floatingBackdropEl) return;
     hostListenersBound = true;
 
-    // Backdrop click follows 4-tier priority: Lightbox (L4) -> Widget SubModal (L3.5) -> Pivot Hub (L2) -> Floating Drawer (L1)
+    // Backdrop click follows 4-tier priority: Lightbox (L4) -> Widget SubModal Stack (L3.5) -> Pivot Hub (L2) -> Floating Drawer (L1)
     floatingBackdropEl.addEventListener('click', (ev) => {
       ev.stopPropagation();
       if (Date.now() - lastDrawerOpenedAt < 350) return;
       if (activeLightboxEl) return;
-      if (activeSubModalEl) {
+      if (subModalStack.length > 0) {
         closeSubModal();
         return;
       }
@@ -811,14 +916,63 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     }
   }
 
-  function closeSubModal() {
-    if (activeSubModalCleanup) {
-      try { activeSubModalCleanup(); } catch {}
-      activeSubModalCleanup = null;
+  function ensureSubModalEscListener() {
+    if (subModalEscCleanup || !win?.addEventListener) return;
+    // Centralized L3.5 Escape handler: pops ONLY the topmost submodal layer first
+    const onEsc = (ev) => {
+      if (ev.key !== 'Escape' || activeLightboxEl || subModalStack.length === 0) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      ev.stopImmediatePropagation?.();
+      closeSubModal();
+    };
+    win.addEventListener('keydown', onEsc, true);
+    subModalEscCleanup = () => {
+      win.removeEventListener?.('keydown', onEsc, true);
+    };
+  }
+
+  function teardownSubModalEscListener() {
+    if (subModalEscCleanup) {
+      try { subModalEscCleanup(); } catch {}
+      subModalEscCleanup = null;
     }
-    if (activeSubModalEl) {
-      try { activeSubModalEl.remove(); } catch {}
-      activeSubModalEl = null;
+  }
+
+  function closeSubModal(closeOpts) {
+    if (subModalStack.length === 0) {
+      teardownSubModalEscListener();
+      return;
+    }
+    const closeAll =
+      closeOpts === true || Boolean(closeOpts && typeof closeOpts === 'object' && closeOpts.all === true);
+    const targetId =
+      closeOpts && typeof closeOpts === 'object' && closeOpts.id ? String(closeOpts.id) : '';
+
+    const removed = [];
+    if (closeAll) {
+      while (subModalStack.length > 0) {
+        removed.push(subModalStack.pop());
+      }
+    } else if (targetId) {
+      const idx = subModalStack.findIndex((item) => item.id === targetId);
+      if (idx >= 0) {
+        removed.push(subModalStack.splice(idx, 1)[0]);
+      }
+    } else {
+      removed.push(subModalStack.pop());
+    }
+
+    for (const item of removed) {
+      if (!item) continue;
+      try { item.maskEl?.remove?.(); } catch {}
+      if (typeof item.onClose === 'function') {
+        try { item.onClose(); } catch {}
+      }
+    }
+
+    if (subModalStack.length === 0) {
+      teardownSubModalEscListener();
     }
   }
 
@@ -827,12 +981,26 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     shadowRoot.querySelector('.nyp-wrap')?.__nypCancelFlip?.();
     const scrollHost = shadowRoot.querySelector('.nyp-hud-scroll');
     if (!scrollHost) return;
-    closeSubModal();
+
+    const wantsStack = Boolean(opts?.stack);
+    if (!wantsStack) {
+      closeSubModal({ all: true });
+    } else if (subModalStack.length >= 2) {
+      // Strictly cap at 2 layers: replace the topmost stacked modal if already at depth 2
+      closeSubModal();
+    }
+
+    const isStacked = wantsStack && subModalStack.length >= 1;
+    const isMobileNow = getDeviceMode() === 'mobile';
+    subModalSeq += 1;
+    const modalId = `sm_${subModalSeq}`;
 
     const titleText = String(opts.title || '组件详情').trim() || '组件详情';
     const mask = doc.createElement('div');
-    mask.className = 'nyp-widget-submodal-mask';
+    mask.className = `nyp-widget-submodal-mask${isStacked ? ' is-stacked' : ''}${isMobileNow ? ' is-mobile-mode' : ''}`;
     mask.setAttribute('data-widget-submodal', String(opts.widgetId || ''));
+    mask.setAttribute('data-submodal-depth', isStacked ? '2' : '1');
+    mask.setAttribute('data-submodal-id', modalId);
     mask.innerHTML = `<div class="nyp-widget-submodal-card" role="dialog" aria-modal="true" aria-label="${escapeHtml(titleText)}">
       <div class="nyp-widget-submodal-head">
         <span class="nyp-widget-submodal-title">${escapeHtml(titleText)}</span>
@@ -841,11 +1009,19 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       <div class="nyp-widget-submodal-body"></div>
     </div>`;
 
+    const closeThisLayer = (cOpts) => {
+      if (cOpts === undefined) {
+        closeSubModal({ id: modalId });
+      } else {
+        closeSubModal(cOpts);
+      }
+    };
+
     const bodyEl = mask.querySelector('.nyp-widget-submodal-body');
     if (bodyEl) {
       if (typeof opts.render === 'function') {
         try {
-          opts.render(bodyEl, { close: closeSubModal });
+          opts.render(bodyEl, { close: closeThisLayer });
         } catch (err) {
           bodyEl.innerHTML = `<div class="nyp-widget-err-card">子弹窗渲染异常：${escapeHtml(err?.message || '未知错误')}</div>`;
         }
@@ -858,36 +1034,21 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       }
     }
 
-    const doClose = () => {
-      const onCloseCb = typeof opts.onClose === 'function' ? opts.onClose : null;
-      closeSubModal();
-      if (onCloseCb) {
-        try { onCloseCb(); } catch {}
-      }
-    };
-
     mask.addEventListener('click', (ev) => {
       ev.stopPropagation();
       if (ev.target === mask || ev.target?.closest?.('[data-submodal-close="1"]')) {
-        doClose();
+        closeThisLayer();
       }
     });
 
-    // L3.5 Escape handler: strictly below L4 Lightbox, above L2 Pivot Hub & Main Floating Drawer
-    const onEsc = (ev) => {
-      if (ev.key !== 'Escape' || activeLightboxEl || !activeSubModalEl) return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      ev.stopImmediatePropagation?.();
-      doClose();
-    };
-    win.addEventListener?.('keydown', onEsc, true);
-    activeSubModalCleanup = () => {
-      win.removeEventListener?.('keydown', onEsc, true);
-    };
-
     scrollHost.appendChild(mask);
-    activeSubModalEl = mask;
+    subModalStack.push({
+      id: modalId,
+      maskEl: mask,
+      onClose: typeof opts.onClose === 'function' ? opts.onClose : null,
+      stacked: isStacked,
+    });
+    ensureSubModalEscListener();
   }
 
   function unmountAllL2Widgets() {
@@ -914,7 +1075,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
   }
 
   function navigateToPeer(opts = {}) {
-    closeSubModal();
+    closeSubModal({ all: true });
     if (!isDrawerOpen) openFloatingDrawer(true);
     const wrap = shadowRoot?.querySelector?.('.nyp-wrap');
     if (!wrap) return;
@@ -990,17 +1151,18 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     };
   }
 
-  function buildWidgetCtx(side, targetCharName = '') {
+  function buildWidgetCtx(side, targetCharName = '', containerEl = null) {
     const snap = hostAdapter.getSnapshot() || {};
     return {
       side,
       targetCharName,
       isMobileMode: getDeviceMode() === 'mobile',
       theme: snap.settings?.theme || 'pine-gold',
+      hasActiveInput: detectWidgetActiveInput(shadowRoot, containerEl),
     };
   }
 
-  function mountOrUpdateUserWidget(widgetId) {
+  function mountOrUpdateUserWidget(widgetId, updateOpts = {}) {
     if (!shadowRoot || !widgetId || widgetId === 'qiyun') return;
     const widget = getL2Widget(widgetId);
     if (!widget) return;
@@ -1009,11 +1171,16 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
     ensureWidgetCssInShadowRoot(shadowRoot, widget);
     const bridge = createL2WidgetBridge(widget, buildWidgetHostDeps());
-    const ctx = buildWidgetCtx('user', '');
+    const ctx = buildWidgetCtx('user', '', slotEl);
     const existing = mountedUserWidgets.get(widgetId);
+    const reason = updateOpts?.reason === 'passive' ? 'passive' : 'active';
 
     if (existing && existing.rootEl === slotEl) {
       existing.ctx = ctx;
+      if (reason === 'passive' && ctx.hasActiveInput) {
+        deferredPassiveUserWidgetIds.add(widgetId);
+        return;
+      }
       if (typeof widget.update === 'function') {
         try {
           widget.update(slotEl, bridge, ctx);
@@ -1044,7 +1211,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     }
   }
 
-  function mountOrUpdateActiveCharWidget(charNameOverride = '', visionIdOverride = '') {
+  function mountOrUpdateActiveCharWidget(charNameOverride = '', visionIdOverride = '', updateOpts = {}) {
     if (!shadowRoot) return;
     const activeView = shadowRoot.querySelector('.nyp-char-detail-view.is-active');
     if (!activeView) return;
@@ -1063,12 +1230,17 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
     ensureWidgetCssInShadowRoot(shadowRoot, widget);
     const bridge = createL2WidgetBridge(widget, buildWidgetHostDeps());
-    const ctx = buildWidgetCtx('char', charName);
+    const ctx = buildWidgetCtx('char', charName, mountEl);
     const mapKey = `${charName}::${widgetId}`;
     const existing = mountedCharWidgets.get(mapKey);
+    const reason = updateOpts?.reason === 'passive' ? 'passive' : 'active';
 
     if (existing && existing.rootEl === mountEl) {
       existing.ctx = ctx;
+      if (reason === 'passive' && ctx.hasActiveInput) {
+        deferredPassiveCharWidgetKeys.add(mapKey);
+        return;
+      }
       if (typeof widget.update === 'function') {
         try {
           widget.update(mountEl, bridge, ctx);
@@ -1118,12 +1290,13 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           if (badgeHtml) btn.insertAdjacentHTML('beforeend', badgeHtml);
         });
     }
+    // Active state updates execute immediately with live `ctx.hasActiveInput`
     if (mountedUserWidgets.has(changedWidgetId)) {
-      mountOrUpdateUserWidget(changedWidgetId);
+      mountOrUpdateUserWidget(changedWidgetId, { reason: 'active' });
     }
     for (const [k] of mountedCharWidgets.entries()) {
       if (k.endsWith(`::${changedWidgetId}`)) {
-        mountOrUpdateActiveCharWidget();
+        mountOrUpdateActiveCharWidget('', '', { reason: 'active' });
         break;
       }
     }
@@ -2169,9 +2342,9 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       }
     });
 
-    // 4-Tier Escape stack: L4 Lightbox -> L3.5 Widget SubModal -> L3 Entry Editor / Import Picker / Preview -> L2 Pivot Hub
+    // 4-Tier Escape stack: L4 Lightbox -> L3.5 Widget SubModal Stack -> L3 Entry Editor / Import Picker / Preview -> L2 Pivot Hub
     const onEsc = (ev) => {
-      if (ev.key !== 'Escape' || activeLightboxEl || activeSubModalEl || !isApiPopoverOpen) return;
+      if (ev.key !== 'Escape' || activeLightboxEl || subModalStack.length > 0 || !isApiPopoverOpen) return;
       ev.preventDefault();
       ev.stopPropagation();
       ev.stopImmediatePropagation?.();
@@ -2726,7 +2899,12 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     });
 
     if (needsStructuralRedraw) {
-      void refresh(true);
+      if (hasAnyActiveWidgetInput()) {
+        deferredPassivePortraitUpdate = true;
+        deferredPassiveHudRefresh = true;
+      } else {
+        void refresh(true);
+      }
     }
   }
 
@@ -2780,7 +2958,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     ].join('::');
   }
 
-  async function refresh(forceRedraw = false) {
+  async function refresh(forceRedraw = false, refreshOpts = {}) {
     if (!doc || destroyed) return;
     const snap = hostAdapter.getSnapshot();
     const {
@@ -2873,9 +3051,22 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       return;
     }
 
+    // Focus-protection guard: defer passive full-DOM host refreshes while user is actively typing
+    // inside any mounted L2 widget or submodal form control; auto-flushed on `focusout`.
+    if (
+      !refreshOpts?.bypassFocusGuard &&
+      !modeChanged &&
+      shadowRoot?.querySelector('.nyp-wrap') &&
+      hasAnyActiveWidgetInput()
+    ) {
+      deferredPassiveHudRefresh = true;
+      applyDrawerOpenVisuals(isDrawerOpen, settings || {});
+      return;
+    }
+
     // Snapshot L2 & scroll state before rebuilding ShadowRoot (Constraint #3)
     snapshotScrollAndOpenState();
-    closeSubModal();
+    closeSubModal({ all: true });
     unmountAllL2Widgets();
     shadowRoot?.querySelector?.('.nyp-wrap')?.__nypDestroy?.();
     lastRenderSig = nextSig;
@@ -3349,7 +3540,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     shadowRoot.innerHTML = `<style>${shadowCss}</style>
       <div class="nyp-hud-shell">
         ${topBarHtml}
-        <div class="nyp-hud-scroll">
+        <div class="nyp-hud-scroll${isMobile ? ' is-mobile-mode' : ''}">
           <div class="nyp-wrap is-hud-mode ${isMobile ? 'is-mobile-mode' : 'is-desktop-mode'}" data-nyp-hud-sig="${escapeHtml(nextSig)}">
             <div class="nyp-body">
               <div class="nyp-stage" data-device-mode="${mode}">
@@ -3667,11 +3858,26 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     refresh,
     handlePortraitUpdate,
     handleExtraApiStatusChange,
+    refreshMountedL2Widget: (widgetId) => refreshMountedL2WidgetsOnStateChange(widgetId),
+    refreshMountedL2WidgetPassive: (widgetId) => {
+      if (mountedUserWidgets.has(widgetId)) {
+        mountOrUpdateUserWidget(widgetId, { reason: 'passive' });
+      }
+      for (const [k] of mountedCharWidgets.entries()) {
+        if (k.endsWith(`::${widgetId}`)) {
+          mountOrUpdateActiveCharWidget('', '', { reason: 'passive' });
+          break;
+        }
+      }
+    },
     openApiPopover,
     closeApiPopover,
+    openSubModal,
+    closeSubModal,
+    getSubModalCount: () => subModalStack.length,
     setForcedDeviceMode: (nextMode) => {
       forcedDeviceMode = nextMode || null;
-      void refresh(true);
+      void refresh(true, { bypassFocusGuard: true });
     },
     openDrawer: () => openFloatingDrawer(true),
     closeDrawer: () => closeFloatingDrawer(true),
@@ -3725,17 +3931,27 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     getStateForDebug: () => ({
       isDrawerOpen,
       isApiPopoverOpen,
+      subModalDepth: subModalStack.length,
+      deferredPassiveHudRefresh,
       deviceMode: getDeviceMode(),
       uiMem: { ...uiMem, openQyKeys: Array.from(uiMem.openQyKeys) },
     }),
     destroy: () => {
       destroyed = true;
       cancelDrawerOpenPrep();
+      if (focusOutFlushTimer) {
+        clearTimeout(focusOutFlushTimer);
+        focusOutFlushTimer = null;
+      }
       if (resizeRafId) win.cancelAnimationFrame?.(resizeRafId);
-      closeSubModal();
+      closeSubModal({ all: true });
       closeApiPopover();
       closeLightbox();
       unmountAllL2Widgets();
+      if (shadowRootGuardCleanup) {
+        try { shadowRootGuardCleanup(); } catch {}
+        shadowRootGuardCleanup = null;
+      }
       shadowRoot?.querySelector?.('.nyp-wrap')?.__nypDestroy?.();
       if (mountResizeObserver) {
         try { mountResizeObserver.disconnect(); } catch {}
