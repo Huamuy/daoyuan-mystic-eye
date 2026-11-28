@@ -6,10 +6,11 @@
  *  - 视觉 1:1 还原松烟玄玉 × 朱砂织金美学（宣纸气泡、瑶池红包、玄天剑胎鉴宝灵卡、双端频道栏、仅记缓冲拨杆）
  *  - 窄栏 380px 紧凑自适应（零横向溢出）+ 顶栏「⤢ 大屏」自包含宽屏模态（防 openSubModal 单槽位互顶）
  *  - 严守 stat_data 封闭契约：群聊与积分存组件私有状态，真实资产收支走 mutateStatData 且支持一次性幂等回滚
+ *  - v1.0.3 实装标准结构化 promptSpec（支持在 ⚙ 枢机 → 📜 提示词与预设 中可视化独立编辑与宏替换）
  */
 export default {
   id: 'xiuzhen-chat-group',
-  version: '1.0.2',
+  version: '1.0.3',
   title: '诸天聊天群',
   icon: '💬',
   side: 'user',
@@ -2854,6 +2855,91 @@ export default {
     rootEl._dywXzcgCleanup?.();
     delete rootEl._dywXzcgRender;
     delete rootEl._dywXzcgCleanup;
+  },
+
+  promptSpec: {
+    role: 'system',
+    triggerMode: 'on_demand',
+    injectMode: 'protocol_merge',
+    scope: 'both',
+    depth: 1,
+    schemaHint:
+      '请在 <MysticEyeData> 的 l2Widgets["xiuzhen-chat-group"] 返回合法 JSON：{ "replies": [{ "sender": "群友道号", "rank": "境界", "text": "鲜活水群回复（15~60字）" }], "packetClaims": [{ "packetId": "可选红包ID", "name": "抢包群友", "detail": "抢得数额或调侃" }], "incomingPacket": { "sender": "发包人道号", "rank": "境界", "title": "红包标题", "stone": "下品灵石", "qty": 80 }, "appraisalNote": "可选：主角晒宝/易物时的群内鉴宝评语" }（仅返回本轮实际发生的字段，勿编造未发生的灵石扣除）。',
+    template: [
+      '【真·诸天聊天群 · 独立水群交互规则】',
+      '1. 诸天群友人设与水群口吻法则：',
+      '   - 九天玄女（真仙·瑶池仙宫）：清冷雍容却常发瑶池红包提携后辈，语调淡雅带仙气。',
+      '   - 清虚仙子（大乘·清虚道庭）：温婉知礼、精于丹道鉴宝，偶有慧眼点评灵材法宝。',
+      '   - 凤焰仙尊（合体·离火神殿）：爽烈豪迈、出手阔绰，爱在群里比拼手气与奇珍。',
+      '   - 天南老魔（化神·天南散修盟）：嘴毒话多、消息灵通的跨界老怪，逢红包必抢、逢宝必砍价。',
+      '   - 玄天剑君（合体·玄天剑宗）：惜字如金的剑痴，唯见名剑奇胚时才兴致高昂。',
+      '   - 若主角道侣在场或被提及，也可穿插鲜活吃醋、护短或打趣互动；避免生硬客服腔。',
+      '2. 结合当前群聊上下文与本轮主角动作，精准接梗水群、抢包吐槽、鉴宝点评或顺势回发红包（1~3 条回复为宜）。',
+      '',
+      '【当前群聊上下文】',
+      '{{widget_context}}',
+      '',
+      '【本轮主角群内动作】',
+      '{{widget_pending}}',
+      '',
+      '【返回数据格式约束】',
+      '{{widget_schema}}',
+    ].join('\n'),
+    buildContext(bridge) {
+      const unwrap = (v) =>
+        Array.isArray(v) && v.length === 2 && typeof v[1] === 'string' ? v[0] : v;
+      const stat = bridge.getStatData() || {};
+      const st = bridge.getWidgetState() || {};
+
+      const heroName = String(unwrap(stat?.主角?.姓名) || '主角');
+      const heroRealm = String(unwrap(stat?.主角?.境界) || '未知境界');
+      const worldTime = String(unwrap(stat?.世界?.当前时间) || '未知历法');
+
+      const companionNames = Object.keys(unwrap(stat?.道侣) || {})
+        .filter((k) => k && !k.startsWith('$'))
+        .slice(0, 6);
+      const rosterSummary = [
+        '九天玄女(真仙)',
+        '清虚仙子(大乘)',
+        '凤焰仙尊(合体)',
+        '天南老魔(化神)',
+        '玄天剑君(合体)',
+        ...companionNames.map((n) => `${n}(道侣)`),
+      ].join('、');
+
+      const liveMsgs =
+        st.initialized && Array.isArray(st.messages) && st.messages.length > 0
+          ? st.messages.slice(-6)
+          : null;
+
+      const recentSummary = liveMsgs
+        ? liveMsgs
+            .map((m) => {
+              if (m.type === 'redpacket') {
+                return `${m.sender || '群友'}发红包「${m.packetTitle || '红包'}」(${m.opened ? '已拆' : '未拆'})`;
+              }
+              if (m.type === 'treasure') {
+                return `${m.sender || '群友'}晒宝「${m.treasureName || '灵宝'}」`;
+              }
+              if (m.type === 'system') {
+                return `[系统]${String(m.text || '').slice(0, 36)}`;
+              }
+              return `${m.sender || '群友'}:${String(m.text || '').slice(0, 52)}`;
+            })
+            .join(' | ')
+        : [
+            '天南老魔:群里有谁出宝？老夫刚收了几瓶太虚灵液，拿灵石或剑胎来换！',
+            '九天玄女发红包「瑶池红包」(未拆，内含120下品灵石+青灵凝元丹)',
+            '玄天剑君晒宝「玄天剑胎 · 鉴宝灵卡」(天阶下品剑胚，2上品灵石可易物)',
+          ].join(' | ');
+
+      const points = Number.isFinite(Number(st.points)) ? Number(st.points) : 80;
+      return [
+        `主角：${heroName}（${heroRealm}） · 当前历法：${worldTime} · 群积分：${points}`,
+        `核心群友与在场道侣：${rosterSummary}`,
+        `近期群聊（最近6条${liveMsgs ? '' : '·初始群幕'}）：${recentSummary}`,
+      ].join('\n');
+    },
   },
 
   sidecarSpec: {

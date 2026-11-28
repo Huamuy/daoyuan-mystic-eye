@@ -21,6 +21,19 @@
  *       buildPromptHint?: (bridge) => string,
  *       onIngestSidecar?: (payload, meta, bridge) => void,
  *       onRollbackFloor?: (meta, bridge) => void,
+ *       promptSpec?: WidgetPromptSpec,
+ *     }
+ *   - promptSpec?: {
+ *       template?: string, // alias: content
+ *       content?: string,
+ *       role?: 'system' | 'user',
+ *       triggerMode?: 'on_demand' | 'when_unlocked', // alias: trigger
+ *       injectMode?: 'protocol_merge' | 'standalone_depth',
+ *       scope?: 'chat' | 'extra' | 'both',
+ *       depth?: number,
+ *       schemaHint?: string | object, // alias: schema
+ *       buildContext?: (bridge) => string,
+ *       enabled?: boolean,
  *     }
  *
  * Zero npm/Node dependencies — 100% browser ES Module & Node `tsx --test` isomorphic.
@@ -31,6 +44,10 @@ import { safeVal } from '../core/s012Protocol.js';
 
 export const L2_WIDGET_METADATA_KEY = 'daoyuan_l2_widgets_v1';
 export const VALID_L2_WIDGET_SIDES = ['user', 'char', 'both'];
+export const VALID_WIDGET_PROMPT_TRIGGERS = ['on_demand', 'when_unlocked'];
+export const VALID_WIDGET_PROMPT_INJECT_MODES = ['protocol_merge', 'standalone_depth'];
+export const VALID_WIDGET_PROMPT_SCOPES = ['chat', 'extra', 'both'];
+export const VALID_WIDGET_PROMPT_ROLES = ['system', 'user'];
 const KEBAB_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 // Known plain string arrays in 《道渊 5.5》 stat_data that MUST NEVER be mistaken for VWD [value, desc] tuples
@@ -85,6 +102,171 @@ function notifyRegistryChanged(type, id) {
 }
 
 /**
+ * Normalizes `schemaHint` (or cross-repo alias `schema`):
+ * strings are trimmed; objects/arrays are safely serialized to compact JSON.
+ * @param {any} rawSchema
+ * @returns {string}
+ */
+export function normalizeSchemaHintValue(rawSchema) {
+  if (typeof rawSchema === 'string') return rawSchema.trim();
+  if (rawSchema && typeof rawSchema === 'object') {
+    try {
+      return JSON.stringify(rawSchema);
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+/**
+ * Normalizes cross-repo `promptSpec` declarations (accepting both canonical keys and aliases:
+ * `trigger -> triggerMode`, `schema -> schemaHint`, `template -> content`).
+ * @param {any} rawSpec
+ * @param {{ defaultTriggerMode?: 'on_demand' | 'when_unlocked' }} [opts]
+ */
+export function normalizeWidgetPromptSpec(rawSpec, opts = {}) {
+  if (!rawSpec || typeof rawSpec !== 'object' || Array.isArray(rawSpec)) return null;
+  const rawTrigger = String(
+    rawSpec.triggerMode !== undefined ? rawSpec.triggerMode : rawSpec.trigger ?? ''
+  )
+    .trim()
+    .toLowerCase();
+  let triggerMode = opts.defaultTriggerMode === 'when_unlocked' ? 'when_unlocked' : 'on_demand';
+  if (rawTrigger === 'when_unlocked' || rawTrigger === 'unlocked' || rawTrigger === 'always') {
+    triggerMode = 'when_unlocked';
+  } else if (rawTrigger === 'on_demand' || rawTrigger === 'demand' || rawTrigger === 'pending') {
+    triggerMode = 'on_demand';
+  }
+
+  const rawInject = String(
+    rawSpec.injectMode !== undefined ? rawSpec.injectMode : rawSpec.inject ?? ''
+  )
+    .trim()
+    .toLowerCase();
+  const injectMode =
+    rawInject === 'standalone_depth' || rawInject === 'standalone' || rawInject === 'at_depth'
+      ? 'standalone_depth'
+      : 'protocol_merge';
+
+  const rawScope = String(rawSpec.scope || '').trim().toLowerCase();
+  const scope =
+    rawScope === 'chat' || rawScope === 'main-chat'
+      ? 'chat'
+      : rawScope === 'extra' || rawScope === 'extra-api' || rawScope === 'extra-model'
+        ? 'extra'
+        : 'both';
+
+  const rawRole = String(rawSpec.role || '').trim().toLowerCase();
+  const role = rawRole === 'user' ? 'user' : 'system';
+
+  const rawDepth = Number(rawSpec.depth);
+  const depth = Number.isFinite(rawDepth) ? Math.max(0, Math.min(20, Math.round(rawDepth))) : 1;
+
+  const content =
+    typeof rawSpec.content === 'string'
+      ? rawSpec.content
+      : typeof rawSpec.template === 'string'
+        ? rawSpec.template
+        : '';
+
+  const schemaHint = normalizeSchemaHintValue(
+    rawSpec.schemaHint !== undefined ? rawSpec.schemaHint : rawSpec.schema
+  );
+
+  return {
+    enabled: rawSpec.enabled !== false,
+    triggerMode,
+    injectMode,
+    scope,
+    role,
+    depth,
+    content,
+    template: content,
+    schemaHint,
+    buildContext: typeof rawSpec.buildContext === 'function' ? rawSpec.buildContext : null,
+  };
+}
+
+/**
+ * Synthesizes the default managed prompt config for any registered L2Widget:
+ *  - `promptSpec` present (`promptOrigin === 'promptSpec'`): STRICTLY uses `promptSpec`
+ *    (never duplicates legacy `buildPromptHint` unless user's template explicitly references `{{widget_legacy_hint}}`).
+ *  - Legacy-only (`sidecarSpec.buildPromptHint` without `promptSpec`): defaults to `when_unlocked`
+ *    and `content: '{{widget_legacy_hint}}'` for 100% backward compatibility.
+ *  - Pure UI widget (`promptOrigin === 'none'`): listed with empty template (`on_demand`) so users
+ *    can author a custom prompt gated by its fortune at any time.
+ * @param {any} widget
+ */
+export function buildDefaultWidgetPromptConfig(widget) {
+  const widgetId = String(widget?.id || '').trim();
+  if (widget?.promptSpec && typeof widget.promptSpec === 'object') {
+    const spec = widget.promptSpec;
+    let defaultContent = typeof spec.content === 'string' ? spec.content : '';
+    if (!defaultContent.trim()) {
+      const parts = [];
+      if (typeof spec.buildContext === 'function') {
+        parts.push('{{widget_context}}');
+      }
+      parts.push('待结算动作：{{widget_pending}}');
+      if (spec.schemaHint) {
+        parts.push('返回 JSON 结构：{{widget_schema}}');
+      }
+      defaultContent = parts.join('\n');
+    }
+    return {
+      widgetId,
+      enabled: spec.enabled !== false,
+      triggerMode: VALID_WIDGET_PROMPT_TRIGGERS.includes(spec.triggerMode)
+        ? spec.triggerMode
+        : 'on_demand',
+      injectMode: VALID_WIDGET_PROMPT_INJECT_MODES.includes(spec.injectMode)
+        ? spec.injectMode
+        : 'protocol_merge',
+      scope: VALID_WIDGET_PROMPT_SCOPES.includes(spec.scope) ? spec.scope : 'both',
+      role: VALID_WIDGET_PROMPT_ROLES.includes(spec.role) ? spec.role : 'system',
+      depth: Number.isFinite(Number(spec.depth))
+        ? Math.max(0, Math.min(20, Math.round(Number(spec.depth))))
+        : 1,
+      content: defaultContent,
+      schemaHint: String(spec.schemaHint || ''),
+      isUserModified: false,
+      promptOrigin: 'promptSpec',
+    };
+  }
+
+  if (typeof widget?.sidecarSpec?.buildPromptHint === 'function') {
+    return {
+      widgetId,
+      enabled: true,
+      triggerMode: 'when_unlocked',
+      injectMode: 'protocol_merge',
+      scope: 'both',
+      role: 'system',
+      depth: 1,
+      content: '{{widget_legacy_hint}}',
+      schemaHint: '',
+      isUserModified: false,
+      promptOrigin: 'legacy',
+    };
+  }
+
+  return {
+    widgetId,
+    enabled: false,
+    triggerMode: 'on_demand',
+    injectMode: 'protocol_merge',
+    scope: 'both',
+    role: 'system',
+    depth: 1,
+    content: '',
+    schemaHint: '',
+    isUserModified: false,
+    promptOrigin: 'none',
+  };
+}
+
+/**
  * Validates a candidate L2Widget descriptor against the standard contract.
  * @param {any} raw
  * @returns {{ ok: boolean, error?: string, widget?: any }}
@@ -129,6 +311,41 @@ export function validateL2Widget(raw) {
   if (raw.sidecarSpec != null && typeof raw.sidecarSpec !== 'object') {
     return { ok: false, error: `组件 "${id}" 的 sidecarSpec 必须为对象` };
   }
+  const rawPromptSpec =
+    raw.promptSpec !== undefined
+      ? raw.promptSpec
+      : raw.sidecarSpec && typeof raw.sidecarSpec === 'object'
+        ? raw.sidecarSpec.promptSpec
+        : undefined;
+  if (rawPromptSpec != null && (typeof rawPromptSpec !== 'object' || Array.isArray(rawPromptSpec))) {
+    return { ok: false, error: `组件 "${id}" 的 promptSpec 必须为对象` };
+  }
+
+  const normalizedPromptSpec = rawPromptSpec ? normalizeWidgetPromptSpec(rawPromptSpec) : null;
+  const normalizedSidecarSpec =
+    raw.sidecarSpec && typeof raw.sidecarSpec === 'object'
+      ? {
+          buildPromptHint:
+            typeof raw.sidecarSpec.buildPromptHint === 'function'
+              ? raw.sidecarSpec.buildPromptHint
+              : null,
+          onIngestSidecar:
+            typeof raw.sidecarSpec.onIngestSidecar === 'function'
+              ? raw.sidecarSpec.onIngestSidecar
+              : null,
+          onRollbackFloor:
+            typeof raw.sidecarSpec.onRollbackFloor === 'function'
+              ? raw.sidecarSpec.onRollbackFloor
+              : null,
+          promptSpec: normalizedPromptSpec,
+        }
+      : null;
+
+  const promptOrigin = normalizedPromptSpec
+    ? 'promptSpec'
+    : typeof normalizedSidecarSpec?.buildPromptHint === 'function'
+      ? 'legacy'
+      : 'none';
 
   const normalized = {
     id,
@@ -147,23 +364,9 @@ export function validateL2Widget(raw) {
     mount: raw.mount,
     update: typeof raw.update === 'function' ? raw.update : null,
     unmount: typeof raw.unmount === 'function' ? raw.unmount : null,
-    sidecarSpec:
-      raw.sidecarSpec && typeof raw.sidecarSpec === 'object'
-        ? {
-            buildPromptHint:
-              typeof raw.sidecarSpec.buildPromptHint === 'function'
-                ? raw.sidecarSpec.buildPromptHint
-                : null,
-            onIngestSidecar:
-              typeof raw.sidecarSpec.onIngestSidecar === 'function'
-                ? raw.sidecarSpec.onIngestSidecar
-                : null,
-            onRollbackFloor:
-              typeof raw.sidecarSpec.onRollbackFloor === 'function'
-                ? raw.sidecarSpec.onRollbackFloor
-                : null,
-          }
-        : null,
+    promptSpec: normalizedPromptSpec,
+    promptOrigin,
+    sidecarSpec: normalizedSidecarSpec,
   };
 
   return { ok: true, widget: normalized };
@@ -250,6 +453,8 @@ export function listL2Widgets(opts = {}) {
     matchFortunes: [...w.matchFortunes],
     foldUserHeaderBlocks: w.foldUserHeaderBlocks,
     hasSidecarSpec: Boolean(w.sidecarSpec),
+    hasPromptSpec: Boolean(w.promptSpec),
+    promptOrigin: w.promptOrigin || 'none',
   }));
 }
 
@@ -588,8 +793,41 @@ export function clearWidgetPendingBuffer(widgetId) {
 }
 
 /**
+ * Formats a widget's pendingActionBuffers into a compact structured summary string.
+ * @param {Array<any>} pendingList
+ * @returns {string}
+ */
+export function formatWidgetPendingActions(pendingList) {
+  if (!Array.isArray(pendingList) || pendingList.length === 0) return '';
+  return pendingList
+    .slice(-5)
+    .map((item) => {
+      if (!item || typeof item !== 'object') return String(item || '');
+      const { id: _id, widgetId: _wid, timestamp: _ts, ...rest } = item;
+      return JSON.stringify(rest);
+    })
+    .filter(Boolean)
+    .join('；');
+}
+
+function resolveBridgeIsMobile(hostDeps) {
+  if (typeof hostDeps?.getIsMobile === 'function') {
+    try {
+      return Boolean(hostDeps.getIsMobile());
+    } catch {
+      return false;
+    }
+  }
+  if (typeof hostDeps?.isMobile === 'boolean') return hostDeps.isMobile;
+  if (typeof window !== 'undefined' && typeof window.innerWidth === 'number') {
+    return window.innerWidth <= 640;
+  }
+  return false;
+}
+
+/**
  * Builds the standardized isomorphic `bridge` instance injected into a widget's
- * `mount / update / getBadge / sidecarSpec` hooks.
+ * `mount / update / getBadge / sidecarSpec / promptSpec.buildContext` hooks.
  *
  * @param {any} widget
  * @param {{
@@ -601,11 +839,13 @@ export function clearWidgetPendingBuffer(widgetId) {
  *   setUiSettings?: (widgetId: string, patch: any) => any,
  *   triggerImmediateAction?: (widgetId: string, record: any) => Promise<any>,
  *   openSubModal?: (opts: any) => void,
- *   closeSubModal?: () => void,
+ *   closeSubModal?: (closeOpts?: any) => void,
  *   navigateToPeer?: (opts: { side?: 'user' | 'char', charName?: string, widgetId?: string }) => void,
  *   resolvePortrait?: (name: string, opts?: any) => any,
  *   notify?: (level: 'info' | 'success' | 'warning' | 'error', msg: string) => void,
  *   onWidgetStateChanged?: (widgetId: string) => void,
+ *   isMobile?: boolean,
+ *   getIsMobile?: () => boolean,
  * }} [hostDeps]
  */
 export function createL2WidgetBridge(widget, hostDeps = {}) {
@@ -637,6 +877,9 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
 
   return {
     widgetId,
+    get isMobile() {
+      return resolveBridgeIsMobile(hostDeps);
+    },
     getStatData: () => {
       try {
         const raw = typeof hostDeps.getStatData === 'function' ? hostDeps.getStatData() : {};
@@ -778,6 +1021,42 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
 }
 
 /**
+ * Builds a complete read-only headless `bridge` safe to invoke BEFORE a widget has ever mounted
+ * (e.g. minimized HUD floor prompt injection, Extra API background parsing, or live payload preview).
+ * Exposes `getStatData`, `getWidgetState`, `getUiSettings`, `getPendingActions`, `resolvePortrait`,
+ * `isMobile`, and isolated `notify`; blocks mutations to guarantee pure side-effect-free compilation.
+ * @param {any} widget
+ * @param {any} [hostDeps]
+ */
+export function createHeadlessL2WidgetBridge(widget, hostDeps = {}) {
+  const base = createL2WidgetBridge(widget, {
+    ...(hostDeps || {}),
+    notify: () => {}, // suppress toast spam during silent compilation/preview
+  });
+  return {
+    widgetId: base.widgetId,
+    get isMobile() {
+      return base.isMobile;
+    },
+    isHeadless: true,
+    getStatData: base.getStatData,
+    getWidgetState: base.getWidgetState,
+    getUiSettings: base.getUiSettings,
+    getPendingActions: base.getPendingActions,
+    resolvePortrait: base.resolvePortrait,
+    mutateStatData: async () => ({ ok: false, readonly: true, reason: '无头提示词编译态仅支持只读访问' }),
+    setWidgetState: () => base.getWidgetState(),
+    setUiSettings: () => base.getUiSettings(),
+    clearPendingActions: () => {},
+    enqueueAction: async () => ({ ok: false, readonly: true }),
+    openSubModal: () => {},
+    closeSubModal: () => {},
+    navigateToPeer: () => {},
+    notify: () => {},
+  };
+}
+
+/**
  * Checks whether a DOM node is an interactive form/editable control whose keyboard
  * input and live focus must be protected from SillyTavern global hotkeys & passive redraws.
  * @param {any} el
@@ -825,7 +1104,7 @@ export function detectWidgetActiveInput(shadowRoot, containerEl = null) {
 
 /**
  * Builds the optional `<MysticEyeData>` single-channel prompt addon for active unlocked L2Widgets
- * and any queued `pendingActionBuffers`.
+ * and any queued `pendingActionBuffers` (used directly by lightweight callers & backward-compatible tests).
  *
  * ZERO-INJECTION GUARANTEE:
  *   Returns `""` when no unlocked widget emits a prompt hint AND no widget has pending actions!
@@ -857,29 +1136,62 @@ export function buildActiveL2WidgetsPromptAddon(params = {}) {
     const unlocked = isL2WidgetUnlocked(w, statData, { debugForceUnlock });
     if (!unlocked && pending.length === 0) continue;
 
-    const bridge = createL2WidgetBridge(w, hostDeps);
+    const bridge = createHeadlessL2WidgetBridge(w, {
+      ...(hostDeps || {}),
+      getStatData: hostDeps?.getStatData || (() => statData || {}),
+    });
     let hintText = '';
-    if ((unlocked || pending.length > 0) && typeof w.sidecarSpec?.buildPromptHint === 'function') {
+
+    // Strict priority: if promptSpec is declared, NEVER duplicate legacy buildPromptHint
+    if (w.promptSpec && typeof w.promptSpec === 'object') {
+      const defCfg = buildDefaultWidgetPromptConfig(w);
+      if (defCfg.triggerMode === 'on_demand' && pending.length === 0 && (!cleanTargetId || w.id !== cleanTargetId)) {
+        continue;
+      }
+      let ctxStr = '';
+      if (typeof w.promptSpec.buildContext === 'function') {
+        try {
+          ctxStr = String(w.promptSpec.buildContext(bridge) || '').trim();
+        } catch {
+          ctxStr = '';
+        }
+      }
+      const pendingStr = formatWidgetPendingActions(pending);
+      let legacyStr = '';
+      if (defCfg.content.includes('{{widget_legacy_hint}}') && typeof w.sidecarSpec?.buildPromptHint === 'function') {
+        try {
+          legacyStr = String(w.sidecarSpec.buildPromptHint(bridge) || '').trim();
+        } catch {
+          legacyStr = '';
+        }
+      }
+      hintText = defCfg.content
+        .replace(/\{\{widget_id\}\}/g, w.id)
+        .replace(/\{\{widget_title\}\}/g, w.title)
+        .replace(/\{\{widget_pending\}\}/g, pendingStr || '（当前无待结算动作）')
+        .replace(/\{\{widget_context\}\}/g, ctxStr)
+        .replace(/\{\{widget_schema\}\}/g, defCfg.schemaHint || '')
+        .replace(/\{\{widget_legacy_hint\}\}/g, legacyStr)
+        .trim();
+    } else if ((unlocked || pending.length > 0) && typeof w.sidecarSpec?.buildPromptHint === 'function') {
       try {
         hintText = String(w.sidecarSpec.buildPromptHint(bridge) || '').trim();
       } catch (err) {
-        bridge.notify('warning', `组件「${w.title}」生成侧车提示词失败：${err?.message || '异常'}`);
+        if (typeof hostDeps?.notify === 'function') {
+          hostDeps.notify('warning', `组件「${w.title}」生成侧车提示词失败：${err?.message || '异常'}`);
+        }
       }
     }
 
     if (!hintText && pending.length === 0) continue;
 
-    const lines = [`- [${w.id}] ${w.title}：`];
+    const lines = [`- [${w.id}] ${w.title}（回传键 l2Widgets["${w.id}"]）：`];
     if (hintText) lines.push(`  规则：${hintText}`);
     if (pending.length > 0) {
-      const compactPending = pending
-        .slice(-5)
-        .map((item) => {
-          const { id: _id, widgetId: _wid, timestamp: _ts, ...rest } = item;
-          return JSON.stringify(rest);
-        })
-        .join('；');
-      lines.push(`  待结算动作缓冲：${compactPending}`);
+      const compactPending = formatWidgetPendingActions(pending);
+      if (!hintText.includes(compactPending)) {
+        lines.push(`  待结算动作缓冲：${compactPending}`);
+      }
     }
     hintBlocks.push(lines.join('\n'));
   }

@@ -453,13 +453,30 @@ function hasValidSidecarPayload(parsed) {
   );
 }
 
+function tryParseBareWidgetObject(text) {
+  if (!text || typeof text !== 'string') return null;
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length > 0) {
+      return parsed;
+    }
+  } catch {
+    // ignore malformed json
+  }
+  return null;
+}
+
 /**
  * Strips `<think>...</think>`, `<thought>...</thought>`, and markdown code fences,
  * then parses and validates `<MysticEyeData>` OR bare JSON sidecar payloads safely
  * (supporting `在场`, `气运补全`, `ext_panels`, `l2Widgets`, and `userSystems`).
+ * When `opts.targetWidgetId` is provided (single-widget `{ immediate: true }` call) and the model
+ * omitted the outer `l2Widgets` wrapper to return a bare business JSON object (e.g. `{"replies":[...]}`),
+ * automatically wraps it into `l2Widgets[targetWidgetId]` so ingestion & pendingBuffer cleanup succeed.
  * @param {string} rawText
+ * @param {{ targetWidgetId?: string }} [opts]
  */
-export function parseExtraModelSidecarOutput(rawText) {
+export function parseExtraModelSidecarOutput(rawText, opts = {}) {
   if (!rawText || typeof rawText !== 'string') return null;
   const cleaned = rawText
     .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '')
@@ -481,11 +498,26 @@ export function parseExtraModelSidecarOutput(rawText) {
 
   const startIdx = cleaned.indexOf('{');
   const endIdx = cleaned.lastIndexOf('}');
-  if (startIdx >= 0 && endIdx > startIdx) {
-    const slice = cleaned.slice(startIdx, endIdx + 1);
+  const slice = startIdx >= 0 && endIdx > startIdx ? cleaned.slice(startIdx, endIdx + 1) : '';
+  if (slice) {
     const secondTry = parseMysticEyeSidecarFromText(`<MysticEyeData>${slice}</MysticEyeData>`);
     if (hasValidSidecarPayload(secondTry)) {
       return secondTry;
+    }
+  }
+
+  // Single-widget immediate fallback: bare business JSON without outer `l2Widgets` envelope
+  const targetWidgetId = String(opts?.targetWidgetId || '').trim();
+  if (targetWidgetId) {
+    const bareObj = tryParseBareWidgetObject(cleaned) || (slice ? tryParseBareWidgetObject(slice) : null);
+    if (bareObj) {
+      return {
+        在场: {},
+        气运补全: {},
+        ext_panels: {},
+        l2Widgets: { [targetWidgetId]: bareObj },
+        userSystems: {},
+      };
     }
   }
   return null;
@@ -769,6 +801,7 @@ export function createExtraApiEngine(opts) {
     getTavernHelper,
     getLatestNarrativeText,
     getL2WidgetsPromptAddon,
+    getWidgetHostDeps,
     onSidecarParsed,
     onStatusChange,
     isSandbox = false,
@@ -1486,19 +1519,20 @@ export function createExtraApiEngine(opts) {
             ? getLatestNarrativeText()
             : '';
 
-      const l2WidgetsPromptAddon =
+      const explicitL2Addon =
         typeof runOpts.l2WidgetsPromptAddon === 'string'
           ? runOpts.l2WidgetsPromptAddon
-          : typeof getL2WidgetsPromptAddon === 'function'
-            ? String(getL2WidgetsPromptAddon({ ignoreExtraLock: true }) || '')
-            : '';
+          : '';
+      const hostDeps = typeof getWidgetHostDeps === 'function' ? getWidgetHostDeps() : {};
 
       const promptCtx = {
         statData: snap.statData || {},
         sidecarData: snap.sidecarData || {},
         latestNarrativeText: narrative,
         focusedSystemFortune: runOpts.focusedSystemFortune || '',
-        l2WidgetsPromptAddon,
+        l2WidgetsPromptAddon: explicitL2Addon,
+        hostDeps,
+        debugForceUnlock: Boolean(runOpts.debugForceUnlock),
         win,
         stContext: stCtx,
       };
@@ -1641,17 +1675,19 @@ export function createExtraApiEngine(opts) {
           : typeof getLatestNarrativeText === 'function'
             ? getLatestNarrativeText()
             : '';
-      const l2WidgetsPromptAddon =
-        typeof runOpts.l2WidgetsPromptAddon === 'string'
-          ? runOpts.l2WidgetsPromptAddon
-          : typeof getL2WidgetsPromptAddon === 'function'
-            ? String(getL2WidgetsPromptAddon({ ignoreExtraLock: true, onlyPending: true, targetWidgetId: widgetId }) || '')
-            : '';
+      const promptCfg = resolvePromptConfig(runOpts.overridePromptConfig);
+      const hostDeps = typeof getWidgetHostDeps === 'function' ? getWidgetHostDeps() : {};
+      const explicitImmediateAddon =
+        typeof runOpts.l2WidgetsPromptAddon === 'string' ? runOpts.l2WidgetsPromptAddon : '';
 
       const messages = buildImmediateL2ActionMessages({
+        promptManager: promptCfg,
         statData: snap.statData || {},
+        sidecarData: snap.sidecarData || {},
         latestNarrativeText: narrative,
-        l2WidgetsPromptAddon,
+        l2WidgetsPromptAddon: explicitImmediateAddon,
+        hostDeps,
+        debugForceUnlock: Boolean(runOpts.debugForceUnlock),
         widgetId,
       });
 
@@ -1701,7 +1737,9 @@ export function createExtraApiEngine(opts) {
         rawOutput = extractTextFromProviderJson('openai', json);
       }
 
-      const parsed = parseExtraModelSidecarOutput(String(rawOutput || ''));
+      const parsed = parseExtraModelSidecarOutput(String(rawOutput || ''), {
+        targetWidgetId: widgetId,
+      });
       if (!parsed) {
         throw new Error('即时推演返回未能解析出有效侧车 JSON 结构');
       }

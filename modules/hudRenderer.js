@@ -14,10 +14,13 @@ import { normalizeExtraApiConfig } from '../core/extraApiEngine.js';
 import { SANDBOX_HUD_STORAGE_KEY } from '../core/legacyMigration.js';
 import {
   PROMPT_MANAGER_MACROS,
+  WIDGET_PROMPT_LIVE_MACROS,
   exportPromptManagerConfigJson,
   extractPresetEntries,
   normalizePromptManagerConfig,
   resetCorePromptEntries,
+  resetWidgetPromptToDefault,
+  resolveEffectiveWidgetPromptConfig,
 } from '../core/promptManager.js';
 import {
   computeRealHeroBonuses,
@@ -58,6 +61,8 @@ import {
   getL2Widget,
   getL2WidgetDebugForceUnlock,
   getUnlockedL2Widgets,
+  getWidgetPendingBuffer,
+  isL2WidgetUnlocked,
   isWidgetFormControlElement,
   listL2Widgets,
   resolveSupersededFortuneSets,
@@ -1128,6 +1133,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       openSubModal,
       closeSubModal,
       navigateToPeer,
+      isMobile: getDeviceMode() === 'mobile',
       resolvePortrait: (name, opts = {}) => {
         const snap = getLiveSnap();
         const pm = getPortraitManagerSafe(snap.portraits);
@@ -1337,8 +1343,12 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     let curPm = normalizePromptManagerConfig(
       hostAdapter.getPromptConfig?.() || snap.settings?.promptManager
     );
+    let pmSubView = 'core'; // 'core' | 'widgets'
     let editingEntryId = null;
     let isCreatingEntry = false;
+    let editingWidgetId = null;
+    let previewWidgetId = null;
+    let widgetPreviewChannel = 'immediate'; // 'immediate' | 'extra-api' | 'main-chat'
     let importPickerOpen = false;
     let previewOpen = false;
     let previewTarget = 'extra-api';
@@ -1902,11 +1912,210 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         </div>`;
       }
 
-      promptsPanelEl.innerHTML = `
+      const allRegisteredWidgets = listL2Widgets({ side: 'all' });
+      const liveSnapForPm = hostAdapter.getSnapshot?.() || snap || {};
+      const debugUnlockNow = getL2WidgetDebugForceUnlock();
+      const registeredIdSet = new Set(allRegisteredWidgets.map((w) => w.id));
+      const orphanedWidgetIds = Object.keys(curPm.widgetPrompts || {}).filter(
+        (wid) => wid && !registeredIdSet.has(wid)
+      );
+
+      const subTabsHtml = `<div class="nyp-pm-subtabs" role="tablist" aria-label="提示词视图切换">
+        <button type="button" class="nyp-pm-subtab${pmSubView === 'core' ? ' is-active' : ''}" data-pm-subview="core" role="tab" aria-selected="${pmSubView === 'core' ? 'true' : 'false'}">📜 核心底座管线 (${curPm.entries.length})</button>
+        <button type="button" class="nyp-pm-subtab${pmSubView === 'widgets' ? ' is-active' : ''}" data-pm-subview="widgets" role="tab" aria-selected="${pmSubView === 'widgets' ? 'true' : 'false'}">🧩 插件独立提示词 (${allRegisteredWidgets.length})</button>
+      </div>`;
+
+      const renderWidgetsSubView = () => {
+        if (allRegisteredWidgets.length === 0 && orphanedWidgetIds.length === 0) {
+          return `<div class="nyp-pm-wempty">
+            当前尚未挂载任何外部 L2 二级菜单插件。<br/>
+            在酒馆扩展目录或工坊「🧩 二级菜单组件挂载仓」载入任意 <code>.js</code> 插件后，即可在此统一编辑其专属提示词、触发时机、注入方式与动态宏。
+          </div>`;
+        }
+
+        const widgetCardsHtml = allRegisteredWidgets
+          .map((w) => {
+            const eff = resolveEffectiveWidgetPromptConfig(w, curPm);
+            const unlocked = isL2WidgetUnlocked(w, liveSnapForPm.statData || {}, {
+              debugForceUnlock: debugUnlockNow,
+            });
+            const pendingCount = getWidgetPendingBuffer(w.id).length;
+            const isEditingThis = editingWidgetId === w.id;
+            const isPreviewingThis = previewWidgetId === w.id;
+            const originLabel =
+              eff.isUserModified
+                ? '已自定义'
+                : eff.origin === 'promptSpec'
+                  ? '契约默认'
+                  : eff.origin === 'legacy'
+                    ? '旧版兼容'
+                    : '纯前端可自建';
+            const originCls = eff.isUserModified
+              ? 'is-gold'
+              : eff.origin === 'promptSpec'
+                ? 'is-jade'
+                : 'is-muted';
+            const gateText =
+              w.matchFortunes.length === 0
+                ? '常驻解锁'
+                : unlocked
+                  ? `已解锁（${w.matchFortunes[0]}）`
+                  : `未解锁（需：${w.matchFortunes.join('/')}）`;
+            const gateCls = unlocked ? 'is-jade' : 'is-warn';
+            const triggerLabel = eff.triggerMode === 'on_demand' ? '有动作触发(闲置0Tok)' : '门控解锁每轮生效';
+            const injectLabel =
+              eff.injectMode === 'standalone_depth'
+                ? `独立@D${eff.depth}·${eff.scope === 'chat' ? '主对话' : eff.scope === 'extra' ? '独立解析' : '双端'}`
+                : '随侧车聚合';
+
+            const editorBlock = isEditingThis
+              ? `<div class="nyp-pm-weditor" data-pm-weditor="${escapeHtml(w.id)}">
+                  <div class="nyp-api-pop-grid2">
+                    <div class="nyp-api-pop-row">
+                      <span class="nyp-pm-weditor-lbl">触发时机</span>
+                      <select class="nyp-api-pop-sel" data-pm-wed="triggerMode">
+                        <option value="on_demand"${eff.triggerMode === 'on_demand' ? ' selected' : ''}>有待结算动作 / 即时请求时注入（平时 0 Token）</option>
+                        <option value="when_unlocked"${eff.triggerMode === 'when_unlocked' ? ' selected' : ''}>门控解锁即每轮自动注入</option>
+                      </select>
+                    </div>
+                    <div class="nyp-api-pop-row">
+                      <span class="nyp-pm-weditor-lbl">注入方式</span>
+                      <select class="nyp-api-pop-sel" data-pm-wed="injectMode">
+                        <option value="protocol_merge"${eff.injectMode === 'protocol_merge' ? ' selected' : ''}>随侧车协议聚合 (protocol_merge)</option>
+                        <option value="standalone_depth"${eff.injectMode === 'standalone_depth' ? ' selected' : ''}>独立按 @D 深度插入 (standalone_depth)</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="nyp-api-pop-grid2" data-pm-wed-standalone-row style="${eff.injectMode === 'standalone_depth' ? '' : 'display:none;'}">
+                    <div class="nyp-api-pop-row">
+                      <span class="nyp-pm-weditor-lbl">通道作用域 (Scope)</span>
+                      <select class="nyp-api-pop-sel" data-pm-wed="scope">
+                        <option value="both"${eff.scope === 'both' ? ' selected' : ''}>主对话 + 独立解析双端</option>
+                        <option value="chat"${eff.scope === 'chat' ? ' selected' : ''}>仅主对话注入</option>
+                        <option value="extra"${eff.scope === 'extra' ? ' selected' : ''}>仅独立解析 API</option>
+                      </select>
+                    </div>
+                    <div class="nyp-api-pop-row">
+                      <span class="nyp-pm-weditor-lbl">角色 Role · @D 深度</span>
+                      <div style="display:grid;grid-template-columns:1fr 78px;gap:6px;">
+                        <select class="nyp-api-pop-sel" data-pm-wed="role">
+                          <option value="system"${eff.role === 'system' ? ' selected' : ''}>system</option>
+                          <option value="user"${eff.role === 'user' ? ' selected' : ''}>user</option>
+                        </select>
+                        <input type="number" min="0" max="20" class="nyp-api-pop-inp" data-pm-wed="depth" value="${escapeHtml(eff.depth)}" />
+                      </div>
+                    </div>
+                  </div>
+                  <div class="nyp-api-pop-row">
+                    <span class="nyp-pm-weditor-lbl">回传 JSON Schema 提示（可通过 <code>{{widget_schema}}</code> 引用）</span>
+                    <input type="text" class="nyp-api-pop-inp" data-pm-wed="schemaHint" value="${escapeHtml(eff.schemaHint || '')}" placeholder='如：{"replies":[{"from":"...","text":"..."}]}' />
+                  </div>
+                  <div class="nyp-api-pop-row">
+                    <span class="nyp-pm-weditor-lbl">一键插入插件专属宏 &amp; 全局状态宏</span>
+                    <div class="nyp-pm-wmacro-bar">
+                      ${WIDGET_PROMPT_LIVE_MACROS.map(
+                        (m) =>
+                          `<button type="button" class="nyp-pm-wmacro-btn" data-pm-wmacro="${escapeHtml(m.key)}" title="${escapeHtml(m.desc)}">${escapeHtml(m.key)}</button>`
+                      ).join('')}
+                      ${PROMPT_MANAGER_MACROS.map(
+                        (m) =>
+                          `<button type="button" class="nyp-pm-wmacro-btn is-global" data-pm-wmacro="${escapeHtml(m.key)}" title="${escapeHtml(m.desc)}">${escapeHtml(m.key)}</button>`
+                      ).join('')}
+                    </div>
+                  </div>
+                  <div class="nyp-api-pop-row">
+                    <span class="nyp-pm-weditor-lbl">插件独立提示词正文</span>
+                    <textarea class="nyp-pm-weditor-ta" data-pm-wed="content" placeholder="编写该插件的专属指令，可使用 {{widget_context}}、{{widget_pending}}、{{widget_schema}} 等动态宏...">${escapeHtml(eff.content || '')}</textarea>
+                  </div>
+                  <div class="nyp-pm-weditor-note">
+                    宿主路由保底：在「随侧车聚合」与「免推楼层即时请求」通道下，宿主会自动在外层附加 <code>l2Widgets["${escapeHtml(w.id)}"]</code> 路由归属头，你可放心改写提示词正文而不会破坏回包落盘。
+                  </div>
+                  <div class="nyp-api-pop-ops">
+                    <button type="button" class="nyp-pm-wbtn is-primary" data-pm-wact="save:${escapeHtml(w.id)}">保存该插件提示词</button>
+                    <button type="button" class="nyp-pm-wbtn" data-pm-wact="cancel">取消</button>
+                  </div>
+                </div>`
+              : '';
+
+            let widgetPreviewBlock = '';
+            if (isPreviewingThis && typeof hostAdapter.previewAssembledPrompts === 'function') {
+              const liveFormApi = readFormConfig();
+              const wpv = hostAdapter.previewAssembledPrompts({
+                promptManager: curPm,
+                provider: liveFormApi.provider,
+                target: widgetPreviewChannel,
+                widgetId: w.id,
+              });
+              widgetPreviewBlock = `<div class="nyp-pm-wpreview">
+                <div class="nyp-pm-wpreview-head">
+                  <span>👁 实发预览 · ${escapeHtml(w.title)}</span>
+                  <div class="nyp-pm-wops">
+                    <button type="button" class="nyp-pm-wbtn${widgetPreviewChannel === 'immediate' ? ' is-active' : ''}" data-pm-wpv-ch="immediate">即时请求</button>
+                    <button type="button" class="nyp-pm-wbtn${widgetPreviewChannel === 'extra-api' ? ' is-active' : ''}" data-pm-wpv-ch="extra-api">独立解析</button>
+                    <button type="button" class="nyp-pm-wbtn${widgetPreviewChannel === 'main-chat' ? ' is-active' : ''}" data-pm-wpv-ch="main-chat">主对话</button>
+                    <button type="button" class="nyp-pm-wbtn" data-pm-wact="close-preview">收起</button>
+                  </div>
+                </div>
+                <div class="nyp-pm-wpreview-meta">
+                  ${escapeHtml(wpv.summary || '')} · 实发 Token：~${wpv.estimatedTokens || 0}${wpv.isIdleZeroToken ? `（模拟激活约 ~${wpv.simulatedTokens || 0} Token）` : ''}
+                </div>
+                <pre class="nyp-pm-wpreview-pre">${escapeHtml(wpv.formattedText || '(空)')}</pre>
+              </div>`;
+            }
+
+            return `<div class="nyp-pm-wcard${eff.enabled ? '' : ' is-disabled'}${isEditingThis ? ' is-editing' : ''}" data-pm-wcard="${escapeHtml(w.id)}">
+              <div class="nyp-pm-whead">
+                <div class="nyp-pm-whead-left">
+                  <input type="checkbox" data-pm-wtoggle="${escapeHtml(w.id)}"${eff.enabled ? ' checked' : ''} title="启用/停用该插件的提示词注入" />
+                  <span class="nyp-pm-wtitle">${escapeHtml(w.icon || '◈')} ${escapeHtml(w.title)}</span>
+                  <span class="nyp-pm-wid">${escapeHtml(w.id)}</span>
+                </div>
+                <div class="nyp-pm-wops">
+                  <button type="button" class="nyp-pm-wbtn" data-pm-wact="toggle-trigger:${escapeHtml(w.id)}" title="快速切换触发策略">${eff.triggerMode === 'on_demand' ? '按需触发' : '常驻门控'}</button>
+                  <button type="button" class="nyp-pm-wbtn${isEditingThis ? ' is-active' : ''}" data-pm-wact="edit:${escapeHtml(w.id)}">${isEditingThis ? '收起编辑' : '编辑'}</button>
+                  <button type="button" class="nyp-pm-wbtn${isPreviewingThis ? ' is-active' : ''}" data-pm-wact="preview:${escapeHtml(w.id)}">👁 预览</button>
+                  <button type="button" class="nyp-pm-wbtn" data-pm-wact="reset:${escapeHtml(w.id)}"${eff.isUserModified ? '' : ' disabled title="当前已是插件默认配置"'}>↺ 恢复默认</button>
+                </div>
+              </div>
+              <div class="nyp-pm-wmeta">
+                <span class="nyp-pm-wmeta-txt ${gateCls}">${escapeHtml(gateText)}</span>
+                <span class="nyp-pm-wmeta-sep">·</span>
+                <span class="nyp-pm-wmeta-txt ${originCls}">${escapeHtml(originLabel)}</span>
+                <span class="nyp-pm-wmeta-sep">·</span>
+                <span class="nyp-pm-wmeta-txt">${escapeHtml(triggerLabel)}</span>
+                <span class="nyp-pm-wmeta-sep">·</span>
+                <span class="nyp-pm-wmeta-txt">${escapeHtml(injectLabel)}</span>
+                ${pendingCount > 0 ? `<span class="nyp-pm-wmeta-sep">·</span><span class="nyp-pm-wmeta-txt is-gold">待结算 ${pendingCount} 项</span>` : ''}
+              </div>
+              ${editorBlock}
+              ${widgetPreviewBlock}
+            </div>`;
+          })
+          .join('');
+
+        const orphanedHtml =
+          orphanedWidgetIds.length > 0
+            ? `<div class="nyp-pm-worp">
+                <div>已导入但当前未安装的插件预设（装入对应 <code>.js</code> 插件后自动匹配生效）：</div>
+                ${orphanedWidgetIds
+                  .map(
+                    (wid) => `<div class="nyp-pm-worp-row">
+                      <span><code>${escapeHtml(wid)}</code> · ${curPm.widgetPrompts[wid]?.triggerMode === 'when_unlocked' ? '门控即生效' : '按需触发'}</span>
+                      <button type="button" class="nyp-pm-wbtn" data-pm-wact="remove-orphan:${escapeHtml(wid)}">移除记录</button>
+                    </div>`
+                  )
+                  .join('')}
+              </div>`
+            : '';
+
+        return `<div class="nyp-pm-wlist">${widgetCardsHtml}</div>${orphanedHtml}`;
+      };
+
+      const coreSubViewHtml = `
         <div class="nyp-pm-modes">${modeCardsHtml}</div>
         <label class="nyp-api-pop-lbl">
           <input type="checkbox" data-pm-field="suppressMainCoreWhenExtraEnabled"${curPm.suppressMainCoreWhenExtraEnabled !== false ? ' checked' : ''} />
-          启用独立 API 时自动抑制主对话核心协议（保留你自建的主对话自定义条目）
+          启用独立 API 时自动抑制主对话核心协议（保留你自建的主对话自定义条目与插件独立深度条目）
         </label>
         ${presetSectionHtml}
         <div class="nyp-pm-section">
@@ -1922,6 +2131,11 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           ${editorHtml}
           <div class="nyp-pm-entry-list">${entriesHtml}</div>
         </div>
+      `;
+
+      promptsPanelEl.innerHTML = `
+        ${subTabsHtml}
+        ${pmSubView === 'widgets' ? renderWidgetsSubView() : coreSubViewHtml}
         <input type="file" accept=".json,application/json" style="display:none" data-pm-file="upload" />
         ${previewHtml}
       `;
@@ -1984,11 +2198,151 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           .map((inp) => inp.getAttribute('data-pm-preset-id'))
           .filter(Boolean);
         persistPm({ ...curPm, selectedPresetPromptIds: checkedIds }, `已自定义勾选 ${checkedIds.length} 条破限/预设条目`);
+      } else if (t.matches('[data-pm-wtoggle]')) {
+        const wid = String(t.getAttribute('data-pm-wtoggle') || '').trim();
+        const w = getL2Widget(wid);
+        if (w) {
+          const eff = resolveEffectiveWidgetPromptConfig(w, curPm);
+          const nextMap = {
+            ...(curPm.widgetPrompts || {}),
+            [wid]: { ...eff, enabled: Boolean(t.checked), isUserModified: true },
+          };
+          persistPm(
+            { ...curPm, widgetPrompts: nextMap },
+            `已${t.checked ? '启用' : '停用'}插件「${w.title}」的独立提示词`
+          );
+        }
+      } else if (t.matches('[data-pm-wed="injectMode"]')) {
+        const editorEl = t.closest?.('[data-pm-weditor]');
+        const standaloneRow = editorEl?.querySelector?.('[data-pm-wed-standalone-row]');
+        if (standaloneRow) {
+          standaloneRow.style.display = t.value === 'standalone_depth' ? '' : 'none';
+        }
       }
     });
 
     promptsPanelEl?.addEventListener('click', (ev) => {
       ev.stopPropagation();
+      const subBtn = ev.target.closest?.('[data-pm-subview]');
+      if (subBtn) {
+        pmSubView = subBtn.getAttribute('data-pm-subview') === 'widgets' ? 'widgets' : 'core';
+        renderPromptsTab();
+        return;
+      }
+      const wMacroBtn = ev.target.closest?.('[data-pm-wmacro]');
+      if (wMacroBtn) {
+        const macro = wMacroBtn.getAttribute('data-pm-wmacro') || '';
+        const editorEl = wMacroBtn.closest?.('[data-pm-weditor]');
+        const ta = editorEl?.querySelector?.('[data-pm-wed="content"]');
+        if (ta && macro) {
+          const start = ta.selectionStart ?? ta.value.length;
+          const end = ta.selectionEnd ?? ta.value.length;
+          ta.value = `${ta.value.slice(0, start)}${macro}${ta.value.slice(end)}`;
+          ta.focus();
+          ta.setSelectionRange(start + macro.length, start + macro.length);
+        }
+        return;
+      }
+      const wPvChBtn = ev.target.closest?.('[data-pm-wpv-ch]');
+      if (wPvChBtn) {
+        const ch = wPvChBtn.getAttribute('data-pm-wpv-ch') || 'immediate';
+        widgetPreviewChannel = ch === 'main-chat' || ch === 'extra-api' ? ch : 'immediate';
+        renderPromptsTab();
+        return;
+      }
+      const wActBtn = ev.target.closest?.('[data-pm-wact]');
+      if (wActBtn && !wActBtn.disabled) {
+        const rawAct = String(wActBtn.getAttribute('data-pm-wact') || '');
+        const sepIdx = rawAct.indexOf(':');
+        const wAct = sepIdx >= 0 ? rawAct.slice(0, sepIdx) : rawAct;
+        const wid = sepIdx >= 0 ? rawAct.slice(sepIdx + 1) : '';
+        if (wAct === 'edit') {
+          editingWidgetId = editingWidgetId === wid ? null : wid;
+          renderPromptsTab();
+          return;
+        }
+        if (wAct === 'cancel') {
+          editingWidgetId = null;
+          renderPromptsTab();
+          return;
+        }
+        if (wAct === 'preview') {
+          previewWidgetId = previewWidgetId === wid ? null : wid;
+          renderPromptsTab();
+          return;
+        }
+        if (wAct === 'close-preview') {
+          previewWidgetId = null;
+          renderPromptsTab();
+          return;
+        }
+        if (wAct === 'toggle-trigger' && wid) {
+          const w = getL2Widget(wid);
+          if (w) {
+            const eff = resolveEffectiveWidgetPromptConfig(w, curPm);
+            const nextTrigger = eff.triggerMode === 'on_demand' ? 'when_unlocked' : 'on_demand';
+            const nextMap = {
+              ...(curPm.widgetPrompts || {}),
+              [wid]: { ...eff, triggerMode: nextTrigger, isUserModified: true },
+            };
+            persistPm(
+              { ...curPm, widgetPrompts: nextMap },
+              `插件「${w.title}」已切换为${nextTrigger === 'on_demand' ? '按需触发（闲置 0 Token）' : '门控解锁每轮生效'}`
+            );
+          }
+          return;
+        }
+        if (wAct === 'save' && wid) {
+          const editorEl = promptsPanelEl.querySelector(`[data-pm-weditor="${wid}"]`);
+          const w = getL2Widget(wid);
+          if (editorEl && w) {
+            const eff = resolveEffectiveWidgetPromptConfig(w, curPm);
+            const triggerMode = String(editorEl.querySelector('[data-pm-wed="triggerMode"]')?.value || eff.triggerMode);
+            const injectMode = String(editorEl.querySelector('[data-pm-wed="injectMode"]')?.value || eff.injectMode);
+            const scope = String(editorEl.querySelector('[data-pm-wed="scope"]')?.value || eff.scope);
+            const role = String(editorEl.querySelector('[data-pm-wed="role"]')?.value || eff.role);
+            const depth = Math.max(0, Math.min(20, Math.round(Number(editorEl.querySelector('[data-pm-wed="depth"]')?.value) || 0)));
+            const schemaHint = String(editorEl.querySelector('[data-pm-wed="schemaHint"]')?.value || '');
+            const content = String(editorEl.querySelector('[data-pm-wed="content"]')?.value || '');
+            const nextEnabled =
+              !eff.isUserModified && eff.origin === 'none' && content.trim().length > 0
+                ? true
+                : eff.enabled !== false;
+            const nextMap = {
+              ...(curPm.widgetPrompts || {}),
+              [wid]: {
+                enabled: nextEnabled,
+                triggerMode,
+                injectMode,
+                scope,
+                role,
+                depth,
+                schemaHint,
+                content,
+                isUserModified: true,
+              },
+            };
+            editingWidgetId = null;
+            persistPm({ ...curPm, widgetPrompts: nextMap }, `已保存插件「${w.title}」的独立提示词配置`);
+          }
+          return;
+        }
+        if (wAct === 'reset' && wid) {
+          const next =
+            typeof hostAdapter.resetWidgetPrompt === 'function'
+              ? hostAdapter.resetWidgetPrompt(wid)
+              : resetWidgetPromptToDefault(curPm, wid);
+          editingWidgetId = null;
+          persistPm(next, `已将插件「${getL2Widget(wid)?.title || wid}」恢复为默认提示词契约`);
+          return;
+        }
+        if (wAct === 'remove-orphan' && wid) {
+          const nextMap = { ...(curPm.widgetPrompts || {}) };
+          delete nextMap[wid];
+          persistPm({ ...curPm, widgetPrompts: nextMap }, `已移除未安装插件预设「${wid}」`);
+          return;
+        }
+      }
       const modeBtn = ev.target.closest?.('[data-pm-mode]');
       if (modeBtn) {
         const mode = modeBtn.getAttribute('data-pm-mode');
@@ -2353,14 +2707,16 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         renderPromptsTab();
         return;
       }
-      if (editingEntryId || isCreatingEntry) {
+      if (editingEntryId || isCreatingEntry || editingWidgetId) {
         editingEntryId = null;
         isCreatingEntry = false;
+        editingWidgetId = null;
         renderPromptsTab();
         return;
       }
-      if (previewOpen) {
+      if (previewOpen || previewWidgetId) {
         previewOpen = false;
+        previewWidgetId = null;
         renderPromptsTab();
         return;
       }

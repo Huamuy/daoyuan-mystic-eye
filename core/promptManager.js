@@ -25,6 +25,20 @@
 
 import { buildS012MysticEyePrompt, safeVal } from './s012Protocol.js';
 import { isQiyunItemSuppressed } from '../modules/fortuneUiRegistry.js';
+import {
+  VALID_WIDGET_PROMPT_INJECT_MODES,
+  VALID_WIDGET_PROMPT_ROLES,
+  VALID_WIDGET_PROMPT_SCOPES,
+  VALID_WIDGET_PROMPT_TRIGGERS,
+  buildDefaultWidgetPromptConfig,
+  createHeadlessL2WidgetBridge,
+  formatWidgetPendingActions,
+  getL2Widget,
+  getWidgetPendingBuffer,
+  isL2WidgetUnlocked,
+  listL2Widgets,
+  normalizeSchemaHintValue,
+} from '../modules/l2WidgetRegistry.js';
 
 export const PROMPT_MANAGER_SCHEMA_VERSION = 1;
 export const CORE_MAIN_PROTOCOL_ENTRY_ID = 'dyq-core-main-s012';
@@ -50,6 +64,15 @@ export const PROMPT_LIVE_MACROS = [
   { key: '{{stat_snapshot}}', label: '当前变量快照', desc: '世界地点/危机与主角基础属性紧凑概览' },
 ];
 export const PROMPT_MANAGER_MACROS = PROMPT_LIVE_MACROS;
+
+export const WIDGET_PROMPT_LIVE_MACROS = [
+  { key: '{{widget_title}}', label: '插件名称', desc: '当前插件显示标题' },
+  { key: '{{widget_pending}}', label: '待结算动作', desc: '本轮入队的待结算动作缓冲区 JSON 摘要' },
+  { key: '{{widget_context}}', label: '动态上下文', desc: '插件 buildContext(bridge) 实时返回的当前状态或聊天摘录' },
+  { key: '{{widget_schema}}', label: 'JSON 结构契约', desc: '插件声明的 l2Widgets["<id>"] 回传字段结构说明' },
+  { key: '{{widget_legacy_hint}}', label: '旧版钩子输出', desc: '旧版 sidecarSpec.buildPromptHint(bridge) 的动态返回内容' },
+  { key: '{{widget_id}}', label: '插件标识', desc: '当前插件唯一 kebab-case 标识 ID' },
+];
 
 export const DEFAULT_CORE_PROMPT_ENTRIES = [
   {
@@ -109,6 +132,7 @@ export const DEFAULT_PROMPT_MANAGER_CONFIG = {
   selectedPresetEntryIds: null, // null = auto-select ONLY prefix jailbreak/NSFW entries
   uploadedPreset: null, // { name: string, raw: object } | null
   entries: DEFAULT_CORE_PROMPT_ENTRIES.map((e) => ({ ...e })),
+  widgetPrompts: {}, // Record<widgetId, WidgetPromptEntry>
 };
 
 const CORE_ENTRY_ID_SET = new Set(DEFAULT_CORE_PROMPT_ENTRIES.map((e) => e.id));
@@ -170,6 +194,167 @@ export function normalizePromptEntry(raw, idx = 0) {
     content: typeof src.content === 'string' ? src.content : '',
     isCore,
   };
+}
+
+/**
+ * Normalizes a single per-plugin prompt config entry with cross-repo alias compatibility:
+ * `trigger -> triggerMode`, `schema -> schemaHint` (auto JSON-stringifying objects), `template -> content`.
+ * @param {string} widgetId
+ * @param {any} raw
+ * @param {any} [fallbackDefault]
+ */
+export function normalizeWidgetPromptEntry(widgetId, raw, fallbackDefault = null) {
+  const cleanId = String(widgetId || raw?.widgetId || '').trim();
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const def = fallbackDefault && typeof fallbackDefault === 'object' ? fallbackDefault : {};
+
+  const rawTrigger = String(
+    src.triggerMode !== undefined
+      ? src.triggerMode
+      : src.trigger !== undefined
+        ? src.trigger
+        : def.triggerMode || 'on_demand'
+  )
+    .trim()
+    .toLowerCase();
+  let triggerMode = 'on_demand';
+  if (rawTrigger === 'when_unlocked' || rawTrigger === 'unlocked' || rawTrigger === 'always') {
+    triggerMode = 'when_unlocked';
+  } else if (rawTrigger === 'on_demand' || rawTrigger === 'demand' || rawTrigger === 'pending') {
+    triggerMode = 'on_demand';
+  } else if (VALID_WIDGET_PROMPT_TRIGGERS.includes(def.triggerMode)) {
+    triggerMode = def.triggerMode;
+  }
+
+  const rawInject = String(
+    src.injectMode !== undefined
+      ? src.injectMode
+      : src.inject !== undefined
+        ? src.inject
+        : def.injectMode || 'protocol_merge'
+  )
+    .trim()
+    .toLowerCase();
+  const injectMode =
+    rawInject === 'standalone_depth' || rawInject === 'standalone' || rawInject === 'at_depth'
+      ? 'standalone_depth'
+      : VALID_WIDGET_PROMPT_INJECT_MODES.includes(rawInject)
+        ? rawInject
+        : 'protocol_merge';
+
+  const rawScope = String(src.scope !== undefined ? src.scope : def.scope || 'both')
+    .trim()
+    .toLowerCase();
+  const scope =
+    rawScope === 'chat' || rawScope === 'main-chat'
+      ? 'chat'
+      : rawScope === 'extra' || rawScope === 'extra-api' || rawScope === 'extra-model'
+        ? 'extra'
+        : VALID_WIDGET_PROMPT_SCOPES.includes(rawScope)
+          ? rawScope
+          : 'both';
+
+  const rawRole = String(src.role !== undefined ? src.role : def.role || 'system')
+    .trim()
+    .toLowerCase();
+  const role = rawRole === 'user' ? 'user' : VALID_WIDGET_PROMPT_ROLES.includes(rawRole) ? rawRole : 'system';
+
+  const rawDepth = Number(src.depth !== undefined ? src.depth : def.depth ?? 1);
+  const depth = Number.isFinite(rawDepth) ? Math.max(0, Math.min(20, Math.round(rawDepth))) : 1;
+
+  const hasExplicitContent = typeof src.content === 'string' || typeof src.template === 'string';
+  const content =
+    typeof src.content === 'string'
+      ? src.content
+      : typeof src.template === 'string'
+        ? src.template
+        : typeof def.content === 'string'
+          ? def.content
+          : '';
+
+  const rawSchemaVal =
+    src.schemaHint !== undefined
+      ? src.schemaHint
+      : src.schema !== undefined
+        ? src.schema
+        : def.schemaHint;
+  const schemaHint = normalizeSchemaHintValue(rawSchemaVal);
+
+  const enabled =
+    src.enabled !== undefined
+      ? src.enabled !== false
+      : def.enabled !== undefined
+        ? def.enabled !== false
+        : true;
+
+  return {
+    widgetId: cleanId,
+    enabled,
+    triggerMode,
+    injectMode,
+    scope,
+    role,
+    depth,
+    content,
+    schemaHint,
+    isUserModified:
+      src.isUserModified !== undefined
+        ? Boolean(src.isUserModified)
+        : hasExplicitContent && !fallbackDefault,
+  };
+}
+
+/**
+ * Resolves the active effective prompt config for a registered widget:
+ *  - If user customized or imported a preset (`isUserModified === true`), preserves user's settings
+ *    losslessly across plugin version upgrades & re-registrations.
+ *  - Otherwise syncs cleanly to the widget's latest built-in default contract.
+ * @param {any} widget
+ * @param {any} rawPromptCfg
+ */
+export function resolveEffectiveWidgetPromptConfig(widget, rawPromptCfg) {
+  const def = buildDefaultWidgetPromptConfig(widget);
+  const cfg = rawPromptCfg && typeof rawPromptCfg === 'object' ? rawPromptCfg : {};
+  const map = cfg.widgetPrompts && typeof cfg.widgetPrompts === 'object' ? cfg.widgetPrompts : {};
+  const saved = map[widget?.id];
+  if (saved && typeof saved === 'object' && saved.isUserModified === true) {
+    const norm = normalizeWidgetPromptEntry(widget.id, saved, def);
+    return {
+      ...norm,
+      isUserModified: true,
+      promptOrigin: def.promptOrigin,
+      origin: def.promptOrigin,
+    };
+  }
+  return {
+    ...def,
+    isUserModified: false,
+    promptOrigin: def.promptOrigin,
+    origin: def.promptOrigin,
+  };
+}
+
+/**
+ * Restores a specific widget's prompt config back to its plugin default (clearing `isUserModified`).
+ * If the widget is not currently installed, removes its orphaned preset record.
+ * @param {any} rawCfg
+ * @param {string} widgetId
+ */
+export function resetWidgetPromptToDefault(rawCfg, widgetId) {
+  const norm = normalizePromptManagerConfig(rawCfg);
+  const cleanId = String(widgetId || '').trim();
+  if (!cleanId) return norm;
+  const nextMap = { ...(norm.widgetPrompts || {}) };
+  const widget = getL2Widget(cleanId);
+  if (widget) {
+    nextMap[cleanId] = buildDefaultWidgetPromptConfig(widget);
+  } else {
+    delete nextMap[cleanId];
+  }
+  return normalizePromptManagerConfig({
+    ...norm,
+    widgetPrompts: nextMap,
+  });
 }
 
 /**
@@ -254,6 +439,20 @@ export function normalizePromptManagerConfig(raw) {
       ? src.suppressMainCoreWhenExtraEnabled !== false
       : src.autoSuppressMainProtocolWhenExtraEnabled !== false;
 
+  const rawWidgetPrompts =
+    src.widgetPrompts && typeof src.widgetPrompts === 'object' && !Array.isArray(src.widgetPrompts)
+      ? src.widgetPrompts
+      : {};
+  /** @type {Record<string, any>} */
+  const widgetPrompts = {};
+  for (const [wid, wEntry] of Object.entries(rawWidgetPrompts)) {
+    const cleanWid = String(wid || '').trim();
+    if (!cleanWid || !wEntry || typeof wEntry !== 'object') continue;
+    const regWidget = getL2Widget(cleanWid);
+    const fallbackDef = regWidget ? buildDefaultWidgetPromptConfig(regWidget) : null;
+    widgetPrompts[cleanWid] = normalizeWidgetPromptEntry(cleanWid, wEntry, fallbackDef);
+  }
+
   return {
     schemaVersion: PROMPT_MANAGER_SCHEMA_VERSION,
     mode,
@@ -272,6 +471,7 @@ export function normalizePromptManagerConfig(raw) {
     uploadedPresetName: uploadedPreset?.name || '',
     uploadedPresetJson: uploadedPreset?.raw || null,
     entries,
+    widgetPrompts,
   };
 }
 
@@ -317,6 +517,22 @@ export function deletePromptEntrySafe(rawCfg, entryId) {
  */
 export function sanitizePromptManagerForExport(rawCfg) {
   const norm = normalizePromptManagerConfig(rawCfg);
+  const cleanWidgetPrompts = {};
+  for (const [wid, wEntry] of Object.entries(norm.widgetPrompts || {})) {
+    if (!wid || !wEntry || typeof wEntry !== 'object') continue;
+    cleanWidgetPrompts[wid] = {
+      widgetId: wid,
+      enabled: wEntry.enabled !== false,
+      triggerMode: wEntry.triggerMode,
+      injectMode: wEntry.injectMode,
+      scope: wEntry.scope,
+      role: wEntry.role,
+      depth: wEntry.depth,
+      content: wEntry.content,
+      schemaHint: wEntry.schemaHint || '',
+      isUserModified: Boolean(wEntry.isUserModified),
+    };
+  }
   return {
     schemaVersion: PROMPT_MANAGER_SCHEMA_VERSION,
     exportedBy: 'daoyuan-mystic-eye-prompt-manager',
@@ -337,6 +553,7 @@ export function sanitizePromptManagerForExport(rawCfg) {
       content: e.content,
       isCore: e.isCore,
     })),
+    widgetPrompts: cleanWidgetPrompts,
   };
 }
 
@@ -346,8 +563,14 @@ export function exportPromptManagerConfigJson(rawCfg) {
 
 /**
  * Parses and validates an imported `promptManager` JSON string (ignoring any stray secret keys).
+ * Merge policy for `widgetPrompts`:
+ *  - Imported entries overwrite matching `widgetId` records (and mark `isUserModified: true` unless explicitly false).
+ *  - Uninstalled widget records in imported JSON are preserved so installing the widget later binds automatically.
+ * @param {any} jsonStr
+ * @param {any} [currentCfg]
+ * @param {string} [fallbackPresetName]
  */
-export function importPromptManagerConfigJson(jsonStr, currentCfg = null) {
+export function importPromptManagerConfigJson(jsonStr, currentCfg = null, fallbackPresetName = '导入酒馆预设') {
   let parsed = null;
   try {
     parsed = typeof jsonStr === 'string' ? JSON.parse(jsonStr) : jsonStr;
@@ -361,7 +584,7 @@ export function importPromptManagerConfigJson(jsonStr, currentCfg = null) {
   // recognize it gracefully and load it as `uploadedPreset` in Mode 2!
   if (Array.isArray(parsed.prompts) && !Array.isArray(parsed.entries)) {
     const base = normalizePromptManagerConfig(currentCfg);
-    const presetName = String(parsed.name || parsed.preset_name || '导入酒馆预设').trim();
+    const presetName = String(parsed.name || parsed.preset_name || fallbackPresetName || '导入酒馆预设').trim();
     const next = normalizePromptManagerConfig({
       ...base,
       mode: 'st-preset-inherit',
@@ -371,8 +594,11 @@ export function importPromptManagerConfigJson(jsonStr, currentCfg = null) {
     });
     return {
       ok: true,
+      kind: 'st-preset',
       importedAsTavernPreset: true,
       presetName,
+      presetObject: parsed,
+      entryCount: parsed.prompts.length,
       config: next,
     };
   }
@@ -382,11 +608,26 @@ export function importPromptManagerConfigJson(jsonStr, currentCfg = null) {
   // Strip any accidental secret fields before normalizing
   const { apiKey: _k, vertexAccessToken: _t, vertexServiceAccountJson: _sa, ...safeObj } = parsed;
   const base = normalizePromptManagerConfig(currentCfg);
+  const mergedWidgetPrompts = { ...(base.widgetPrompts || {}) };
+  if (safeObj.widgetPrompts && typeof safeObj.widgetPrompts === 'object' && !Array.isArray(safeObj.widgetPrompts)) {
+    for (const [wid, rawW] of Object.entries(safeObj.widgetPrompts)) {
+      const cleanWid = String(wid || '').trim();
+      if (!cleanWid || !rawW || typeof rawW !== 'object') continue;
+      const regWidget = getL2Widget(cleanWid);
+      const fallbackDef = regWidget ? buildDefaultWidgetPromptConfig(regWidget) : null;
+      const normW = normalizeWidgetPromptEntry(cleanWid, rawW, fallbackDef);
+      mergedWidgetPrompts[cleanWid] = {
+        ...normW,
+        isUserModified: rawW.isUserModified === false ? false : true,
+      };
+    }
+  }
   const next = normalizePromptManagerConfig({
     ...safeObj,
+    widgetPrompts: mergedWidgetPrompts,
     uploadedPreset: base.uploadedPreset,
   });
-  return { ok: true, importedAsTavernPreset: false, config: next };
+  return { ok: true, kind: 'prompt-manager', importedAsTavernPreset: false, config: next };
 }
 
 /**
@@ -931,7 +1172,7 @@ export function buildPromptMacroMap(ctx = {}) {
 }
 
 /**
- * Expands all 6 live macros inside a prompt template string.
+ * Expands all 6 global live macros inside a prompt template string.
  */
 export function expandPromptMacros(template, ctx = {}) {
   const raw = String(template ?? '');
@@ -941,6 +1182,289 @@ export function expandPromptMacros(template, ctx = {}) {
     /\{\{(s012_auto_protocol|active_fortunes|in_scene_chars|quadrant_rules|latest_mes|stat_snapshot)\}\}/g,
     (match) => (macroMap[match] !== undefined ? macroMap[match] : match)
   );
+}
+
+/**
+ * Expands both the 6 plugin-specific live macros and 6 global macros cleanly.
+ */
+export function expandWidgetPromptMacros(template, globalMacroMap = {}, widgetMacroMap = {}) {
+  const raw = String(template ?? '');
+  if (!raw.includes('{{')) return raw;
+  return raw.replace(
+    /\{\{(widget_id|widget_title|widget_pending|widget_context|widget_schema|widget_legacy_hint|s012_auto_protocol|active_fortunes|in_scene_chars|quadrant_rules|latest_mes|stat_snapshot)\}\}/g,
+    (match) => {
+      if (widgetMacroMap[match] !== undefined) return widgetMacroMap[match];
+      if (globalMacroMap[match] !== undefined) return globalMacroMap[match];
+      return match;
+    }
+  );
+}
+
+/**
+ * Compiles all active registered L2 widget standalone prompts for a target channel:
+ *  - `'main-chat'` (`CHAT_COMPLETION_PROMPT_READY`)
+ *  - `'extra-api'` (Extra API Modes 1 / 2 / 3)
+ *  - `'immediate'` (Floorless `{ immediate: true }` targeted live settlement)
+ *
+ * Enforces:
+ *  1. Strict `promptSpec` priority over legacy `buildPromptHint` (no double concatenation).
+ *  2. Zero-token idle guarantee for `on_demand` plugins with empty `pendingBuffer`.
+ *  3. Headless safe `bridge` (with `isMobile` + try/catch error isolation) when widget never mounted.
+ *  4. Fixed host routing shell (`l2Widgets["<widgetId>"]`) for `protocol_merge` & `immediate` runs so
+ *     user edits can never accidentally break JSON return key routing.
+ *  5. Per-plugin `scope` (`chat` / `extra` / `both`) filtering for `standalone_depth` mode.
+ */
+export function compileWidgetPromptsForChannel(rawPromptCfg, opts = {}) {
+  const cfg = normalizePromptManagerConfig(rawPromptCfg);
+  const channel = opts.channel === 'main-chat' || opts.channel === 'immediate' ? opts.channel : 'extra-api';
+  const statData = opts.statData || {};
+  const debugForceUnlock = Boolean(opts.debugForceUnlock);
+  const targetWidgetId = String(opts.targetWidgetId || '').trim();
+  const forceActivateTarget = Boolean(opts.forceActivateTarget);
+  const hostDeps = opts.hostDeps && typeof opts.hostDeps === 'object' ? opts.hostDeps : {};
+  const baseGlobalMacroMap =
+    opts._baseMacroMap ||
+    buildPromptMacroMap({
+      statData,
+      sidecarData: opts.sidecarData,
+      latestNarrativeText: opts.latestNarrativeText || opts.latestNarrative || '',
+      focusedSystemFortune: opts.focusedSystemFortune || '',
+      l2WidgetsPromptAddon: '',
+    });
+
+  const allWidgets = listL2Widgets({ side: 'all' });
+  const protocolMergeBlocks = [];
+  const standaloneEntries = [];
+  const immediateBlocks = [];
+  const compiledWidgets = [];
+
+  for (const w of allWidgets) {
+    const eff = resolveEffectiveWidgetPromptConfig(w, cfg);
+    const pending = getWidgetPendingBuffer(w.id);
+    const unlocked = isL2WidgetUnlocked(w, statData, { debugForceUnlock });
+
+    if (w.enabled === false) {
+      compiledWidgets.push({
+        widgetId: w.id,
+        title: w.title,
+        active: false,
+        reason: '组件在挂载仓已停用',
+        ...eff,
+        unlocked,
+        pendingCount: pending.length,
+        estimatedTokens: 0,
+      });
+      continue;
+    }
+
+    if (channel === 'immediate' && targetWidgetId && w.id !== targetWidgetId) {
+      continue;
+    }
+
+    if (eff.enabled === false) {
+      compiledWidgets.push({
+        widgetId: w.id,
+        title: w.title,
+        active: false,
+        reason: '插件独立提示词已关闭',
+        ...eff,
+        unlocked,
+        pendingCount: pending.length,
+        estimatedTokens: 0,
+      });
+      continue;
+    }
+
+    const isTargeted = Boolean(targetWidgetId && w.id === targetWidgetId);
+    const isForcedRun =
+      (channel === 'immediate' && (isTargeted || (!targetWidgetId && pending.length > 0))) ||
+      (forceActivateTarget && isTargeted);
+
+    if (!isForcedRun) {
+      if (!unlocked && pending.length === 0) {
+        compiledWidgets.push({
+          widgetId: w.id,
+          title: w.title,
+          active: false,
+          reason: '气运门控未解锁（闲置 0 Token）',
+          ...eff,
+          unlocked,
+          pendingCount: pending.length,
+          estimatedTokens: 0,
+        });
+        continue;
+      }
+      if (eff.triggerMode === 'on_demand' && pending.length === 0) {
+        compiledWidgets.push({
+          widgetId: w.id,
+          title: w.title,
+          active: false,
+          reason: '按需触发 · 当前无待办动作（闲置 0 Token）',
+          ...eff,
+          unlocked,
+          pendingCount: 0,
+          estimatedTokens: 0,
+        });
+        continue;
+      }
+    }
+
+    // Channel scope check for standalone_depth (never blocks targeted immediate runs)
+    if (channel !== 'immediate' && eff.injectMode === 'standalone_depth') {
+      const scopeMatches =
+        channel === 'main-chat'
+          ? eff.scope === 'chat' || eff.scope === 'both'
+          : eff.scope === 'extra' || eff.scope === 'both';
+      if (!scopeMatches) {
+        compiledWidgets.push({
+          widgetId: w.id,
+          title: w.title,
+          active: false,
+          reason: `独立深度通道设为「${eff.scope === 'chat' ? '仅主对话' : '仅独立解析'}」，当前通道跳过`,
+          ...eff,
+          unlocked,
+          pendingCount: pending.length,
+          estimatedTokens: 0,
+        });
+        continue;
+      }
+    }
+
+    // Build headless read-only safe bridge (supports unmounted widgets + isMobile + error isolation)
+    const bridge = createHeadlessL2WidgetBridge(w, {
+      ...hostDeps,
+      getStatData: hostDeps.getStatData || (() => statData),
+    });
+
+    let widgetContext = '';
+    if (typeof w.promptSpec?.buildContext === 'function') {
+      try {
+        widgetContext = String(w.promptSpec.buildContext(bridge) || '').trim();
+      } catch {
+        widgetContext = '';
+      }
+    }
+
+    // Strict promptSpec priority: ONLY call legacy buildPromptHint when widget has no promptSpec
+    // OR when template explicitly references `{{widget_legacy_hint}}`!
+    let legacyHint = '';
+    const templateHasLegacyMacro = eff.content.includes('{{widget_legacy_hint}}');
+    if (
+      typeof w.sidecarSpec?.buildPromptHint === 'function' &&
+      (w.promptOrigin === 'legacy' || templateHasLegacyMacro)
+    ) {
+      try {
+        legacyHint = String(w.sidecarSpec.buildPromptHint(bridge) || '').trim();
+      } catch {
+        legacyHint = '';
+      }
+    }
+
+    const formattedPending = formatWidgetPendingActions(pending);
+    const widgetMacroMap = {
+      '{{widget_id}}': w.id,
+      '{{widget_title}}': w.title,
+      '{{widget_pending}}': formattedPending || '（当前无待结算动作）',
+      '{{widget_context}}': widgetContext,
+      '{{widget_schema}}': eff.schemaHint || w.promptSpec?.schemaHint || '',
+      '{{widget_legacy_hint}}': legacyHint,
+    };
+
+    const expandedBody = expandWidgetPromptMacros(eff.content, baseGlobalMacroMap, widgetMacroMap).trim();
+    const hasPendingMacroInTpl = eff.content.includes('{{widget_pending}}');
+
+    // Zero-token empty guard
+    if (!expandedBody && pending.length === 0 && !isForcedRun) {
+      compiledWidgets.push({
+        widgetId: w.id,
+        title: w.title,
+        active: false,
+        reason: '展开内容为空且无待办动作（闲置 0 Token）',
+        ...eff,
+        unlocked,
+        pendingCount: 0,
+        estimatedTokens: 0,
+      });
+      continue;
+    }
+
+    const bodyLines = [];
+    if (expandedBody) bodyLines.push(expandedBody);
+    if (formattedPending && !hasPendingMacroInTpl && !expandedBody.includes(formattedPending)) {
+      bodyLines.push(`待结算动作缓冲：${formattedPending}`);
+    }
+    if (bodyLines.length === 0 && isForcedRun) {
+      const schemaText = eff.schemaHint || w.promptSpec?.schemaHint || '';
+      bodyLines.push(
+        schemaText
+          ? `请依据当前上下文结算并返回 JSON 结构：${schemaText}`
+          : '请依据当前上下文与待结算动作完成本次插件数据回包。'
+      );
+    }
+    const mergedBody = bodyLines.join('\n');
+    const routingHeader = `- [${w.id}] ${w.title}（JSON 回传路径: "l2Widgets"."${w.id}"）：`;
+    const wrappedBlock = `${routingHeader}\n  ${mergedBody.replace(/\n/g, '\n  ')}`;
+
+    if (channel === 'immediate') {
+      immediateBlocks.push({
+        widgetId: w.id,
+        title: w.title,
+        role: eff.role,
+        routingHeader,
+        rawExpanded: mergedBody,
+        content: wrappedBlock,
+      });
+      protocolMergeBlocks.push(wrappedBlock);
+    } else if (eff.injectMode === 'standalone_depth') {
+      const standaloneText =
+        eff.content.includes(`"${w.id}"`) || eff.content.includes('l2Widgets')
+          ? mergedBody
+          : `${routingHeader}\n${mergedBody}`;
+      standaloneEntries.push({
+        id: `dyq-widget-${w.id}`,
+        widgetId: w.id,
+        name: `插件 · ${w.title}`,
+        role: eff.role,
+        position: 'in_chat',
+        depth: eff.depth,
+        scope: eff.scope,
+        content: standaloneText,
+      });
+    } else {
+      protocolMergeBlocks.push(wrappedBlock);
+    }
+
+    compiledWidgets.push({
+      widgetId: w.id,
+      title: w.title,
+      active: true,
+      reason: isForcedRun ? '即时请求/模拟预览定向激活' : eff.triggerMode === 'on_demand' ? '待办队列触发' : '气运门控已解锁',
+      ...eff,
+      unlocked,
+      pendingCount: pending.length,
+      compiledText: eff.injectMode === 'standalone_depth' && channel !== 'immediate'
+        ? standaloneEntries[standaloneEntries.length - 1]?.content || wrappedBlock
+        : wrappedBlock,
+      estimatedTokens: estimatePromptTokens(wrappedBlock),
+    });
+  }
+
+  const protocolMergeAddon =
+    protocolMergeBlocks.length > 0
+      ? [
+          '【魔眼二级扩展组件单通道协议（l2Widgets）】',
+          '若本轮剧情涉及以下已激活子系统或待结算动作，请在同一个 `<MysticEyeData>` JSON 根对象下追加 `"l2Widgets": { "<组件id>": { ... } }` 字段回传结算数据（严禁将组件 ID 写入 `"在场"` 人物表）：',
+          ...protocolMergeBlocks,
+        ].join('\n')
+      : '';
+
+  return {
+    channel,
+    protocolMergeAddon,
+    standaloneEntries,
+    immediateBlocks,
+    compiledWidgets,
+  };
 }
 
 /**
@@ -1036,16 +1560,52 @@ function ensureL2WidgetsAddonInMessages(messages, rawAddon) {
   return next;
 }
 
+function insertStandaloneWidgetMessagesSafely(messages, standaloneEntries = []) {
+  if (!Array.isArray(standaloneEntries) || standaloneEntries.length === 0) return messages;
+  const next = messages.map((m) => ({ ...m }));
+  const widgetMsgs = standaloneEntries
+    .map((e) => ({
+      role: e.role === 'user' ? 'user' : 'system',
+      content: String(e.content || '').trim(),
+    }))
+    .filter((m) => m.content.length > 0);
+  if (widgetMsgs.length === 0) return next;
+
+  // Insert right before the trailing user turn (preserving Gemini 3.6+/4 user-ending anti-400 guarantee!)
+  let insertIdx = next.length;
+  for (let i = next.length - 1; i >= 0; i -= 1) {
+    if (next[i].role === 'user') {
+      insertIdx = i;
+      break;
+    }
+  }
+  next.splice(insertIdx, 0, ...widgetMsgs);
+  return next;
+}
+
 /**
  * Assembles the exact `{ role, content }[]` prompt array for Extra-Model sidecar inference
  * across Mode 1 (`builtin-stack`) and Mode 2 (`st-preset-inherit`), guaranteeing a `user`-ending
- * turn by default (Gemini 3.6+/4 anti-400 safe!) and guaranteeing `l2WidgetsPromptAddon` is never dropped.
+ * turn by default (Gemini 3.6+/4 anti-400 safe!) and compiling all active `widgetPrompts`.
  */
 export function assembleExtraModelMessages(rawPromptCfg, ctx = {}) {
   const cfg = normalizePromptManagerConfig(rawPromptCfg);
-  const macroMap = buildPromptMacroMap(ctx);
-  const expandCtx = { ...ctx, _macroMap: macroMap };
-  const l2Addon = typeof ctx.l2WidgetsPromptAddon === 'string' ? ctx.l2WidgetsPromptAddon.trim() : '';
+  const compiledWidgets = compileWidgetPromptsForChannel(cfg, {
+    channel: 'extra-api',
+    statData: ctx.statData,
+    sidecarData: ctx.sidecarData,
+    latestNarrativeText: ctx.latestNarrativeText || ctx.latestNarrative || '',
+    focusedSystemFortune: ctx.focusedSystemFortune || '',
+    hostDeps: ctx.hostDeps,
+    debugForceUnlock: Boolean(ctx.debugForceUnlock),
+  });
+  const explicitAddon = typeof ctx.l2WidgetsPromptAddon === 'string' ? ctx.l2WidgetsPromptAddon.trim() : '';
+  const l2Addon = compiledWidgets.protocolMergeAddon || explicitAddon;
+  const macroMap = buildPromptMacroMap({
+    ...ctx,
+    l2WidgetsPromptAddon: l2Addon,
+  });
+  const expandCtx = { ...ctx, l2WidgetsPromptAddon: l2Addon, _macroMap: macroMap };
 
   const activeExtraEntries = cfg.entries.filter(
     (e) => e.enabled && (e.scope === 'extra' || e.scope === 'both')
@@ -1062,12 +1622,15 @@ export function assembleExtraModelMessages(rawPromptCfg, ctx = {}) {
 
     if (rawMessages.length === 0) {
       // Safe fallback to default core extra entries
-      const fallbackMsgs = ensureL2WidgetsAddonInMessages(
-        DEFAULT_CORE_PROMPT_ENTRIES.filter((e) => e.scope === 'extra').map((e) => ({
-          role: e.role,
-          content: expandPromptMacros(e.content, expandCtx).trim(),
-        })),
-        l2Addon
+      const fallbackMsgs = insertStandaloneWidgetMessagesSafely(
+        ensureL2WidgetsAddonInMessages(
+          DEFAULT_CORE_PROMPT_ENTRIES.filter((e) => e.scope === 'extra').map((e) => ({
+            role: e.role,
+            content: expandPromptMacros(e.content, expandCtx).trim(),
+          })),
+          l2Addon
+        ),
+        compiledWidgets.standaloneEntries
       );
       return {
         mode: 'builtin-stack',
@@ -1087,7 +1650,10 @@ export function assembleExtraModelMessages(rawPromptCfg, ctx = {}) {
       inheritedCount: 0,
       temperature: 0.35,
       topP: null,
-      messages: ensureL2WidgetsAddonInMessages(rawMessages, l2Addon),
+      messages: insertStandaloneWidgetMessagesSafely(
+        ensureL2WidgetsAddonInMessages(rawMessages, l2Addon),
+        compiledWidgets.standaloneEntries
+      ),
     };
   }
 
@@ -1151,9 +1717,12 @@ export function assembleExtraModelMessages(rawPromptCfg, ctx = {}) {
     }))
     .filter((m) => m.content.length > 0);
 
-  const messages = ensureL2WidgetsAddonInMessages(
-    [...inheritedPrefix, ...part2System, ...part3User, ...manualTrailingPrefills],
-    l2Addon
+  const messages = insertStandaloneWidgetMessagesSafely(
+    ensureL2WidgetsAddonInMessages(
+      [...inheritedPrefix, ...part2System, ...part3User, ...manualTrailingPrefills],
+      l2Addon
+    ),
+    compiledWidgets.standaloneEntries
   );
   const temperature =
     cfg.inheritTemperature && parsedPreset?.temperature !== null && parsedPreset?.temperature !== undefined
@@ -1183,10 +1752,23 @@ export function assembleExtraModelMessages(rawPromptCfg, ctx = {}) {
  */
 export function buildMode3NativeGeneratePayload(rawPromptCfg, ctx = {}) {
   const cfg = normalizePromptManagerConfig(rawPromptCfg);
-  const macroMap = buildPromptMacroMap(ctx);
-  const expandCtx = { ...ctx, _macroMap: macroMap };
+  const compiledWidgets = compileWidgetPromptsForChannel(cfg, {
+    channel: 'extra-api',
+    statData: ctx.statData,
+    sidecarData: ctx.sidecarData,
+    latestNarrativeText: ctx.latestNarrativeText || ctx.latestNarrative || '',
+    focusedSystemFortune: ctx.focusedSystemFortune || '',
+    hostDeps: ctx.hostDeps,
+    debugForceUnlock: Boolean(ctx.debugForceUnlock),
+  });
+  const explicitAddon = typeof ctx.l2WidgetsPromptAddon === 'string' ? ctx.l2WidgetsPromptAddon.trim() : '';
+  const l2Addon = compiledWidgets.protocolMergeAddon || explicitAddon;
+  const macroMap = buildPromptMacroMap({
+    ...ctx,
+    l2WidgetsPromptAddon: l2Addon,
+  });
+  const expandCtx = { ...ctx, l2WidgetsPromptAddon: l2Addon, _macroMap: macroMap };
   const isInUse = !cfg.selectedPresetName || cfg.selectedPresetName === 'in_use';
-  const l2Addon = typeof ctx.l2WidgetsPromptAddon === 'string' ? ctx.l2WidgetsPromptAddon.trim() : '';
 
   const coreSys =
     cfg.entries.find((e) => e.id === CORE_EXTRA_SYSTEM_ENTRY_ID && e.enabled) ||
@@ -1214,6 +1796,13 @@ export function buildMode3NativeGeneratePayload(rawPromptCfg, ctx = {}) {
       depth: 0,
       should_scan: false,
     },
+    ...compiledWidgets.standaloneEntries.map((entry) => ({
+      role: entry.role === 'user' ? 'user' : 'system',
+      content: entry.content,
+      position: 'in_chat',
+      depth: entry.depth,
+      should_scan: false,
+    })),
   ];
 
   // For named non-in_use preset (or if TavernHelper.generate is absent), assemble clean ordered_prompts via Mode 2 reader
@@ -1237,13 +1826,31 @@ export function buildMode3NativeGeneratePayload(rawPromptCfg, ctx = {}) {
 
 /**
  * Builds ultra-lightweight messages specifically for floorless `enqueueAction(rec, { immediate: true })`
- * live L2 widget settlement. Requests ONLY `<MysticEyeData>{"l2Widgets":{...}}</MysticEyeData>`
- * without generating narrative story prose.
+ * live L2 widget settlement. Compiles ONLY the target `widgetId`'s standalone prompt from `promptManager`
+ * (strictly isolating other idle/active plugins) with fixed host routing shell `l2Widgets["<id>"]`.
  */
 export function buildImmediateL2ActionMessages(ctx = {}) {
-  const macroMap = buildPromptMacroMap(ctx);
-  const l2Addon = String(ctx.l2WidgetsPromptAddon || '').trim();
-  const targetWidgetId = String(ctx.widgetId || '').trim();
+  const cfg = normalizePromptManagerConfig(ctx.promptManager || ctx.promptConfig || null);
+  const targetWidgetId = String(ctx.widgetId || ctx.targetWidgetId || '').trim();
+  const macroMap = buildPromptMacroMap({
+    ...ctx,
+    l2WidgetsPromptAddon: '',
+  });
+  const compiled = compileWidgetPromptsForChannel(cfg, {
+    channel: 'immediate',
+    statData: ctx.statData,
+    sidecarData: ctx.sidecarData,
+    latestNarrativeText: ctx.latestNarrativeText || ctx.latestNarrative || '',
+    focusedSystemFortune: ctx.focusedSystemFortune || '',
+    hostDeps: ctx.hostDeps,
+    debugForceUnlock: Boolean(ctx.debugForceUnlock),
+    targetWidgetId,
+    forceActivateTarget: true,
+    _baseMacroMap: macroMap,
+  });
+
+  const explicitAddon = String(ctx.l2WidgetsPromptAddon || '').trim();
+  const effectiveAddon = compiled.protocolMergeAddon || explicitAddon;
   const recentText = String(macroMap['{{latest_mes}}'] || '').slice(-900);
   const statSnap = String(macroMap['{{stat_snapshot}}'] || '');
 
@@ -1251,9 +1858,9 @@ export function buildImmediateL2ActionMessages(ctx = {}) {
     '你是《道渊 5.5》魔眼二级扩展组件即时推演引擎（仅结算扩展交互，绝不续写主线剧情）。',
     '输出要求：你必须仅输出一段严格合法的 `<MysticEyeData>{"l2Widgets":{...}}</MysticEyeData>` 紧凑 JSON（严禁输出解释文字、Markdown 代码块围栏或续写小说正文）。',
     targetWidgetId
-      ? `本次即时推演优先结算目标组件键名："${targetWidgetId}"，请务必在 "l2Widgets" 对象下返回该键的完整结算载荷。`
+      ? `本次即时推演定向结算目标组件键名："${targetWidgetId}"，请务必在 "l2Widgets" 对象下以键名 "${targetWidgetId}" 返回完整结算载荷（即 {"l2Widgets":{"${targetWidgetId}":{...}}}）。`
       : '请依据下方待结算动作缓冲，在 "l2Widgets" 对象下返回对应组件 ID 的完整结算载荷。',
-    l2Addon,
+    effectiveAddon,
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -1261,7 +1868,9 @@ export function buildImmediateL2ActionMessages(ctx = {}) {
   const userContent = [
     statSnap ? `【主角与世界简况】\n${statSnap}` : '',
     recentText ? `【最近剧情语境参考】\n${recentText}` : '',
-    '请立即依据待结算动作缓冲完成本次扩展组件实时回包，仅输出 `<MysticEyeData>{"l2Widgets":{...}}</MysticEyeData>`：',
+    targetWidgetId
+      ? `请立即完成组件 "${targetWidgetId}" 的实时结算回包，仅输出 \`<MysticEyeData>{"l2Widgets":{"${targetWidgetId}":{...}}}</MysticEyeData>\`：`
+      : '请立即依据待结算动作缓冲完成本次扩展组件实时回包，仅输出 `<MysticEyeData>{"l2Widgets":{...}}</MysticEyeData>`：',
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -1274,8 +1883,9 @@ export function buildImmediateL2ActionMessages(ctx = {}) {
 
 /**
  * Builds the list of transient main-chat prompt injections for `CHAT_COMPLETION_PROMPT_READY`.
- * Automatically suppresses the core `<MysticEyeData>` main-chat protocol entry when `extraApi.enabled === true`
- * (saving main-model tokens while still injecting any user-added custom main-chat entries).
+ * Automatically suppresses the core `<MysticEyeData>` main-chat protocol entry (and `protocol_merge`
+ * widget blocks) when `extraApi.enabled === true`, while still injecting user-added custom main-chat
+ * entries AND any `standalone_depth` plugin prompts whose `scope` includes `'chat'` or `'both'`.
  */
 export function buildMainChatTransientInjections(rawPromptCfg, extraApiEnabled = false, ctx = {}) {
   let effectivePromptCfg = rawPromptCfg;
@@ -1293,10 +1903,36 @@ export function buildMainChatTransientInjections(rawPromptCfg, extraApiEnabled =
   }
 
   const cfg = normalizePromptManagerConfig(effectivePromptCfg);
-  const macroMap = buildPromptMacroMap(effectiveCtx);
-  const expandCtx = { ...effectiveCtx, _macroMap: macroMap };
   const suppressCore =
     Boolean(effectiveExtraEnabled) && cfg.autoSuppressMainProtocolWhenExtraEnabled !== false;
+
+  const compiledWidgets = compileWidgetPromptsForChannel(cfg, {
+    channel: 'main-chat',
+    statData: effectiveCtx.statData,
+    sidecarData: effectiveCtx.sidecarData,
+    latestNarrativeText: effectiveCtx.latestNarrativeText || effectiveCtx.latestNarrative || '',
+    focusedSystemFortune: effectiveCtx.focusedSystemFortune || '',
+    hostDeps: effectiveCtx.hostDeps,
+    debugForceUnlock: Boolean(effectiveCtx.debugForceUnlock),
+  });
+
+  const explicitAddon =
+    typeof effectiveCtx.l2WidgetsPromptAddon === 'string'
+      ? effectiveCtx.l2WidgetsPromptAddon.trim()
+      : '';
+  const effectiveProtocolMergeAddon = suppressCore
+    ? ''
+    : compiledWidgets.protocolMergeAddon || explicitAddon;
+
+  const macroMap = buildPromptMacroMap({
+    ...effectiveCtx,
+    l2WidgetsPromptAddon: effectiveProtocolMergeAddon,
+  });
+  const expandCtx = {
+    ...effectiveCtx,
+    l2WidgetsPromptAddon: effectiveProtocolMergeAddon,
+    _macroMap: macroMap,
+  };
 
   const out = [];
   for (const entry of cfg.entries) {
@@ -1315,6 +1951,19 @@ export function buildMainChatTransientInjections(rawPromptCfg, extraApiEnabled =
       content: expanded,
     });
   }
+
+  for (const wEntry of compiledWidgets.standaloneEntries) {
+    out.push({
+      id: wEntry.id,
+      widgetId: wEntry.widgetId,
+      name: wEntry.name,
+      role: wEntry.role,
+      position: 'in_chat',
+      depth: wEntry.depth,
+      content: wEntry.content,
+    });
+  }
+
   return out;
 }
 
@@ -1415,6 +2064,7 @@ export function buildLivePayloadPreview(arg1, arg2 = {}, arg3 = {}) {
   let extraApiCfg = arg2;
   let ctx = arg3;
   let target = 'extra-api';
+  let previewWidgetId = '';
 
   if (
     arg1 &&
@@ -1422,7 +2072,8 @@ export function buildLivePayloadPreview(arg1, arg2 = {}, arg3 = {}) {
     (arg1.promptManager !== undefined ||
       arg1.promptConfig !== undefined ||
       arg1.target !== undefined ||
-      arg1.presetObj !== undefined)
+      arg1.presetObj !== undefined ||
+      arg1.widgetId !== undefined)
   ) {
     rawPromptCfg = arg1.promptManager || arg1.promptConfig || {};
     extraApiCfg = {
@@ -1430,6 +2081,7 @@ export function buildLivePayloadPreview(arg1, arg2 = {}, arg3 = {}) {
       enabled: Boolean(arg1.extraApiEnabled),
     };
     target = arg1.target || 'extra-api';
+    previewWidgetId = String(arg1.widgetId || '').trim();
     const parsedPreset = arg1.presetObj
       ? parseTavernPresetObject(arg1.presetObj, arg1.presetObj.name)
       : arg1.parsedPreset || null;
@@ -1439,6 +2091,8 @@ export function buildLivePayloadPreview(arg1, arg2 = {}, arg3 = {}) {
       latestNarrativeText: arg1.latestNarrativeText || arg1.latestNarrative || '',
       focusedSystemFortune: arg1.focusedSystemFortune || '',
       l2WidgetsPromptAddon: arg1.l2WidgetsPromptAddon || '',
+      hostDeps: arg1.hostDeps,
+      debugForceUnlock: Boolean(arg1.debugForceUnlock),
       parsedPreset,
       win: arg1.win || (arg1.tavernHelper ? { TavernHelper: arg1.tavernHelper } : undefined),
       stContext: arg1.stContext,
@@ -1447,6 +2101,113 @@ export function buildLivePayloadPreview(arg1, arg2 = {}, arg3 = {}) {
 
   const cfg = normalizePromptManagerConfig(rawPromptCfg);
   const provider = String(extraApiCfg?.provider || 'st-native').trim() || 'st-native';
+
+  // Dedicated per-plugin live preview (works headlessly even if widget tab was never opened!)
+  if (previewWidgetId) {
+    const channel =
+      target === 'main-chat' ? 'main-chat' : target === 'immediate' ? 'immediate' : 'extra-api';
+    const natural = compileWidgetPromptsForChannel(cfg, {
+      channel,
+      statData: ctx.statData,
+      sidecarData: ctx.sidecarData,
+      latestNarrativeText: ctx.latestNarrativeText || '',
+      focusedSystemFortune: ctx.focusedSystemFortune || '',
+      hostDeps: ctx.hostDeps,
+      debugForceUnlock: Boolean(ctx.debugForceUnlock),
+      targetWidgetId: previewWidgetId,
+      forceActivateTarget: channel === 'immediate',
+    });
+    const naturalItem = natural.compiledWidgets.find((x) => x.widgetId === previewWidgetId) || null;
+    let simulated = null;
+    if (!naturalItem || !naturalItem.active) {
+      simulated = compileWidgetPromptsForChannel(cfg, {
+        channel,
+        statData: ctx.statData,
+        sidecarData: ctx.sidecarData,
+        latestNarrativeText: ctx.latestNarrativeText || '',
+        focusedSystemFortune: ctx.focusedSystemFortune || '',
+        hostDeps: ctx.hostDeps,
+        debugForceUnlock: true,
+        targetWidgetId: previewWidgetId,
+        forceActivateTarget: true,
+      });
+    }
+    const activeCompile = naturalItem?.active ? natural : simulated || natural;
+    const activeItem = activeCompile.compiledWidgets.find((x) => x.widgetId === previewWidgetId) || null;
+    const payloadObj =
+      channel === 'immediate'
+        ? {
+            channel: 'immediate (免推楼层即时请求 · 定向单插件)',
+            widgetId: previewWidgetId,
+            liveStatus: naturalItem?.active ? '当前即刻触发' : naturalItem?.reason || '按需触发',
+            messages: buildImmediateL2ActionMessages({
+              ...ctx,
+              promptManager: cfg,
+              widgetId: previewWidgetId,
+            }),
+          }
+        : {
+            channel: channel === 'main-chat' ? 'main-chat (主对话瞬态注入)' : 'extra-api (独立解析接口)',
+            widgetId: previewWidgetId,
+            liveStatus: naturalItem?.active
+              ? `实发激活（${naturalItem.reason}）`
+              : `当前闲置零 Token（${naturalItem?.reason || '未满足触发条件'}）· 下方为模拟激活展开结果`,
+            injectMode: activeItem?.injectMode || 'protocol_merge',
+            scope: activeItem?.scope || 'both',
+            role: activeItem?.role || 'system',
+            depth: activeItem?.depth ?? 1,
+            compiledOutput:
+              activeItem?.compiledText ||
+              activeCompile.protocolMergeAddon ||
+              activeCompile.standaloneEntries.find((e) => e.widgetId === previewWidgetId)?.content ||
+              '（当前模板为空）',
+          };
+    const text = JSON.stringify(payloadObj, null, 2);
+    const est = naturalItem?.active ? estimatePromptTokens(activeItem?.compiledText || text) : 0;
+    const simEst = estimatePromptTokens(activeItem?.compiledText || text);
+    return {
+      mode: cfg.mode,
+      provider,
+      target: channel,
+      widgetId: previewWidgetId,
+      isIdleZeroToken: !naturalItem?.active && channel !== 'immediate',
+      charCount: text.length,
+      estimatedTokens: channel === 'immediate' ? estimatePromptTokens(text) : est,
+      simulatedTokens: simEst,
+      estTokens: channel === 'immediate' ? estimatePromptTokens(text) : est,
+      endedWithModelTurn: false,
+      summary: `${previewWidgetId} · ${channel === 'immediate' ? '即时请求' : channel === 'main-chat' ? '主对话' : '独立解析'}${!naturalItem?.active && channel !== 'immediate' ? '（当前闲置 0 Token · 模拟展开）' : '（实发激活）'}`,
+      previewText: text,
+      formattedText: text,
+      payload: payloadObj,
+    };
+  }
+
+  if (target === 'immediate') {
+    const immMsgs = buildImmediateL2ActionMessages({
+      ...ctx,
+      promptManager: cfg,
+    });
+    const payloadObj = {
+      channel: 'immediate (免推楼层即时请求)',
+      messages: immMsgs,
+    };
+    const text = JSON.stringify(payloadObj, null, 2);
+    const est = estimatePromptTokens(text);
+    return {
+      mode: cfg.mode,
+      provider,
+      target: 'immediate',
+      charCount: text.length,
+      estimatedTokens: est,
+      estTokens: est,
+      endedWithModelTurn: false,
+      summary: `免推楼层即时请求 · ${immMsgs.length} 条消息`,
+      previewText: text,
+      formattedText: text,
+      payload: payloadObj,
+    };
+  }
 
   if (target === 'main-chat') {
     const injections = buildMainChatTransientInjections(

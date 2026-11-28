@@ -31,11 +31,13 @@ import {
   buildImmediateL2ActionMessages,
   buildLivePayloadPreview,
   buildMainChatTransientInjections,
+  compileWidgetPromptsForChannel,
   importPromptManagerConfigJson,
   inspectAvailableTavernPresets,
   normalizePromptManagerConfig,
   readTavernPresetByName,
   resetCorePromptEntries,
+  resetWidgetPromptToDefault,
 } from './promptManager.js';
 import {
   collectRecentCharacterSidecars,
@@ -47,7 +49,6 @@ import {
 } from './s012Protocol.js';
 import {
   L2_WIDGET_METADATA_KEY,
-  buildActiveL2WidgetsPromptAddon,
   dispatchL2WidgetsRollbackFloor,
   dispatchL2WidgetsSidecarIngest,
   mutateStatDataSafe,
@@ -600,12 +601,8 @@ export function createStHostAdapter(opts = {}) {
 
     const settings = getSettings();
     const extraCfg = normalizeExtraApiConfig(settings.extraApi);
+    const pmCfg = getPromptConfig();
     const requestId = String(record?.id || `imm_${Date.now()}`).trim();
-    const l2Addon = getL2WidgetsPromptAddon({
-      ignoreExtraLock: true,
-      onlyPending: true,
-      targetWidgetId: cleanWidgetId,
-    });
 
     inFlightImmediateWidgets.add(cleanWidgetId);
     try {
@@ -614,7 +611,6 @@ export function createStHostAdapter(opts = {}) {
         const res = await extraApiEngine.runImmediateWidgetAnalysis({
           widgetId: cleanWidgetId,
           requestId,
-          l2WidgetsPromptAddon: l2Addon,
         });
         if (!res?.ok) {
           const msg = String(res?.error || '独立接口即时推演失败');
@@ -632,9 +628,11 @@ export function createStHostAdapter(opts = {}) {
       // Channel 2: SillyTavern silent native generation (`TavernHelper.generateRaw` -> `stContext.generateQuietPrompt`)
       // STRICT REDLINE: Never touch the main chat composer DOM, never invoke `/trigger` or `generate('normal')`!
       const messages = buildImmediateL2ActionMessages({
+        promptManager: pmCfg,
         statData: snap.statData || {},
+        sidecarData: snap.sidecarData || {},
         latestNarrativeText: getLatestNarrativeText(),
-        l2WidgetsPromptAddon: l2Addon,
+        hostDeps: buildWidgetHostDeps(),
         widgetId: cleanWidgetId,
       });
       const timeoutMs = Math.min(180_000, Math.max(15_000, (Number(extraCfg.timeoutSec) || 120) * 1000));
@@ -645,7 +643,9 @@ export function createStHostAdapter(opts = {}) {
         timeoutMs,
       });
 
-      const parsed = parseExtraModelSidecarOutput(String(silentRes.text || ''));
+      const parsed = parseExtraModelSidecarOutput(String(silentRes.text || ''), {
+        targetWidgetId: cleanWidgetId,
+      });
       if (!parsed) {
         const msg = '静默推演返回未能解析出有效侧车 JSON（待办动作已保留在队列中，可重试）';
         notifyHost('error', msg);
@@ -713,6 +713,7 @@ export function createStHostAdapter(opts = {}) {
       setUiSettings: setL2WidgetUiSettings,
       triggerImmediateAction: triggerImmediateL2Action,
       onWidgetStateChanged: emitWidgetStateChanged,
+      isMobile: typeof win?.innerWidth === 'number' ? win.innerWidth <= 640 : false,
       resolvePortrait: (name, opts = {}) => {
         const snap = getSnapshot();
         const heroName = String(snap.statData?.主角?.姓名 || '主角');
@@ -737,12 +738,32 @@ export function createStHostAdapter(opts = {}) {
       Boolean(mvuExtraAnalysisLock) ||
       Boolean(typeof mvu?.isDuringExtraAnalysis === 'function' && mvu.isDuringExtraAnalysis());
     if (!snap.activeOnDaoyuan || (!ignoreExtraLock && isDuringExtra)) return '';
-    return buildActiveL2WidgetsPromptAddon({
+    const onlyPending = Boolean(addonOpts && typeof addonOpts === 'object' && addonOpts.onlyPending);
+    const targetWidgetId = String(addonOpts && typeof addonOpts === 'object' ? addonOpts.targetWidgetId || '' : '');
+    const channel =
+      addonOpts && typeof addonOpts === 'object' && addonOpts.channel
+        ? addonOpts.channel
+        : onlyPending
+          ? 'immediate'
+          : 'extra-api';
+    const compiled = compileWidgetPromptsForChannel(getPromptConfig(), {
+      channel,
       statData: snap.statData,
+      sidecarData: snap.sidecarData,
+      latestNarrativeText: getLatestNarrativeText(),
+      focusedSystemFortune,
       hostDeps: buildWidgetHostDeps(),
-      onlyPending: Boolean(addonOpts && typeof addonOpts === 'object' && addonOpts.onlyPending),
-      targetWidgetId: String(addonOpts && typeof addonOpts === 'object' ? addonOpts.targetWidgetId || '' : ''),
+      targetWidgetId,
+      forceActivateTarget: onlyPending && Boolean(targetWidgetId),
     });
+    if (channel === 'immediate') {
+      return (
+        (compiled.immediateBlocks || []).map((b) => String(b?.content || '')).filter(Boolean).join('\n') ||
+        compiled.protocolMergeAddon ||
+        ''
+      );
+    }
+    return compiled.protocolMergeAddon || '';
   }
 
   function ingestLatestL2WidgetSidecars(overrideParsed = null, overrideMeta = null) {
@@ -781,6 +802,7 @@ export function createStHostAdapter(opts = {}) {
     getSnapshot,
     getLatestNarrativeText,
     getL2WidgetsPromptAddon,
+    getWidgetHostDeps: buildWidgetHostDeps,
     getStContext,
     onSidecarParsed: (parsed, meta = {}) => {
       const ctx = getStContext();
@@ -858,14 +880,13 @@ export function createStHostAdapter(opts = {}) {
       return { injectedCount: 0, skipped: true };
     }
     const pmCfg = normalizePromptManagerConfig(settings.promptManager);
-    const l2WidgetsPromptAddon = settings.extraApi?.enabled ? '' : getL2WidgetsPromptAddon();
     const entries = buildMainChatTransientInjections({
       promptManager: pmCfg,
       statData: snap.statData,
       sidecarData: snap.sidecarData,
       latestNarrative: getLatestNarrativeText(),
       focusedSystemFortune,
-      l2WidgetsPromptAddon,
+      hostDeps: buildWidgetHostDeps(),
       extraApiEnabled: Boolean(settings.extraApi?.enabled),
     });
     return injectTransientMainChatPrompts(evData, entries, {
@@ -881,6 +902,20 @@ export function createStHostAdapter(opts = {}) {
 
   function resetCorePrompts() {
     const nextPm = resetCorePromptEntries(getPromptConfig());
+    saveSettings({ promptManager: nextPm });
+    syncPrompt(false);
+    for (const cb of settingsListeners) {
+      try {
+        cb({ promptManager: nextPm });
+      } catch {
+        // ignore
+      }
+    }
+    return nextPm;
+  }
+
+  function resetWidgetPrompt(widgetId) {
+    const nextPm = resetWidgetPromptToDefault(getPromptConfig(), widgetId);
     saveSettings({ promptManager: nextPm });
     syncPrompt(false);
     for (const cb of settingsListeners) {
@@ -965,11 +1000,12 @@ export function createStHostAdapter(opts = {}) {
       promptManager: pmCfg,
       provider,
       target,
+      widgetId: opts?.widgetId || '',
       statData: snap.statData,
       sidecarData: snap.sidecarData,
       latestNarrative: getLatestNarrativeText(),
       focusedSystemFortune,
-      l2WidgetsPromptAddon: getL2WidgetsPromptAddon(),
+      hostDeps: buildWidgetHostDeps(),
       extraApiEnabled: Boolean(settings.extraApi?.enabled),
       tavernHelper: win?.TavernHelper,
       stContext: getStContext(),
@@ -1091,6 +1127,7 @@ export function createStHostAdapter(opts = {}) {
     runImmediateL2WidgetAnalysis: (runOpts) => extraApiEngine.runImmediateWidgetAnalysis(runOpts),
     getPromptConfig,
     resetCorePrompts,
+    resetWidgetPrompt,
     listTavernPresets,
     readTavernPreset,
     importTavernPresetObject,

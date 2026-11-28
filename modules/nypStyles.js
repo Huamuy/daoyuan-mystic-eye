@@ -758,10 +758,64 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-pm-check-row label { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; cursor: pointer; }
   .nyp-pm-check-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #EEF2EC; }
   .nyp-pm-preview-box { max-height: 240px; overflow: auto; padding: 8px; border-radius: 7px; background: rgba(5,11,10,0.9); border: 1px solid rgba(90,210,186,0.34); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; line-height: 1.46; color: #d3e7e2; white-space: pre-wrap; word-break: break-word; }
+
+  /* ==================== 插件独立提示词管理子视图 (严格 >=12px · 复用四套主题色板) ==================== */
+  .nyp-pm-subtabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 4px; border-radius: 9px; background: rgba(${scrimRgb}, 0.78); border: 1px solid ${palette.topbarBorder}; }
+  .nyp-pm-subtab { cursor: pointer; min-height: 34px; padding: 0 10px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: #b8cac5; font-family: "Noto Serif SC", "PingFang SC", sans-serif; font-size: 12.5px; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; display: inline-flex; align-items: center; justify-content: center; gap: 6px; transition: background 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out; touch-action: manipulation; }
+  .nyp-pm-subtab:hover { color: #EEF2EC; background: rgba(255,255,255,0.04); }
+  .nyp-pm-subtab.is-active { border-color: ${palette.accentGold}; background: linear-gradient(135deg, rgba(226,194,133,0.18), rgba(90,210,186,0.12)); color: ${palette.goldText}; }
+  .nyp-pm-wlist { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .nyp-pm-wcard { display: flex; flex-direction: column; gap: 7px; padding: 10px 11px; border-radius: 8px; background: rgba(${cardRgb}, 0.86); border: 1px solid ${palette.topbarBorder}; transition: border-color 150ms ease-out; min-width: 0; box-sizing: border-box; }
+  .nyp-pm-wcard:hover { border-color: ${palette.borderMain}; }
+  .nyp-pm-wcard.is-disabled { opacity: 0.62; border-style: dashed; }
+  .nyp-pm-wcard.is-editing { border-color: rgba(90,210,186,0.62); box-shadow: 0 0 0 1px rgba(90,210,186,0.18) inset; }
+  .nyp-pm-whead { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; min-width: 0; }
+  .nyp-pm-whead-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 180px; }
+  .nyp-pm-wtitle { font-family: "Noto Serif SC", "PingFang SC", sans-serif; font-size: 13px; font-weight: 700; color: #EEF2EC; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nyp-pm-wid { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #8da6a0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nyp-pm-wops { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; max-width: 100%; min-width: 0; }
+  .nyp-pm-wbtn { cursor: pointer; min-height: 28px; padding: 0 9px; border-radius: 6px; border: 1px solid ${palette.topbarBorder}; background: rgba(${scrimRgb}, 0.72); color: #dce7e3; font-size: 12px; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; display: inline-flex; align-items: center; justify-content: center; gap: 4px; transition: border-color 150ms ease-out, color 150ms ease-out, background 150ms ease-out; touch-action: manipulation; }
+  .nyp-pm-wbtn:hover:not([disabled]) { border-color: ${palette.goldText}; color: ${palette.goldText}; background: rgba(226,194,133,0.1); }
+  .nyp-pm-wbtn.is-active { border-color: rgba(90,210,186,0.62); color: #5AD2BA; background: rgba(90,210,186,0.12); }
+  .nyp-pm-wbtn.is-primary { border-color: ${palette.accentGold}; color: ${palette.goldText}; background: rgba(226,194,133,0.16); }
+  .nyp-pm-wbtn[disabled] { opacity: 0.38; cursor: default; }
+  .nyp-pm-wmeta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-left: 22px; font-size: 12px; line-height: 1.45; color: #9EB5B0; font-variant-numeric: tabular-nums; }
+  .nyp-pm-wmeta-sep { opacity: 0.42; }
+  .nyp-pm-wmeta-txt { color: #c4d6d1; }
+  .nyp-pm-wmeta-txt.is-jade { color: #5AD2BA; font-weight: 600; }
+  .nyp-pm-wmeta-txt.is-gold { color: ${palette.goldText}; font-weight: 600; }
+  .nyp-pm-wmeta-txt.is-warn { color: #E88378; font-weight: 600; }
+  .nyp-pm-wmeta-txt.is-muted { color: #8da6a0; }
+  .nyp-pm-weditor { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; padding: 10px; border-radius: 7px; background: rgba(${scrimRgb}, 0.86); border: 1px solid rgba(90,210,186,0.36); font-size: 12px; min-width: 0; box-sizing: border-box; }
+  .nyp-pm-weditor-lbl { font-size: 12px; font-weight: 600; color: #c7d9d4; }
+  .nyp-pm-weditor-note { font-size: 12px; line-height: 1.5; color: #9EB5B0; padding: 6px 8px; border-radius: 6px; background: rgba(${cardRgb}, 0.65); border-left: 2px solid ${palette.accentGold}; }
+  .nyp-pm-weditor-ta { width: 100%; min-height: 112px; resize: vertical; box-sizing: border-box; padding: 8px 9px; border-radius: 6px; border: 1px solid ${palette.topbarBorder}; background: rgba(5,11,10,0.88); color: #EEF2EC; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.5; }
+  .nyp-pm-weditor-ta:focus { outline: none; border-color: rgba(90,210,186,0.68); }
+  .nyp-pm-wmacro-bar { display: flex; flex-wrap: wrap; gap: 5px; }
+  .nyp-pm-wmacro-btn { cursor: pointer; min-height: 26px; padding: 0 8px; border-radius: 5px; border: 1px solid rgba(90,210,186,0.32); background: rgba(90,210,186,0.08); color: #9fe7d8; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; white-space: nowrap; transition: background 150ms ease-out, border-color 150ms ease-out; touch-action: manipulation; }
+  .nyp-pm-wmacro-btn:hover { background: rgba(90,210,186,0.2); border-color: rgba(90,210,186,0.68); color: #EEF2EC; }
+  .nyp-pm-wmacro-btn.is-global { border-color: rgba(226,194,133,0.3); background: rgba(226,194,133,0.08); color: ${palette.goldText}; }
+  .nyp-pm-wmacro-btn.is-global:hover { background: rgba(226,194,133,0.2); border-color: ${palette.goldText}; }
+  .nyp-pm-wpreview { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; padding: 9px 10px; border-radius: 7px; background: rgba(${scrimRgb}, 0.9); border: 1px solid ${palette.borderMain}; min-width: 0; box-sizing: border-box; }
+  .nyp-pm-wpreview-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; font-size: 12px; color: ${palette.goldText}; font-weight: 700; min-width: 0; }
+  .nyp-pm-wpreview-meta { font-size: 12px; color: #9EB5B0; line-height: 1.45; font-variant-numeric: tabular-nums; }
+  .nyp-pm-wpreview-pre { margin: 0; max-height: 220px; overflow: auto; padding: 8px 9px; border-radius: 6px; background: rgba(4,9,8,0.92); border: 1px solid rgba(90,210,186,0.26); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.48; color: #d5eae4; white-space: pre-wrap; word-break: break-word; }
+  .nyp-pm-wempty { padding: 18px 14px; border-radius: 8px; border: 1px dashed ${palette.topbarBorder}; background: rgba(${scrimRgb}, 0.56); color: #b4c8c3; font-size: 12.5px; line-height: 1.6; text-align: center; }
+  .nyp-pm-worp { display: flex; flex-direction: column; gap: 6px; padding: 9px 10px; border-radius: 8px; background: rgba(${scrimRgb}, 0.62); border: 1px dashed rgba(226,194,133,0.28); font-size: 12px; color: #a8bdb8; min-width: 0; }
+  .nyp-pm-worp-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 5px 7px; border-radius: 6px; background: rgba(${cardRgb}, 0.55); font-size: 12px; }
+  .nyp-wrap.is-mobile-mode .nyp-pm-subtabs,
+  .nyp-hud-scroll.is-mobile-mode .nyp-pm-subtabs { grid-template-columns: 1fr; }
+  .nyp-wrap.is-mobile-mode .nyp-pm-wops,
+  .nyp-hud-scroll.is-mobile-mode .nyp-pm-wops { width: 100%; }
+  .nyp-wrap.is-mobile-mode .nyp-pm-wbtn,
+  .nyp-hud-scroll.is-mobile-mode .nyp-pm-wbtn { min-height: 36px; padding: 0 9px; }
+  .nyp-wrap.is-mobile-mode .nyp-pm-wmeta,
+  .nyp-hud-scroll.is-mobile-mode .nyp-pm-wmeta { padding-left: 0; }
   .nyp-spin-once { animation: nypSpinOnce 0.45s cubic-bezier(0.22, 1, 0.36, 1); }
   @keyframes nypSpinOnce { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
   @media (max-width: 520px) {
     .nyp-pm-modes { grid-template-columns: 1fr; }
+    .nyp-pm-subtabs { grid-template-columns: 1fr; }
     .nyp-api-pop-grid2 { grid-template-columns: 1fr; }
   }
 
