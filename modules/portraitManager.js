@@ -483,28 +483,44 @@ export function isValidPortraitSrc(url) {
   return /^(?:https?:\/\/|data:image\/|blob:|\/|\.\.?\/)/i.test(s);
 }
 
+function extractCrestSealChar(rawName, fallbackChar = '灵') {
+  let s = String(rawName ?? '').trim();
+  if (!s) return fallbackChar;
+  let prev = '';
+  while (prev !== s) {
+    prev = s;
+    s = s.replace(/[（(\[【「][^）)\]】」]*[）)\]】」]/g, '').trim();
+  }
+  s = s.split(/[·•・\-—_/|\s]/)[0].trim();
+  s = s.replace(/[^\u4e00-\u9fffA-Za-z0-9]/g, '');
+  if (!s) return fallbackChar;
+  const hanzi = s.match(/[\u4e00-\u9fff]/g);
+  if (hanzi && hanzi.length > 0) return hanzi[hanzi.length - 1];
+  return s.charAt(0).toUpperCase() || fallbackChar;
+}
+
 /**
- * Generates an inline lossless SVG Xianxia ink-seal portrait fallback (never breaks, zero network requests).
+ * Generates an inline lossless 1:1 SVG Xianxia ink-seal portrait fallback (never breaks, zero network requests).
+ * Uses symmetric 240x240 geometry with central baseline so the seal glyph stays dead-center in circular avatars.
  */
 export function buildXianxiaCrestSvgDataUri(label, opts = {}) {
-  const safeLabel = String(label || '道').trim().slice(0, 2) || '道';
   const isUser = Boolean(opts.isUser);
   const isDaolv = Boolean(opts.isDaolv);
+  const safeLabel = extractCrestSealChar(label, isUser ? '道' : '灵');
   const bg1 = isUser ? '#172d29' : isDaolv ? '#241b2a' : '#132421';
   const bg2 = isUser ? '#0b1715' : isDaolv ? '#130e18' : '#0b1614';
   const ring = isDaolv ? '#E88378' : '#E2C285';
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" data-nyp-crest="nyp-crest-svg" viewBox="0 0 240 320">
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" data-nyp-crest="nyp-crest-svg" viewBox="0 0 240 240">
     <defs>
       <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
         <stop offset="0%" stop-color="${bg1}"/>
         <stop offset="100%" stop-color="${bg2}"/>
       </linearGradient>
     </defs>
-    <rect width="240" height="320" fill="url(#g)"/>
-    <circle cx="120" cy="134" r="56" fill="rgba(226,194,133,0.06)" stroke="${ring}" stroke-opacity="0.45" stroke-width="1.5"/>
-    <circle cx="120" cy="134" r="46" fill="none" stroke="${ring}" stroke-opacity="0.22" stroke-width="1" stroke-dasharray="4 4"/>
-    <text x="120" y="148" text-anchor="middle" fill="${ring}" font-size="38" font-family="serif" font-weight="700">${safeLabel.replace(/[<>&"']/g, '')}</text>
-    <text x="120" y="236" text-anchor="middle" fill="#9EB5B0" font-size="13" font-family="sans-serif" opacity="0.82">${isUser ? '道躯法相' : '待绘灵图'}</text>
+    <rect width="240" height="240" fill="url(#g)"/>
+    <circle cx="120" cy="120" r="84" fill="rgba(226,194,133,0.06)" stroke="${ring}" stroke-opacity="0.45" stroke-width="2"/>
+    <circle cx="120" cy="120" r="70" fill="none" stroke="${ring}" stroke-opacity="0.24" stroke-width="1.2" stroke-dasharray="5 5"/>
+    <text x="120" y="122" text-anchor="middle" dominant-baseline="central" fill="${ring}" font-size="94" font-family="Noto Serif SC, Songti SC, STKaiti, serif" font-weight="700">${safeLabel.replace(/[<>&"']/g, '')}</text>
   </svg>`;
   return `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg)}`;
 }

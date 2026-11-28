@@ -3362,8 +3362,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                     <div class="nyp-user-l1" role="button" tabindex="0" title="点击展开自身气运法则详单">
                       <div class="nyp-user-l1-art-wrap">
                         <img class="nyp-user-l1-img" src="${escapeHtml(userPortrait.url)}" data-fallback-src="${escapeHtml(userPortrait.fallbackUrl)}" data-char-name="${escapeHtml(heroName)}" data-is-user="1" alt="${escapeHtml(heroName)}" decoding="async" referrerpolicy="no-referrer">
-                        <div class="nyp-user-l1-fade" aria-hidden="true"></div>
                       </div>
+                      <div class="nyp-user-l1-fade" aria-hidden="true"></div>
                       <div class="nyp-user-l1-badge-top"><span>✦ 生效气运 ${activeQiyun.length} 项</span></div>
                       <div class="nyp-user-l1-summary">
                         <div class="nyp-user-sum-head">

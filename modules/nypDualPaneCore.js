@@ -416,29 +416,41 @@ export function renderSymmetricDaoBodyCabin(heroGender, qiyunMap, openState = tr
   </details>`;
 }
 
-export function buildXianxiaCrestSvgDataUri(name, realm = '') {
+export function isCrestPlaceholderSrc(src) {
+  const s = String(src || '').trim();
+  if (!s) return true;
+  if (/^(?:none|null|undefined|about:blank)$/i.test(s)) return true;
+  if (/^data:image\/svg\+xml/i.test(s) && s.includes('nyp-crest-svg')) return true;
+  return false;
+}
+
+export function buildXianxiaCrestSvgDataUri(name, _realm = '') {
   const seal = extractSealChar(name, '道');
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" data-nyp-crest="nyp-crest-svg" viewBox="0 0 240 320">
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" data-nyp-crest="nyp-crest-svg" viewBox="0 0 240 240">
     <defs>
       <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
         <stop offset="0%" stop-color="#172c28"/><stop offset="100%" stop-color="#0d1917"/>
       </linearGradient>
     </defs>
-    <rect width="240" height="320" fill="url(#g)"/>
-    <circle cx="120" cy="136" r="64" fill="none" stroke="rgba(226,194,133,0.32)" stroke-width="1.5"/>
-    <circle cx="120" cy="136" r="52" fill="rgba(226,194,133,0.06)" stroke="rgba(90,210,186,0.24)" stroke-width="1" stroke-dasharray="4 3"/>
-    <text x="120" y="152" text-anchor="middle" fill="#E2C285" font-family="serif" font-size="48" font-weight="700">${escapeNypHtml(seal)}</text>
-    <text x="120" y="232" text-anchor="middle" fill="#9EB5B0" font-family="sans-serif" font-size="14">${escapeNypHtml(String(realm || '').slice(0, 12))}</text>
+    <rect width="240" height="240" fill="url(#g)"/>
+    <circle cx="120" cy="120" r="84" fill="none" stroke="rgba(226,194,133,0.38)" stroke-width="2"/>
+    <circle cx="120" cy="120" r="70" fill="rgba(226,194,133,0.06)" stroke="rgba(90,210,186,0.26)" stroke-width="1.2" stroke-dasharray="5 4"/>
+    <text x="120" y="122" text-anchor="middle" dominant-baseline="central" fill="#E2C285" font-family="Noto Serif SC, Songti SC, STKaiti, serif" font-size="94" font-weight="700">${escapeNypHtml(seal)}</text>
   </svg>`;
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
 /**
- * Pure GPU-compositor geometry calculator for bidirectional L1 <-> L2 shared-element portrait FLIP morphing.
+ * Pure geometry calculator for desktop bidirectional L1 <-> L2 shared-element portrait FLIP morphing.
  *
- * Uses uniform `scale(s)` + `clip-path: inset(t r b l round R)` anchored at `transform-origin: 0 0`
- * so the portrait maintains an exact 1:1 aspect ratio at EVERY intermediate frame `t in [0, 1]`
- * with zero layout reflow (`width/height/top/left` are never animated) and zero upscaling blur.
+ * Uses continuous true outer-container geometry interpolation (translate3d + width/height + 4-corner border-radius)
+ * inside a `contain: strict` proxy with dual-layer pure-Alpha feathering (`fillOpacity: 0 <-> 1`):
+ *  - Zero frame-1 square guillotine chop or mid-flight horizontal chest cut
+ *  - Aligns L2 endpoint precisely to the inner avatar image box (accounting for 1.5px button border inset)
+ *    while preserving `outerRingRect` for the golden ring overlay
+ *  - Inherits 4-corner L1 border-radius (e.g. Left card right-side corners `0px 9px 9px 0px`)
+ *  - Inherits and interpolates real computed `object-position` (`--nyp-art-focus`)
+ *  - Gracefully degrades when source card is clipped < 75% by the L1 scroll viewport
  */
 export function computePortraitFlipGeometry(l1Rect, l2Rect, opts = {}) {
   const invalid = { valid: false, reason: 'invalid-rect' };
@@ -448,18 +460,18 @@ export function computePortraitFlipGeometry(l1Rect, l2Rect, opts = {}) {
   const h1 = Number(l1Rect.height);
   const x1 = Number(l1Rect.left);
   const y1 = Number(l1Rect.top);
-  const w2 = Number(l2Rect.width);
-  const h2 = Number(l2Rect.height);
-  const x2 = Number(l2Rect.left);
-  const y2 = Number(l2Rect.top);
+  const w2Outer = Number(l2Rect.width);
+  const h2Outer = Number(l2Rect.height);
+  const x2Outer = Number(l2Rect.left);
+  const y2Outer = Number(l2Rect.top);
 
   if (
     !Number.isFinite(w1) || !Number.isFinite(h1) || !Number.isFinite(x1) || !Number.isFinite(y1) ||
-    !Number.isFinite(w2) || !Number.isFinite(h2) || !Number.isFinite(x2) || !Number.isFinite(y2)
+    !Number.isFinite(w2Outer) || !Number.isFinite(h2Outer) || !Number.isFinite(x2Outer) || !Number.isFinite(y2Outer)
   ) {
     return invalid;
   }
-  if (w1 < 16 || h1 < 16 || w2 < 16 || h2 < 16) {
+  if (w1 < 16 || h1 < 16 || w2Outer < 16 || h2Outer < 16) {
     return { valid: false, reason: 'rect-too-small' };
   }
 
@@ -471,77 +483,105 @@ export function computePortraitFlipGeometry(l1Rect, l2Rect, opts = {}) {
     }
     const intersectsPane = (x, y, w, h) =>
       x + w > 4 && x < paneW - 4 && y + h > 4 && y < paneH - 4;
-    if (!intersectsPane(x1, y1, w1, h1) || !intersectsPane(x2, y2, w2, h2)) {
+    if (!intersectsPane(x1, y1, w1, h1) || !intersectsPane(x2Outer, y2Outer, w2Outer, h2Outer)) {
       return { valid: false, reason: 'out-of-bounds' };
     }
   }
 
-  const direction = opts.direction === 'l2-to-l1' ? 'l2-to-l1' : 'l1-to-l2';
-  const l1Radius = Number.isFinite(Number(opts.l1Radius)) ? Math.max(0, Number(opts.l1Radius)) : 8;
-  const isSeal = Boolean(opts.isSeal);
   const fmt = (n) => Number(n.toFixed(3));
 
-  const useL2AsBase = w2 * h2 > w1 * h1;
-  let baseWidth;
-  let baseHeight;
-  let l1State;
-  let l2State;
-
-  if (!useL2AsBase) {
-    baseWidth = w1;
-    baseHeight = h1;
-    const scaleL2 = Math.max(w2 / w1, h2 / h1);
-    const cropW = w2 / scaleL2;
-    const cropH = h2 / scaleL2;
-    const insetX = Math.max(0, (w1 - cropW) / 2);
-    const insetTop = isSeal ? Math.max(0, (h1 - cropH) / 2) : 0;
-    const insetBottom = Math.max(0, h1 - cropH - insetTop);
-    const circleR = Math.min(cropW, cropH) / 2;
-    const txL2 = x2 - insetX * scaleL2;
-    const tyL2 = y2 - insetTop * scaleL2;
-
-    l1State = {
-      x: fmt(x1),
-      y: fmt(y1),
-      scale: 1,
-      transform: `translate3d(${fmt(x1)}px, ${fmt(y1)}px, 0) scale(1)`,
-      clipPath: `inset(0px 0px 0px 0px round ${fmt(l1Radius)}px)`,
-    };
-    l2State = {
-      x: fmt(txL2),
-      y: fmt(tyL2),
-      scale: fmt(scaleL2),
-      transform: `translate3d(${fmt(txL2)}px, ${fmt(tyL2)}px, 0) scale(${fmt(scaleL2)})`,
-      clipPath: `inset(${fmt(insetTop)}px ${fmt(insetX)}px ${fmt(insetBottom)}px ${fmt(insetX)}px round ${fmt(circleR)}px)`,
-    };
-  } else {
-    baseWidth = w2;
-    baseHeight = h2;
-    const scaleL1 = Math.max(w1 / w2, h1 / h2);
-    const cropW = w1 / scaleL1;
-    const cropH = h1 / scaleL1;
-    const insetX = Math.max(0, (w2 - cropW) / 2);
-    const insetY = Math.max(0, (h2 - cropH) / 2);
-    const rL1 = Math.min(Math.min(cropW, cropH) / 2, l1Radius / Math.max(0.05, scaleL1));
-    const txL1 = x1 - insetX * scaleL1;
-    const tyL1 = y1 - insetY * scaleL1;
-    const circleR = Math.min(w2, h2) / 2;
-
-    l1State = {
-      x: fmt(txL1),
-      y: fmt(tyL1),
-      scale: fmt(scaleL1),
-      transform: `translate3d(${fmt(txL1)}px, ${fmt(tyL1)}px, 0) scale(${fmt(scaleL1)})`,
-      clipPath: `inset(${fmt(insetY)}px ${fmt(insetX)}px ${fmt(insetY)}px ${fmt(insetX)}px round ${fmt(rL1)}px)`,
-    };
-    l2State = {
-      x: fmt(x2),
-      y: fmt(y2),
-      scale: 1,
-      transform: `translate3d(${fmt(x2)}px, ${fmt(y2)}px, 0) scale(1)`,
-      clipPath: `inset(0px 0px 0px 0px round ${fmt(circleR)}px)`,
-    };
+  // Half-scroll clipping guard: if L1 card is clipped below minVisibleRatio (default 75%) by scroll container, degrade gracefully
+  if (opts.clipViewportRect) {
+    const vpTop = Number(opts.clipViewportRect.top);
+    const vpBot = Number.isFinite(Number(opts.clipViewportRect.bottom))
+      ? Number(opts.clipViewportRect.bottom)
+      : vpTop + Number(opts.clipViewportRect.height);
+    if (Number.isFinite(vpTop) && Number.isFinite(vpBot) && vpBot > vpTop) {
+      const visTop = Math.max(y1, vpTop);
+      const visBot = Math.min(y1 + h1, vpBot);
+      const visH = Math.max(0, visBot - visTop);
+      const visibleRatio = visH / h1;
+      const minRatio = Number.isFinite(Number(opts.minVisibleRatio))
+        ? Math.max(0, Math.min(1, Number(opts.minVisibleRatio)))
+        : 0.75;
+      if (visibleRatio < minRatio) {
+        return { valid: false, reason: 'clipped-by-scroll', visibleRatio: fmt(visibleRatio) };
+      }
+    }
   }
+
+  // Resolve exact L2 inner image content box (deducting .nyp-circle-avatar-btn 1.5px border) to prevent 56px -> 53px handoff snap
+  let x2 = x2Outer;
+  let y2 = y2Outer;
+  let w2 = w2Outer;
+  let h2 = h2Outer;
+  const imgRect = opts.l2ImgRect;
+  if (
+    imgRect &&
+    Number.isFinite(Number(imgRect.left)) &&
+    Number.isFinite(Number(imgRect.top)) &&
+    Number.isFinite(Number(imgRect.width)) &&
+    Number.isFinite(Number(imgRect.height)) &&
+    Number(imgRect.width) >= 16 &&
+    Number(imgRect.height) >= 16
+  ) {
+    x2 = Number(imgRect.left);
+    y2 = Number(imgRect.top);
+    w2 = Number(imgRect.width);
+    h2 = Number(imgRect.height);
+  } else if (Number.isFinite(Number(opts.l2BorderInset)) && Number(opts.l2BorderInset) > 0) {
+    const inset = Math.min(Number(opts.l2BorderInset), Math.min(w2Outer, h2Outer) / 4);
+    x2 = x2Outer + inset;
+    y2 = y2Outer + inset;
+    w2 = Math.max(16, w2Outer - inset * 2);
+    h2 = Math.max(16, h2Outer - inset * 2);
+  }
+
+  const direction = opts.direction === 'l2-to-l1' ? 'l2-to-l1' : 'l1-to-l2';
+  const side = opts.side === 'left' ? 'left' : 'right';
+
+  let l1BorderRadius = '0px 0px 0px 0px';
+  if (typeof opts.l1BorderRadius === 'string' && opts.l1BorderRadius.trim()) {
+    l1BorderRadius = opts.l1BorderRadius.trim();
+  } else {
+    const r = Number.isFinite(Number(opts.l1Radius)) ? Math.max(0, Number(opts.l1Radius)) : 0;
+    const rf = fmt(r);
+    l1BorderRadius = side === 'left' ? `0px ${rf}px ${rf}px 0px` : `${rf}px ${rf}px ${rf}px ${rf}px`;
+  }
+
+  const l2Radius = fmt(Math.min(w2, h2) / 2);
+  const l2BorderRadius = `${l2Radius}px ${l2Radius}px ${l2Radius}px ${l2Radius}px`;
+  const l1ObjectPosition = String(opts.l1ObjectPosition || '').trim() || 'center top';
+  const l2ObjectPosition = String(opts.l2ObjectPosition || '').trim() || l1ObjectPosition;
+
+  const l1State = {
+    x: fmt(x1),
+    y: fmt(y1),
+    width: fmt(w1),
+    height: fmt(h1),
+    borderRadius: l1BorderRadius,
+    transform: `translate3d(${fmt(x1)}px, ${fmt(y1)}px, 0)`,
+    fillOpacity: 0,
+    objectPosition: l1ObjectPosition,
+  };
+
+  const l2State = {
+    x: fmt(x2),
+    y: fmt(y2),
+    width: fmt(w2),
+    height: fmt(h2),
+    borderRadius: l2BorderRadius,
+    transform: `translate3d(${fmt(x2)}px, ${fmt(y2)}px, 0)`,
+    fillOpacity: 1,
+    objectPosition: l2ObjectPosition,
+  };
+
+  const outerRingRect = {
+    left: fmt(x2Outer),
+    top: fmt(y2Outer),
+    width: fmt(w2Outer),
+    height: fmt(h2Outer),
+  };
 
   const fromState = direction === 'l1-to-l2' ? l1State : l2State;
   const toState = direction === 'l1-to-l2' ? l2State : l1State;
@@ -549,15 +589,24 @@ export function computePortraitFlipGeometry(l1Rect, l2Rect, opts = {}) {
   return {
     valid: true,
     direction,
-    useL2AsBase,
-    baseWidth: fmt(baseWidth),
-    baseHeight: fmt(baseHeight),
+    side,
     l1State,
     l2State,
+    outerRingRect,
+    fromState,
+    toState,
     fromTransform: fromState.transform,
     toTransform: toState.transform,
-    fromClipPath: fromState.clipPath,
-    toClipPath: toState.clipPath,
+    fromWidth: fromState.width,
+    toWidth: toState.width,
+    fromHeight: fromState.height,
+    toHeight: toState.height,
+    fromBorderRadius: fromState.borderRadius,
+    toBorderRadius: toState.borderRadius,
+    fromFillOpacity: fromState.fillOpacity,
+    toFillOpacity: toState.fillOpacity,
+    fromObjectPosition: fromState.objectPosition,
+    toObjectPosition: toState.objectPosition,
   };
 }
 
@@ -675,10 +724,58 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     });
   };
 
-  const runPortraitFlipMorph = ({ pane, side, direction, fromEl, toEl, mediaSource, l1Radius = 8 }) => {
+  const readComputedObjectPosition = (imgEl) => {
+    if (!imgEl) return 'center top';
+    try {
+      const inlinePos = String(imgEl.style?.objectPosition || '').trim();
+      if (inlinePos) return inlinePos;
+      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        const cs = window.getComputedStyle(imgEl);
+        const computedPos = String(cs?.objectPosition || '').trim();
+        if (computedPos) return computedPos;
+        const customFocus = String(cs?.getPropertyValue('--nyp-art-focus') || '').trim();
+        if (customFocus) return customFocus;
+      }
+    } catch {}
+    return 'center top';
+  };
+
+  const resolveLeftRowRightRadius = (rowEl) => {
+    if (!rowEl || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+      return '0px 9px 9px 0px';
+    }
+    try {
+      const cs = window.getComputedStyle(rowEl);
+      const bTop = parseFloat(cs.borderTopWidth) || 1;
+      const bBot = parseFloat(cs.borderBottomWidth) || 1;
+      const tr = Math.max(0, (parseFloat(cs.borderTopRightRadius) || 10) - bTop);
+      const br = Math.max(0, (parseFloat(cs.borderBottomRightRadius) || 10) - bBot);
+      return `0px ${Number(tr.toFixed(2))}px ${Number(br.toFixed(2))}px 0px`;
+    } catch {
+      return '0px 9px 9px 0px';
+    }
+  };
+
+  const runPortraitFlipMorph = ({
+    pane,
+    side,
+    direction,
+    fromEl,
+    toEl,
+    l2ImgEl = null,
+    mediaSource,
+    l1Radius = 0,
+    l1BorderRadius = '',
+    l1ObjectPosition = '',
+    l2ObjectPosition = '',
+    clipViewportRect = null,
+  }) => {
     if (!pane || !fromEl || !toEl) return false;
     if (isNarrowMobile() || isReducedMotion()) return false;
     if (typeof requestAnimationFrame !== 'function') return false;
+    if (!mediaSource || mediaSource.kind !== 'image' || !mediaSource.src || isCrestPlaceholderSrc(mediaSource.src)) {
+      return false;
+    }
 
     const st = flipState[side];
     if (!st) return false;
@@ -689,13 +786,28 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     if (!fromRect || !toRect) return false;
 
     const l1Rect = direction === 'l1-to-l2' ? fromRect : toRect;
+    const l2OuterEl = direction === 'l1-to-l2' ? toEl : fromEl;
     const l2Rect = direction === 'l1-to-l2' ? toRect : fromRect;
+    const l2ImgRect = l2ImgEl ? getPaneRelRect(pane, l2ImgEl) : null;
+    let l2BorderInset = 0;
+    if (!l2ImgRect && l2OuterEl && typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      try {
+        l2BorderInset = parseFloat(window.getComputedStyle(l2OuterEl).borderLeftWidth) || 0;
+      } catch {}
+    }
+
     const geom = computePortraitFlipGeometry(l1Rect, l2Rect, {
       direction,
+      side,
       paneWidth: fromRect.paneWidth,
       paneHeight: fromRect.paneHeight,
       l1Radius,
-      isSeal: mediaSource?.kind === 'seal',
+      l1BorderRadius,
+      l2ImgRect,
+      l2BorderInset,
+      l1ObjectPosition,
+      l2ObjectPosition,
+      clipViewportRect,
     });
     if (!geom.valid) return false;
 
@@ -708,37 +820,46 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     proxy.setAttribute('aria-hidden', 'true');
     proxy.setAttribute('data-flip-side', side);
     proxy.setAttribute('data-flip-dir', direction);
-    proxy.style.width = `${geom.baseWidth}px`;
-    proxy.style.height = `${geom.baseHeight}px`;
+    proxy.style.width = `${geom.fromWidth}px`;
+    proxy.style.height = `${geom.fromHeight}px`;
+    proxy.style.borderRadius = geom.fromBorderRadius;
     proxy.style.transform = geom.fromTransform;
-    proxy.style.clipPath = geom.fromClipPath;
-    proxy.style.webkitClipPath = geom.fromClipPath;
 
-    if (mediaSource?.kind === 'image' && mediaSource.src) {
-      const img = doc.createElement('img');
-      img.className = 'nyp-flip-morph-img';
-      img.src = mediaSource.src;
-      img.alt = '';
-      img.decoding = 'sync';
-      img.referrerPolicy = 'no-referrer';
-      if (mediaSource.objectPosition) {
-        img.style.objectPosition = mediaSource.objectPosition;
-      }
-      proxy.appendChild(img);
-    } else {
-      const seal = doc.createElement('div');
-      seal.className = 'nyp-flip-morph-seal';
-      seal.textContent = String(mediaSource?.text || '灵').slice(0, 1);
-      proxy.appendChild(seal);
-    }
+    const stageEl = doc.createElement('div');
+    stageEl.className = 'nyp-flip-morph-stage';
+
+    const featheredWrap = doc.createElement('div');
+    featheredWrap.className = 'nyp-flip-morph-feathered';
+
+    const featheredImg = doc.createElement('img');
+    featheredImg.className = 'nyp-flip-morph-img nyp-flip-morph-img-feathered';
+    featheredImg.src = mediaSource.src;
+    featheredImg.alt = '';
+    featheredImg.decoding = 'sync';
+    featheredImg.referrerPolicy = 'no-referrer';
+    featheredImg.style.objectPosition = geom.fromObjectPosition;
+    featheredWrap.appendChild(featheredImg);
+
+    const unmaskedImg = doc.createElement('img');
+    unmaskedImg.className = 'nyp-flip-morph-img nyp-flip-morph-unmasked';
+    unmaskedImg.src = mediaSource.src;
+    unmaskedImg.alt = '';
+    unmaskedImg.decoding = 'sync';
+    unmaskedImg.referrerPolicy = 'no-referrer';
+    unmaskedImg.style.objectPosition = geom.fromObjectPosition;
+    unmaskedImg.style.opacity = String(geom.fromFillOpacity);
+
+    stageEl.appendChild(featheredWrap);
+    stageEl.appendChild(unmaskedImg);
+    proxy.appendChild(stageEl);
 
     const ringEl = doc.createElement('div');
     ringEl.className = 'nyp-flip-morph-ring';
     ringEl.setAttribute('aria-hidden', 'true');
-    ringEl.style.width = `${Math.round(l2Rect.width)}px`;
-    ringEl.style.height = `${Math.round(l2Rect.height)}px`;
-    ringEl.style.left = `${Math.round(l2Rect.left)}px`;
-    ringEl.style.top = `${Math.round(l2Rect.top)}px`;
+    ringEl.style.width = `${geom.outerRingRect.width}px`;
+    ringEl.style.height = `${geom.outerRingRect.height}px`;
+    ringEl.style.left = `${geom.outerRingRect.left}px`;
+    ringEl.style.top = `${geom.outerRingRect.top}px`;
     if (direction === 'l2-to-l1') {
       ringEl.classList.add('is-visible');
     }
@@ -772,14 +893,14 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
           if (st.proxy?.parentNode) st.proxy.parentNode.removeChild(st.proxy);
           st.proxy = null;
           st.fadeTimer = null;
-        }, 72);
+        }, 52);
       }
     };
 
     st.raf1 = requestAnimationFrame(() => {
       st.raf1 = 0;
       if (st.token !== token || !st.proxy) return;
-      // Flush initial FLIP start transform before enabling compositor transition
+      // Flush initial FLIP start box before enabling transition
       void st.proxy.offsetWidth;
       st.proxy.classList.remove('is-no-transition');
       st.raf2 = requestAnimationFrame(() => {
@@ -787,8 +908,14 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
         if (st.token !== token || !st.proxy) return;
         st.proxy.classList.add('is-gliding');
         st.proxy.style.transform = geom.toTransform;
-        st.proxy.style.clipPath = geom.toClipPath;
-        st.proxy.style.webkitClipPath = geom.toClipPath;
+        st.proxy.style.width = `${geom.toWidth}px`;
+        st.proxy.style.height = `${geom.toHeight}px`;
+        st.proxy.style.borderRadius = geom.toBorderRadius;
+        if (geom.toObjectPosition !== geom.fromObjectPosition) {
+          featheredImg.style.objectPosition = geom.toObjectPosition;
+          unmaskedImg.style.objectPosition = geom.toObjectPosition;
+        }
+        unmaskedImg.style.opacity = String(geom.toFillOpacity);
         if (st.ringEl) {
           if (direction === 'l1-to-l2') {
             st.ringEl.classList.add('is-visible');
@@ -798,7 +925,10 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
           }
         }
         st.onEnd = (ev) => {
-          if (ev.target === st.proxy && (ev.propertyName === 'transform' || ev.propertyName === 'clip-path')) {
+          if (
+            ev.target === st.proxy &&
+            (ev.propertyName === 'transform' || ev.propertyName === 'width' || ev.propertyName === 'border-radius')
+          ) {
             finalizeMorph();
           }
         };
@@ -1496,29 +1626,22 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
   };
 
   const resolveLeftL1Anchor = (rowEl) => {
-    if (!rowEl || rowEl.classList.contains('is-presence-hidden')) return null;
-    const isNoArt = rowEl.classList.contains('is-no-art');
-    if (!isNoArt) {
-      const artBox = rowEl.querySelector('.nyp-char-art-box');
-      const artImg = artBox?.querySelector('.nyp-char-art-img');
-      const src = artImg?.currentSrc || artImg?.getAttribute('src') || '';
-      if (artBox && src && artImg?.style?.display !== 'none') {
-        return {
-          anchorEl: artBox,
-          mediaSource: { kind: 'image', src },
-          l1Radius: 8,
-        };
-      }
+    if (!rowEl || rowEl.classList.contains('is-presence-hidden') || rowEl.classList.contains('is-no-art')) {
+      return null;
     }
-    const sealEl = rowEl.querySelector('.nyp-seal');
-    if (sealEl) {
-      return {
-        anchorEl: sealEl,
-        mediaSource: { kind: 'seal', text: (sealEl.textContent || '灵').trim() || '灵' },
-        l1Radius: 6,
-      };
+    const artBox = rowEl.querySelector('.nyp-char-art-box');
+    const artImg = artBox?.querySelector('.nyp-char-art-img');
+    const src = artImg?.currentSrc || artImg?.getAttribute('src') || '';
+    if (!artBox || !artImg || !src || artImg.style?.display === 'none' || isCrestPlaceholderSrc(src)) {
+      return null;
     }
-    return null;
+    return {
+      anchorEl: artBox,
+      imgEl: artImg,
+      mediaSource: { kind: 'image', src },
+      l1BorderRadius: resolveLeftRowRightRadius(rowEl),
+      objectPosition: readComputedObjectPosition(artImg),
+    };
   };
 
   const resolveLeftL2Anchor = (charKey) => {
@@ -1531,12 +1654,15 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       }
     }
     const btn = activeHead?.querySelector('.nyp-circle-avatar-btn');
-    if (!btn) return null;
-    const img = btn.querySelector('.nyp-circle-avatar-img');
-    const src = img?.currentSrc || img?.getAttribute('src') || btn.getAttribute('data-portrait-url') || '';
+    const img = btn?.querySelector('.nyp-circle-avatar-img');
+    if (!btn || !img) return null;
+    const src = img.currentSrc || img.getAttribute('src') || btn.getAttribute('data-portrait-url') || '';
+    if (!src || img.style?.display === 'none' || isCrestPlaceholderSrc(src)) return null;
     return {
       anchorEl: btn,
-      mediaSource: src ? { kind: 'image', src } : null,
+      imgEl: img,
+      mediaSource: { kind: 'image', src },
+      objectPosition: readComputedObjectPosition(img),
     };
   };
 
@@ -1552,10 +1678,25 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       avatarImg?.getAttribute('src') ||
       avatarBtn?.getAttribute('data-portrait-url') ||
       '';
+    if (
+      !artWrap ||
+      !artImg ||
+      !avatarBtn ||
+      !avatarImg ||
+      !src ||
+      artImg.style?.display === 'none' ||
+      isCrestPlaceholderSrc(src)
+    ) {
+      return null;
+    }
     return {
       l1El: artWrap,
+      l1ImgEl: artImg,
       l2El: avatarBtn,
-      mediaSource: src ? { kind: 'image', src } : null,
+      l2ImgEl: avatarImg,
+      mediaSource: { kind: 'image', src },
+      l1ObjectPosition: readComputedObjectPosition(artImg),
+      l2ObjectPosition: readComputedObjectPosition(avatarImg),
     };
   };
 
@@ -1609,14 +1750,20 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       const l1Anchor = resolveLeftL1Anchor(rowEl);
       const l2Anchor = resolveLeftL2Anchor(key);
       if (l1Anchor && l2Anchor) {
+        const leftScrollEl = leftPane.querySelector('.nyp-left-l1-wrap');
+        const clipViewportRect = leftScrollEl ? getPaneRelRect(leftPane, leftScrollEl) : null;
         runPortraitFlipMorph({
           pane: leftPane,
           side: 'left',
           direction: 'l1-to-l2',
           fromEl: l1Anchor.anchorEl,
           toEl: l2Anchor.anchorEl,
-          mediaSource: l1Anchor.mediaSource || l2Anchor.mediaSource,
-          l1Radius: l1Anchor.l1Radius,
+          l2ImgEl: l2Anchor.imgEl,
+          mediaSource: l1Anchor.mediaSource,
+          l1BorderRadius: l1Anchor.l1BorderRadius,
+          l1ObjectPosition: l1Anchor.objectPosition,
+          l2ObjectPosition: l2Anchor.objectPosition,
+          clipViewportRect,
         });
       }
     }
@@ -1642,14 +1789,20 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
         const l1Anchor = resolveLeftL1Anchor(targetRow);
         const l2Anchor = resolveLeftL2Anchor(activeKey);
         if (l1Anchor && l2Anchor) {
+          const leftScrollEl = leftPane.querySelector('.nyp-left-l1-wrap');
+          const clipViewportRect = leftScrollEl ? getPaneRelRect(leftPane, leftScrollEl) : null;
           runPortraitFlipMorph({
             pane: leftPane,
             side: 'left',
             direction: 'l2-to-l1',
             fromEl: l2Anchor.anchorEl,
             toEl: l1Anchor.anchorEl,
-            mediaSource: l1Anchor.mediaSource || l2Anchor.mediaSource,
-            l1Radius: l1Anchor.l1Radius,
+            l2ImgEl: l2Anchor.imgEl,
+            mediaSource: l1Anchor.mediaSource,
+            l1BorderRadius: l1Anchor.l1BorderRadius,
+            l1ObjectPosition: l1Anchor.objectPosition,
+            l2ObjectPosition: l2Anchor.objectPosition,
+            clipViewportRect,
           });
         }
       }
@@ -1688,16 +1841,19 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       void rightL2.offsetWidth;
     }
     if (!mobile && !immediate) {
-      const { l1El, l2El, mediaSource } = resolveRightAnchors();
-      if (l1El && l2El && mediaSource) {
+      const rightAnchors = resolveRightAnchors();
+      if (rightAnchors) {
         runPortraitFlipMorph({
           pane: rightPane,
           side: 'right',
           direction: 'l1-to-l2',
-          fromEl: l1El,
-          toEl: l2El,
-          mediaSource,
-          l1Radius: 0,
+          fromEl: rightAnchors.l1El,
+          toEl: rightAnchors.l2El,
+          l2ImgEl: rightAnchors.l2ImgEl,
+          mediaSource: rightAnchors.mediaSource,
+          l1BorderRadius: '0px 0px 0px 0px',
+          l1ObjectPosition: rightAnchors.l1ObjectPosition,
+          l2ObjectPosition: rightAnchors.l2ObjectPosition,
         });
       }
     }
@@ -1728,16 +1884,19 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     const seq = ++animSeq.right;
     clearFlip('right');
     if (!mobile && !immediate) {
-      const { l1El, l2El, mediaSource } = resolveRightAnchors();
-      if (l1El && l2El && mediaSource) {
+      const rightAnchors = resolveRightAnchors();
+      if (rightAnchors) {
         runPortraitFlipMorph({
           pane: rightPane,
           side: 'right',
           direction: 'l2-to-l1',
-          fromEl: l2El,
-          toEl: l1El,
-          mediaSource,
-          l1Radius: 0,
+          fromEl: rightAnchors.l2El,
+          toEl: rightAnchors.l1El,
+          l2ImgEl: rightAnchors.l2ImgEl,
+          mediaSource: rightAnchors.mediaSource,
+          l1BorderRadius: '0px 0px 0px 0px',
+          l1ObjectPosition: rightAnchors.l1ObjectPosition,
+          l2ObjectPosition: rightAnchors.l2ObjectPosition,
         });
       }
     }
