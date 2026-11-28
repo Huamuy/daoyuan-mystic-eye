@@ -1,0 +1,2946 @@
+/**
+ * 《道渊 5.5》核心气运二级菜单插件：真·诸天聊天群（User 端标准单文件 ES Module）
+ *
+ * 特性：
+ *  - 零外部 npm/TS 依赖，纯浏览器原生 ES6+ `export default { ... }`，可直接拖入 daoyuan-qiyun 挂载仓
+ *  - 视觉 1:1 还原松烟玄玉 × 朱砂织金美学（宣纸气泡、瑶池红包、玄天剑胎鉴宝灵卡、双端频道栏、仅记缓冲拨杆）
+ *  - 窄栏 380px 紧凑自适应（零横向溢出）+ 顶栏「⤢ 大屏」自包含宽屏模态（防 openSubModal 单槽位互顶）
+ *  - 严守 stat_data 封闭契约：群聊与积分存组件私有状态，真实资产收支走 mutateStatData 且支持一次性幂等回滚
+ */
+export default {
+  id: 'xiuzhen-chat-group',
+  version: '1.0.1',
+  title: '诸天聊天群',
+  icon: '💬',
+  side: 'user',
+  matchFortunes: ['真·诸天聊天群', '诸天聊天群'],
+  foldUserHeaderBlocks: true,
+
+  css: `
+    .dyw-xzcg,
+    .dyw-xzcg *,
+    .dyw-xzcg-modal,
+    .dyw-xzcg-modal * {
+      box-sizing: border-box;
+      min-width: 0;
+    }
+
+    /* Self-contained Big-Screen wide modal card inside ShadowRoot (Desktop only)
+       Note: hudRenderer appends .nyp-widget-submodal-mask as a sibling of .nyp-wrap.is-desktop-mode inside .nyp-hud-scroll */
+    .nyp-wrap.is-desktop-mode ~ .nyp-widget-submodal-mask[data-widget-submodal="xiuzhen-chat-group-bigscreen"] .nyp-widget-submodal-card,
+    .nyp-wrap.is-desktop-mode ~ .nyp-widget-submodal-mask[data-widget-submodal="xiuzhen-chat-group"][data-xzcg-bigscreen="1"] .nyp-widget-submodal-card,
+    .is-desktop-mode .nyp-widget-submodal-mask[data-widget-submodal="xiuzhen-chat-group-bigscreen"] .nyp-widget-submodal-card,
+    .is-desktop-mode .nyp-widget-submodal-mask[data-widget-submodal="xiuzhen-chat-group"][data-xzcg-bigscreen="1"] .nyp-widget-submodal-card {
+      width: min(96%, 880px);
+      max-width: 880px;
+      height: min(90%, 620px);
+      max-height: 90%;
+    }
+    .nyp-wrap.is-desktop-mode ~ .nyp-widget-submodal-mask[data-widget-submodal="xiuzhen-chat-group"][data-xzcg-bigscreen="1"] .nyp-widget-submodal-body,
+    .is-desktop-mode .nyp-widget-submodal-mask[data-widget-submodal="xiuzhen-chat-group"][data-xzcg-bigscreen="1"] .nyp-widget-submodal-body {
+      padding: 10px 12px 12px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* Mobile: strictly disable backdrop-filter on widget submodal mask for smooth performance */
+    .nyp-wrap.is-mobile-mode ~ .nyp-widget-submodal-mask[data-widget-submodal="xiuzhen-chat-group"],
+    .nyp-wrap.is-mobile-mode ~ .nyp-widget-submodal-mask[data-widget-submodal="xiuzhen-chat-group-bigscreen"],
+    .is-mobile-mode .nyp-widget-submodal-mask[data-widget-submodal="xiuzhen-chat-group"],
+    .is-mobile-mode .nyp-widget-submodal-mask[data-widget-submodal="xiuzhen-chat-group-bigscreen"] {
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+      background: rgba(4, 10, 9, 0.86);
+    }
+
+    /* Root container */
+    .dyw-xzcg {
+      width: 100%;
+      max-width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 8px;
+      border-radius: 10px;
+      border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.28));
+      background: linear-gradient(180deg, rgba(13, 31, 29, 0.96) 0%, rgba(8, 20, 19, 0.98) 100%);
+      color: #ebe6dd;
+      font-size: 12.5px;
+      line-height: 1.5;
+      overflow-x: hidden;
+    }
+    .dyw-xzcg.is-big-shell {
+      flex: 1 1 auto;
+      min-height: 0;
+      padding: 0;
+      border: none;
+      background: transparent;
+      gap: 10px;
+    }
+
+    /* Top Header Plaque */
+    .dyw-xzcg-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding-bottom: 6px;
+      border-bottom: 1px solid rgba(226, 194, 133, 0.18);
+    }
+    .dyw-xzcg-brand {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .dyw-xzcg-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: #f6e3ba;
+      letter-spacing: 0.04em;
+    }
+    .dyw-xzcg-seal {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1px 6px;
+      border-radius: 4px;
+      border: 1px solid rgba(242, 186, 134, 0.5);
+      background: linear-gradient(180deg, #9b2620 0%, #6d1713 100%);
+      color: #fde9c9;
+      font-size: 12px;
+      font-weight: 700;
+      line-height: 1.3;
+    }
+    .dyw-xzcg-header-ops {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .dyw-xzcg-points-tag {
+      font-size: 12px;
+      color: #c8d8d2;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Channel Tabs: Desktop 5-tab underline bar vs Mobile capsule bar */
+    .dyw-xzcg-tabs-desktop {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+      border-bottom: 1px solid rgba(226, 194, 133, 0.2);
+      padding-bottom: 4px;
+    }
+    .is-mobile-mode .dyw-xzcg-tabs-desktop {
+      display: none;
+    }
+    .dyw-xzcg-tab-desk {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 5px 8px;
+      min-height: 32px;
+      border: 1px solid transparent;
+      border-bottom: 2px solid transparent;
+      border-radius: 6px 6px 0 0;
+      background: transparent;
+      color: #b4c4be;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+    }
+    .dyw-xzcg-tab-desk:hover {
+      color: #f5e2ba;
+      background: rgba(226, 194, 133, 0.08);
+    }
+    .dyw-xzcg-tab-desk.is-active {
+      color: #f8e5bd;
+      background: linear-gradient(180deg, rgba(226, 194, 133, 0.18) 0%, rgba(226, 194, 133, 0.04) 100%);
+      border-bottom-color: #e6c17a;
+    }
+
+    .dyw-xzcg-tabs-mobile {
+      display: none;
+    }
+    .is-mobile-mode .dyw-xzcg-tabs-mobile {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      width: 100%;
+    }
+    .dyw-xzcg-capsule-row {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+      padding: 4px;
+      border-radius: 22px;
+      border: 1px solid rgba(226, 194, 133, 0.36);
+      background: rgba(7, 17, 16, 0.85);
+      width: 100%;
+    }
+    .dyw-xzcg-capsule-btn {
+      flex: 1 1 72px;
+      min-height: 36px;
+      padding: 4px 10px;
+      border: none;
+      border-radius: 18px;
+      background: transparent;
+      color: #c9d7d2;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color 0.15s ease, color 0.15s ease;
+    }
+    .dyw-xzcg-capsule-btn.is-active {
+      background: linear-gradient(180deg, #ecd096 0%, #c99d56 100%);
+      color: #1f160c;
+    }
+    .dyw-xzcg-mob-subrow {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .dyw-xzcg-unread {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 5px;
+      border-radius: 9px;
+      background: #c6362c;
+      color: #fff6ec;
+      font-size: 12px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      line-height: 1;
+    }
+
+    /* Group Roster Accordion Bar */
+    .dyw-xzcg-roster-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid rgba(226, 194, 133, 0.22);
+      background: rgba(16, 36, 33, 0.84);
+      color: #f2dfb7;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: left;
+    }
+    .dyw-xzcg-roster-bar:hover {
+      border-color: rgba(226, 194, 133, 0.44);
+    }
+    .dyw-xzcg-roster-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .dyw-xzcg-roster-drawer {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 8px;
+      border-radius: 8px;
+      border: 1px solid rgba(226, 194, 133, 0.16);
+      background: rgba(8, 20, 19, 0.78);
+    }
+    .dyw-xzcg-member-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 8px;
+      min-height: 32px;
+      border-radius: 7px;
+      border: 1px solid rgba(226, 194, 133, 0.22);
+      background: rgba(17, 37, 34, 0.8);
+      color: #e6e0d4;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .dyw-xzcg-member-chip:hover {
+      border-color: rgba(226, 194, 133, 0.5);
+      background: rgba(25, 50, 46, 0.9);
+    }
+
+    /* Main Scrollable Feed */
+    .dyw-xzcg-feed {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      width: 100%;
+      max-height: 290px;
+      overflow-y: auto;
+      overflow-x: hidden;
+      padding: 4px 2px;
+    }
+    .dyw-xzcg.is-big-shell .dyw-xzcg-feed {
+      flex: 1 1 auto;
+      max-height: none;
+      min-height: 0;
+      padding-right: 4px;
+    }
+
+    /* Message Row */
+    .dyw-xzcg-msg {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      width: 100%;
+    }
+    .dyw-xzcg-msg.is-self {
+      flex-direction: row-reverse;
+    }
+    .dyw-xzcg-avatar {
+      flex: 0 0 38px;
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      border: 1.5px solid rgba(226, 194, 133, 0.56);
+      background: radial-gradient(circle at 30% 25%, #244842 0%, #102320 100%);
+      color: #f6e2b8;
+      font-size: 14px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      overflow: hidden;
+      padding: 0;
+    }
+    .dyw-xzcg-avatar img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .dyw-xzcg-msg-col {
+      flex: 1 1 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      align-items: flex-start;
+    }
+    .dyw-xzcg-msg.is-self .dyw-xzcg-msg-col {
+      align-items: flex-end;
+    }
+    .dyw-xzcg-sender-line {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      font-size: 12px;
+    }
+    .dyw-xzcg-sender-name {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: #e8dec8;
+    }
+    .dyw-xzcg-rank-stamp {
+      display: inline-flex;
+      align-items: center;
+      padding: 0 5px;
+      border-radius: 3px;
+      border: 1px solid rgba(238, 165, 118, 0.5);
+      background: rgba(138, 30, 26, 0.88);
+      color: #fce6c5;
+      font-size: 12px;
+      line-height: 1.35;
+    }
+    .dyw-xzcg-time-text {
+      font-size: 12px;
+      color: #8ea7a1;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Xuan-paper Cream Bubble & Hero Pine-Gold Bubble */
+    .dyw-xzcg-bubble {
+      max-width: 100%;
+      padding: 8px 11px;
+      border-radius: 4px 12px 12px 12px;
+      background: linear-gradient(180deg, #f3e6cc 0%, #e7d5b2 100%);
+      border: 1px solid rgba(217, 178, 110, 0.72);
+      color: #241b12;
+      font-size: 12.5px;
+      font-weight: 500;
+      line-height: 1.5;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+    }
+    .dyw-xzcg-msg.is-self .dyw-xzcg-bubble {
+      border-radius: 12px 4px 12px 12px;
+      background: linear-gradient(180deg, rgba(31, 68, 60, 0.96) 0%, rgba(19, 46, 41, 0.98) 100%);
+      border-color: rgba(226, 194, 133, 0.45);
+      color: #f4ebd8;
+    }
+
+    .dyw-xzcg-sys-note {
+      width: 100%;
+      text-align: center;
+      padding: 5px 10px;
+      border-radius: 6px;
+      background: rgba(226, 194, 133, 0.08);
+      border: 1px solid rgba(226, 194, 133, 0.16);
+      color: #c8d4cf;
+      font-size: 12px;
+      word-break: break-word;
+    }
+
+    /* Yaochi Red Packet Card (Cinnabar + Silk Gold) */
+    .dyw-xzcg-packet-card {
+      width: 100%;
+      max-width: 100%;
+      border-radius: 10px;
+      border: 1.5px solid rgba(239, 191, 112, 0.78);
+      background:
+        radial-gradient(circle at 85% 20%, rgba(255, 206, 115, 0.24) 0%, transparent 55%),
+        radial-gradient(circle at 18% 85%, rgba(255, 176, 86, 0.18) 0%, transparent 50%),
+        linear-gradient(135deg, #7c1512 0%, #b3261b 50%, #6d100e 100%);
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.34);
+    }
+    .dyw-xzcg-packet-card.is-opened {
+      border-color: rgba(226, 194, 133, 0.42);
+      background: linear-gradient(135deg, #4b1817 0%, #62201d 55%, #3d1312 100%);
+    }
+    .dyw-xzcg-packet-art {
+      flex: 0 0 58px;
+      width: 58px;
+      height: 58px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .dyw-xzcg-packet-body {
+      flex: 1 1 150px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .dyw-xzcg-packet-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: #fde8b2;
+      letter-spacing: 0.04em;
+      word-break: break-word;
+    }
+    .dyw-xzcg-packet-sub {
+      font-size: 12px;
+      color: #f8d4bc;
+      word-break: break-word;
+    }
+    .dyw-xzcg-packet-btn {
+      align-self: flex-start;
+      min-height: 34px;
+      padding: 5px 14px;
+      border-radius: 18px;
+      border: 1px solid #fff0c4;
+      background: linear-gradient(180deg, #f6dc9c 0%, #d4a353 100%);
+      color: #341b0b;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: transform 0.15s ease, filter 0.15s ease;
+    }
+    .dyw-xzcg-packet-btn:hover {
+      filter: brightness(1.06);
+    }
+    .dyw-xzcg-packet-card.is-opened .dyw-xzcg-packet-btn {
+      border-color: rgba(235, 200, 136, 0.45);
+      background: rgba(235, 200, 136, 0.16);
+      color: #f3dfb6;
+    }
+
+    /* Mystic Treasure Appraisal Card (Celadon Sword Aura) */
+    .dyw-xzcg-treasure-card {
+      width: 100%;
+      max-width: 100%;
+      border-radius: 10px;
+      border: 1.5px solid rgba(112, 212, 201, 0.56);
+      background:
+        radial-gradient(circle at 22% 50%, rgba(74, 218, 224, 0.24) 0%, transparent 56%),
+        radial-gradient(circle at 86% 24%, rgba(226, 194, 133, 0.18) 0%, transparent 48%),
+        linear-gradient(135deg, #0b2229 0%, #103842 52%, #0a1e25 100%);
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      cursor: pointer;
+      text-align: left;
+      transition: border-color 0.15s ease;
+    }
+    .dyw-xzcg-treasure-card:hover {
+      border-color: rgba(229, 195, 137, 0.72);
+    }
+    .dyw-xzcg-treasure-art {
+      flex: 0 0 64px;
+      width: 64px;
+      height: 54px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .dyw-xzcg-treasure-body {
+      flex: 1 1 150px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .dyw-xzcg-treasure-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: #f4e3bc;
+      word-break: break-word;
+    }
+    .dyw-xzcg-treasure-meta {
+      font-size: 12px;
+      color: #a9e6e0;
+      word-break: break-word;
+    }
+
+    /* Bottom Action Strip & Composer */
+    .dyw-xzcg-tools {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+      padding-top: 6px;
+      border-top: 1px solid rgba(226, 194, 133, 0.18);
+    }
+    .dyw-xzcg-tool-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .dyw-xzcg-tool-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      min-height: 36px;
+      padding: 5px 10px;
+      border-radius: 18px;
+      border: 1px solid rgba(226, 194, 133, 0.36);
+      background: rgba(15, 34, 31, 0.9);
+      color: #f4e4c2;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color 0.15s ease, border-color 0.15s ease;
+    }
+    .dyw-xzcg-tool-btn:hover {
+      background: rgba(226, 194, 133, 0.18);
+      border-color: rgba(226, 194, 133, 0.62);
+    }
+    .is-mobile-mode .dyw-xzcg-tool-btn {
+      min-height: 40px;
+      flex: 1 1 auto;
+    }
+
+    /* Buffer-Only Toggle Switch */
+    .dyw-xzcg-switch-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 36px;
+      padding: 4px 10px;
+      border-radius: 18px;
+      border: 1px solid rgba(226, 194, 133, 0.3);
+      background: rgba(12, 28, 26, 0.9);
+      color: #dce5e0;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .is-mobile-mode .dyw-xzcg-switch-btn {
+      min-height: 40px;
+    }
+    .dyw-xzcg-switch-track {
+      width: 32px;
+      height: 18px;
+      border-radius: 9px;
+      background: rgba(255, 255, 255, 0.18);
+      border: 1px solid rgba(226, 194, 133, 0.42);
+      position: relative;
+      display: inline-block;
+      flex: 0 0 auto;
+    }
+    .dyw-xzcg-switch-btn.is-on .dyw-xzcg-switch-track {
+      background: rgba(90, 210, 186, 0.48);
+    }
+    .dyw-xzcg-switch-knob {
+      position: absolute;
+      top: 1px;
+      left: 2px;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #f8eed7;
+      transition: transform 0.15s ease;
+    }
+    .dyw-xzcg-switch-btn.is-on .dyw-xzcg-switch-knob {
+      transform: translateX(13px);
+    }
+
+    /* Lotus Quick Drawer */
+    .dyw-xzcg-lotus-drawer {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px;
+      border-radius: 8px;
+      border: 1px solid rgba(226, 194, 133, 0.24);
+      background: rgba(10, 24, 22, 0.92);
+    }
+    .dyw-xzcg-quick-phrases {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    /* Bottom Composer Row */
+    .dyw-xzcg-composer {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      width: 100%;
+    }
+    .dyw-xzcg-lotus-btn {
+      flex: 0 0 38px;
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      border: 1px solid rgba(226, 194, 133, 0.42);
+      background: radial-gradient(circle at 50% 40%, #1d3c36 0%, #0d201d 100%);
+      color: #f3dfb6;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .dyw-xzcg-lotus-btn.is-active {
+      border-color: #f3d28e;
+      background: rgba(226, 194, 133, 0.22);
+    }
+    .is-mobile-mode .dyw-xzcg-lotus-btn {
+      flex: 0 0 40px;
+      width: 40px;
+      height: 40px;
+    }
+    .dyw-xzcg-input {
+      flex: 1 1 130px;
+      width: 100%;
+      min-height: 38px;
+      padding: 6px 11px;
+      border-radius: 19px;
+      border: 1px solid rgba(226, 194, 133, 0.34);
+      background: rgba(7, 16, 15, 0.9);
+      color: #f1eadc;
+      font-size: 12.5px;
+      outline: none;
+    }
+    .dyw-xzcg-input:focus {
+      border-color: rgba(235, 200, 130, 0.72);
+    }
+    .is-mobile-mode .dyw-xzcg-input {
+      min-height: 40px;
+    }
+    .dyw-xzcg-send-btn {
+      flex: 0 0 auto;
+      min-height: 38px;
+      padding: 6px 14px;
+      border-radius: 19px;
+      border: 1px solid #f7e4b6;
+      background: linear-gradient(180deg, #ecd094 0%, #c89a4d 100%);
+      color: #21160b;
+      font-size: 12.5px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+    }
+    .dyw-xzcg-send-btn:hover {
+      filter: brightness(1.06);
+    }
+    .is-mobile-mode .dyw-xzcg-send-btn {
+      min-height: 40px;
+    }
+
+    /* Secondary Sub-Views (World Bounties, Sect Sign-in, Members, Inbox) */
+    .dyw-xzcg-subview {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      width: 100%;
+      max-height: 390px;
+      overflow-y: auto;
+      overflow-x: hidden;
+    }
+    .dyw-xzcg.is-big-shell .dyw-xzcg-subview {
+      flex: 1 1 auto;
+      max-height: none;
+      min-height: 0;
+    }
+    .dyw-xzcg-card {
+      width: 100%;
+      border-radius: 9px;
+      border: 1px solid rgba(226, 194, 133, 0.22);
+      background: rgba(13, 29, 27, 0.84);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .dyw-xzcg-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .dyw-xzcg-card-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #f4e2bc;
+      word-break: break-word;
+    }
+    .dyw-xzcg-muted {
+      font-size: 12px;
+      color: #a6bcb5;
+      word-break: break-word;
+    }
+    .dyw-xzcg-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      min-height: 34px;
+      padding: 5px 11px;
+      border-radius: 7px;
+      border: 1px solid rgba(226, 194, 133, 0.36);
+      background: rgba(226, 194, 133, 0.14);
+      color: #f6e6c2;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .dyw-xzcg-btn:hover {
+      background: rgba(226, 194, 133, 0.24);
+    }
+    .dyw-xzcg-btn.is-jade {
+      border-color: rgba(90, 210, 186, 0.44);
+      background: rgba(90, 210, 186, 0.14);
+      color: #cbf7ee;
+    }
+    .dyw-xzcg-btn.is-gold {
+      border-color: #f4dfae;
+      background: linear-gradient(180deg, #ebd094 0%, #c6984d 100%);
+      color: #21160b;
+    }
+    .dyw-xzcg-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .is-mobile-mode .dyw-xzcg-btn {
+      min-height: 40px;
+    }
+    .dyw-xzcg-btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    /* Big-Screen Multi-Column Grid (Desktop 3-col / Mobile 1-col) */
+    .dyw-xzcg-big-layout {
+      display: grid;
+      gap: 10px;
+      width: 100%;
+      flex: 1 1 auto;
+      min-height: 0;
+    }
+    .is-desktop-mode .dyw-xzcg-big-layout {
+      grid-template-columns: 172px minmax(0, 1fr);
+      overflow: hidden;
+    }
+    .is-desktop-mode .dyw-xzcg-big-layout.has-drawer {
+      grid-template-columns: 146px minmax(0, 1fr) 224px;
+    }
+    .is-mobile-mode .dyw-xzcg-big-layout {
+      grid-template-columns: minmax(0, 1fr);
+      overflow-y: auto;
+    }
+    .dyw-xzcg-big-col {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-height: 0;
+      border-radius: 9px;
+      border: 1px solid rgba(226, 194, 133, 0.2);
+      background: rgba(11, 25, 23, 0.88);
+      padding: 10px;
+      overflow-y: auto;
+      overflow-x: hidden;
+    }
+    .is-mobile-mode .dyw-xzcg-big-rail {
+      display: none;
+    }
+
+    /* Left Immortal Rail inside Big-Screen Modal */
+    .dyw-xzcg-rail-card {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px;
+      border-radius: 8px;
+      border: 1px solid rgba(226, 194, 133, 0.22);
+      background: linear-gradient(135deg, rgba(20, 44, 40, 0.92) 0%, rgba(11, 26, 24, 0.94) 100%);
+      color: #f2e4c7;
+      cursor: pointer;
+      text-align: left;
+      width: 100%;
+    }
+    .dyw-xzcg-rail-card:hover {
+      border-color: rgba(235, 200, 130, 0.56);
+    }
+
+    /* Form controls inside SubModal or Big-Screen side drawer */
+    .dyw-xzcg-modal {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      width: 100%;
+      font-size: 12.5px;
+      color: #ebe6dd;
+    }
+    .dyw-xzcg-field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      width: 100%;
+    }
+    .dyw-xzcg-label {
+      font-size: 12px;
+      color: #b4c8c1;
+      font-weight: 600;
+    }
+    .dyw-xzcg-select,
+    .dyw-xzcg-field-input {
+      width: 100%;
+      min-height: 36px;
+      padding: 6px 10px;
+      border-radius: 7px;
+      border: 1px solid rgba(226, 194, 133, 0.3);
+      background: rgba(7, 16, 15, 0.92);
+      color: #f2eadb;
+      font-size: 12.5px;
+      outline: none;
+    }
+    .dyw-xzcg-stones-mini {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(78px, 1fr));
+      gap: 6px;
+      width: 100%;
+    }
+    .dyw-xzcg-stone-pill {
+      padding: 6px 8px;
+      border-radius: 7px;
+      border: 1px solid rgba(226, 194, 133, 0.18);
+      background: rgba(7, 16, 15, 0.72);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .dyw-xzcg-stone-num {
+      font-size: 13px;
+      font-weight: 700;
+      color: #f4dfae;
+      font-variant-numeric: tabular-nums;
+    }
+  `,
+
+  getBadge(bridge) {
+    const st = bridge.getWidgetState();
+    const pending = bridge.getPendingActions();
+    if (pending.length > 0) return String(pending.length);
+    const msgs = Array.isArray(st?.messages) ? st.messages : [];
+    const unopened = msgs.filter((m) => m.type === 'redpacket' && !m.opened).length;
+    if (unopened > 0) return String(unopened);
+    const unread = Number(st?.unreadCount || 0);
+    return unread > 0 ? String(unread) : true;
+  },
+
+  mount(rootEl, bridge, ctx) {
+    const STONE_KEYS = ['下品灵石', '中品灵石', '上品灵石', '极品灵石', '仙石'];
+
+    const CORE_MEMBERS = [
+      {
+        name: '九天玄女',
+        title: '真仙',
+        realm: '真仙后期',
+        sect: '瑶池仙宫',
+        bio: '掌瑶池琼浆与星辰阵道，常在群内撒下瑶池红包提携后辈。',
+        glyph: '玄',
+      },
+      {
+        name: '清虚仙子',
+        title: '大乘',
+        realm: '大乘中期',
+        sect: '清虚道庭',
+        bio: '精通炼丹鉴宝，对上古药材与护心灵玉颇有研究。',
+        glyph: '清',
+      },
+      {
+        name: '凤焰仙尊',
+        title: '合体',
+        realm: '合体圆满',
+        sect: '离火神殿',
+        bio: '性情爽烈，收藏诸多火系灵材与上古器胚，出手阔绰。',
+        glyph: '凤',
+      },
+      {
+        name: '天南老魔',
+        title: '化神',
+        realm: '化神后期',
+        sect: '天南散修盟',
+        bio: '消息最灵通的跨界老怪，成日在群里蹲守奇珍异宝与剑胎残片。',
+        glyph: '魔',
+      },
+      {
+        name: '玄天剑君',
+        title: '合体',
+        realm: '合体中期',
+        sect: '玄天剑宗',
+        bio: '剑痴一位，常晒出本命剑胎邀诸天道友品鉴切磋。',
+        glyph: '剑',
+      },
+    ];
+
+    const QUICK_PHRASES = [
+      '诸位道友早安，今日可有人出丹药法宝？',
+      '@九天玄女 多谢仙子瑶池红包，祝仙子大道长青！',
+      '@玄天剑君 剑君这柄剑胎寒芒摄人，可愿易物？',
+      '在下刚闭关出关，冒泡混个脸熟。',
+    ];
+
+    const DEFAULT_MESSAGES = [
+      {
+        id: 'seed_msg_1',
+        type: 'text',
+        sender: '天南老魔',
+        rank: '化神',
+        time: '戌时初',
+        text: '群里有谁出宝？老夫刚收了几瓶太虚灵液，拿灵石或剑胎来换！',
+      },
+      {
+        id: 'seed_pkt_1',
+        type: 'redpacket',
+        sender: '九天玄女',
+        rank: '真仙',
+        time: '戌时初',
+        packetTitle: '瑶池红包',
+        packetMode: 'lucky',
+        targetName: '',
+        rewardItem: '下品灵石',
+        rewardQty: 120,
+        bonusItem: '青灵凝元丹',
+        bonusQty: 1,
+        opened: false,
+        claims: [
+          { name: '天南老魔', detail: '88 下品灵石' },
+          { name: '清虚仙子', detail: '106 下品灵石' },
+        ],
+      },
+      {
+        id: 'seed_trs_1',
+        type: 'treasure',
+        sender: '玄天剑君',
+        rank: '合体',
+        time: '戌时一刻',
+        treasureName: '玄天剑胎 · 鉴宝灵卡',
+        itemName: '玄天剑胎',
+        itemKind: '器物',
+        grade: '天阶下品',
+        artifactType: '剑胚',
+        costStone: '上品灵石',
+        costQty: 2,
+        desc: '剑脊凝结玄天庚金剑气，温养百年可晋升本命仙剑。',
+        exchanged: false,
+      },
+    ];
+
+    const DEFAULT_BOUNTIES = [
+      {
+        id: 'bounty_1',
+        publisher: '天南老魔',
+        rank: '化神',
+        title: '求购千年寒潭玉露',
+        costItem: '寒潭玉露',
+        costQty: 1,
+        rewardKind: '功法',
+        rewardName: '太虚剑意残卷',
+        rewardDesc: '天南老魔珍藏的跨界剑道残篇，研习可大幅增幅剑诀威力。',
+        rewardStone: '下品灵石',
+        rewardStoneQty: 220,
+        done: false,
+      },
+      {
+        id: 'bounty_2',
+        publisher: '凤焰仙尊',
+        rank: '合体',
+        title: '离火神殿器胚易物',
+        costItem: '中品灵石',
+        costQty: 10,
+        rewardKind: '器物',
+        rewardName: '赤凰焚天羽',
+        rewardDesc: '真凰遗羽炼制的火系法宝，护身焚邪两相宜。',
+        rewardStone: '',
+        rewardStoneQty: 0,
+        done: false,
+      },
+      {
+        id: 'bounty_3',
+        publisher: '清虚仙子',
+        rank: '大乘',
+        title: '丹峰急需青灵凝元丹',
+        costItem: '青灵凝元丹',
+        costQty: 1,
+        rewardKind: '灵石',
+        rewardName: '上品灵石',
+        rewardDesc: '清虚仙子以高纯度上品灵石溢价收购，并赠 40 群积分。',
+        rewardStone: '上品灵石',
+        rewardStoneQty: 4,
+        rewardPoints: 40,
+        done: false,
+      },
+    ];
+
+    const POINTS_SHOP = [
+      {
+        id: 'pts_talisman',
+        name: '九转护心符',
+        costPoints: 30,
+        kind: '储物袋',
+        desc: '仙盟秘制护心玄符，危急关头可稳固道心。',
+      },
+      {
+        id: 'pts_stone',
+        name: '上品灵石 ×2',
+        costPoints: 45,
+        kind: '灵石',
+        stoneKey: '上品灵石',
+        qty: 2,
+        desc: '以群积分兑换两枚高纯度上品灵石。',
+      },
+      {
+        id: 'pts_art',
+        name: '太清养神诀',
+        costPoints: 60,
+        kind: '功法',
+        desc: '群主亲授神识吐纳法门，常修可令神念澄明。',
+      },
+    ];
+
+    // Pure SVG <path> art assets (zero external URLs, zero <text> below 12px)
+    const SVG_POUCH = `
+      <svg viewBox="0 0 64 64" width="54" height="54" aria-hidden="true">
+        <defs>
+          <radialGradient id="dywXzcgPouch" cx="38%" cy="35%" r="65%">
+            <stop offset="0%" stop-color="#f25738"/>
+            <stop offset="55%" stop-color="#b91e19"/>
+            <stop offset="100%" stop-color="#6b0d0c"/>
+          </radialGradient>
+        </defs>
+        <path d="M23 14 C25 8 39 8 41 14 L38 21 L26 21 Z" fill="#d99a3e" stroke="#fce2a6" stroke-width="1.5"/>
+        <path d="M22 22 C11 28 9 47 18 55 C25 60 39 60 46 55 C55 47 53 28 42 22 Z" fill="url(#dywXzcgPouch)" stroke="#f5cf84" stroke-width="1.8"/>
+        <path d="M21 23 Q32 27 43 23" fill="none" stroke="#fce2a6" stroke-width="2.5" stroke-linecap="round"/>
+        <path d="M32 31 L39 39 L32 47 L25 39 Z" fill="none" stroke="#f8d88d" stroke-width="1.8"/>
+        <circle cx="32" cy="39" r="3" fill="#fce2a6"/>
+      </svg>
+    `;
+
+    const SVG_SWORD = `
+      <svg viewBox="0 0 72 56" width="62" height="48" aria-hidden="true">
+        <defs>
+          <linearGradient id="dywXzcgBlade" x1="0%" y1="100%" x2="100%" y2="0%">
+            <stop offset="0%" stop-color="#2ea3b8"/>
+            <stop offset="55%" stop-color="#8bf7ff"/>
+            <stop offset="100%" stop-color="#ffffff"/>
+          </linearGradient>
+        </defs>
+        <path d="M10 46 C22 40 44 26 62 10" fill="none" stroke="rgba(120,240,255,0.35)" stroke-width="9" stroke-linecap="round"/>
+        <path d="M19 42 L59 9 L53 19 L23 45 Z" fill="url(#dywXzcgBlade)" stroke="#d9fcff" stroke-width="1"/>
+        <path d="M17 34 L27 45" stroke="#f0cd87" stroke-width="3" stroke-linecap="round"/>
+        <path d="M12 49 L21 40" stroke="#c89a4d" stroke-width="3.2" stroke-linecap="round"/>
+        <circle cx="11" cy="50" r="2.6" fill="#f7e2b2"/>
+      </svg>
+    `;
+
+    const SVG_USERS = `
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#ecd094" stroke-width="1.8" aria-hidden="true">
+        <circle cx="9" cy="8" r="3.2"/>
+        <path d="M3.5 18.5 C4 14.8 14 14.8 14.5 18.5" stroke-linecap="round"/>
+        <circle cx="16.2" cy="9.2" r="2.5"/>
+        <path d="M15 15.2 C18.2 15.4 20.4 16.8 20.8 18.5" stroke-linecap="round"/>
+      </svg>
+    `;
+
+    const SVG_LOTUS = `
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#f2d699" stroke-width="1.6" aria-hidden="true">
+        <path d="M12 4 C14.5 8 14.5 13 12 17 C9.5 13 9.5 8 12 4 Z" fill="rgba(242,214,153,0.2)"/>
+        <path d="M12 17 C8 16 5 12.5 5 8.5 C8.5 9.5 10.8 12.5 12 17 Z"/>
+        <path d="M12 17 C16 16 19 12.5 19 8.5 C15.5 9.5 13.2 12.5 12 17 Z"/>
+        <path d="M4 18.5 Q12 20.5 20 18.5" stroke-linecap="round"/>
+      </svg>
+    `;
+
+    const SVG_SEND = `
+      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <path d="M21 3 L10 14"/>
+        <path d="M21 3 L14 21 L10 14 L3 10 Z"/>
+      </svg>
+    `;
+
+    const esc = (raw) =>
+      String(raw ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+
+    const unwrapVal = (v) =>
+      Array.isArray(v) && v.length === 2 && typeof v[1] === 'string' ? v[0] : v;
+
+    const getBagQty = (stat, key) => {
+      const bag = unwrapVal(stat?.主角?.储物袋) || {};
+      const item = unwrapVal(bag[key]);
+      const qty = Number(unwrapVal(item?.数量));
+      return Number.isFinite(qty) && qty > 0 ? Math.floor(qty) : 0;
+    };
+
+    const ensureState = () => {
+      const st = bridge.getWidgetState() || {};
+      if (st.initialized) return st;
+      const seeded = {
+        initialized: true,
+        activeChannel: 'chat',
+        rosterExpanded: false,
+        lotusOpen: false,
+        bufferOnly: true,
+        points: 80,
+        lastSignInTime: '',
+        unreadCount: 1,
+        memberCount: 128,
+        messages: DEFAULT_MESSAGES,
+        bounties: DEFAULT_BOUNTIES,
+        inboxLogs: [
+          {
+            id: 'init_log',
+            time: '戌时初',
+            text: '已连通诸天万界「真·诸天聊天群」，九天玄女正在发放瑶池红包。',
+          },
+        ],
+        pendingRefunds: [],
+        floorSnapshots: {},
+        rollbacks: [],
+      };
+      return bridge.setWidgetState(seeded);
+    };
+
+    // Local runtime state for Big-Screen Modal anti-collision routing
+    let bigScreenOpen = false;
+    let bigScreenBodyEl = null;
+    let bigScreenPanel = null; // null | { kind: 'send-packet' | 'show-treasure' | 'packet-detail' | 'treasure-detail' | 'member-card', data?: any }
+    let bigScreenEscHandler = null;
+    let draftInputValue = '';
+
+    const getAllRosterMembers = (stat) => {
+      const list = CORE_MEMBERS.map((m) => ({
+        ...m,
+        source: '诸天群友',
+        bondText: '群内道友',
+        portraitUrl: '',
+      }));
+      const addFromStat = (record, groupLabel, bondKey) => {
+        if (!record || typeof record !== 'object') return;
+        for (const [name, raw] of Object.entries(record)) {
+          if (!name || name.startsWith('$')) continue;
+          const info = unwrapVal(raw);
+          if (!info || typeof info !== 'object') continue;
+          if (list.some((x) => x.name === name)) continue;
+          const resolved = bridge.resolvePortrait?.(name, { statData: stat }) || {};
+          list.push({
+            name,
+            title: groupLabel,
+            realm: String(unwrapVal(info.境界) || '未知境界'),
+            sect: String(unwrapVal(info.头衔) || unwrapVal(info.背景) || groupLabel),
+            bio: String(unwrapVal(info.性格) || unwrapVal(info.描述) || '同界同行道友。'),
+            glyph: name.slice(0, 1),
+            source: groupLabel,
+            bondText: `${bondKey} ${String(unwrapVal(info[bondKey]) ?? '—')}`,
+            portraitUrl: resolved.url || '',
+          });
+        }
+      };
+      addFromStat(unwrapVal(stat?.道侣), '道侣', '亲密');
+      addFromStat(unwrapVal(stat?.人物), '人物', '好感');
+      return list;
+    };
+
+    const recordPendingRefund = (refundEntry, logText) => {
+      const worldTime = String(unwrapVal(bridge.getStatData()?.世界?.当前时间) || '方才');
+      const shortTime = worldTime.split('·').pop()?.trim() || '方才';
+      bridge.setWidgetState((prev) => {
+        const nextRefunds = Array.isArray(prev?.pendingRefunds) ? [...prev.pendingRefunds] : [];
+        nextRefunds.push(refundEntry);
+        const nextLogs = Array.isArray(prev?.inboxLogs) ? [...prev.inboxLogs] : [];
+        if (logText) {
+          nextLogs.unshift({
+            id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+            time: shortTime,
+            text: logText,
+          });
+        }
+        return {
+          ...prev,
+          pendingRefunds: nextRefunds,
+          inboxLogs: nextLogs.slice(0, 24),
+        };
+      });
+    };
+
+    const appendMessage = (msg) => {
+      bridge.setWidgetState((prev) => {
+        const msgs = Array.isArray(prev?.messages) ? [...prev.messages] : [];
+        msgs.push(msg);
+        return {
+          ...prev,
+          messages: msgs.slice(-40),
+        };
+      });
+    };
+
+    const dispatchAction = async (record) => {
+      const st = ensureState();
+      await bridge.enqueueAction(record, { immediate: !st.bufferOnly });
+    };
+
+    const refreshAllViews = () => {
+      renderInlineView();
+      if (bigScreenOpen && bigScreenBodyEl) {
+        renderBigScreenView();
+      }
+    };
+
+    // Action: Send chat message
+    const handleSendChat = async (rawText) => {
+      const text = String(rawText || '').trim();
+      if (!text) {
+        bridge.notify('warning', '请先输入传讯内容');
+        return;
+      }
+      try {
+        const stat = bridge.getStatData();
+        const heroName = String(unwrapVal(stat?.主角?.姓名) || '我');
+        const heroRealm = String(unwrapVal(stat?.主角?.境界) || '修士').split('（')[0];
+        const worldTime = String(unwrapVal(stat?.世界?.当前时间) || '方才');
+        const shortTime = worldTime.split('·').pop()?.trim() || '方才';
+        const msgId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        draftInputValue = '';
+
+        appendMessage({
+          id: msgId,
+          type: 'text',
+          sender: heroName,
+          rank: heroRealm.slice(0, 4),
+          time: shortTime,
+          text,
+          isSelf: true,
+        });
+        recordPendingRefund({ messageIdsAdded: [msgId] }, `你在群内传讯：「${text.slice(0, 24)}」`);
+        await dispatchAction({
+          kind: 'chat',
+          sender: heroName,
+          text: `${heroName}在诸天聊天群发言：「${text}」`,
+        });
+        bridge.notify('success', ensureState().bufferOnly ? '传讯已记入单通道缓冲，待下轮群友回应' : '已即时发往诸天聊天群');
+        refreshAllViews();
+      } catch (err) {
+        bridge.notify('error', `发送群传讯失败：${err?.message || '未知异常'}`);
+      }
+    };
+
+    // Action: Open Red Packet
+    const handleOpenRedPacket = async (msgId) => {
+      try {
+        const st = ensureState();
+        const msgs = Array.isArray(st.messages) ? [...st.messages] : [];
+        const idx = msgs.findIndex((m) => m.id === msgId);
+        if (idx < 0) return;
+        const pkt = msgs[idx];
+        if (pkt.opened) {
+          openDetailOrDrawer('packet-detail', { msgId });
+          return;
+        }
+        const stat = bridge.getStatData();
+        const heroName = String(unwrapVal(stat?.主角?.姓名) || '我');
+        const rewardItem = String(pkt.rewardItem || '下品灵石');
+        const rewardQty = Math.max(1, Number(pkt.rewardQty || 60));
+        const bonusItem = String(pkt.bonusItem || '');
+        const bonusQty = Math.max(0, Number(pkt.bonusQty || 0));
+
+        const res = await bridge.mutateStatData((draft) => {
+          if (!draft.主角) draft.主角 = {};
+          if (!draft.主角.储物袋) draft.主角.储物袋 = {};
+          const curMain = Number(draft.主角.储物袋[rewardItem]?.数量 || 0);
+          draft.主角.储物袋[rewardItem] = {
+            描述: draft.主角.储物袋[rewardItem]?.描述 || `来自诸天聊天群「${pkt.packetTitle}」的灵石/灵物`,
+            数量: curMain + rewardQty,
+          };
+          if (bonusItem && bonusQty > 0) {
+            const curBonus = Number(draft.主角.储物袋[bonusItem]?.数量 || 0);
+            draft.主角.储物袋[bonusItem] = {
+              描述: draft.主角.储物袋[bonusItem]?.描述 || `来自诸天聊天群「${pkt.packetTitle}」的附赠灵物`,
+              数量: curBonus + bonusQty,
+            };
+          }
+        });
+        if (!res?.ok) return;
+
+        const gainLabel = bonusItem && bonusQty > 0
+          ? `${rewardQty} ${rewardItem} + ${bonusQty} ${bonusItem}`
+          : `${rewardQty} ${rewardItem}`;
+
+        msgs[idx] = {
+          ...pkt,
+          opened: true,
+          claims: [
+            ...(Array.isArray(pkt.claims) ? pkt.claims : []),
+            { name: heroName, detail: gainLabel, isSelf: true },
+          ],
+        };
+        bridge.setWidgetState((prev) => ({
+          ...prev,
+          messages: msgs,
+          unreadCount: Math.max(0, Number(prev?.unreadCount || 0) - 1),
+        }));
+
+        const bagDeltas = { [rewardItem]: -rewardQty };
+        if (bonusItem && bonusQty > 0) {
+          bagDeltas[bonusItem] = (bagDeltas[bonusItem] || 0) - bonusQty;
+        }
+        recordPendingRefund(
+          {
+            bagDeltas,
+            reopenPacketIds: [msgId],
+          },
+          `拆开「${pkt.packetTitle}」，实得 ${gainLabel}`
+        );
+        await dispatchAction({
+          kind: 'open-packet',
+          packetTitle: pkt.packetTitle,
+          gain: gainLabel,
+          text: `${heroName}拆开了${pkt.sender}的「${pkt.packetTitle}」，抢得 ${gainLabel}`,
+        });
+        bridge.notify('success', `已拆开「${pkt.packetTitle}」，入账 ${gainLabel}`);
+        refreshAllViews();
+      } catch (err) {
+        bridge.notify('error', `拆开红包失败：${err?.message || '未知异常'}`);
+      }
+    };
+
+    // Action: Send Red Packet (deduct real stones or bag item)
+    const handleCreateRedPacket = async ({ title, mode, targetName, itemKey, qty }) => {
+      const cleanQty = Math.floor(Number(qty || 0));
+      if (!itemKey || !Number.isFinite(cleanQty) || cleanQty <= 0) {
+        bridge.notify('warning', '请输入大于 0 的灵石或灵物数量');
+        return false;
+      }
+      try {
+        const stat = bridge.getStatData();
+        const available = getBagQty(stat, itemKey);
+        if (available < cleanQty) {
+          bridge.notify('warning', `储物袋中「${itemKey}」仅有 ${available}，不足 ${cleanQty}`);
+          return false;
+        }
+        const heroName = String(unwrapVal(stat?.主角?.姓名) || '我');
+        const heroRealm = String(unwrapVal(stat?.主角?.境界) || '修士').split('（')[0];
+        const worldTime = String(unwrapVal(stat?.世界?.当前时间) || '方才');
+        const shortTime = worldTime.split('·').pop()?.trim() || '方才';
+
+        const res = await bridge.mutateStatData((draft) => {
+          if (!draft.主角?.储物袋?.[itemKey]) return;
+          const cur = Number(draft.主角.储物袋[itemKey].数量 || 0);
+          draft.主角.储物袋[itemKey].数量 = cur - cleanQty;
+        });
+        if (!res?.ok) return false;
+
+        const pktId = `pkt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const cleanTitle = String(title || '').trim() || (mode === 'exclusive' && targetName ? `致${targetName}专属灵包` : '大道贺喜红包');
+
+        appendMessage({
+          id: pktId,
+          type: 'redpacket',
+          sender: heroName,
+          rank: heroRealm.slice(0, 4),
+          time: shortTime,
+          isSelf: true,
+          packetTitle: cleanTitle,
+          packetMode: mode === 'exclusive' ? 'exclusive' : 'lucky',
+          targetName: mode === 'exclusive' ? String(targetName || '') : '',
+          rewardItem: itemKey,
+          rewardQty: cleanQty,
+          bonusItem: '',
+          bonusQty: 0,
+          opened: true,
+          claims: [{ name: '群友抢包中', detail: `总额 ${cleanQty} ${itemKey}` }],
+        });
+
+        recordPendingRefund(
+          {
+            bagDeltas: { [itemKey]: cleanQty },
+            messageIdsAdded: [pktId],
+          },
+          `发出${mode === 'exclusive' ? `专属(@${targetName})` : '拼手气'}红包「${cleanTitle}」：${cleanQty} ${itemKey}`
+        );
+        await dispatchAction({
+          kind: 'send-packet',
+          packetId: pktId,
+          packetTitle: cleanTitle,
+          mode,
+          targetName: targetName || '',
+          itemKey,
+          qty: cleanQty,
+          text: `${heroName}在诸天聊天群发出${mode === 'exclusive' ? `给${targetName}的专属` : '拼手气'}红包「${cleanTitle}」（${cleanQty} ${itemKey}）`,
+        });
+        bridge.notify('success', `已扣除 ${cleanQty} ${itemKey} 并发出「${cleanTitle}」`);
+        refreshAllViews();
+        return true;
+      } catch (err) {
+        bridge.notify('error', `发红包失败：${err?.message || '未知异常'}`);
+        return false;
+      }
+    };
+
+    // Action: Showcase treasure from protagonist's real 器物 / 功法 / 储物袋
+    const handleShowcaseTreasure = async ({ category, itemName, askPriceStone, askPriceQty, note }) => {
+      if (!itemName) {
+        bridge.notify('warning', '请选择要晒出的灵宝或功法');
+        return false;
+      }
+      try {
+        const stat = bridge.getStatData();
+        const heroName = String(unwrapVal(stat?.主角?.姓名) || '我');
+        const heroRealm = String(unwrapVal(stat?.主角?.境界) || '修士').split('（')[0];
+        const worldTime = String(unwrapVal(stat?.世界?.当前时间) || '方才');
+        const shortTime = worldTime.split('·').pop()?.trim() || '方才';
+
+        let grade = '灵品';
+        let desc = String(note || '').trim();
+        if (category === '器物') {
+          const obj = unwrapVal(stat?.主角?.器物?.[itemName]) || {};
+          grade = String(unwrapVal(obj.等级) || '玄阶法宝');
+          if (!desc) desc = String(unwrapVal(obj.描述) || '主角随身祭炼的灵器法宝。');
+        } else if (category === '功法') {
+          const obj = unwrapVal(stat?.主角?.功法?.[itemName]) || {};
+          grade = String(unwrapVal(obj.境界) || '珍稀功法');
+          if (!desc) desc = String(unwrapVal(obj.描述) || '玄妙非凡的修真法门。');
+        } else {
+          const obj = unwrapVal(stat?.主角?.储物袋?.[itemName]) || {};
+          grade = `存量 ${Number(unwrapVal(obj.数量) || 1)}`;
+          if (!desc) desc = String(unwrapVal(obj.描述) || '储物袋珍藏灵物。');
+        }
+
+        const msgId = `trs_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        appendMessage({
+          id: msgId,
+          type: 'treasure',
+          sender: heroName,
+          rank: heroRealm.slice(0, 4),
+          time: shortTime,
+          isSelf: true,
+          treasureName: `${itemName} · 鉴宝灵卡`,
+          itemName,
+          itemKind: category,
+          grade,
+          costStone: askPriceStone || '中品灵石',
+          costQty: Math.max(0, Math.floor(Number(askPriceQty || 0))),
+          desc,
+          exchanged: false,
+          isHeroShowcase: true,
+        });
+        recordPendingRefund(
+          { messageIdsAdded: [msgId] },
+          `在群内晒出${category}「${itemName}」求诸天道友品鉴`
+        );
+        await dispatchAction({
+          kind: 'showcase',
+          category,
+          itemName,
+          grade,
+          text: `${heroName}在诸天聊天群晒出${category}「${itemName}」（${grade}）邀群友鉴宝估价`,
+        });
+        bridge.notify('success', `已晒出「${itemName} · 鉴宝灵卡」并入队等待群友品评`);
+        refreshAllViews();
+        return true;
+      } catch (err) {
+        bridge.notify('error', `晒宝失败：${err?.message || '未知异常'}`);
+        return false;
+      }
+    };
+
+    // Action: Exchange for a group member's treasure card
+    const handleBuyTreasureCard = async (msgId) => {
+      try {
+        const st = ensureState();
+        const msgs = Array.isArray(st.messages) ? [...st.messages] : [];
+        const idx = msgs.findIndex((m) => m.id === msgId);
+        if (idx < 0) return false;
+        const card = msgs[idx];
+        if (card.exchanged || card.isHeroShowcase) return false;
+
+        const stat = bridge.getStatData();
+        const costStone = String(card.costStone || '上品灵石');
+        const costQty = Math.max(1, Number(card.costQty || 1));
+        if (getBagQty(stat, costStone) < costQty) {
+          bridge.notify('warning', `${costStone}不足 ${costQty}，暂无法与${card.sender}易物`);
+          return false;
+        }
+
+        const itemName = String(card.itemName || card.treasureName);
+        const res = await bridge.mutateStatData((draft) => {
+          if (!draft.主角) draft.主角 = {};
+          if (!draft.主角.储物袋) draft.主角.储物袋 = {};
+          draft.主角.储物袋[costStone].数量 = Number(draft.主角.储物袋[costStone]?.数量 || 0) - costQty;
+          if (!draft.主角.器物) draft.主角.器物 = {};
+          draft.主角.器物[itemName] = {
+            等级: String(card.grade || '天阶下品'),
+            类型: String(card.artifactType || '法宝'),
+            损耗度: 0,
+            状态: '完好',
+            描述: String(card.desc || '自诸天聊天群易物所得珍品。'),
+          };
+        });
+        if (!res?.ok) return false;
+
+        msgs[idx] = { ...card, exchanged: true };
+        bridge.setWidgetState((prev) => ({ ...prev, messages: msgs }));
+        recordPendingRefund(
+          {
+            bagDeltas: { [costStone]: costQty },
+            removedArtifacts: [itemName],
+            revertTreasureIds: [msgId],
+          },
+          `花费 ${costQty} ${costStone} 购入器物「${itemName}」`
+        );
+        await dispatchAction({
+          kind: 'trade-treasure',
+          seller: card.sender,
+          itemName,
+          cost: `${costQty} ${costStone}`,
+          text: `与群友${card.sender}完成鉴宝交割，以 ${costQty} ${costStone} 购得器物「${itemName}」`,
+        });
+        bridge.notify('success', `已购入器物「${itemName}」并收入主角器物栏`);
+        refreshAllViews();
+        return true;
+      } catch (err) {
+        bridge.notify('error', `易物交割失败：${err?.message || '未知异常'}`);
+        return false;
+      }
+    };
+
+    // Action: Complete World Bounty
+    const handleCompleteBounty = async (bountyId) => {
+      try {
+        const st = ensureState();
+        const bounties = Array.isArray(st.bounties) ? [...st.bounties] : [];
+        const idx = bounties.findIndex((b) => b.id === bountyId);
+        if (idx < 0 || bounties[idx].done) return;
+        const b = bounties[idx];
+        const stat = bridge.getStatData();
+
+        if (getBagQty(stat, b.costItem) < b.costQty) {
+          bridge.notify('warning', `储物袋「${b.costItem}」不足 ${b.costQty}，无法交付悬赏`);
+          return;
+        }
+
+        const res = await bridge.mutateStatData((draft) => {
+          if (!draft.主角) draft.主角 = {};
+          if (!draft.主角.储物袋) draft.主角.储物袋 = {};
+          draft.主角.储物袋[b.costItem].数量 = Number(draft.主角.储物袋[b.costItem]?.数量 || 0) - b.costQty;
+
+          if (b.rewardStone && Number(b.rewardStoneQty) > 0) {
+            const curS = Number(draft.主角.储物袋[b.rewardStone]?.数量 || 0);
+            draft.主角.储物袋[b.rewardStone] = {
+              描述: draft.主角.储物袋[b.rewardStone]?.描述 || `群悬赏报酬（${b.publisher}）`,
+              数量: curS + Number(b.rewardStoneQty),
+            };
+          }
+          if (b.rewardKind === '器物') {
+            if (!draft.主角.器物) draft.主角.器物 = {};
+            draft.主角.器物[b.rewardName] = {
+              等级: '地阶上品',
+              类型: '群易灵宝',
+              损耗度: 0,
+              状态: '完好',
+              描述: b.rewardDesc,
+            };
+          } else if (b.rewardKind === '功法') {
+            if (!draft.主角.功法) draft.主角.功法 = {};
+            draft.主角.功法[b.rewardName] = {
+              类型: '跨界秘典',
+              境界: '初窥门径',
+              熟练度: 12,
+              描述: b.rewardDesc,
+            };
+          }
+        });
+        if (!res?.ok) return;
+
+        bounties[idx] = { ...b, done: true };
+        const ptsGain = Number(b.rewardPoints || 20);
+        bridge.setWidgetState((prev) => ({
+          ...prev,
+          bounties,
+          points: Number(prev?.points || 0) + ptsGain,
+        }));
+
+        const bagDeltas = { [b.costItem]: b.costQty };
+        if (b.rewardStone && Number(b.rewardStoneQty) > 0) {
+          bagDeltas[b.rewardStone] = (bagDeltas[b.rewardStone] || 0) - Number(b.rewardStoneQty);
+        }
+        recordPendingRefund(
+          {
+            bagDeltas,
+            removedArtifacts: b.rewardKind === '器物' ? [b.rewardName] : [],
+            removedArts: b.rewardKind === '功法' ? [b.rewardName] : [],
+            pointsDelta: -ptsGain,
+            revertBountyIds: [bountyId],
+          },
+          `交付${b.publisher}悬赏「${b.title}」，获「${b.rewardName}」+${ptsGain} 群积分`
+        );
+        await dispatchAction({
+          kind: 'bounty',
+          publisher: b.publisher,
+          title: b.title,
+          reward: b.rewardName,
+          text: `在诸天聊天群交付${b.publisher}悬赏「${b.title}」，消耗 ${b.costQty} ${b.costItem} 换得「${b.rewardName}」`,
+        });
+        bridge.notify('success', `悬赏交割完成！已获得「${b.rewardName}」并 +${ptsGain} 群积分`);
+        refreshAllViews();
+      } catch (err) {
+        bridge.notify('error', `交付悬赏失败：${err?.message || '未知异常'}`);
+      }
+    };
+
+    // Action: Daily Group Sign-in (keyed to 世界.当前时间)
+    const handleSignIn = async () => {
+      try {
+        const st = ensureState();
+        const stat = bridge.getStatData();
+        const worldTime = String(unwrapVal(stat?.世界?.当前时间) || '玄天历 · 默认时辰');
+        if (st.lastSignInTime === worldTime) {
+          bridge.notify('info', '当前时辰已签到，可在左栏推进修真历后再次签到');
+          return;
+        }
+        const res = await bridge.mutateStatData((draft) => {
+          if (!draft.主角) draft.主角 = {};
+          if (!draft.主角.储物袋) draft.主角.储物袋 = {};
+          const cur = Number(draft.主角.储物袋['下品灵石']?.数量 || 0);
+          draft.主角.储物袋['下品灵石'] = {
+            描述: draft.主角.储物袋['下品灵石']?.描述 || '修真界基础流通灵石',
+            数量: cur + 60,
+          };
+        });
+        if (!res?.ok) return;
+
+        const prevStamp = st.lastSignInTime || '';
+        bridge.setWidgetState((prev) => ({
+          ...prev,
+          points: Number(prev?.points || 0) + 35,
+          lastSignInTime: worldTime,
+        }));
+        recordPendingRefund(
+          {
+            bagDeltas: { 下品灵石: -60 },
+            pointsDelta: -35,
+            restoreSignInTime: prevStamp,
+          },
+          `完成群签到（${worldTime}），获得 60 下品灵石 + 35 群积分`
+        );
+        await dispatchAction({
+          kind: 'signin',
+          worldTime,
+          text: `于 ${worldTime} 在诸天聊天群完成每日签到，获 60 下品灵石与 35 群积分`,
+        });
+        bridge.notify('success', '群签到成功！入账 60 下品灵石与 35 群积分');
+        refreshAllViews();
+      } catch (err) {
+        bridge.notify('error', `群签到失败：${err?.message || '未知异常'}`);
+      }
+    };
+
+    // Action: Redeem Points Shop Item
+    const handleRedeemPoints = async (itemSpec) => {
+      try {
+        const st = ensureState();
+        if (Number(st.points || 0) < itemSpec.costPoints) {
+          bridge.notify('warning', `群积分不足 ${itemSpec.costPoints}，请先签到或交付群悬赏`);
+          return;
+        }
+        const res = await bridge.mutateStatData((draft) => {
+          if (!draft.主角) draft.主角 = {};
+          if (itemSpec.kind === '功法') {
+            if (!draft.主角.功法) draft.主角.功法 = {};
+            draft.主角.功法[itemSpec.name] = {
+              类型: '神识心法',
+              境界: '初窥门径',
+              熟练度: 10,
+              描述: itemSpec.desc,
+            };
+          } else {
+            if (!draft.主角.储物袋) draft.主角.储物袋 = {};
+            const key = itemSpec.stoneKey || itemSpec.name;
+            const addQty = Number(itemSpec.qty || 1);
+            const cur = Number(draft.主角.储物袋[key]?.数量 || 0);
+            draft.主角.储物袋[key] = {
+              描述: draft.主角.储物袋[key]?.描述 || itemSpec.desc,
+              数量: cur + addQty,
+            };
+          }
+        });
+        if (!res?.ok) return;
+
+        bridge.setWidgetState((prev) => ({
+          ...prev,
+          points: Math.max(0, Number(prev?.points || 0) - itemSpec.costPoints),
+        }));
+        const key = itemSpec.stoneKey || itemSpec.name;
+        const addQty = Number(itemSpec.qty || 1);
+        recordPendingRefund(
+          {
+            bagDeltas: itemSpec.kind === '功法' ? {} : { [key]: -addQty },
+            removedArts: itemSpec.kind === '功法' ? [itemSpec.name] : [],
+            pointsDelta: itemSpec.costPoints,
+          },
+          `消耗 ${itemSpec.costPoints} 群积分兑换「${itemSpec.name}」`
+        );
+        bridge.notify('success', `已兑换「${itemSpec.name}」并同步至主角面板`);
+        refreshAllViews();
+      } catch (err) {
+        bridge.notify('error', `积分兑换失败：${err?.message || '未知异常'}`);
+      }
+    };
+
+    // Build reusable sub-panel DOM (used BOTH in narrow-view openSubModal AND Big-Screen right inner drawer!)
+    const renderSubPanelContent = (containerEl, panelSpec, onDone) => {
+      const stat = bridge.getStatData();
+      const st = ensureState();
+      const bag = unwrapVal(stat?.主角?.储物袋) || {};
+      const artifacts = unwrapVal(stat?.主角?.器物) || {};
+      const arts = unwrapVal(stat?.主角?.功法) || {};
+      const members = getAllRosterMembers(stat);
+
+      if (panelSpec.kind === 'send-packet') {
+        const bagKeys = Object.keys(bag).filter((k) => !k.startsWith('$') && getBagQty(stat, k) > 0);
+        const itemOptions = bagKeys.length > 0 ? bagKeys : ['下品灵石'];
+        const presetTarget = String(panelSpec.data?.targetName || '');
+        const defaultMode = presetTarget ? 'exclusive' : 'lucky';
+
+        containerEl.innerHTML = `
+          <div class="dyw-xzcg-modal">
+            <div class="dyw-xzcg-field">
+              <span class="dyw-xzcg-label">红包类型</span>
+              <select class="dyw-xzcg-select" data-f="mode">
+                <option value="lucky" ${defaultMode === 'lucky' ? 'selected' : ''}>拼手气群红包（全群可抢）</option>
+                <option value="exclusive" ${defaultMode === 'exclusive' ? 'selected' : ''}>专属定向灵包（指定道友）</option>
+              </select>
+            </div>
+            <div class="dyw-xzcg-field" data-target-wrap="1" style="${defaultMode === 'exclusive' ? '' : 'display:none;'}">
+              <span class="dyw-xzcg-label">指定接收道友</span>
+              <select class="dyw-xzcg-select" data-f="target">
+                ${members
+                  .map(
+                    (m) =>
+                      `<option value="${esc(m.name)}" ${m.name === presetTarget ? 'selected' : ''}>${esc(m.name)}（${esc(m.title)}）</option>`
+                  )
+                  .join('')}
+              </select>
+            </div>
+            <div class="dyw-xzcg-field">
+              <span class="dyw-xzcg-label">选择扣减资产（五阶灵石 / 储物袋灵物）</span>
+              <select class="dyw-xzcg-select" data-f="item">
+                ${itemOptions
+                  .map((k) => `<option value="${esc(k)}">${esc(k)}（当前 ${getBagQty(stat, k)}）</option>`)
+                  .join('')}
+              </select>
+            </div>
+            <div class="dyw-xzcg-field">
+              <span class="dyw-xzcg-label">发放数量</span>
+              <input type="number" min="1" value="50" class="dyw-xzcg-field-input" data-f="qty" />
+            </div>
+            <div class="dyw-xzcg-field">
+              <span class="dyw-xzcg-label">红包祝词标题</span>
+              <input type="text" value="${esc(presetTarget ? `赠${presetTarget}仙缘红包` : '瑶池同庆灵石包')}" class="dyw-xzcg-field-input" data-f="title" />
+            </div>
+            <div class="dyw-xzcg-btn-row">
+              <button type="button" class="dyw-xzcg-btn is-gold" data-submit="1">扣减灵石并发包</button>
+              <button type="button" class="dyw-xzcg-btn" data-cancel="1">返回</button>
+            </div>
+          </div>
+        `;
+
+        const modeSel = containerEl.querySelector('[data-f="mode"]');
+        const targetWrap = containerEl.querySelector('[data-target-wrap="1"]');
+        modeSel?.addEventListener('change', () => {
+          if (targetWrap) {
+            targetWrap.style.display = modeSel.value === 'exclusive' ? '' : 'none';
+          }
+        });
+        containerEl.querySelector('[data-cancel="1"]')?.addEventListener('click', () => onDone());
+        containerEl.querySelector('[data-submit="1"]')?.addEventListener('click', async () => {
+          const mode = containerEl.querySelector('[data-f="mode"]')?.value || 'lucky';
+          const targetName = containerEl.querySelector('[data-f="target"]')?.value || '';
+          const itemKey = containerEl.querySelector('[data-f="item"]')?.value || '';
+          const qty = containerEl.querySelector('[data-f="qty"]')?.value || '0';
+          const title = containerEl.querySelector('[data-f="title"]')?.value || '';
+          const ok = await handleCreateRedPacket({ title, mode, targetName, itemKey, qty });
+          if (ok) onDone();
+        });
+        return;
+      }
+
+      if (panelSpec.kind === 'show-treasure') {
+        const choices = [];
+        for (const k of Object.keys(artifacts).filter((x) => !x.startsWith('$'))) {
+          choices.push({ category: '器物', name: k });
+        }
+        for (const k of Object.keys(arts).filter((x) => !x.startsWith('$'))) {
+          choices.push({ category: '功法', name: k });
+        }
+        for (const k of Object.keys(bag).filter((x) => !x.startsWith('$') && !STONE_KEYS.includes(x))) {
+          choices.push({ category: '储物袋', name: k });
+        }
+
+        containerEl.innerHTML = `
+          <div class="dyw-xzcg-modal">
+            <div class="dyw-xzcg-field">
+              <span class="dyw-xzcg-label">从主角真实随身资产挑选晒宝</span>
+              <select class="dyw-xzcg-select" data-f="choice">
+                ${
+                  choices.length > 0
+                    ? choices
+                        .map(
+                          (c, idx) =>
+                            `<option value="${idx}">[${esc(c.category)}] ${esc(c.name)}</option>`
+                        )
+                        .join('')
+                    : '<option value="-1">当前无随身器物/功法/灵物</option>'
+                }
+              </select>
+            </div>
+            <div class="dyw-xzcg-field">
+              <span class="dyw-xzcg-label">期望估价参考（灵石阶位）</span>
+              <select class="dyw-xzcg-select" data-f="stone">
+                ${STONE_KEYS.map((s) => `<option value="${esc(s)}" ${s === '中品灵石' ? 'selected' : ''}>${esc(s)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="dyw-xzcg-field">
+              <span class="dyw-xzcg-label">参考估价数量（0 为纯鉴宝不售）</span>
+              <input type="number" min="0" value="12" class="dyw-xzcg-field-input" data-f="price" />
+            </div>
+            <div class="dyw-xzcg-field">
+              <span class="dyw-xzcg-label">附言说明</span>
+              <input type="text" value="请群内诸位仙尊道友品鉴一番！" class="dyw-xzcg-field-input" data-f="note" />
+            </div>
+            <div class="dyw-xzcg-btn-row">
+              <button type="button" class="dyw-xzcg-btn is-gold" data-submit="1" ${choices.length === 0 ? 'disabled' : ''}>生成鉴宝灵卡</button>
+              <button type="button" class="dyw-xzcg-btn" data-cancel="1">返回</button>
+            </div>
+          </div>
+        `;
+
+        containerEl.querySelector('[data-cancel="1"]')?.addEventListener('click', () => onDone());
+        containerEl.querySelector('[data-submit="1"]')?.addEventListener('click', async () => {
+          const idx = Number(containerEl.querySelector('[data-f="choice"]')?.value ?? -1);
+          const pick = choices[idx];
+          if (!pick) return;
+          const askPriceStone = containerEl.querySelector('[data-f="stone"]')?.value || '中品灵石';
+          const askPriceQty = containerEl.querySelector('[data-f="price"]')?.value || '0';
+          const note = containerEl.querySelector('[data-f="note"]')?.value || '';
+          const ok = await handleShowcaseTreasure({
+            category: pick.category,
+            itemName: pick.name,
+            askPriceStone,
+            askPriceQty,
+            note,
+          });
+          if (ok) onDone();
+        });
+        return;
+      }
+
+      if (panelSpec.kind === 'packet-detail') {
+        const msg = (st.messages || []).find((m) => m.id === panelSpec.data?.msgId);
+        if (!msg) {
+          containerEl.innerHTML = '<div class="dyw-xzcg-muted">未找到该红包记录。</div>';
+          return;
+        }
+        const claims = Array.isArray(msg.claims) ? msg.claims : [];
+        containerEl.innerHTML = `
+          <div class="dyw-xzcg-modal">
+            <div class="dyw-xzcg-card">
+              <div class="dyw-xzcg-card-title">${esc(msg.packetTitle)}</div>
+              <div class="dyw-xzcg-muted">发包道友：${esc(msg.sender)}（${esc(msg.rank)}） · 类型：${msg.packetMode === 'exclusive' ? `专属(@${esc(msg.targetName)})` : '拼手气'}</div>
+            </div>
+            <div class="dyw-xzcg-card">
+              <div class="dyw-xzcg-card-title">手气领取榜单 (${claims.length})</div>
+              ${claims
+                .map(
+                  (c) =>
+                    `<div class="dyw-xzcg-card-head"><span class="dyw-xzcg-sender-name">${esc(c.name)}${c.isSelf ? '（你）' : ''}</span><span class="dyw-xzcg-muted">${esc(c.detail)}</span></div>`
+                )
+                .join('')}
+            </div>
+            <div class="dyw-xzcg-btn-row">
+              <button type="button" class="dyw-xzcg-btn" data-cancel="1">返回</button>
+            </div>
+          </div>
+        `;
+        containerEl.querySelector('[data-cancel="1"]')?.addEventListener('click', () => onDone());
+        return;
+      }
+
+      if (panelSpec.kind === 'treasure-detail') {
+        const msg = (st.messages || []).find((m) => m.id === panelSpec.data?.msgId);
+        if (!msg) {
+          containerEl.innerHTML = '<div class="dyw-xzcg-muted">未找到该鉴宝灵卡。</div>';
+          return;
+        }
+        containerEl.innerHTML = `
+          <div class="dyw-xzcg-modal">
+            <div class="dyw-xzcg-card">
+              <div class="dyw-xzcg-card-head">
+                <span class="dyw-xzcg-card-title">${esc(msg.treasureName)}</span>
+                <span class="dyw-xzcg-rank-stamp">${esc(msg.grade)}</span>
+              </div>
+              <div class="dyw-xzcg-muted">持宝人：${esc(msg.sender)} · 类别：${esc(msg.itemKind || '器物')}</div>
+              <div>${esc(msg.desc)}</div>
+              <div class="dyw-xzcg-muted">交割参考价：${Number(msg.costQty || 0) > 0 ? `${msg.costQty} ${esc(msg.costStone)}` : '纯品鉴展示'}</div>
+            </div>
+            <div class="dyw-xzcg-btn-row">
+              ${
+                !msg.isHeroShowcase && !msg.exchanged && Number(msg.costQty || 0) > 0
+                  ? `<button type="button" class="dyw-xzcg-btn is-gold" data-buy="1">以 ${msg.costQty} ${esc(msg.costStone)} 一键易物</button>`
+                  : `<span class="dyw-xzcg-muted">${msg.exchanged ? '已完成交割并收入器物栏' : '主角晒宝展示中，静候群友出价'}</span>`
+              }
+              <button type="button" class="dyw-xzcg-btn" data-cancel="1">返回</button>
+            </div>
+          </div>
+        `;
+        containerEl.querySelector('[data-buy="1"]')?.addEventListener('click', async () => {
+          const ok = await handleBuyTreasureCard(msg.id);
+          if (ok) onDone();
+        });
+        containerEl.querySelector('[data-cancel="1"]')?.addEventListener('click', () => onDone());
+        return;
+      }
+
+      if (panelSpec.kind === 'member-card') {
+        const m = members.find((x) => x.name === panelSpec.data?.name) || members[0];
+        if (!m) return;
+        containerEl.innerHTML = `
+          <div class="dyw-xzcg-modal">
+            <div class="dyw-xzcg-card">
+              <div class="dyw-xzcg-card-head">
+                <span class="dyw-xzcg-card-title">${esc(m.name)}</span>
+                <span class="dyw-xzcg-rank-stamp">${esc(m.title)}</span>
+              </div>
+              <div class="dyw-xzcg-muted">境界：${esc(m.realm)} · 势力：${esc(m.sect)} · ${esc(m.bondText)}</div>
+              <div>${esc(m.bio)}</div>
+            </div>
+            <div class="dyw-xzcg-btn-row">
+              <button type="button" class="dyw-xzcg-btn is-jade" data-at="1">@TA 传讯</button>
+              <button type="button" class="dyw-xzcg-btn is-gold" data-pkt="1">发专属红包</button>
+              <button type="button" class="dyw-xzcg-btn" data-cancel="1">返回</button>
+            </div>
+          </div>
+        `;
+        containerEl.querySelector('[data-at="1"]')?.addEventListener('click', () => {
+          draftInputValue = `@${m.name} `;
+          bridge.setWidgetState((prev) => ({ ...prev, activeChannel: 'chat' }));
+          onDone();
+          refreshAllViews();
+        });
+        containerEl.querySelector('[data-pkt="1"]')?.addEventListener('click', () => {
+          if (bigScreenOpen) {
+            bigScreenPanel = { kind: 'send-packet', data: { targetName: m.name } };
+            renderBigScreenView();
+          } else {
+            openDetailOrDrawer('send-packet', { targetName: m.name });
+          }
+        });
+        containerEl.querySelector('[data-cancel="1"]')?.addEventListener('click', () => onDone());
+      }
+    };
+
+    // Anti-collision router:
+    //  - When Big-Screen modal is open: NEVER call bridge.openSubModal again! Switch internal right drawer.
+    //  - When inside narrow 380px User L2 pane: open via bridge.openSubModal (L3.5 Escape stack).
+    const openDetailOrDrawer = (kind, data = {}) => {
+      if (bigScreenOpen && bigScreenBodyEl) {
+        bigScreenPanel = { kind, data };
+        renderBigScreenView();
+        return;
+      }
+      const titles = {
+        'send-packet': '发红包 · 扣减主角灵石/灵物',
+        'show-treasure': '晒宝 · 生成鉴宝灵卡',
+        'packet-detail': '瑶池红包 · 手气明细榜',
+        'treasure-detail': '鉴宝灵卡 · 详情与易物',
+        'member-card': '群友道号名片',
+      };
+      bridge.openSubModal({
+        title: titles[kind] || '诸天聊天群详情',
+        render(bodyEl, modalCtrl) {
+          renderSubPanelContent(bodyEl, { kind, data }, () => {
+            modalCtrl.close();
+          });
+        },
+      });
+    };
+
+    const buildChannelHtml = (st, stat, isBig) => {
+      const ch = st.activeChannel || 'chat';
+      const members = getAllRosterMembers(stat);
+
+      if (ch === 'world') {
+        const bounties = Array.isArray(st.bounties) ? st.bounties : [];
+        return `
+          <div class="dyw-xzcg-subview">
+            <div class="dyw-xzcg-card">
+              <div class="dyw-xzcg-card-title">诸天跨界悬赏与百宝易物</div>
+              <div class="dyw-xzcg-muted">交割直连主角真实储物袋、器物与功法，重 Roll 自动逆向退还。</div>
+            </div>
+            ${bounties
+              .map((b) => {
+                const owned = getBagQty(stat, b.costItem);
+                const enough = owned >= b.costQty;
+                return `
+                  <div class="dyw-xzcg-card">
+                    <div class="dyw-xzcg-card-head">
+                      <span class="dyw-xzcg-card-title">${esc(b.title)}</span>
+                      <span class="dyw-xzcg-rank-stamp">${esc(b.publisher)} · ${esc(b.rank)}</span>
+                    </div>
+                    <div class="dyw-xzcg-muted">需交付：${b.costQty} ${esc(b.costItem)}（当前持有 ${owned}）</div>
+                    <div>回馈：${esc(b.rewardName)}${b.rewardStone && b.rewardStoneQty ? ` + ${b.rewardStoneQty} ${esc(b.rewardStone)}` : ''}</div>
+                    <div class="dyw-xzcg-muted">${esc(b.rewardDesc)}</div>
+                    <div class="dyw-xzcg-btn-row">
+                      <button type="button" class="dyw-xzcg-btn ${b.done ? '' : 'is-gold'}" data-bounty-id="${esc(b.id)}" ${b.done || !enough ? 'disabled' : ''}>
+                        ${b.done ? '已交割完成' : enough ? '一键交付易物' : `缺少 ${esc(b.costItem)}`}
+                      </button>
+                    </div>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        `;
+      }
+
+      if (ch === 'sect') {
+        const worldTime = String(unwrapVal(stat?.世界?.当前时间) || '未知时辰');
+        const signed = st.lastSignInTime === worldTime;
+        return `
+          <div class="dyw-xzcg-subview">
+            <div class="dyw-xzcg-card">
+              <div class="dyw-xzcg-card-head">
+                <span class="dyw-xzcg-card-title">仙盟每日签到与群积分阁</span>
+                <span class="dyw-xzcg-points-tag">当前积分：${Number(st.points || 0)}</span>
+              </div>
+              <div class="dyw-xzcg-muted">当前历法：${esc(worldTime)} · 签到奖励 60 下品灵石 + 35 群积分</div>
+              <div class="dyw-xzcg-btn-row">
+                <button type="button" class="dyw-xzcg-btn ${signed ? '' : 'is-gold'}" data-act="signin" ${signed ? 'disabled' : ''}>
+                  ${signed ? '本时辰已签到' : '立即签到领灵石'}
+                </button>
+              </div>
+            </div>
+            ${POINTS_SHOP.map((p) => {
+              const canAfford = Number(st.points || 0) >= p.costPoints;
+              return `
+                <div class="dyw-xzcg-card">
+                  <div class="dyw-xzcg-card-head">
+                    <span class="dyw-xzcg-card-title">${esc(p.name)}</span>
+                    <span class="dyw-xzcg-points-tag">${p.costPoints} 积分</span>
+                  </div>
+                  <div class="dyw-xzcg-muted">${esc(p.desc)}</div>
+                  <div class="dyw-xzcg-btn-row">
+                    <button type="button" class="dyw-xzcg-btn is-jade" data-redeem-id="${esc(p.id)}" ${canAfford ? '' : 'disabled'}>
+                      ${canAfford ? '兑换入袋' : '积分不足'}
+                    </button>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `;
+      }
+
+      if (ch === 'members') {
+        return `
+          <div class="dyw-xzcg-subview">
+            <div class="dyw-xzcg-card">
+              <div class="dyw-xzcg-card-head">
+                <span class="dyw-xzcg-card-title">诸天聊天群名录（共 ${Number(st.memberCount || 128)} 人）</span>
+                <span class="dyw-xzcg-muted">含当前在场道侣与人物</span>
+              </div>
+            </div>
+            ${members
+              .map(
+                (m) => `
+                  <div class="dyw-xzcg-card">
+                    <div class="dyw-xzcg-card-head">
+                      <span class="dyw-xzcg-card-title">${esc(m.name)}</span>
+                      <span class="dyw-xzcg-rank-stamp">${esc(m.title)}</span>
+                    </div>
+                    <div class="dyw-xzcg-muted">${esc(m.realm)} · ${esc(m.sect)} · ${esc(m.bondText)}</div>
+                    <div class="dyw-xzcg-btn-row">
+                      <button type="button" class="dyw-xzcg-btn is-jade" data-at-member="${esc(m.name)}">@TA 传讯</button>
+                      <button type="button" class="dyw-xzcg-btn" data-member-card="${esc(m.name)}">查看名片</button>
+                      <button type="button" class="dyw-xzcg-btn" data-exclusive-pkt="${esc(m.name)}">发专属红包</button>
+                    </div>
+                  </div>
+                `
+              )
+              .join('')}
+          </div>
+        `;
+      }
+
+      if (ch === 'inbox') {
+        const logs = Array.isArray(st.inboxLogs) ? st.inboxLogs : [];
+        const pending = bridge.getPendingActions();
+        const rollbacks = Array.isArray(st.rollbacks) ? st.rollbacks : [];
+        return `
+          <div class="dyw-xzcg-subview">
+            <div class="dyw-xzcg-card">
+              <div class="dyw-xzcg-card-title">个人传讯账本与回滚状态</div>
+              <div class="dyw-xzcg-muted">
+                待结算单通道队列：${pending.length} 条 · 已落盘楼层快照：${Object.keys(st.floorSnapshots || {}).length} 层 · 历史回滚：${rollbacks.length} 次
+              </div>
+            </div>
+            ${
+              logs.length > 0
+                ? logs
+                    .map(
+                      (item) => `
+                        <div class="dyw-xzcg-card">
+                          <div class="dyw-xzcg-card-head">
+                            <span class="dyw-xzcg-muted">${esc(item.time)}</span>
+                          </div>
+                          <div>${esc(item.text)}</div>
+                        </div>
+                      `
+                    )
+                    .join('')
+                : '<div class="dyw-xzcg-card"><div class="dyw-xzcg-muted">暂无账本记录。</div></div>'
+            }
+          </div>
+        `;
+      }
+
+      // Default: 'chat' channel
+      const messages = Array.isArray(st.messages) ? st.messages : [];
+      const feedHtml = messages
+        .map((m) => {
+          if (m.type === 'system') {
+            return `<div class="dyw-xzcg-sys-note">${esc(m.text)}</div>`;
+          }
+          const avatarText = esc(String(m.sender || '道').slice(0, 1));
+          const resolved = m.isSelf ? {} : bridge.resolvePortrait?.(m.sender, { statData: stat }) || {};
+          const avatarInner = resolved.url
+            ? `<img src="${esc(resolved.url)}" alt="${esc(m.sender)}" referrerpolicy="no-referrer" />`
+            : avatarText;
+
+          if (m.type === 'redpacket') {
+            return `
+              <div class="dyw-xzcg-msg ${m.isSelf ? 'is-self' : ''}">
+                <button type="button" class="dyw-xzcg-avatar" data-member-card="${esc(m.sender)}" aria-label="查看${esc(m.sender)}名片">${avatarInner}</button>
+                <div class="dyw-xzcg-msg-col">
+                  <div class="dyw-xzcg-sender-line">
+                    <span class="dyw-xzcg-sender-name">${esc(m.sender)}</span>
+                    <span class="dyw-xzcg-rank-stamp">${esc(m.rank || '真仙')}</span>
+                    <span class="dyw-xzcg-time-text">${esc(m.time || '')}</span>
+                  </div>
+                  <div class="dyw-xzcg-packet-card ${m.opened ? 'is-opened' : ''}">
+                    <div class="dyw-xzcg-packet-art">${SVG_POUCH}</div>
+                    <div class="dyw-xzcg-packet-body">
+                      <div class="dyw-xzcg-packet-title">${esc(m.packetTitle)}</div>
+                      <div class="dyw-xzcg-packet-sub">
+                        ${m.packetMode === 'exclusive' && m.targetName ? `专属 · @${esc(m.targetName)}` : '拼手气 · 灵石灵物'}
+                      </div>
+                      <button type="button" class="dyw-xzcg-packet-btn" data-open-pkt="${esc(m.id)}">
+                        ${m.opened ? '查看手气榜' : '点击拆开'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            `;
+          }
+
+          if (m.type === 'treasure') {
+            return `
+              <div class="dyw-xzcg-msg ${m.isSelf ? 'is-self' : ''}">
+                <button type="button" class="dyw-xzcg-avatar" data-member-card="${esc(m.sender)}" aria-label="查看${esc(m.sender)}名片">${avatarInner}</button>
+                <div class="dyw-xzcg-msg-col">
+                  <div class="dyw-xzcg-sender-line">
+                    <span class="dyw-xzcg-sender-name">${esc(m.sender)}</span>
+                    <span class="dyw-xzcg-rank-stamp">${esc(m.rank || '合体')}</span>
+                    <span class="dyw-xzcg-time-text">${esc(m.time || '')}</span>
+                  </div>
+                  <button type="button" class="dyw-xzcg-treasure-card" data-open-treasure="${esc(m.id)}">
+                    <div class="dyw-xzcg-treasure-art">${SVG_SWORD}</div>
+                    <div class="dyw-xzcg-treasure-body">
+                      <div class="dyw-xzcg-treasure-title">${esc(m.treasureName)}</div>
+                      <div class="dyw-xzcg-treasure-meta">
+                        ${esc(m.grade)}${m.exchanged ? ' · 已交割' : Number(m.costQty) > 0 ? ` · 易物 ${m.costQty} ${esc(m.costStone)}` : ' · 点击鉴宝'}
+                      </div>
+                    </div>
+                  </button>
+                </div>
+              </div>
+            `;
+          }
+
+          return `
+            <div class="dyw-xzcg-msg ${m.isSelf ? 'is-self' : ''}">
+              <button type="button" class="dyw-xzcg-avatar" data-member-card="${esc(m.sender)}" aria-label="查看${esc(m.sender)}名片">${avatarInner}</button>
+              <div class="dyw-xzcg-msg-col">
+                <div class="dyw-xzcg-sender-line">
+                  <span class="dyw-xzcg-sender-name">${esc(m.sender)}</span>
+                  <span class="dyw-xzcg-rank-stamp">${esc(m.rank || '修士')}</span>
+                  <span class="dyw-xzcg-time-text">${esc(m.time || '')}</span>
+                </div>
+                <div class="dyw-xzcg-bubble">${esc(m.text)}</div>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+
+      return `
+        ${
+          !isBig
+            ? `
+          <button type="button" class="dyw-xzcg-roster-bar" data-act="toggle-roster">
+            <span class="dyw-xzcg-roster-left">${SVG_USERS}<span>诸天聊天群 (${Number(st.memberCount || 128)}人)</span></span>
+            <span>${st.rosterExpanded ? '收起 ▲' : '群友 ▼'}</span>
+          </button>
+          ${
+            st.rosterExpanded
+              ? `<div class="dyw-xzcg-roster-drawer">
+                  ${members
+                    .slice(0, 8)
+                    .map(
+                      (m) =>
+                        `<button type="button" class="dyw-xzcg-member-chip" data-member-card="${esc(m.name)}"><span>${esc(m.name)}</span><span class="dyw-xzcg-muted">${esc(m.title)}</span></button>`
+                    )
+                    .join('')}
+                </div>`
+              : ''
+          }
+        `
+            : ''
+        }
+        <div class="dyw-xzcg-feed" data-chat-feed="1">${feedHtml}</div>
+        ${
+          st.lotusOpen
+            ? `<div class="dyw-xzcg-lotus-drawer">
+                <div class="dyw-xzcg-muted">快捷水群短语与一键操作</div>
+                <div class="dyw-xzcg-quick-phrases">
+                  ${QUICK_PHRASES.map(
+                    (p, idx) =>
+                      `<button type="button" class="dyw-xzcg-btn" data-quick-phrase="${idx}">${esc(p.slice(0, 14))}...</button>`
+                  ).join('')}
+                  <button type="button" class="dyw-xzcg-btn is-gold" data-act="signin">一键群签到</button>
+                </div>
+              </div>`
+            : ''
+        }
+        <div class="dyw-xzcg-tools">
+          <div class="dyw-xzcg-tool-group">
+            <button type="button" class="dyw-xzcg-tool-btn" data-act="send-packet">发红包</button>
+            <button type="button" class="dyw-xzcg-tool-btn" data-act="show-treasure">晒宝</button>
+          </div>
+          <button type="button" role="switch" aria-checked="${st.bufferOnly ? 'true' : 'false'}" class="dyw-xzcg-switch-btn ${st.bufferOnly ? 'is-on' : ''}" data-act="toggle-buffer">
+            <span class="dyw-xzcg-switch-track"><span class="dyw-xzcg-switch-knob"></span></span>
+            <span>仅记缓冲</span>
+          </button>
+        </div>
+        <div class="dyw-xzcg-composer">
+          <button type="button" class="dyw-xzcg-lotus-btn ${st.lotusOpen ? 'is-active' : ''}" data-act="toggle-lotus" aria-label="快捷水群与签到">${SVG_LOTUS}</button>
+          <input type="text" class="dyw-xzcg-input" data-chat-input="1" value="${esc(draftInputValue)}" placeholder="请输入传讯内容..." />
+          <button type="button" class="dyw-xzcg-send-btn" data-act="send-chat">${SVG_SEND}<span>传讯</span></button>
+        </div>
+      `;
+    };
+
+    const buildChannelTabsHtml = (st) => {
+      const ch = st.activeChannel || 'chat';
+      const unopened = (st.messages || []).filter((m) => m.type === 'redpacket' && !m.opened).length;
+      const badgeNum = unopened > 0 ? unopened : Number(st.unreadCount || 0);
+      const desktopTabs = [
+        { id: 'world', label: '世界' },
+        { id: 'chat', label: '诸天聊天群', badge: badgeNum },
+        { id: 'sect', label: '宗门' },
+        { id: 'members', label: '好友' },
+        { id: 'inbox', label: '消息' },
+      ];
+      const mobilePrimary = [
+        { id: 'chat', label: '全部' },
+        { id: 'members', label: '群友' },
+        { id: 'sect', label: '仙盟' },
+      ];
+      return `
+        <div class="dyw-xzcg-tabs-desktop" role="tablist">
+          ${desktopTabs
+            .map(
+              (t) =>
+                `<button type="button" role="tab" aria-selected="${ch === t.id ? 'true' : 'false'}" class="dyw-xzcg-tab-desk ${ch === t.id ? 'is-active' : ''}" data-channel="${t.id}"><span>${t.label}</span>${t.badge ? `<span class="dyw-xzcg-unread">${t.badge}</span>` : ''}</button>`
+            )
+            .join('')}
+        </div>
+        <div class="dyw-xzcg-tabs-mobile">
+          <div class="dyw-xzcg-capsule-row" role="tablist">
+            ${mobilePrimary
+              .map(
+                (t) =>
+                  `<button type="button" role="tab" aria-selected="${ch === t.id ? 'true' : 'false'}" class="dyw-xzcg-capsule-btn ${ch === t.id ? 'is-active' : ''}" data-channel="${t.id}">${t.label}</button>`
+              )
+              .join('')}
+          </div>
+          <div class="dyw-xzcg-mob-subrow">
+            <button type="button" class="dyw-xzcg-btn ${ch === 'world' ? 'is-gold' : ''}" data-channel="world">世界悬赏</button>
+            <button type="button" class="dyw-xzcg-btn ${ch === 'inbox' ? 'is-gold' : ''}" data-channel="inbox">消息账本</button>
+          </div>
+        </div>
+      `;
+    };
+
+    const bindCommonInteractions = (scopeEl) => {
+      scopeEl.querySelectorAll('[data-channel]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const nextCh = btn.getAttribute('data-channel') || 'chat';
+          bridge.setWidgetState((prev) => ({
+            ...prev,
+            activeChannel: nextCh,
+            unreadCount: nextCh === 'chat' ? 0 : prev?.unreadCount || 0,
+          }));
+          refreshAllViews();
+        });
+      });
+
+      scopeEl.querySelector('[data-act="toggle-roster"]')?.addEventListener('click', () => {
+        bridge.setWidgetState((prev) => ({ ...prev, rosterExpanded: !prev?.rosterExpanded }));
+        refreshAllViews();
+      });
+
+      scopeEl.querySelector('[data-act="toggle-lotus"]')?.addEventListener('click', () => {
+        bridge.setWidgetState((prev) => ({ ...prev, lotusOpen: !prev?.lotusOpen }));
+        refreshAllViews();
+      });
+
+      scopeEl.querySelector('[data-act="toggle-buffer"]')?.addEventListener('click', () => {
+        bridge.setWidgetState((prev) => ({ ...prev, bufferOnly: !prev?.bufferOnly }));
+        refreshAllViews();
+      });
+
+      scopeEl.querySelectorAll('[data-act="send-packet"]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          openDetailOrDrawer('send-packet');
+        });
+      });
+
+      scopeEl.querySelectorAll('[data-act="show-treasure"]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          openDetailOrDrawer('show-treasure');
+        });
+      });
+
+      scopeEl.querySelectorAll('[data-act="signin"]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          void handleSignIn();
+        });
+      });
+
+      scopeEl.querySelector('[data-act="open-bigscreen"]')?.addEventListener('click', () => {
+        openBigScreenModal();
+      });
+
+      scopeEl.querySelectorAll('[data-open-pkt]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.getAttribute('data-open-pkt');
+          if (id) void handleOpenRedPacket(id);
+        });
+      });
+
+      scopeEl.querySelectorAll('[data-open-treasure]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.getAttribute('data-open-treasure');
+          if (id) openDetailOrDrawer('treasure-detail', { msgId: id });
+        });
+      });
+
+      scopeEl.querySelectorAll('[data-member-card]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const name = btn.getAttribute('data-member-card');
+          if (name) openDetailOrDrawer('member-card', { name });
+        });
+      });
+
+      scopeEl.querySelectorAll('[data-at-member]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const name = btn.getAttribute('data-at-member');
+          if (!name) return;
+          draftInputValue = `@${name} `;
+          bridge.setWidgetState((prev) => ({ ...prev, activeChannel: 'chat' }));
+          refreshAllViews();
+        });
+      });
+
+      scopeEl.querySelectorAll('[data-exclusive-pkt]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const name = btn.getAttribute('data-exclusive-pkt');
+          if (name) openDetailOrDrawer('send-packet', { targetName: name });
+        });
+      });
+
+      scopeEl.querySelectorAll('[data-bounty-id]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.getAttribute('data-bounty-id');
+          if (id) void handleCompleteBounty(id);
+        });
+      });
+
+      scopeEl.querySelectorAll('[data-redeem-id]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.getAttribute('data-redeem-id');
+          const spec = POINTS_SHOP.find((x) => x.id === id);
+          if (spec) void handleRedeemPoints(spec);
+        });
+      });
+
+      scopeEl.querySelectorAll('[data-quick-phrase]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.getAttribute('data-quick-phrase') || 0);
+          const phrase = QUICK_PHRASES[idx];
+          if (phrase) {
+            bridge.setWidgetState((prev) => ({ ...prev, lotusOpen: false }));
+            void handleSendChat(phrase);
+          }
+        });
+      });
+
+      const inputEl = scopeEl.querySelector('[data-chat-input="1"]');
+      const sendBtn = scopeEl.querySelector('[data-act="send-chat"]');
+      if (inputEl) {
+        inputEl.addEventListener('input', () => {
+          draftInputValue = inputEl.value;
+        });
+        inputEl.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter' && !ev.shiftKey) {
+            ev.preventDefault();
+            void handleSendChat(inputEl.value);
+          }
+        });
+      }
+      sendBtn?.addEventListener('click', () => {
+        const val = inputEl ? inputEl.value : draftInputValue;
+        void handleSendChat(val);
+      });
+    };
+
+    // Big-Screen Multi-Column Renderer (runs inside bridge.openSubModal without nesting)
+    const renderBigScreenView = () => {
+      if (!bigScreenBodyEl) return;
+      const st = ensureState();
+      const stat = bridge.getStatData();
+      const members = getAllRosterMembers(stat);
+      const worldTime = String(unwrapVal(stat?.世界?.当前时间) || '未知时辰');
+      const signed = st.lastSignInTime === worldTime;
+      const pending = bridge.getPendingActions();
+
+      const isMob =
+        rootEl.closest?.('.nyp-wrap')?.classList.contains('is-mobile-mode') ??
+        Boolean(bridge.isMobile?.());
+      const modeClass = isMob ? 'is-mobile-mode' : 'is-desktop-mode';
+
+      bigScreenBodyEl.innerHTML = `
+        <div class="dyw-xzcg is-big-shell ${modeClass}">
+          <div class="dyw-xzcg-big-layout${bigScreenPanel ? ' has-drawer' : ''}">
+            <!-- Left Rail: Iconic Immortals & Daily Sign-in Summary -->
+            <div class="dyw-xzcg-big-col dyw-xzcg-big-rail">
+              <div class="dyw-xzcg-card-head">
+                <span class="dyw-xzcg-card-title">诸天仙友</span>
+                <span class="dyw-xzcg-points-tag">${Number(st.points || 0)} 分</span>
+              </div>
+              <button type="button" class="dyw-xzcg-btn ${signed ? '' : 'is-gold'}" data-act="signin" ${signed ? 'disabled' : ''}>
+                ${signed ? '本时辰已签到' : '每日签到 +60灵石'}
+              </button>
+              ${members
+                .slice(0, 7)
+                .map((m) => {
+                  const av = m.portraitUrl
+                    ? `<img src="${esc(m.portraitUrl)}" alt="${esc(m.name)}" referrerpolicy="no-referrer" />`
+                    : esc(m.glyph);
+                  return `
+                    <button type="button" class="dyw-xzcg-rail-card" data-member-card="${esc(m.name)}">
+                      <span class="dyw-xzcg-avatar">${av}</span>
+                      <span>
+                        <span class="dyw-xzcg-sender-name" style="display:block;">${esc(m.name)}</span>
+                        <span class="dyw-xzcg-muted" style="display:block;">${esc(m.title)} · ${esc(m.realm.slice(0, 4))}</span>
+                      </span>
+                    </button>
+                  `;
+                })
+                .join('')}
+              <div class="dyw-xzcg-muted">待结算动作：${pending.length} 条</div>
+            </div>
+
+            <!-- Center Stage: Channel Bar + Chat Feed / SubView + Composer -->
+            <div class="dyw-xzcg-big-col" data-big-center="1">
+              ${buildChannelTabsHtml(st)}
+              ${buildChannelHtml(st, stat, true)}
+            </div>
+
+            ${
+              bigScreenPanel
+                ? `
+                  <!-- Right Column: Anti-Collision Inner Sub-Drawer -->
+                  <div class="dyw-xzcg-big-col" data-big-right="1">
+                    <div class="dyw-xzcg-card-head">
+                      <span class="dyw-xzcg-card-title">群内交互操作面板</span>
+                      <button type="button" class="dyw-xzcg-btn" data-close-inner="1">收起</button>
+                    </div>
+                    <div data-inner-slot="1"></div>
+                  </div>
+                `
+                : ''
+            }
+          </div>
+        </div>
+      `;
+
+      bindCommonInteractions(bigScreenBodyEl);
+
+      if (bigScreenPanel) {
+        const slot = bigScreenBodyEl.querySelector('[data-inner-slot="1"]');
+        if (slot) {
+          renderSubPanelContent(slot, bigScreenPanel, () => {
+            bigScreenPanel = null;
+            renderBigScreenView();
+          });
+        }
+        bigScreenBodyEl.querySelector('[data-close-inner="1"]')?.addEventListener('click', () => {
+          bigScreenPanel = null;
+          renderBigScreenView();
+        });
+      }
+    };
+
+    const cleanupBigScreenListeners = () => {
+      if (bigScreenEscHandler && typeof window !== 'undefined') {
+        window.removeEventListener('keydown', bigScreenEscHandler, true);
+        bigScreenEscHandler = null;
+      }
+      if (bigScreenBodyEl) {
+        const maskEl = bigScreenBodyEl.closest?.('.nyp-widget-submodal-mask');
+        maskEl?.removeAttribute('data-xzcg-bigscreen');
+      }
+      bigScreenOpen = false;
+      bigScreenBodyEl = null;
+      bigScreenPanel = null;
+    };
+
+    const openBigScreenModal = () => {
+      if (bigScreenOpen) return;
+      bigScreenPanel = null;
+      bridge.openSubModal({
+        widgetId: 'xiuzhen-chat-group-bigscreen',
+        title: '诸天聊天群 · 诸天宽屏视界',
+        render(bodyEl) {
+          bigScreenOpen = true;
+          bigScreenBodyEl = bodyEl;
+          const maskEl = bodyEl.closest?.('.nyp-widget-submodal-mask');
+          if (maskEl) {
+            maskEl.setAttribute('data-xzcg-bigscreen', '1');
+          }
+          // Capture Escape locally: close inner drawer first before letting L3.5 stack close Big-Screen modal
+          bigScreenEscHandler = (ev) => {
+            if (ev.key === 'Escape' && bigScreenOpen && bigScreenPanel) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              ev.stopImmediatePropagation?.();
+              bigScreenPanel = null;
+              renderBigScreenView();
+            }
+          };
+          if (typeof window !== 'undefined') {
+            window.addEventListener('keydown', bigScreenEscHandler, true);
+          }
+          renderBigScreenView();
+        },
+        onClose() {
+          cleanupBigScreenListeners();
+          renderInlineView();
+        },
+      });
+    };
+
+    // Narrow 380px / Mobile Inline View
+    const renderInlineView = () => {
+      const st = ensureState();
+      const stat = bridge.getStatData();
+
+      rootEl.innerHTML = `
+        <div class="dyw-xzcg">
+          <div class="dyw-xzcg-header">
+            <div class="dyw-xzcg-brand">
+              <span class="dyw-xzcg-title">诸天聊天群</span>
+              <span class="dyw-xzcg-seal">真仙</span>
+            </div>
+            <div class="dyw-xzcg-header-ops">
+              <button type="button" class="dyw-xzcg-btn is-jade" data-act="open-bigscreen">⤢ 大屏</button>
+            </div>
+          </div>
+          ${buildChannelTabsHtml(st)}
+          ${buildChannelHtml(st, stat, false)}
+        </div>
+      `;
+
+      bindCommonInteractions(rootEl);
+    };
+
+    renderInlineView();
+    rootEl._dywXzcgRender = refreshAllViews;
+    rootEl._dywXzcgCleanup = cleanupBigScreenListeners;
+  },
+
+  update(rootEl) {
+    rootEl._dywXzcgRender?.();
+  },
+
+  unmount(rootEl) {
+    rootEl._dywXzcgCleanup?.();
+    delete rootEl._dywXzcgRender;
+    delete rootEl._dywXzcgCleanup;
+  },
+
+  sidecarSpec: {
+    buildPromptHint(bridge) {
+      const pending = bridge.getPendingActions();
+      if (!pending.length) return '';
+      return '本轮主角在「真·诸天聊天群」有待结算互动，请在 <MysticEyeData> 的 l2Widgets["xiuzhen-chat-group"] 返回 { "replies": [{ "sender": "群友道号", "rank": "境界", "text": "鲜活水群回复" }], "packetClaims": [{ "packetId": "可选", "name": "抢包群友", "detail": "抢得数额" }], "incomingPacket": { "sender": "发包人", "rank": "境界", "title": "红包标题", "stone": "下品灵石", "qty": 80 } }。';
+    },
+
+    onIngestSidecar(payload, meta, bridge) {
+      const floorKey = String(meta?.messageId ?? 'latest');
+      const worldTime = String(
+        (Array.isArray(bridge.getStatData()?.世界?.当前时间)
+          ? bridge.getStatData().世界.当前时间[0]
+          : bridge.getStatData()?.世界?.当前时间) || '方才'
+      );
+      const shortTime = worldTime.split('·').pop()?.trim() || '方才';
+
+      const addedMsgIds = [];
+      const newMessages = [];
+
+      if (payload && typeof payload === 'object') {
+        if (Array.isArray(payload.replies)) {
+          for (const rep of payload.replies.slice(0, 5)) {
+            if (!rep || typeof rep !== 'object' || !String(rep.text || '').trim()) continue;
+            const id = `ai_rep_${floorKey}_${addedMsgIds.length}_${Date.now().toString(36)}`;
+            addedMsgIds.push(id);
+            newMessages.push({
+              id,
+              type: 'text',
+              sender: String(rep.sender || '天南老魔'),
+              rank: String(rep.rank || '化神'),
+              time: shortTime,
+              text: String(rep.text).trim(),
+            });
+          }
+        }
+
+        if (payload.incomingPacket && typeof payload.incomingPacket === 'object') {
+          const inc = payload.incomingPacket;
+          const id = `ai_pkt_${floorKey}_${Date.now().toString(36)}`;
+          addedMsgIds.push(id);
+          newMessages.push({
+            id,
+            type: 'redpacket',
+            sender: String(inc.sender || '清虚仙子'),
+            rank: String(inc.rank || '大乘'),
+            time: shortTime,
+            packetTitle: String(inc.title || '仙友贺礼红包'),
+            packetMode: 'lucky',
+            targetName: '',
+            rewardItem: String(inc.stone || '下品灵石'),
+            rewardQty: Math.max(1, Number(inc.qty || 80)),
+            bonusItem: String(inc.bonusItem || ''),
+            bonusQty: Math.max(0, Number(inc.bonusQty || 0)),
+            opened: false,
+            claims: [],
+          });
+        }
+
+        if (typeof payload.appraisalNote === 'string' && payload.appraisalNote.trim()) {
+          const id = `ai_app_${floorKey}_${Date.now().toString(36)}`;
+          addedMsgIds.push(id);
+          newMessages.push({
+            id,
+            type: 'system',
+            text: `【诸天鉴宝】${payload.appraisalNote.trim()}`,
+          });
+        }
+      }
+
+      bridge.setWidgetState((prev) => {
+        const curMsgs = Array.isArray(prev?.messages) ? [...prev.messages] : [];
+        if (payload && Array.isArray(payload.packetClaims) && payload.packetClaims.length > 0) {
+          for (const cl of payload.packetClaims) {
+            if (!cl || typeof cl !== 'object') continue;
+            const targetIdx = cl.packetId
+              ? curMsgs.findIndex((m) => m.id === cl.packetId)
+              : curMsgs.map((m) => m.type).lastIndexOf('redpacket');
+            if (targetIdx >= 0) {
+              const target = curMsgs[targetIdx];
+              const claims = Array.isArray(target.claims) ? [...target.claims] : [];
+              claims.push({
+                name: String(cl.name || '神秘群友'),
+                detail: String(cl.detail || '抢得灵石一份'),
+              });
+              curMsgs[targetIdx] = { ...target, claims };
+            }
+          }
+        }
+
+        const mergedMsgs = [...curMsgs, ...newMessages].slice(-40);
+        const pendingRefunds = Array.isArray(prev?.pendingRefunds) ? [...prev.pendingRefunds] : [];
+        if (addedMsgIds.length > 0) {
+          pendingRefunds.push({ messageIdsAdded: addedMsgIds });
+        }
+
+        const floorSnapshots =
+          prev?.floorSnapshots && typeof prev.floorSnapshots === 'object'
+            ? { ...prev.floorSnapshots }
+            : {};
+        if (pendingRefunds.length > 0) {
+          floorSnapshots[floorKey] = [
+            ...(Array.isArray(floorSnapshots[floorKey]) ? floorSnapshots[floorKey] : []),
+            ...pendingRefunds,
+          ];
+        }
+
+        const nextLogs = Array.isArray(prev?.inboxLogs) ? [...prev.inboxLogs] : [];
+        nextLogs.unshift({
+          id: `ing_${Date.now()}`,
+          time: shortTime,
+          text: `楼层 #${floorKey} 群友侧车已回填（新增 ${newMessages.length} 条群消息）`,
+        });
+
+        return {
+          ...prev,
+          messages: mergedMsgs,
+          unreadCount: Number(prev?.unreadCount || 0) + newMessages.length,
+          floorSnapshots,
+          pendingRefunds: [],
+          inboxLogs: nextLogs.slice(0, 24),
+        };
+      });
+
+      bridge.notify(
+        'success',
+        `诸天聊天群已接收楼层 #${floorKey} 回包（新增 ${newMessages.length} 条互动）`
+      );
+    },
+
+    onRollbackFloor(meta, bridge) {
+      const floorKey = String(meta?.messageId ?? 'latest');
+      const st = bridge.getWidgetState() || {};
+      const snapshots =
+        st.floorSnapshots && typeof st.floorSnapshots === 'object' ? st.floorSnapshots : {};
+      const floorList = Array.isArray(snapshots[floorKey]) ? snapshots[floorKey] : [];
+      const pendingList = Array.isArray(st.pendingRefunds) ? st.pendingRefunds : [];
+      const toConsume = [...floorList, ...pendingList];
+
+      // One-shot idempotency guard: if nothing remains to consume for this floor, exit cleanly
+      if (toConsume.length === 0) {
+        bridge.clearPendingActions();
+        bridge.notify('info', `楼层 #${floorKey} 无待回滚资产（已幂等跳过）`);
+        return;
+      }
+
+      // Immediately consume & delete snapshot BEFORE mutating stat_data so re-entrant calls cannot double-refund
+      const aggBagDeltas = {};
+      const removeArtifacts = new Set();
+      const removeArts = new Set();
+      const removeMsgIds = new Set();
+      const reopenPktIds = new Set();
+      const revertTreasureIds = new Set();
+      const revertBountyIds = new Set();
+      let totalPointsDelta = 0;
+      let restoreSignIn = null;
+
+      for (const rec of toConsume) {
+        if (!rec || typeof rec !== 'object') continue;
+        if (rec.bagDeltas && typeof rec.bagDeltas === 'object') {
+          for (const [k, delta] of Object.entries(rec.bagDeltas)) {
+            const n = Number(delta);
+            if (Number.isFinite(n) && n !== 0) {
+              aggBagDeltas[k] = (aggBagDeltas[k] || 0) + n;
+            }
+          }
+        }
+        for (const a of Array.isArray(rec.removedArtifacts) ? rec.removedArtifacts : []) {
+          removeArtifacts.add(a);
+        }
+        for (const g of Array.isArray(rec.removedArts) ? rec.removedArts : []) {
+          removeArts.add(g);
+        }
+        for (const mid of Array.isArray(rec.messageIdsAdded) ? rec.messageIdsAdded : []) {
+          removeMsgIds.add(mid);
+        }
+        for (const pid of Array.isArray(rec.reopenPacketIds) ? rec.reopenPacketIds : []) {
+          reopenPktIds.add(pid);
+        }
+        for (const tid of Array.isArray(rec.revertTreasureIds) ? rec.revertTreasureIds : []) {
+          revertTreasureIds.add(tid);
+        }
+        for (const bid of Array.isArray(rec.revertBountyIds) ? rec.revertBountyIds : []) {
+          revertBountyIds.add(bid);
+        }
+        if (Number.isFinite(Number(rec.pointsDelta))) {
+          totalPointsDelta += Number(rec.pointsDelta);
+        }
+        if (typeof rec.restoreSignInTime === 'string' && restoreSignIn === null) {
+          restoreSignIn = rec.restoreSignInTime;
+        }
+      }
+
+      // Delete consumed snapshot & revert widget state immediately
+      bridge.setWidgetState((prev) => {
+        const nextSnapshots = {
+          ...(prev?.floorSnapshots && typeof prev.floorSnapshots === 'object'
+            ? prev.floorSnapshots
+            : {}),
+        };
+        delete nextSnapshots[floorKey];
+
+        const nextMsgs = (Array.isArray(prev?.messages) ? prev.messages : [])
+          .filter((m) => !removeMsgIds.has(m.id))
+          .map((m) => {
+            if (reopenPktIds.has(m.id)) {
+              const cleanedClaims = (Array.isArray(m.claims) ? m.claims : []).filter((c) => !c.isSelf);
+              return { ...m, opened: false, claims: cleanedClaims };
+            }
+            if (revertTreasureIds.has(m.id)) {
+              return { ...m, exchanged: false };
+            }
+            return m;
+          });
+
+        const nextBounties = (Array.isArray(prev?.bounties) ? prev.bounties : []).map((b) =>
+          revertBountyIds.has(b.id) ? { ...b, done: false } : b
+        );
+
+        const nextRollbacks = Array.isArray(prev?.rollbacks) ? [...prev.rollbacks] : [];
+        nextRollbacks.push({
+          messageId: floorKey,
+          consumedCount: toConsume.length,
+          at: Date.now(),
+        });
+
+        const nextLogs = Array.isArray(prev?.inboxLogs) ? [...prev.inboxLogs] : [];
+        nextLogs.unshift({
+          id: `rb_${Date.now()}`,
+          time: '回滚',
+          text: `楼层 #${floorKey} 已回滚：逆向退还 ${toConsume.length} 项记录并销毁快照`,
+        });
+
+        return {
+          ...prev,
+          messages: nextMsgs,
+          bounties: nextBounties,
+          points: Math.max(0, Number(prev?.points || 0) + totalPointsDelta),
+          lastSignInTime: restoreSignIn !== null ? restoreSignIn : prev?.lastSignInTime || '',
+          floorSnapshots: nextSnapshots,
+          pendingRefunds: [],
+          rollbacks: nextRollbacks.slice(-12),
+          inboxLogs: nextLogs.slice(0, 24),
+        };
+      });
+
+      const hasStatChanges =
+        Object.keys(aggBagDeltas).length > 0 || removeArtifacts.size > 0 || removeArts.size > 0;
+      if (hasStatChanges) {
+        void bridge.mutateStatData((draft) => {
+          if (!draft.主角) draft.主角 = {};
+          if (!draft.主角.储物袋) draft.主角.储物袋 = {};
+          for (const [key, delta] of Object.entries(aggBagDeltas)) {
+            const cur = Number(draft.主角.储物袋[key]?.数量 || 0);
+            const nextQty = cur + Number(delta);
+            if (nextQty <= 0) {
+              delete draft.主角.储物袋[key];
+            } else {
+              draft.主角.储物袋[key] = {
+                描述: draft.主角.储物袋[key]?.描述 || `${key}（回滚退还）`,
+                数量: nextQty,
+              };
+            }
+          }
+          if (draft.主角.器物) {
+            for (const name of removeArtifacts) {
+              delete draft.主角.器物[name];
+            }
+          }
+          if (draft.主角.功法) {
+            for (const name of removeArts) {
+              delete draft.主角.功法[name];
+            }
+          }
+        });
+      }
+
+      bridge.clearPendingActions();
+      bridge.notify(
+        'info',
+        `诸天聊天群楼层 #${floorKey} 已回滚：资产已逆向退还并释放幂等锁`
+      );
+    },
+  },
+};
