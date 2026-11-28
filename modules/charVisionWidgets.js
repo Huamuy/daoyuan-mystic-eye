@@ -27,7 +27,10 @@ import {
   parseRealDcNumber,
   safeVal,
 } from '../core/s012Protocol.js';
-import { resolveSupersededFortuneSets } from './l2WidgetRegistry.js';
+import {
+  normalizeExternalVisionTabId,
+  resolveSupersededFortuneSets,
+} from './l2WidgetRegistry.js';
 
 function defaultEsc(val) {
   return String(val ?? '')
@@ -317,7 +320,7 @@ function renderGroupedSubWidgets(blocks, foldSummaryLabel, esc) {
 }
 
 /**
- * Domain 1 (`acupoint`) -> v0.28 `.nyp-tags` + Template C1 sub-instrument (`重瞳` / `透视神眼` / `阴阳眼` / `弱点识破` 等)
+ * Domain 1 (`acupoint`) -> v0.28 `.nyp-tags` + Template C1 sub-instrument (`重瞳者` / `透视神眼` / `阴阳眼` / `弱点识破` 等)
  */
 function renderDomainAcupoint(drivers, charItem, sidecar, heroBonuses, allowErotic, esc) {
   const rawPoints = toCleanArray(sidecar?.弱点识破).filter((pt) =>
@@ -505,7 +508,7 @@ function renderDomainObsession(drivers, charItem, sidecar, allowErotic, esc) {
 }
 
 /**
- * Domain 4 (`appraisal`) -> C3 Origin Scale + v0.28 `.nyp-ins-tag` (`望气术` / `鉴宝神瞳` / `源天师` / `灵魂称重` / `鉴女无数` 等)
+ * Domain 4 (`appraisal`) -> C3 Origin Scale + v0.28 `.nyp-ins-tag` (`源天师` / `灵魂称重` / `鉴女无数` / `欲望数据库` 等)
  */
 function renderDomainAppraisal(drivers, charItem, sidecar, heroBonuses, quadCopy, allowErotic, esc) {
   const rawRoots = toCleanArray(sidecar?.灵根鉴识).filter((rt) =>
@@ -555,7 +558,7 @@ function renderDomainAppraisal(drivers, charItem, sidecar, heroBonuses, quadCopy
 }
 
 /**
- * Domain 5 (`spoiler`) -> C4 Fate Trajectory + v0.28 `.nyp-ins-tag` (`剧透面板` / `真·人生剧本` / `天命反派` / `气运掠夺` 等)
+ * Domain 5 (`spoiler`) -> C4 Fate Trajectory + v0.28 `.nyp-ins-tag` (`真·人生剧本` / `真·强行剧透` / `天命反派` / `未来直播` 等)
  */
 function renderDomainSpoiler(drivers, charItem, sidecar, heroBonuses, allowErotic, esc) {
   const spoilerItems = toCleanArray(sidecar?.剧本剧透).filter((sp) =>
@@ -717,10 +720,10 @@ function renderDomainDomination(drivers, charItem, sidecar, heroBonuses, allowEr
     </div>`);
   }
 
-  // 5) Heaven Edict Law Dial (`言出法随` / `真·言出法随`)
-  const edictLawDriver = drivers.find((d) => /言出法随/.test(d.name));
+  // 5) Heaven Edict Law Dial (`真·强制尬舞` / `真·强制拔网线` / `真·强制下线` / `真·强制和解` / `真·强制休假`)
+  const edictLawDriver = drivers.find((d) => /^真·强制(?:尬舞|拔网线|下线|和解|休假)$/.test(d.name));
   if (edictLawDriver) {
-    const heroEffDc = heroBonuses?.effectiveDc ?? 0;
+    const heroEffDc = heroBonuses?.normalEffectiveDc ?? heroBonuses?.effectiveDc ?? 0;
     const tDc = targetDc || 0;
     const daoxinVal = realDaoxin !== null ? realDaoxin : 60;
     const deltaDc = heroEffDc - tDc;
@@ -737,7 +740,7 @@ function renderDomainDomination(drivers, charItem, sidecar, heroBonuses, allowEr
       </div>
       <div class="nyp-sub-prose">${highlightMetricsSafe(
         safeDom ||
-          `有效 DC:${heroEffDc}${tDc > 0 ? ` 对决目标 DC:${tDc}` : ''} · 吐字成律引动天道法旨，随道心衰减即时压低遵行阈值。`,
+          `常态有效 DC:${heroEffDc}${tDc > 0 ? ` 对决目标 DC:${tDc}` : ''} · 敕令权柄引动法则干预，斗法催动归入主动气运槽（+15封顶）并遵循大境界鸿沟。`,
         esc
       )}</div>
     </div>`);
@@ -881,7 +884,8 @@ export function renderCharDynamicVisionSection(params, escapeFn = defaultEsc) {
     };
   }
 
-  const selected = allEntries.find((d) => d.id === activeDomainId) || allEntries[0];
+  const normalizedActiveDomainId = normalizeExternalVisionTabId(activeDomainId);
+  const selected = allEntries.find((d) => d.id === normalizedActiveDomainId) || allEntries[0];
   const allowErotic = isEroticSubSlotAllowed(heroGender, charItem);
   const hasObsessionDomain = domains.some((d) => d.id === 'obsession');
 

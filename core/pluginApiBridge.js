@@ -237,6 +237,8 @@ export function createPluginApiBridge({ win, adapter, hud }) {
         version: registered.version,
         title: registered.title,
         side: registered.side,
+        matchMode: registered.matchMode || 'any',
+        hasCanShow: typeof registered.canShow === 'function',
         enabled: registered.enabled !== false,
         supersedeBuiltin: registered.supersedeBuiltin !== false,
       };

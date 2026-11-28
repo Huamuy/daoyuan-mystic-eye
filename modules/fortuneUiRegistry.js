@@ -1,9 +1,9 @@
 /**
- * 147-Item Exact-Name Neo-Oriental Artifact UI Registry for 《道渊 5.5》 v1.0.0.
+ * 137-Item Exact-Name Neo-Oriental Artifact UI Registry for 《道渊 5.5》 v1.0.0.
  *
- * Covers 100% of all non-passive fortunes while keeping the 760/749 mount baseline frozen at 80 / 67 / 613:
+ * Covers 100% of all non-passive fortunes while keeping the 750/749 mount baseline frozen at 70 / 67 / 613:
  *  - 67 `user_system` fortunes -> 6 User System Artifact Master Templates (u1..u6)
- *  - 80 `char_hud` fortunes    -> Top `star_orbit` (1: 好感度显示) + 6 Char Vision Artifact Master Templates (c1..c6, 79)
+ *  - 70 `char_hud` fortunes    -> Top `star_orbit` (1: 好感度显示) + 6 Char Vision Artifact Master Templates (c1..c6, 69)
  *
  * Design invariants:
  *  - S0/S1/S2 protocol tiers only; ZERO string-hash fake percentages or synthetic progress numbers.
@@ -146,7 +146,7 @@ function cEntry(templateId, domains, emblem, subtitle, targetGate, widgetVariant
 }
 
 /**
- * Complete 147-Item Exact-Name Registry (`67 user_system` + `80 char_hud` = `147`).
+ * Complete 137-Item Exact-Name Registry (`67 user_system` + `70 char_hud` = `137`).
  */
 export const FORTUNE_UI_REGISTRY = {
   // ======================== U1: 加点推演与挂机托管盘 (11 items) ========================
@@ -179,10 +179,10 @@ export const FORTUNE_UI_REGISTRY = {
     '命途预演 · 趋吉避凶',
     '2条近期未来推演分支简报'
   ),
-  '时间重置': uEntry('u2_sim_rewind', '朔', '定锚当前时辰快照 · 绝境逆转重归原点', 'S0', '时辰锚点 · 记忆保留'),
-  '时间回溯': uEntry('u2_sim_rewind', '回', '局部光阴倒流 · 抹平瞬息受创与失误', 'S0', '瞬息倒流 · 因果重择'),
-  '真·Ctrl+Z法则': uEntry('u2_sim_rewind', '撤', '天道级撤销权柄 · 强行抹除上一道不利结果', 'S0', '法则撤销 · 无痕抹平'),
-  '真·一键还原': uEntry('u2_sim_rewind', '归', '本源巅峰备份 · 一念涤荡万般诅咒伤损', 'S0', '巅峰备份 · 万邪归零'),
+  '时间重置': uEntry('u2_sim_rewind', '朔', '战前定锚时辰快照 · 避祸择路重归原点（不介入实战免死）', 'S0', '战前锚点 · 非致死重择'),
+  '时间回溯': uEntry('u2_sim_rewind', '回', '非致命节点局部光阴倒流 · 抹平战外失误与轻伤', 'S0', '瞬息倒流 · 因果重择'),
+  '真·Ctrl+Z法则': uEntry('u2_sim_rewind', '撤', '天道级撤销权柄 · 撤销不利非致死因果或斗法归入主动槽', 'S0', '法则撤销 · 主动槽适配'),
+  '真·一键还原': uEntry('u2_sim_rewind', '归', '本源巅峰备份 · 战外涤荡万般诅咒伤损（非死后复活）', 'S0', '战外备份 · 万邪归零'),
   '真·最强反套路': uEntry('u2_sim_rewind', '逆', '勘破天命陈腐剧本 · 反其道行之触发暴击机缘', 'S0', '逆向破局 · 反套路增益'),
   '最强反套路': uEntry('u2_sim_rewind', '破', '不按常理出牌 · 令敌方算计落空反噬', 'S0', '出奇制胜 · 算计落空'),
   '真·极限作死系统': uEntry('u2_sim_rewind', '劫', '游走生死危机锋刃 · 劫波越盛反哺越丰', 'S0', '向死而生 · 险境反哺'),
@@ -315,9 +315,7 @@ export const FORTUNE_UI_REGISTRY = {
   // ======================== CHAR HUD: 顶部灵犀星轨总览头 (1 item) ========================
   '好感度显示': cEntry('star_orbit', [], '轨', '目光接触显化双环星轨好感与情潮灵樽', 'universal', 'star_orbit'),
 
-  // ======================== C1: 灵眸破妄与罩门锁穴仪 (9 items) ========================
-  '重瞳': cEntry('c1_ocular_acupoint', ['acupoint', 'seethrough'], '瞳', '上古双瞳演化阴阳 · 勘破万法招式命门与护体死角', 'universal', 'double_pupil'),
-  '真·重瞳': cEntry('c1_ocular_acupoint', ['acupoint', 'seethrough', 'appraisal'], '帝', '混沌帝瞳解构天地法则 · 无视位格洞穿肉身神通破绽', 'universal', 'true_double_pupil'),
+  // ======================== C1: 灵眸破妄与罩门锁穴仪 (7 items) ========================
   '重瞳者': cEntry('c1_ocular_acupoint', ['acupoint', 'seethrough'], '眸', '天生重瞳圣威 · 锁定周身气机滞涩节点', 'universal', 'double_pupil'),
   '真·重瞳者': cEntry('c1_ocular_acupoint', ['acupoint', 'seethrough', 'appraisal'], '圣', '重瞳大成贯通古今 · 一眼断定本源命门与灵脉走向', 'universal', 'true_double_pupil'),
   '透视神眼': cEntry('c1_ocular_acupoint', ['acupoint', 'appraisal'], '透', '视线穿透法衣禁制幻阵 · 直视躯体经络与贴身藏宝', 'universal', 'xray_eye'),
@@ -326,7 +324,7 @@ export const FORTUNE_UI_REGISTRY = {
   '真·强制马赛克': cEntry('c1_ocular_acupoint', ['acupoint', 'domination'], '障', '剥夺或扭曲目标五感视觉焦点 · 令其招式落空失措', 'universal', 'mosaic_veil'),
   '真·强制卸妆水': cEntry('c1_ocular_acupoint', ['acupoint', 'appraisal'], '真', '涤荡一切易容幻术伪装 · 还原真容骨相与本来境界', 'universal', 'unmask_truth'),
 
-  // ======================== C2: 心渊真视与天幕回响镜 (10 items) ========================
+  // ======================== C2: 心渊真视与天幕回响镜 (8 items) ========================
   '真·好感度显示': cEntry('c2_mind_canopy', ['obsession', 'seethrough'], '心', '直视神魂本源星轨 · 100% 洞穿表里执念反差', 'universal', 'true_favor_mirror'),
   '心音共鸣': cEntry('c2_mind_canopy', ['obsession', 'seethrough'], '聆', '神识同频捕捉未宣之于口的心声涟漪', 'universal', 'heart_echo'),
   '弱点看破': cEntry('c2_mind_canopy', ['seethrough'], '破', '洞穿言行伪装下的幽微心防软肋与攻心路线', 'universal', 'see_through'),
@@ -336,9 +334,7 @@ export const FORTUNE_UI_REGISTRY = {
   '欲望拟态': cEntry('c2_mind_canopy', ['obsession', 'resonance'], '欲', '映照神魂渴求姿态 · 顺势放大内心旖旎执念', 'universal_no_pet_ero', 'desire_mimic'),
   '真言精液': cEntry('c2_mind_canopy', ['obsession', 'domination'], '言', '纯阳灵液入体化真言咒印 · 有问必答吐露心底隐秘', 'female_target_only', 'truth_nectar'),
 
-  // ======================== C3: 本源天平与灵脉鉴宝签 (8 items) ========================
-  '望气术': cEntry('c3_origin_scale', ['appraisal', 'spoiler'], '气', '观测头顶气运华盖色泽 · 辨识真实灵根与怀藏灵光', 'universal', 'qi_gaze'),
-  '鉴宝神瞳': cEntry('c3_origin_scale', ['appraisal'], '宝', '勘破法宝禁制层数丹药成色与随身秘宝品阶', 'universal', 'treasure_eye'),
+  // ======================== C3: 本源天平与灵脉鉴宝签 (6 items) ========================
   '真·源天师': cEntry('c3_origin_scale', ['appraisal', 'acupoint'], '源', '寻龙分金定地脉神源 · 勘破天地灵石仙胎内蕴', 'universal', 'true_geomancer'),
   '源天师': cEntry('c3_origin_scale', ['appraisal'], '脉', '观山川灵脉走向 · 鉴别原石矿脉与阵眼根基', 'universal', 'geomancer'),
   '灵魂称重': cEntry('c3_origin_scale', ['appraisal', 'obsession'], '衡', '古铜天平称量神魂清浊业力与道心纯度', 'universal', 'soul_scale'),
@@ -346,25 +342,21 @@ export const FORTUNE_UI_REGISTRY = {
   '贞洁掠夺者': cEntry('c3_origin_scale', ['appraisal', 'resonance'], '采', '锁定完璧元阴灵韵 · 采撷首契触发暴击修为反哺', 'female_target_only', 'purity_plunder'),
   '欲望数据库': cEntry('c3_origin_scale', ['appraisal', 'obsession'], '档', '检索过往情动敏感阈值与身体开发卷宗记录', 'universal_no_pet_ero', 'desire_archive'),
 
-  // ======================== C4: 天机命轨与气运截胡盘 (11 items) ========================
-  '剧透面板': cEntry('c4_fate_spoiler', ['spoiler'], '剧', '翻阅近期人生转折隐藏秘辛与关键机缘坐标', 'universal', 'spoiler_scroll'),
+  // ======================== C4: 天机命轨与气运截胡盘 (8 items) ========================
   '真·人生剧本': cEntry('c4_fate_spoiler', ['spoiler', 'appraisal'], '卷', '总览目标生平命格光环、近期机缘与死劫转折全卷', 'universal', 'life_script'),
   '真·强行剧透': cEntry('c4_fate_spoiler', ['spoiler', 'seethrough'], '泄', '当面道破天机宿命 · 令目标道心巨震因果动摇', 'universal', 'force_spoiler'),
-  '天机神算': cEntry('c4_fate_spoiler', ['spoiler'], '算', '太乙神数推演吉凶祸福与破局生门方位', 'universal', 'divination_dial'),
   '真·天命反派': cEntry('c4_fate_spoiler', ['spoiler', 'domination'], '逆', '锁定天命主角与气运之女 · 打压截胡掠夺本源天眷', 'universal', 'true_villain'),
   '天命反派': cEntry('c4_fate_spoiler', ['spoiler'], '夺', '感应主角光环机缘走向 · 顺势布局横刀夺爱', 'universal', 'villain_halo'),
   '真·天命大反派': cEntry('c4_fate_spoiler', ['spoiler', 'domination'], '枭', '执掌灭世反派权柄 · 碾碎气运护体强夺仙缘道侣', 'universal', 'supreme_villain'),
   '天命大反派': cEntry('c4_fate_spoiler', ['spoiler'], '霸', '反派威压笼罩天骄 · 削弱对方逢凶化吉气数', 'universal', 'arch_villain'),
-  '气运掠夺': cEntry('c4_fate_spoiler', ['spoiler', 'appraisal'], '噬', '感知气运华盖浓度 · 折服击败时剥夺天眷反哺自身', 'universal', 'luck_plunder'),
   '未来直播': cEntry('c4_fate_spoiler', ['spoiler', 'obsession'], '映', '映照目标未来三日关键画面 · 提前掌握底牌动向', 'universal', 'future_stream'),
   '真·进度条窃贼': cEntry('c4_fate_spoiler', ['spoiler', 'domination'], '窃', '截留目标破境蓄力或炼宝读条进度嫁接己身', 'universal', 'progress_thief'),
 
-  // ======================== C5: 法器枢机与天道敕令印 (30 items) ========================
+  // ======================== C5: 法器枢机与天道敕令印 (29 items) ========================
   '肉体遥控器': cEntry('c5_artifact_edict', ['domination', 'acupoint'], '遥', '玄玉法器四档灵枢旋钮 · 隔空调节目标敏感共振档位', 'female_target_only', 'remote_dial_4gear'),
   '远程遥控': cEntry('c5_artifact_edict', ['domination'], '控', '跨越空间引动体内潜伏灵印 · 远距操控感官反馈', 'universal_no_pet_ero', 'remote_dial_4gear'),
   '催眠手机': cEntry('c5_artifact_edict', ['domination', 'obsession'], '屏', '幻光灵屏认知覆写 · 篡改目标常识关系与服从指令', 'female_target_only', 'hypno_screen'),
   '身体权限': cEntry('c5_artifact_edict', ['domination', 'acupoint'], '权', '五维躯体底层权限矩阵（视觉/听觉/言语/痛觉/行止）', 'female_target_only', 'body_perm_matrix'),
-  '言出法随': cEntry('c5_artifact_edict', ['domination'], '敕', '吐字成律引动天道法旨 · 对抗目标道心强令遵行', 'universal', 'heaven_edict'),
   '时间停止': cEntry('c5_artifact_edict', ['domination', 'acupoint'], '凝', '冻结周遭时空灵流 · 唯自身从容施为不受察觉反抗', 'universal', 'time_freeze'),
   '常识改写': cEntry('c5_artifact_edict', ['domination', 'obsession'], '改', '扭曲世俗清规认知边界 · 令荒诞之举视作理所当然', 'universal_no_pet_ero', 'cognito_rewrite'),
   '催眠常识': cEntry('c5_artifact_edict', ['domination'], '迷', '悄然植入顺从潜意识暗锚 · 瓦解戒备抵触心防', 'universal_no_pet_ero', 'cognito_rewrite'),
@@ -391,9 +383,7 @@ export const FORTUNE_UI_REGISTRY = {
   '圣女调教': cEntry('c5_artifact_edict', ['domination', 'resonance'], '堕', '专克高洁仙子清冷圣女道心 · 端庄越盛反差越烈', 'female_target_only', 'saintess_taming'),
   '摄魂魔歌': cEntry('c5_artifact_edict', ['domination', 'resonance'], '歌', '靡靡魔音穿透护体灵罩 · 撩拨心弦瓦解群体定力', 'universal_no_pet_ero', 'siren_song'),
 
-  // ======================== C6: 乾坤交泰与灵纹共鸣谱 (13 items) ========================
-  '纯阳道体': cEntry('c6_yinyang_resonance', ['resonance'], '阳', '至纯乾阳本源致命吸引坤泽女修 · 双修反哺倍增', 'female_target_only', 'chunyang_resonance'),
-  '天生媚骨': cEntry('c6_yinyang_resonance', ['resonance'], '媚', '举手投足流转先天魅意 · 暗损周遭生灵定力防线', 'kunze_ero_no_pet', 'charm_resonance'),
+  // ======================== C6: 乾坤交泰与灵纹共鸣谱 (11 items) ========================
   '媚骨天成': cEntry('c6_yinyang_resonance', ['resonance'], '姿', '眼波轻转勾魂夺魄 · 肢体轻触加速情潮翻涌', 'kunze_ero_no_pet', 'charm_resonance'),
   '天生名器': cEntry('c6_yinyang_resonance', ['resonance'], '器', '先天极品灵脉缠绕 · 双修交合令对方定力瞬溃', 'kunze_ero_no_pet', 'vessel_resonance'),
   '完美炉鼎': cEntry('c6_yinyang_resonance', ['resonance', 'appraisal'], '鼎', '阴阳交融无漏仙鼎 · 双向提纯灵力大幅助益破境', 'kunze_ero_no_pet', 'vessel_resonance'),
@@ -408,7 +398,7 @@ export const FORTUNE_UI_REGISTRY = {
 };
 
 /**
- * Extended / Custom / True-Variant Char Vision Registry (preserves canonical 147-item `FORTUNE_UI_REGISTRY` untouched).
+ * Extended / Custom / True-Variant Char Vision Registry (preserves canonical 137-item `FORTUNE_UI_REGISTRY` untouched).
  */
 export const EXTENDED_CHAR_VISION_REGISTRY = {
   '真·阴阳眼': cEntry('c1_ocular_acupoint', ['acupoint', 'appraisal', 'obsession'], '冥', '贯通阴阳生死轮回瞳 · 无视位格洞穿神魂暗伤与执念', 'universal', 'yinyang_eye'),
@@ -418,12 +408,11 @@ export const EXTENDED_CHAR_VISION_REGISTRY = {
   '真·读心术': cEntry('c2_mind_canopy', ['obsession', 'seethrough'], '念', '无视神魂禁制直抵识海最深处 · 洞察一切心声隐秘与执念', 'universal', 'mind_read'),
   '催眠怀表': cEntry('c5_artifact_edict', ['domination', 'obsession'], '表', '玄金钟摆催眠法器 · 随摆锤律动瓦解心防并植入潜意识指令', 'universal_no_pet_ero', 'hypno_watch'),
   '真·催眠怀表': cEntry('c5_artifact_edict', ['domination', 'obsession'], '钟', '太初玄金怀表无视道心壁垒 · 律动所至即时覆写认知边界', 'universal_no_pet_ero', 'hypno_watch'),
-  '真·言出法随': cEntry('c5_artifact_edict', ['domination'], '宪', '无上天宪口含天道法则 · 无视境界压制一言定乾坤', 'universal', 'heaven_edict'),
   '真·时间停止': cEntry('c5_artifact_edict', ['domination', 'acupoint'], '宙', '太阴停宙法则凝滞十方时间长河 · 无视位格绝对时停', 'universal', 'time_freeze'),
 };
 
 /**
- * Looks up a fortune UI registry spec across canonical 147 + extended variants (including `真·` base fallback).
+ * Looks up a fortune UI registry spec across canonical 137 + extended variants (including `真·` base fallback).
  * @param {string} fortuneName
  */
 export function lookupFortuneUiEntry(fortuneName) {
@@ -440,8 +429,6 @@ export function lookupFortuneUiEntry(fortuneName) {
 }
 
 export const QIANYUAN_SELF_BODY_NAMES = new Set([
-  '纯阳道体',
-  '真·纯阳道体',
   '至阳圣体',
   '太阳圣体',
   '九阳绝脉',
@@ -486,8 +473,6 @@ export const KUNZE_SELF_BODY_NAMES = new Set([
   '绝世炉鼎',
   '纯阴炉鼎',
   '媚骨天成',
-  '天生媚骨',
-  '真·天生媚骨',
   '后庭之花',
   '口技宗师',
   '万花筒',
@@ -630,7 +615,7 @@ export function isCharFortuneCompatibleWithTargetExt(fortuneName, fortuneDesc, c
       }
     } else if (
       !reg &&
-      /(?:鉴女|圣女调教|精液印记|精液洗脑|真言精液|肉体遥控器|催眠手机|身体权限|贞洁掠夺|纯阳道体|极乐魔尊|双修帝皇)/.test(
+      /(?:鉴女|圣女调教|精液印记|精液洗脑|真言精液|肉体遥控器|催眠手机|身体权限|贞洁掠夺|阳精灌顶|极乐魔尊|双修帝皇)/.test(
         name
       )
     ) {
@@ -638,7 +623,7 @@ export function isCharFortuneCompatibleWithTargetExt(fortuneName, fortuneDesc, c
     }
   } else if (heroIsFemale) {
     if (
-      /(?:精液印记|精液洗脑|真言精液|纯阳道体|真·纯阳道体|极乐魔尊|双修帝皇|鉴女无数)/.test(
+      /(?:精液印记|精液洗脑|真言精液|阳精灌顶|极乐魔尊|双修帝皇|鉴女无数)/.test(
         name
       )
     ) {
@@ -699,10 +684,10 @@ export function resolveFortuneVisionDomains(fortuneName, fortuneDesc = '') {
   if (/(?:重瞳|魔眼|神眼|灵眸|破妄|透视|阴阳眼|弱点识破|死穴|破绽)/.test(blob)) out.push('acupoint');
   if (/(?:弱点看破|看破|心防|窥破|魔眼|读心)/.test(blob)) out.push('seethrough');
   if (/(?:真·好感度|读心|心音|执念|心魔|恐惧|广播|怀表|催眠)/.test(blob)) out.push('obsession');
-  if (/(?:望气|鉴宝|源天|灵根|称重|品鉴|混沌魔眼|阴阳眼)/.test(blob)) out.push('appraisal');
-  if (/(?:剧透|剧本|天机|反派|气运掠夺|进度条|未来)/.test(blob)) out.push('spoiler');
-  if (/(?:言出法随|时间停止|时停|怀表|控制|催眠|遥控|权限|烙印|印记|调教|强制)/.test(blob)) out.push('domination');
-  if (/(?:双修|纯阳|媚骨|名器|炉鼎|淫纹|采补|体香)/.test(blob)) out.push('resonance');
+  if (/(?:源天|灵根|称重|品鉴|混沌魔眼|阴阳眼|鉴女)/.test(blob)) out.push('appraisal');
+  if (/(?:剧透|剧本|天机|反派|进度条|未来)/.test(blob)) out.push('spoiler');
+  if (/(?:时间停止|时停|怀表|控制|催眠|遥控|权限|烙印|印记|调教|强制)/.test(blob)) out.push('domination');
+  if (/(?:双修|媚骨|名器|炉鼎|淫纹|采补|体香)/.test(blob)) out.push('resonance');
   return Array.from(new Set(out));
 }
 

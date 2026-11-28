@@ -121,7 +121,7 @@ function renderS2DynamicSlip(s2Panel, esc, fallbackEmptyText) {
 }
 
 function renderRealClausesAndStamps(entry, esc) {
-  const { clauses, explicitTags } = extractRealFortuneClauses(entry.effectRaw);
+  const { clauses, explicitTags } = extractRealFortuneClauses(entry.effectRaw, entry.name);
   const metaItems = [
     entry.spec.ruleStamp || '本源枢机',
     `${entry.typeRaw} · ${entry.useRaw}`,
@@ -154,7 +154,9 @@ function renderU1PointIdle(entry, statData, esc) {
     .filter(([k, v]) => k && !k.startsWith('$') && v && typeof v === 'object')
     .slice(0, 4);
 
-  const bonuses = computeRealHeroBonuses(String(hero.境界 || ''), hero.气运 || {});
+  const bonuses = computeRealHeroBonuses(String(hero.境界 || ''), hero.气运 || {}, {}, statData);
+  const hdNormal = bonuses.normalEffectiveDc ?? bonuses.effectiveDc;
+  const hdMax = bonuses.maxCapEffectiveDc ?? hdNormal;
 
   const metricsHtml = `<div class="nyp-sub-metrics">
     <div class="nyp-sub-metric">
@@ -166,8 +168,8 @@ function renderU1PointIdle(entry, statData, esc) {
       <span class="nyp-sub-metric-v">${lingli !== null ? `${lingli}%` : '未知'}</span>
     </div>
     <div class="nyp-sub-metric">
-      <span class="nyp-sub-metric-k">有效检定</span>
-      <span class="nyp-sub-metric-v">DC ${bonuses.effectiveDc}${bonuses.bonusDc > 0 ? ` (+${bonuses.bonusDc})` : ''}</span>
+      <span class="nyp-sub-metric-k">天道常态 / 上限</span>
+      <span class="nyp-sub-metric-v">DC ${hdNormal}${hdMax > hdNormal ? ` / ${hdMax}` : ''}</span>
     </div>
   </div>`;
 

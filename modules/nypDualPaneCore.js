@@ -9,7 +9,11 @@ import {
   KUNZE_SELF_BODY_NAMES,
   QIANYUAN_SELF_BODY_NAMES,
 } from './fortuneUiRegistry.js';
-import { resolveSupersededFortuneSets } from './l2WidgetRegistry.js';
+import {
+  extractExternalWidgetIdFromVisionTab,
+  normalizeExternalVisionTabId,
+  resolveSupersededFortuneSets,
+} from './l2WidgetRegistry.js';
 export {
   NYP_THEME_PALETTES,
   buildHostFloatingShellCss,
@@ -307,54 +311,111 @@ export function renderCharStarOrbitInstrument(opts, esc = escapeNypHtml) {
 export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
   const gold = '#E2C285';
   const jade = '#5AD2BA';
-  const checkNorm = Math.min(1, Math.max(0.24, (Math.max(0, opts.fortuneDcBonus) + Math.max(0, opts.effectiveDc) * 0.25) / 140));
-  const multNorm = Math.min(1, Math.max(0.24, Math.max(1, opts.maxMultiplier) / 4));
-  const cultNorm = Math.min(1, Math.max(0.22, (Math.max(0, opts.cultivationPct) + Math.max(0, opts.activeCount) * 8) / 160));
-  const antiNorm = opts.ignoreSuppression ? 0.96 : opts.crossRealmDelta > 0 ? Math.min(0.88, Math.max(0.32, opts.crossRealmDelta / 60)) : 0.28;
-  const cx = 108;
-  const cy = 63;
-  const rMax = 34;
-  const topY = +(cy - checkNorm * rMax).toFixed(1);
-  const rightX = +(cx + multNorm * rMax).toFixed(1);
+  const hd = opts.heavenlyDao || null;
+  const baseDc = Number.isFinite(hd?.baseDc) ? hd.baseDc : (Number(opts.baseDc) || 0);
+  const manualBonus = Number.isFinite(hd?.manualBonus) ? hd.manualBonus : 0;
+  const spiritRootBonus = Number.isFinite(hd?.spiritRootBonus) ? hd.spiritRootBonus : 0;
+  const normalExternalBonus = Number.isFinite(hd?.normalExternalBonus) ? hd.normalExternalBonus : 0;
+  const fortuneSlotBonus = Number.isFinite(hd?.fortuneSlotBonus)
+    ? hd.fortuneSlotBonus
+    : (Number(opts.fortuneSlotBonus) || 0);
+  const normalEffectiveDc = Number.isFinite(hd?.normalEffectiveDc)
+    ? hd.normalEffectiveDc
+    : (Number(opts.normalEffectiveDc) ?? Number(opts.effectiveDc) ?? baseDc);
+  const maxCapEffectiveDc = Number.isFinite(hd?.maxCapEffectiveDc)
+    ? hd.maxCapEffectiveDc
+    : (Number(opts.maxCapEffectiveDc) ?? (normalEffectiveDc + fortuneSlotBonus));
+  const isMortal = Boolean(hd?.isMortal ?? (baseDc <= 0));
+  const hasCrossRealmArtifact = Boolean(hd?.hasCrossRealmArtifact);
+  const canBloodBurn = Boolean(hd?.canBloodBurn ?? hd?.burstRef?.canBurnEssence40);
+  const canCrossRealmDesperate = Boolean(hd?.canCrossRealmDesperate ?? hd?.burstRef?.canDesperateCrossRealm);
+
+  const powerNorm = Math.min(1, Math.max(0.24, (maxCapEffectiveDc + 8) / 115));
+  const slotRatio = ((normalExternalBonus / 3) * 0.5 + (fortuneSlotBonus > 0 ? 0.5 : 0));
+  const slotNorm = Math.min(1, Math.max(0.24, 0.24 + slotRatio * 0.72));
+  const cultNorm = Math.min(1, Math.max(0.22, (Math.max(0, opts.cultivationPct || 0) + Math.max(0, opts.activeCount || 0) * 8) / 160));
+  const antiNorm = opts.ignoreSuppression ? 0.96 : (opts.crossRealmDelta || 0) > 0 ? Math.min(0.88, Math.max(0.32, (opts.crossRealmDelta || 0) / 60)) : 0.28;
+
+  const cx = 112;
+  const cy = 65;
+  const rMax = 33;
+  const topY = +(cy - powerNorm * rMax).toFixed(1);
+  const rightX = +(cx + slotNorm * rMax).toFixed(1);
   const bottomY = +(cy + cultNorm * rMax).toFixed(1);
   const leftX = +(cx - antiNorm * rMax).toFixed(1);
-  const checkStr = opts.fortuneDcBonus < 0 ? `${opts.fortuneDcBonus}` : `+${opts.fortuneDcBonus}`;
-  const multVal = Number.isFinite(opts.maxMultiplier) && opts.maxMultiplier > 0 ? opts.maxMultiplier : 1;
-  const multStr = `×${multVal} 倍率`;
-  const cultStr = `修炼+${Math.max(0, Math.round(opts.cultivationPct || 0))}%`;
-  const antiLabel = opts.ignoreSuppression ? '无视压制' : opts.crossRealmDelta > 0 ? `越阶Δ${opts.crossRealmDelta}` : (opts.activeCount || 0) <= 0 ? '待启共鸣' : `共鸣×${opts.activeCount}`;
-  const dcOpSign = opts.fortuneDcBonus < 0 ? '−' : '+';
-  const dcOpAbs = Math.abs(opts.fortuneDcBonus || 0);
 
-  return `<div class="nyp-astrolabe-cabin">
-    <div class="nyp-astro-dc-stack">
-      <div class="nyp-astro-dc-eq">
-        <span class="nyp-astro-dc-part"><em>基准 DC</em><b>${opts.baseDc}</b></span>
-        <span class="nyp-astro-dc-op">${dcOpSign}</span>
-        <span class="nyp-astro-dc-part"><em>气运</em><b>${dcOpAbs}</b></span>
+  const powerStr = `战力 DC:${normalEffectiveDc}`;
+  const slotStr = `槽位 ${normalExternalBonus}/3${fortuneSlotBonus > 0 ? '·+15' : ''}`;
+  const cultStr = `修炼+${Math.max(0, Math.round(opts.cultivationPct || 0))}%`;
+  const antiLabel = opts.ignoreSuppression
+    ? '视界无视'
+    : (opts.crossRealmDelta || 0) > 0
+      ? `视界Δ${opts.crossRealmDelta}`
+      : (opts.activeCount || 0) <= 0
+        ? '待启共鸣'
+        : `共鸣×${opts.activeCount}`;
+
+  const formulaParts = [
+    `<span class="nyp-hd-fpart"><em>境界</em><b>${baseDc}</b></span>`,
+    `<span class="nyp-hd-fop">+</span>`,
+    `<span class="nyp-hd-fpart"><em>功法</em><b>${manualBonus}</b></span>`,
+    `<span class="nyp-hd-fop">+</span>`,
+    `<span class="nyp-hd-fpart"><em>灵根</em><b>${spiritRootBonus}</b></span>`,
+    `<span class="nyp-hd-fop">+</span>`,
+    `<span class="nyp-hd-fpart"><em>外物</em><b>${normalExternalBonus}/3</b></span>`,
+    `<span class="nyp-hd-fop">+</span>`,
+    `<span class="nyp-hd-fpart is-slot"><em>气运槽</em><b>+${fortuneSlotBonus}</b></span>`,
+  ].join('');
+
+  const burstNotes = [
+    `燃40精血+3（与燃血拼命互斥${canBloodBurn ? ' · 可燃' : ''}）`,
+    hasCrossRealmArtifact
+      ? `越阶外物：守D100+20 / 燃80血60精血攻+15免反震${canCrossRealmDesperate ? '（达标）' : '（血/精血未达）'}`
+      : '越阶外物：无（凡界未持帝兵至宝）',
+  ];
+  if (isMortal) {
+    burstNotes.unshift('凡人锁：境界DC:0 时功法与灵根加成为 0');
+  }
+
+  return `<div class="nyp-astrolabe-cabin nyp-hd-calculator" role="region" aria-label="天道有效DC核算器">
+    <div class="nyp-astro-top-row">
+      <div class="nyp-astro-dc-stack">
+        <div class="nyp-astro-dual-track">
+          <div class="nyp-astro-track-cell is-normal" title="非战斗常态有效 DC（境界 + 功法 + 灵根 + 同阶外物）">
+            <span class="nyp-astro-track-lbl">常态有效 DC</span>
+            <strong class="nyp-astro-track-num">${normalEffectiveDc}</strong>
+          </div>
+          <div class="nyp-astro-track-cell is-max" title="实战催动主动气运（+15封顶不叠加）与满配外物上限 DC">
+            <span class="nyp-astro-track-lbl">催动满配上限</span>
+            <strong class="nyp-astro-track-num">${maxCapEffectiveDc}</strong>
+          </div>
+        </div>
+        <div class="nyp-astro-formula-line" title="天道有效 DC 五段拆解：境界 + 功法(最高非未入门) + 灵根(品阶优先) + 同阶外物(上限+3) + 主动气运槽(+15封顶)">
+          ${formulaParts}
+        </div>
       </div>
-      <div class="nyp-astro-dc-eff">
-        <span class="nyp-astro-dc-eff-lbl">有效 DC</span>
-        <strong class="nyp-astro-dc-eff-num">${opts.effectiveDc}</strong>
+      <div class="nyp-astrolabe-svg-wrap" title="四维天道星盘：${esc(powerStr)} · ${esc(slotStr)} · ${esc(cultStr)} · ${esc(antiLabel)}">
+        <svg class="nyp-astrolabe-svg" viewBox="0 0 224 130" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+          <circle cx="${cx}" cy="${cy}" r="35" fill="rgba(10,20,18,0.52)" stroke="rgba(226,194,133,0.46)" stroke-width="0.9"/>
+          <circle cx="${cx}" cy="${cy}" r="25" fill="none" stroke="rgba(226,194,133,0.22)" stroke-width="0.7" stroke-dasharray="2.5 2.5"/>
+          <circle cx="${cx}" cy="${cy}" r="14" fill="none" stroke="rgba(226,194,133,0.22)" stroke-width="0.7"/>
+          <polygon points="112,30 137,40 147,65 137,90 112,100 87,90 77,65 87,40" fill="none" stroke="rgba(226,194,133,0.16)" stroke-width="0.65"/>
+          <line x1="112" y1="28" x2="112" y2="102" stroke="rgba(226,194,133,0.26)" stroke-width="0.75"/>
+          <line x1="75" y1="65" x2="149" y2="65" stroke="rgba(226,194,133,0.26)" stroke-width="0.75"/>
+          <polygon points="${cx},${topY} ${rightX},${cy} ${cx},${bottomY} ${leftX},${cy}" fill="${jade}" fill-opacity="0.20" stroke="${gold}" stroke-width="1.35" stroke-linejoin="round"/>
+          <circle cx="${cx}" cy="${topY}" r="2.2" fill="${gold}"/><circle cx="${rightX}" cy="${cy}" r="2.2" fill="${gold}"/>
+          <circle cx="${cx}" cy="${bottomY}" r="2.2" fill="${gold}"/><circle cx="${leftX}" cy="${cy}" r="2.2" fill="${jade}"/>
+          <circle cx="${cx}" cy="${cy}" r="2.2" fill="${gold}"/>
+          <text x="${cx}" y="17" text-anchor="middle" fill="#EEF2EC" font-size="12" font-weight="600">${esc(powerStr)}</text>
+          <text x="154" y="69" text-anchor="start" fill="#E2C285" font-size="12" font-weight="600">${esc(slotStr)}</text>
+          <text x="${cx}" y="120" text-anchor="middle" fill="#9EB5B0" font-size="12" font-weight="600">${esc(cultStr)}</text>
+          <text x="70" y="69" text-anchor="end" fill="#5AD2BA" font-size="12" font-weight="600">${esc(antiLabel)}</text>
+        </svg>
       </div>
     </div>
-    <div class="nyp-astrolabe-svg-wrap" title="四维法则星盘：检定${esc(checkStr)} · ${esc(multStr)} · ${esc(cultStr)} · ${esc(antiLabel)}">
-      <svg class="nyp-astrolabe-svg" viewBox="0 0 216 126" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
-        <circle cx="${cx}" cy="${cy}" r="36" fill="rgba(10,20,18,0.52)" stroke="rgba(226,194,133,0.46)" stroke-width="0.9"/>
-        <circle cx="${cx}" cy="${cy}" r="26" fill="none" stroke="rgba(226,194,133,0.22)" stroke-width="0.7" stroke-dasharray="2.5 2.5"/>
-        <circle cx="${cx}" cy="${cy}" r="14" fill="none" stroke="rgba(226,194,133,0.22)" stroke-width="0.7"/>
-        <polygon points="108,27 133.5,37.5 144,63 133.5,88.5 108,99 82.5,88.5 72,63 82.5,37.5" fill="none" stroke="rgba(226,194,133,0.16)" stroke-width="0.65"/>
-        <line x1="108" y1="25" x2="108" y2="101" stroke="rgba(226,194,133,0.26)" stroke-width="0.75"/>
-        <line x1="70" y1="63" x2="146" y2="63" stroke="rgba(226,194,133,0.26)" stroke-width="0.75"/>
-        <polygon points="${cx},${topY} ${rightX},${cy} ${cx},${bottomY} ${leftX},${cy}" fill="${jade}" fill-opacity="0.20" stroke="${gold}" stroke-width="1.35" stroke-linejoin="round"/>
-        <circle cx="${cx}" cy="${topY}" r="2.2" fill="${gold}"/><circle cx="${rightX}" cy="${cy}" r="2.2" fill="${gold}"/>
-        <circle cx="${cx}" cy="${bottomY}" r="2.2" fill="${gold}"/><circle cx="${leftX}" cy="${cy}" r="2.2" fill="${jade}"/>
-        <circle cx="${cx}" cy="${cy}" r="2.2" fill="${gold}"/>
-        <text x="${cx}" y="16" text-anchor="middle" fill="#EEF2EC" font-size="11.5" font-weight="600">检定${esc(checkStr)}</text>
-        <text x="152" y="67" text-anchor="start" fill="#E2C285" font-size="11.5" font-weight="600">${esc(multStr)}</text>
-        <text x="${cx}" y="117" text-anchor="middle" fill="#9EB5B0" font-size="11.5" font-weight="600">${esc(cultStr)}</text>
-        <text x="64" y="67" text-anchor="end" fill="#5AD2BA" font-size="11.5" font-weight="600">${esc(antiLabel)}</text>
-      </svg>
+    <div class="nyp-astro-rule-bar">
+      <div class="nyp-astro-rule-ladder">Δ0~3 双向交锋 · Δ4~14 同阶压制 · Δ15~29 大境界压制 · Δ≥30 绝对湮灭</div>
+      <div class="nyp-astro-rule-burst">${esc(burstNotes.join(' · '))}</div>
     </div>
   </div>`;
 }
@@ -1227,18 +1288,54 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       const tabShell = view.querySelector('.nyp-vision-tabs-shell');
       const tabBar = view.querySelector('.nyp-vision-tabs');
 
-      const activateVisionTab = (targetId) => {
-        if (!targetId) return;
-        view.setAttribute('data-active-vision', targetId);
+      const activateVisionTab = (rawTargetId, activateOpts = {}) => {
+        if (!rawTargetId) return false;
+        const normalizedTargetId = normalizeExternalVisionTabId(rawTargetId);
+        const targetWidgetId = extractExternalWidgetIdFromVisionTab(rawTargetId);
+        const tabBtns = Array.from(view.querySelectorAll('.nyp-vision-tab[data-vision-module]'));
+        let matchedId = '';
         let activeTabEl = null;
-        view.querySelectorAll('.nyp-vision-tab[data-vision-module]').forEach((b) => {
-          const match = b.getAttribute('data-vision-module') === targetId;
+        for (const b of tabBtns) {
+          const modId = b.getAttribute('data-vision-module') || '';
+          const wid = b.getAttribute('data-l2-widget-id') || '';
+          if (
+            modId === rawTargetId ||
+            modId === normalizedTargetId ||
+            (targetWidgetId && wid === targetWidgetId)
+          ) {
+            matchedId = modId;
+            activeTabEl = b;
+            break;
+          }
+        }
+        // Handle solo-panel views (data-vision-count="1" without tab bar buttons)
+        if (!matchedId && tabBtns.length === 0) {
+          const soloPanel = view.querySelector('.nyp-vision-panel[data-vision-panel]');
+          if (soloPanel) {
+            const pId = soloPanel.getAttribute('data-vision-panel') || '';
+            const pWid = soloPanel.getAttribute('data-l2-widget-panel') || '';
+            if (
+              pId === rawTargetId ||
+              pId === normalizedTargetId ||
+              (targetWidgetId && pWid === targetWidgetId)
+            ) {
+              matchedId = pId;
+            }
+          }
+        }
+        if (!matchedId) return false;
+
+        view.setAttribute('data-active-vision', matchedId);
+        tabBtns.forEach((b) => {
+          const match = b === activeTabEl;
           b.classList.toggle('is-active', match);
           b.setAttribute('aria-selected', match ? 'true' : 'false');
-          if (match) activeTabEl = b;
         });
         view.querySelectorAll('.nyp-vision-panel[data-vision-panel]').forEach((p) => {
-          p.classList.toggle('is-active', p.getAttribute('data-vision-panel') === targetId);
+          const pId = p.getAttribute('data-vision-panel') || '';
+          const pWid = p.getAttribute('data-l2-widget-panel') || '';
+          const match = pId === matchedId || (targetWidgetId && pWid === targetWidgetId);
+          p.classList.toggle('is-active', match);
         });
         if (activeTabEl && tabBar && tabBar.scrollWidth > tabBar.clientWidth) {
           const tLeft = activeTabEl.offsetLeft;
@@ -1250,7 +1347,10 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
           }
         }
         syncVisionTabShell(tabShell);
-        callbacks.onVisionTabChange?.(charName, targetId);
+        if (!activateOpts?.silent) {
+          callbacks.onVisionTabChange?.(charName, matchedId);
+        }
+        return true;
       };
       view.__nypActivateVisionTab = activateVisionTab;
 
@@ -1604,6 +1704,25 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     if (!leftPane || !leftL2 || !charKey) return;
     const seq = ++switchSeq;
     const shouldAnimate = Boolean(animateSwitch) && !isReducedMotion();
+    const prevActiveView = leftL2.querySelector('.nyp-char-detail-view.is-active');
+    const prevCharKey = prevActiveView?.getAttribute('data-char-key') || '';
+    const isSwitchingChar = Boolean(prevCharKey && prevCharKey !== charKey);
+    let stickyWidgetId = '';
+    if (isSwitchingChar && prevActiveView) {
+      const prevActiveTab = prevActiveView.querySelector('.nyp-vision-tab.is-active');
+      const prevActivePanel = prevActiveView.querySelector('.nyp-vision-panel.is-active');
+      const rawWid =
+        prevActiveTab?.getAttribute('data-l2-widget-id') ||
+        prevActivePanel?.getAttribute('data-l2-widget-panel') ||
+        extractExternalWidgetIdFromVisionTab(
+          prevActiveTab?.getAttribute('data-vision-module') ||
+            prevActivePanel?.getAttribute('data-vision-panel') ||
+            prevActiveView.getAttribute('data-active-vision') ||
+            ''
+        );
+      stickyWidgetId = String(rawWid || '').trim();
+    }
+
     leftPane.setAttribute('data-active-char', charKey);
     leftL2.querySelectorAll('.nyp-char-l2-head').forEach((head) => {
       const match = head.getAttribute('data-char-key') === charKey;
@@ -1618,18 +1737,52 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       if (match) {
         const bodyEl = view.querySelector('.nyp-char-l2-body');
         if (bodyEl) bodyEl.scrollTop = 0;
+
+        let resolvedVisionId = '';
+        if (stickyWidgetId) {
+          const keptSticky = Boolean(
+            view.__nypActivateVisionTab?.(`widget:${stickyWidgetId}`, { silent: true })
+          );
+          if (keptSticky) {
+            resolvedVisionId =
+              view.getAttribute('data-active-vision') || `widget:${stickyWidgetId}`;
+          } else {
+            // New character does not pass this plugin's canShow gate -> fall back cleanly
+            const tabs = view.querySelectorAll('.nyp-vision-tab[data-vision-module]');
+            if (tabs.length > 0) {
+              const firstId = tabs[0].getAttribute('data-vision-module') || '';
+              if (firstId) {
+                view.__nypActivateVisionTab?.(firstId, { silent: true });
+                resolvedVisionId = firstId;
+              }
+            }
+          }
+        }
+
         // Guarantee at least one vision tab/panel is active if tabs exist
         const tabs = view.querySelectorAll('.nyp-vision-tab[data-vision-module]');
         if (tabs.length > 0 && !view.querySelector('.nyp-vision-tab.is-active')) {
           const firstId = tabs[0].getAttribute('data-vision-module') || '';
           tabs[0].classList.add('is-active');
           tabs[0].setAttribute('aria-selected', 'true');
+          view.setAttribute('data-active-vision', firstId);
           view.querySelectorAll('.nyp-vision-panel[data-vision-panel]').forEach((p) => {
             p.classList.toggle('is-active', p.getAttribute('data-vision-panel') === firstId);
           });
+          resolvedVisionId = firstId;
+        }
+        if (!resolvedVisionId) {
+          resolvedVisionId =
+            view.querySelector('.nyp-vision-tab.is-active')?.getAttribute('data-vision-module') ||
+            view.querySelector('.nyp-vision-panel.is-active')?.getAttribute('data-vision-panel') ||
+            view.getAttribute('data-active-vision') ||
+            '';
         }
         if (shouldAnimate) scheduleSwitchClass(view, seq);
-        callbacks.onCharActiveChange?.(view.getAttribute('data-char-name') || '', charKey);
+        callbacks.onCharActiveChange?.(view.getAttribute('data-char-name') || '', charKey, {
+          charActivated: true,
+          visionId: resolvedVisionId,
+        });
       }
     });
     leftL2.querySelectorAll('.nyp-rail-item').forEach((item) => {

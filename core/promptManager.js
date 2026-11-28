@@ -1241,7 +1241,7 @@ export function compileWidgetPromptsForChannel(rawPromptCfg, opts = {}) {
   for (const w of allWidgets) {
     const eff = resolveEffectiveWidgetPromptConfig(w, cfg);
     const pending = getWidgetPendingBuffer(w.id);
-    const unlocked = isL2WidgetUnlocked(w, statData, { debugForceUnlock });
+    const unlocked = isL2WidgetUnlocked(w, statData, { debugForceUnlock, side: 'prompt' });
 
     if (w.enabled === false) {
       compiledWidgets.push({

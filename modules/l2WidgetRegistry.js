@@ -8,7 +8,9 @@
  *   - title: string (required, display label on L2 micro-tab)
  *   - icon?: string (default '◈')
  *   - side: 'user' | 'char' | 'both' (required)
- *   - matchFortunes?: string[] (active & non-suppressed fortune names; empty = always unlocked)
+ *   - matchFortunes?: string[] (active & non-suppressed fortune names; supports bidirectional '真·' equivalence; empty = always unlocked)
+ *   - matchMode?: 'any' | 'all' (default 'any'; 'all' requires every fortune in matchFortunes to be active & non-suppressed)
+ *   - canShow?: (ctx: { side: 'char' | 'user' | 'prompt', charName: string, charData: any, charItem: any, isSpiritPet: boolean, statData: any, activeFortunes: string[], isFortuneActive: (name: string) => boolean }) => boolean
  *   - enabled?: boolean (default true; disabled widgets never unlock or supersede built-in panels)
  *   - supersedeBuiltin?: boolean (default true; set false to keep built-in panels alongside this widget)
  *   - foldUserHeaderBlocks?: boolean (when true on User L2, folds astrolabe/dao-body/filter/qy-list via Keep-Alive)
@@ -44,11 +46,108 @@ import { safeVal } from '../core/s012Protocol.js';
 
 export const L2_WIDGET_METADATA_KEY = 'daoyuan_l2_widgets_v1';
 export const VALID_L2_WIDGET_SIDES = ['user', 'char', 'both'];
+export const VALID_L2_MATCH_MODES = ['any', 'all'];
 export const VALID_WIDGET_PROMPT_TRIGGERS = ['on_demand', 'when_unlocked'];
 export const VALID_WIDGET_PROMPT_INJECT_MODES = ['protocol_merge', 'standalone_depth'];
 export const VALID_WIDGET_PROMPT_SCOPES = ['chat', 'extra', 'both'];
 export const VALID_WIDGET_PROMPT_ROLES = ['system', 'user'];
 const KEBAB_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/**
+ * Strips leading `真·` / `真・` prefix from a fortune name for bidirectional equivalence matching.
+ * @param {string} name
+ * @returns {string}
+ */
+export function stripTrueFortunePrefix(name) {
+  return String(name || '').trim().replace(/^真[·・]/, '').trim();
+}
+
+/**
+ * Checks bidirectional equivalence between a base fortune name and its `真·` variant
+ * (e.g. `'弱点识破'` <-> `'真·弱点识破'`).
+ * @param {string} nameA
+ * @param {string} nameB
+ * @returns {boolean}
+ */
+export function areFortuneNamesEquivalent(nameA, nameB) {
+  const a = String(nameA || '').trim();
+  const b = String(nameB || '').trim();
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const baseA = stripTrueFortunePrefix(a);
+  const baseB = stripTrueFortunePrefix(b);
+  return Boolean(baseA && baseB && baseA === baseB);
+}
+
+/**
+ * Extracts an external L2 widget ID from either `widget:<id>` or `l2w:<id>` vision tab tokens.
+ * @param {string} tabId
+ * @returns {string}
+ */
+export function extractExternalWidgetIdFromVisionTab(tabId) {
+  const clean = String(tabId || '').trim();
+  if (clean.startsWith('widget:')) return clean.slice('widget:'.length).trim();
+  if (clean.startsWith('l2w:')) return clean.slice('l2w:'.length).trim();
+  return '';
+}
+
+/**
+ * Normalizes any external vision tab token (`l2w:<id>` or `widget:<id>`) to canonical `widget:<id>`.
+ * Non-widget built-in domain IDs are returned unchanged.
+ * @param {string} tabId
+ * @returns {string}
+ */
+export function normalizeExternalVisionTabId(tabId) {
+  const wid = extractExternalWidgetIdFromVisionTab(tabId);
+  return wid ? `widget:${wid}` : String(tabId || '').trim();
+}
+
+/**
+ * Collects all active (non-suppressed) fortune names from `stat_data.主角.气运` (unwrapping VWD tuples)
+ * and builds a bidirectional `真·`-aware `isFortuneActive(name)` matcher.
+ * @param {any} statData
+ * @returns {{ activeFortunes: string[], isFortuneActive: (name: string) => boolean }}
+ */
+export function extractActiveHeroFortunes(statData) {
+  const qiyunMap = safeVal(statData?.主角?.气运);
+  const activeFortunes = [];
+  const activeExactSet = new Set();
+  const activeBaseSet = new Set();
+
+  if (qiyunMap && typeof qiyunMap === 'object') {
+    for (const [rawName, rawItem] of Object.entries(qiyunMap)) {
+      const qName = String(rawName || '').trim();
+      if (!qName || qName.startsWith('$') || rawItem === null || rawItem === undefined) continue;
+      const unwrapped = safeVal(rawItem);
+      let isActive = false;
+      if (typeof unwrapped === 'string') {
+        isActive = true;
+      } else if (unwrapped && typeof unwrapped === 'object') {
+        const statusObj = {
+          使用状态: String(safeVal(unwrapped.使用状态) || safeVal(unwrapped.状态) || '常驻').trim(),
+          压制状态: String(safeVal(unwrapped.压制状态) || '正常').trim(),
+        };
+        isActive = !isQiyunItemSuppressed(statusObj);
+      }
+      if (isActive) {
+        activeFortunes.push(qName);
+        activeExactSet.add(qName);
+        const base = stripTrueFortunePrefix(qName);
+        if (base) activeBaseSet.add(base);
+      }
+    }
+  }
+
+  const isFortuneActive = (fortuneName) => {
+    const clean = String(fortuneName || '').trim();
+    if (!clean) return false;
+    if (activeExactSet.has(clean)) return true;
+    const base = stripTrueFortunePrefix(clean);
+    return Boolean(base && activeBaseSet.has(base));
+  };
+
+  return { activeFortunes, isFortuneActive };
+}
 
 // Known plain string arrays in 《道渊 5.5》 stat_data that MUST NEVER be mistaken for VWD [value, desc] tuples
 const NON_VWD_ARRAY_KEYS = new Set([
@@ -308,6 +407,20 @@ export function validateL2Widget(raw) {
   if (raw.matchFortunes != null && !Array.isArray(raw.matchFortunes)) {
     return { ok: false, error: `组件 "${id}" 的 matchFortunes 必须为字符串数组` };
   }
+  let matchMode = 'any';
+  if (raw.matchMode != null && String(raw.matchMode).trim() !== '') {
+    const cleanMatchMode = String(raw.matchMode).trim();
+    if (!VALID_L2_MATCH_MODES.includes(cleanMatchMode)) {
+      return {
+        ok: false,
+        error: `组件 "${id}" 的 matchMode 必须为 'any' | 'all' 之一，当前为 "${cleanMatchMode}"`,
+      };
+    }
+    matchMode = cleanMatchMode;
+  }
+  if (raw.canShow != null && typeof raw.canShow !== 'function') {
+    return { ok: false, error: `组件 "${id}" 的 canShow 必须为函数` };
+  }
   if (raw.sidecarSpec != null && typeof raw.sidecarSpec !== 'object') {
     return { ok: false, error: `组件 "${id}" 的 sidecarSpec 必须为对象` };
   }
@@ -356,6 +469,8 @@ export function validateL2Widget(raw) {
     matchFortunes: Array.isArray(raw.matchFortunes)
       ? Array.from(new Set(raw.matchFortunes.map((s) => String(s || '').trim()).filter(Boolean)))
       : [],
+    matchMode,
+    canShow: typeof raw.canShow === 'function' ? raw.canShow : null,
     enabled: raw.enabled !== false,
     supersedeBuiltin: raw.supersedeBuiltin !== false,
     foldUserHeaderBlocks: Boolean(raw.foldUserHeaderBlocks),
@@ -451,6 +566,8 @@ export function listL2Widgets(opts = {}) {
     enabled: w.enabled !== false,
     supersedeBuiltin: w.supersedeBuiltin !== false,
     matchFortunes: [...w.matchFortunes],
+    matchMode: w.matchMode || 'any',
+    hasCanShow: typeof w.canShow === 'function',
     foldUserHeaderBlocks: w.foldUserHeaderBlocks,
     hasSidecarSpec: Boolean(w.sidecarSpec),
     hasPromptSpec: Boolean(w.promptSpec),
@@ -480,57 +597,93 @@ export function getL2WidgetDebugForceUnlock() {
 }
 
 /**
- * Checks whether an L2Widget is unlocked for the given `statData`:
- *  - Always unlocked when `debugForceUnlock === true` or `matchFortunes` is empty.
- *  - Unwraps MVU VWD `[value, desc]` tuples via `safeVal`.
- *  - Excludes suppressed / sealed / depleted fortunes via `isQiyunItemSuppressed`.
+ * Safely invokes a widget's optional `canShow(ctx)` dynamic gate hook.
+ * Catches any runtime exception and degrades safely to `false` so the host HUD never crashes.
+ *
+ * @param {any} widget
+ * @param {any} statData
+ * @param {{ side?: 'char' | 'user' | 'prompt', charName?: string, charData?: any, charItem?: any, isSpiritPet?: boolean }} [opts]
+ * @param {{ activeFortunes: string[], isFortuneActive: (name: string) => boolean } | null} [fortuneInfo]
+ * @returns {boolean}
+ */
+export function evaluateL2WidgetCanShow(widget, statData, opts = {}, fortuneInfo = null) {
+  if (!widget || typeof widget.canShow !== 'function') return true;
+  const side =
+    opts?.side === 'char' || opts?.side === 'user' || opts?.side === 'prompt'
+      ? opts.side
+      : 'prompt';
+  const resolvedFortune = fortuneInfo || extractActiveHeroFortunes(statData);
+  const isCharSide = side === 'char';
+  const ctx = {
+    side,
+    charName: isCharSide ? String(opts?.charName || opts?.charItem?.name || '').trim() : '',
+    charData: isCharSide ? (opts?.charData ?? opts?.charItem?.rawObj ?? null) : null,
+    charItem: isCharSide ? (opts?.charItem ?? null) : null,
+    isSpiritPet: isCharSide ? Boolean(opts?.isSpiritPet ?? opts?.charItem?.isSpiritPet) : false,
+    statData: statData || {},
+    activeFortunes: [...resolvedFortune.activeFortunes],
+    isFortuneActive: resolvedFortune.isFortuneActive,
+  };
+  try {
+    return widget.canShow(ctx) !== false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Checks whether an L2Widget is unlocked for the given `statData` and target context:
+ *  - Supports `matchMode: 'any' | 'all'` (default `'any'`).
+ *  - Supports bidirectional base <-> `真·` prefix equivalence when matching fortunes.
+ *  - Unwraps MVU VWD `[value, desc]` tuples via `safeVal` and excludes suppressed/sealed fortunes.
+ *  - `debugForceUnlock` bypasses `matchFortunes` gating ONLY; `canShow(ctx)` still executes to
+ *    preserve gender / spirit-pet / side safety boundaries.
  */
 export function isL2WidgetUnlocked(widget, statData, opts = {}) {
   if (!widget || widget.enabled === false) return false;
   const forceUnlock = Boolean(opts?.debugForceUnlock || globalDebugForceUnlock);
-  if (forceUnlock) return true;
-  const required = Array.isArray(widget.matchFortunes) ? widget.matchFortunes : [];
-  if (required.length === 0) return true;
+  const fortuneInfo = extractActiveHeroFortunes(statData);
 
-  const qiyunMap = safeVal(statData?.主角?.气运);
-  if (!qiyunMap || typeof qiyunMap !== 'object') return false;
-
-  const wantedSet = new Set(required.map((n) => String(n || '').trim()).filter(Boolean));
-  if (wantedSet.size === 0) return true;
-
-  for (const [rawName, rawItem] of Object.entries(qiyunMap)) {
-    const qName = String(rawName || '').trim();
-    if (!qName || qName.startsWith('$') || rawItem === null || rawItem === undefined) continue;
-    if (!wantedSet.has(qName)) continue;
-
-    const unwrapped = safeVal(rawItem);
-    if (typeof unwrapped === 'string') {
-      return true;
-    }
-    if (unwrapped && typeof unwrapped === 'object') {
-      const statusObj = {
-        使用状态: String(safeVal(unwrapped.使用状态) || safeVal(unwrapped.状态) || '常驻').trim(),
-        压制状态: String(safeVal(unwrapped.压制状态) || '正常').trim(),
-      };
-      if (!isQiyunItemSuppressed(statusObj)) {
-        return true;
-      }
+  if (!forceUnlock) {
+    const required = Array.isArray(widget.matchFortunes)
+      ? widget.matchFortunes.map((n) => String(n || '').trim()).filter(Boolean)
+      : [];
+    if (required.length > 0) {
+      const mode = widget.matchMode === 'all' ? 'all' : 'any';
+      const fortuneMatched =
+        mode === 'all'
+          ? required.every((name) => fortuneInfo.isFortuneActive(name))
+          : required.some((name) => fortuneInfo.isFortuneActive(name));
+      if (!fortuneMatched) return false;
     }
   }
-  return false;
+
+  if (opts?.skipCanShow !== true && typeof widget.canShow === 'function') {
+    if (!evaluateL2WidgetCanShow(widget, statData, opts, fortuneInfo)) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 /**
  * Resolves all unlocked widgets for a given pane side ('user' | 'char').
+ * Automatically passes `side` into `isL2WidgetUnlocked` so `canShow(ctx)` receives the exact side.
  */
 export function getUnlockedL2Widgets(side, statData, opts = {}) {
-  return listL2Widgets({ side }).filter((w) => isL2WidgetUnlocked(w, statData, opts));
+  const normalizedSide =
+    side === 'user' || side === 'char' || side === 'prompt'
+      ? side
+      : opts?.side || 'prompt';
+  const nextOpts = { ...(opts || {}), side: normalizedSide };
+  return listL2Widgets({ side }).filter((w) => isL2WidgetUnlocked(w, statData, nextOpts));
 }
 
-function isFortuneItemSuppressedInStatData(qiyunMap, fortuneName) {
+function isExactFortuneItemSuppressedInStatData(qiyunMap, exactName) {
   if (!qiyunMap || typeof qiyunMap !== 'object') return false;
-  if (!Object.prototype.hasOwnProperty.call(qiyunMap, fortuneName)) return false;
-  const rawItem = qiyunMap[fortuneName];
+  if (!Object.prototype.hasOwnProperty.call(qiyunMap, exactName)) return false;
+  const rawItem = qiyunMap[exactName];
   if (rawItem === null || rawItem === undefined) return false;
   const unwrapped = safeVal(rawItem);
   if (!unwrapped || typeof unwrapped !== 'object') return false;
@@ -545,13 +698,16 @@ function isFortuneItemSuppressedInStatData(qiyunMap, fortuneName) {
  * and gate-unlocked external `.js` L2 widgets (unless opted out via `supersedeBuiltin: false`).
  *
  * Rules:
+ *  - Widgets with `supersedeBuiltin === false` NEVER supersede any built-in fortune.
  *  - Widgets with empty `matchFortunes: []` NEVER supersede any built-in fortune.
  *  - Disabled (`enabled === false`) or gate-locked widgets NEVER supersede any built-in fortune.
+ *  - Evaluated independently per side (`user` vs `char`) so a widget hidden on `user` via
+ *    `canShow({ side: 'user' }) === false` NEVER hides built-in User panels.
  *  - Individual fortunes currently in a suppressed/sealed state (when not `debugForceUnlock`)
  *    are excluded from supersede so built-in panels continue showing their `[封印]` / `[受限]` fallback.
  *
  * @param {any} statData
- * @param {{ debugForceUnlock?: boolean }} [opts]
+ * @param {{ debugForceUnlock?: boolean, charName?: string, charData?: any, charItem?: any, isSpiritPet?: boolean }} [opts]
  * @returns {{
  *   supersededUserFortunes: Set<string>,
  *   supersededCharFortunes: Set<string>,
@@ -565,36 +721,55 @@ export function resolveSupersededFortuneSets(statData, opts = {}) {
 
   const forceUnlock = Boolean(opts?.debugForceUnlock || globalDebugForceUnlock);
   const qiyunMap = safeVal(statData?.主角?.气运);
+  const hasExplicitCharCtx = Boolean(opts?.charName || opts?.charItem || opts?.charData);
 
   for (const w of widgetRegistry.values()) {
     if (!w || w.enabled === false) continue;
     if (w.supersedeBuiltin === false) continue;
     const matchList = Array.isArray(w.matchFortunes) ? w.matchFortunes : [];
     if (matchList.length === 0) continue;
-    if (!isL2WidgetUnlocked(w, statData, opts)) continue;
 
-    const coversUser = w.side === 'user' || w.side === 'both';
-    const coversChar = w.side === 'char' || w.side === 'both';
+    const coversUser =
+      (w.side === 'user' || w.side === 'both') &&
+      isL2WidgetUnlocked(w, statData, { ...(opts || {}), side: 'user' });
+    const coversChar =
+      (w.side === 'char' || w.side === 'both') &&
+      isL2WidgetUnlocked(w, statData, {
+        ...(opts || {}),
+        side: hasExplicitCharCtx ? 'char' : 'prompt',
+      });
+    if (!coversUser && !coversChar) continue;
 
     for (const rawName of matchList) {
       const fName = String(rawName || '').trim();
       if (!fName || fName.startsWith('$')) continue;
-      // Suppressed individual fortunes fall back to built-in panels to display [封印]/[受限]
-      if (!forceUnlock && isFortuneItemSuppressedInStatData(qiyunMap, fName)) {
-        continue;
-      }
-      if (coversUser) {
-        supersededUserFortunes.add(fName);
-        if (!userFortuneToWidget.has(fName)) {
-          userFortuneToWidget.set(fName, {
-            id: w.id,
-            title: w.title,
-            icon: w.icon || '◈',
-          });
+      const namesToMark = [fName];
+      if (qiyunMap && typeof qiyunMap === 'object') {
+        for (const ownedKey of Object.keys(qiyunMap)) {
+          const cleanOwned = String(ownedKey || '').trim();
+          if (cleanOwned && !cleanOwned.startsWith('$') && areFortuneNamesEquivalent(cleanOwned, fName)) {
+            if (!namesToMark.includes(cleanOwned)) namesToMark.push(cleanOwned);
+          }
         }
       }
-      if (coversChar) {
-        supersededCharFortunes.add(fName);
+      for (const markName of namesToMark) {
+        // Suppressed individual fortunes fall back to built-in panels to display [封印]/[受限]
+        if (!forceUnlock && isExactFortuneItemSuppressedInStatData(qiyunMap, markName)) {
+          continue;
+        }
+        if (coversUser) {
+          supersededUserFortunes.add(markName);
+          if (!userFortuneToWidget.has(markName)) {
+            userFortuneToWidget.set(markName, {
+              id: w.id,
+              title: w.title,
+              icon: w.icon || '◈',
+            });
+          }
+        }
+        if (coversChar) {
+          supersededCharFortunes.add(markName);
+        }
       }
     }
   }
@@ -1133,7 +1308,7 @@ export function buildActiveL2WidgetsPromptAddon(params = {}) {
     if (cleanTargetId && onlyPending && w.id !== cleanTargetId && pending.length === 0) {
       continue;
     }
-    const unlocked = isL2WidgetUnlocked(w, statData, { debugForceUnlock });
+    const unlocked = isL2WidgetUnlocked(w, statData, { debugForceUnlock, side: 'prompt' });
     if (!unlocked && pending.length === 0) continue;
 
     const bridge = createHeadlessL2WidgetBridge(w, {
@@ -1263,7 +1438,7 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
       : `${chatId}::${messageId}::${swipeId}::${w.id}`;
     if (ingestedSidecarKeys.has(idemKey)) continue;
 
-    const unlocked = isL2WidgetUnlocked(w, statData, { debugForceUnlock });
+    const unlocked = isL2WidgetUnlocked(w, statData, { debugForceUnlock, side: 'prompt' });
     const hasPending = getWidgetPendingBuffer(w.id).length > 0;
     if (!unlocked && !hasPending) continue;
 
@@ -1315,7 +1490,7 @@ export function dispatchL2WidgetsRollbackFloor(params = {}) {
   for (const w of listL2Widgets({ side: 'all' })) {
     if (w.enabled === false) continue;
     if (typeof w.sidecarSpec?.onRollbackFloor !== 'function') continue;
-    const unlocked = isL2WidgetUnlocked(w, statData, { debugForceUnlock });
+    const unlocked = isL2WidgetUnlocked(w, statData, { debugForceUnlock, side: 'prompt' });
     if (!unlocked) continue;
     const bridge = createL2WidgetBridge(w, hostDeps);
     try {

@@ -4,15 +4,24 @@
  */
 
 import { registerL2Widget } from '../l2WidgetRegistry.js';
-import bundledWidget0 from './xiuzhen-chat-group.js';
+import bundledWidget0 from './daoqu-yudie.js';
+import bundledWidget1 from './xiuzhen-chat-group.js';
 
-export const BUNDLED_L2_WIDGET_IDS = ["xiuzhen-chat-group"];
+export const BUNDLED_L2_WIDGET_IDS = ["daoqu-yudie","xiuzhen-chat-group"];
 
 export function bootBundledL2Widgets() {
   const registered = [];
   try {
     if (bundledWidget0) {
       registerL2Widget(bundledWidget0);
+      registered.push("daoqu-yudie");
+    }
+  } catch (err) {
+    console.warn('[DaoyuanMysticEye] Failed to register bundled L2Widget "daoqu-yudie":', err);
+  }
+  try {
+    if (bundledWidget1) {
+      registerL2Widget(bundledWidget1);
       registered.push("xiuzhen-chat-group");
     }
   } catch (err) {

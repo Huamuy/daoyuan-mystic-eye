@@ -264,66 +264,58 @@ export function parseRealBoundedPct(raw) {
 const CROSS_REALM_DELTA_RE = /(?:无视|越|跨)?\s*Δ?DC\s*[≤<=]+\s*(\d+)/i;
 
 /**
- * Canonical preset bonus fallback dictionary for《道渊 5.5》fortunes whose `stat_data.主角.气运[name].效果`
- * in real saves may contain only literary prose or empty strings without parenthetical `DC+N` numbers.
- * Explicit numbers present in `qVal.效果` or `sidecarData.气运补全` ALWAYS take precedence (S0 ground truth).
+ * Canonical non-combat preset dictionary for《道渊 5.5》(750 pure catalog).
+ * Strictly ZERO individual `±DC` fields; combat effective DC is computed exclusively by
+ * `computeHeavenlyDaoEffectiveDc()` per《修仙战斗系统·天道判定规则》.
+ * `ignoreSuppression` / `crossDelta` govern HUD ocular viewing visibility ONLY.
  */
 export const CANONICAL_FORTUNE_BONUS_PRESETS = {
-  '真·天命反派': { dc: 28, mult: 3, cultPct: 40, ignoreSuppression: true },
-  '真·天命大反派': { dc: 35, mult: 10, cultPct: 60, ignoreSuppression: true },
-  '真·深蓝加点': { dc: 32, mult: 5, cultPct: 120, ignoreSuppression: true },
-  '真·功法简化系统': { dc: 26, mult: 4, cultPct: 150, ignoreSuppression: true },
-  '真·挂机修仙': { dc: 24, mult: 100, cultPct: 200, ignoreSuppression: true },
-  '真·人生模拟器': { dc: 30, mult: 3, cultPct: 80, ignoreSuppression: true },
-  '真·每日签到系统': { dc: 25, mult: 3, cultPct: 70, ignoreSuppression: true },
-  '真·授徒十倍返还': { dc: 26, mult: 10, cultPct: 100, ignoreSuppression: true },
-  '真·神级选择系统': { dc: 28, mult: 4, cultPct: 80, ignoreSuppression: true },
-  '真·诸天聊天群': { dc: 30, mult: 4, cultPct: 90, ignoreSuppression: true },
-  '真·好感度显示': { dc: 20, mult: 2, cultPct: 25, ignoreSuppression: true },
-  '真·重瞳': { dc: 30, mult: 2.5, cultPct: 40, ignoreSuppression: true },
-  '真·弱点看破': { dc: 26, mult: 2, cultPct: 20, ignoreSuppression: true },
-  '真·纯阳道体': { dc: 24, mult: 3, cultPct: 80, ignoreSuppression: true },
-  '真·天生媚骨': { dc: 22, mult: 2.5, cultPct: 60, ignoreSuppression: true },
-  '真·吞噬进化': { dc: 32, mult: 5, cultPct: 110, ignoreSuppression: true },
-  '真·言出法随': { dc: 40, mult: 4, cultPct: 50, ignoreSuppression: true },
-  '真·时间停止': { dc: 35, mult: 3, cultPct: 40, ignoreSuppression: true },
-  '真·气运掠夺': { dc: 30, mult: 3, cultPct: 60, ignoreSuppression: true },
-  '真·混沌魔眼': { dc: 34, mult: 3, cultPct: 45, ignoreSuppression: true },
-  '真·荒古圣体': { dc: 36, mult: 3.5, cultPct: 80, ignoreSuppression: true },
-  '真·气运之子': { dc: 30, mult: 3, cultPct: 55, ignoreSuppression: true },
-  '真·催眠怀表': { dc: 28, mult: 2.5, cultPct: 30, ignoreSuppression: true },
-  '真·读心术': { dc: 24, mult: 2, cultPct: 25, ignoreSuppression: true },
-  '言出法随': { dc: 22, mult: 2, cultPct: 20, crossDelta: 25 },
-  '时间停止': { dc: 20, mult: 2, cultPct: 15, crossDelta: 25 },
-  '催眠怀表': { dc: 14, mult: 1.6, cultPct: 10, crossDelta: 15 },
-  '阴阳眼': { dc: 14, mult: 1.5, cultPct: 15, crossDelta: 20 },
-  '混沌魔眼': { dc: 20, mult: 2, cultPct: 25, crossDelta: 25 },
-  '天命之子': { dc: 18, mult: 2, cultPct: 40, crossDelta: 20 },
-  '天命反派': { dc: 16, mult: 2, cultPct: 30, crossDelta: 15 },
-  '深蓝加点': { dc: 15, mult: 2, cultPct: 60, crossDelta: 15 },
-  '功法简化系统': { dc: 12, mult: 2, cultPct: 80, crossDelta: 10 },
-  '挂机修仙': { dc: 12, mult: 3, cultPct: 100, crossDelta: 10 },
-  '人生模拟器': { dc: 15, mult: 2, cultPct: 45, crossDelta: 15 },
-  '每日签到系统': { dc: 12, mult: 2, cultPct: 40, crossDelta: 10 },
-  '授徒十倍返还': { dc: 14, mult: 10, cultPct: 50, crossDelta: 15 },
-  '神级选择系统': { dc: 14, mult: 2, cultPct: 40, crossDelta: 15 },
-  '好感度显示': { dc: 8, mult: 1.2, cultPct: 10, crossDelta: 10 },
-  '重瞳': { dc: 18, mult: 2, cultPct: 25, crossDelta: 25 },
-  '弱点看破': { dc: 15, mult: 1.5, cultPct: 15, crossDelta: 20 },
-  '读心术': { dc: 14, mult: 1.5, cultPct: 10, crossDelta: 20 },
-  '望气术': { dc: 12, mult: 1.5, cultPct: 15, crossDelta: 15 },
-  '纯阳道体': { dc: 15, mult: 2, cultPct: 50, crossDelta: 15 },
-  '天生媚骨': { dc: 14, mult: 2, cultPct: 40, crossDelta: 15 },
-  '极品炉鼎': { dc: 12, mult: 2.5, cultPct: 60, crossDelta: 10 },
-  '合欢圣体': { dc: 16, mult: 2.5, cultPct: 70, crossDelta: 20 },
-  '大道亲和': { dc: 15, mult: 2, cultPct: 60, crossDelta: 15 },
-  '剑心通明': { dc: 16, mult: 2, cultPct: 40, crossDelta: 20 },
-  '悟性逆天': { dc: 18, mult: 3, cultPct: 100, crossDelta: 20 },
-  '气运之子': { dc: 18, mult: 2, cultPct: 35, crossDelta: 20 },
-  '逢凶化吉': { dc: 12, mult: 1.5, cultPct: 15, crossDelta: 15 },
-  '天生剑骨': { dc: 16, mult: 2, cultPct: 35, crossDelta: 20 },
-  '荒古圣体': { dc: 22, mult: 2.5, cultPct: 50, crossDelta: 30 },
-  '混沌道体': { dc: 24, mult: 3, cultPct: 80, crossDelta: 30 },
+  '真·天命反派': { mult: 3, cultPct: 40, ignoreSuppression: true },
+  '真·天命大反派': { mult: 10, cultPct: 60, ignoreSuppression: true },
+  '真·深蓝加点': { mult: 5, cultPct: 120, ignoreSuppression: true },
+  '真·功法简化系统': { mult: 4, cultPct: 150, ignoreSuppression: true },
+  '真·挂机修仙': { mult: 100, cultPct: 200, ignoreSuppression: true },
+  '真·人生模拟器': { mult: 3, cultPct: 80, ignoreSuppression: true },
+  '真·每日签到系统': { mult: 3, cultPct: 70, ignoreSuppression: true },
+  '真·授徒十倍返还': { mult: 10, cultPct: 100, ignoreSuppression: true },
+  '真·神级选择系统': { mult: 4, cultPct: 80, ignoreSuppression: true },
+  '真·诸天聊天群': { mult: 4, cultPct: 90, ignoreSuppression: true },
+  '真·好感度显示': { mult: 1.6, cultPct: 25, ignoreSuppression: true },
+  '真·重瞳者': { mult: 2.5, cultPct: 40, ignoreSuppression: true },
+  '真·人生剧本': { mult: 2, cultPct: 30, ignoreSuppression: true },
+  '真·吞噬进化': { mult: 5, cultPct: 110, ignoreSuppression: true },
+  '真·荒古圣体': { mult: 3.5, cultPct: 80, ignoreSuppression: true },
+  '真·苍天霸体': { mult: 3, cultPct: 75, ignoreSuppression: true },
+  '真·混沌体': { mult: 3.5, cultPct: 90, ignoreSuppression: true },
+  '真·先天道胎': { mult: 3, cultPct: 100, ignoreSuppression: true },
+  '真·至尊骨': { mult: 3, cultPct: 65, ignoreSuppression: true },
+  '真·伴生帝兵': { mult: 3, cultPct: 45, ignoreSuppression: true },
+  '真·佛怒火莲': { mult: 3, cultPct: 50, ignoreSuppression: true },
+  '真·读心术': { mult: 2, cultPct: 25, ignoreSuppression: true },
+  '阴阳眼': { mult: 1.5, cultPct: 15, crossDelta: 20 },
+  '重瞳者': { mult: 1.8, cultPct: 25, crossDelta: 20 },
+  '鉴女无数': { mult: 1.6, cultPct: 20, crossDelta: 15 },
+  '深蓝加点': { mult: 2, cultPct: 60, crossDelta: 15 },
+  '功法简化系统': { mult: 2, cultPct: 80, crossDelta: 10 },
+  '挂机修仙': { mult: 3, cultPct: 100, crossDelta: 10 },
+  '人生模拟器': { mult: 2, cultPct: 45, crossDelta: 15 },
+  '每日签到系统': { mult: 2, cultPct: 40, crossDelta: 10 },
+  '授徒十倍返还': { mult: 10, cultPct: 50, crossDelta: 15 },
+  '神级选择系统': { mult: 2, cultPct: 40, crossDelta: 15 },
+  '好感度显示': { mult: 1.25, cultPct: 10, crossDelta: 10 },
+  '弱点识破': { mult: 2.5, cultPct: 10, crossDelta: 15 },
+  '弱点看破': { mult: 1.5, cultPct: 15, crossDelta: 20 },
+  '读心术': { mult: 1.5, cultPct: 10, crossDelta: 20 },
+  '媚骨天成': { mult: 1.8, cultPct: 40, crossDelta: 15 },
+  '阳精灌顶': { mult: 1.75, cultPct: 50, crossDelta: 15 },
+  '采阴补阳': { mult: 2, cultPct: 60, crossDelta: 15 },
+  '极品炉鼎': { mult: 2.5, cultPct: 60, crossDelta: 10 },
+  '肉体遥控器': { mult: 1.6, cultPct: 10, crossDelta: 15 },
+  '身体权限': { mult: 1.6, cultPct: 10, crossDelta: 15 },
+  '催眠手机': { mult: 1.6, cultPct: 10, crossDelta: 15 },
+  '荒古圣体': { mult: 2.5, cultPct: 50, crossDelta: 20 },
+  '苍天霸体': { mult: 2.2, cultPct: 45, crossDelta: 20 },
+  '混沌体': { mult: 2.5, cultPct: 65, crossDelta: 20 },
 };
 
 /**
@@ -393,54 +385,275 @@ function hasUnboundedIgnoreSuppression(effectText, isTrue = false) {
   );
 }
 
-function extractSingleFortuneDcBonus(effectText) {
-  const text = String(effectText || '');
-  if (!text) return 0;
-  const cleaned = text
-    .replace(/Δ\s*DC\s*[:：≥≤><=+-]*\s*\d+/gi, '')
-    .replace(/DC\s*[≥≤><=]+\s*\d+/gi, '');
-  const candidates = [];
+const EXCLUDE_COMBAT_BODY_RE =
+  /炉鼎|媚骨|名器|阳精|采阴|合欢|双修|坤泽|孕育|产乳|母乳|淫纹|敏感体质|活体|受孕|发情|春药|媚体|魅体|非酋|招黑|禁地|寒毒|火毒|丹毒|走火入魔|残魂|夺舍|雷亟|绝脉|受损严重|累赘|被挖去|体质虚弱|诅咒|病弱|残缺|厄运/;
 
-  const lowerDifficultyRe =
-    /(?:检定|判定|抗性|抵抗|豁免|心防|破防|交涉|洞察|双修|魅力|修正)(?:等效|固定|难度|修正|加值|结果|值|目标|对方|敌方|抗性|检定|判定|[:：\s]){0,10}?DC\s*[:：]?\s*[-−－]\s*(\d+)(?!\s*%)/gi;
-  for (const m of cleaned.matchAll(lowerDifficultyRe)) {
-    const val = Number(m[1]);
-    if (Number.isFinite(val) && val > 0 && val <= 500) candidates.push(val);
+const POSITIVE_COMBAT_BODY_NAME_RE =
+  /^(?:真[·・])?(?:荒古圣体|苍天霸体|混沌体|混沌道体|先天道胎|三足金乌|祖龙血脉|不化骨|神象镇狱|反伤刺甲|天命剑骨|天生剑骨|剑骨|真龙血脉|凤凰血脉|朱雀血脉|玄武血脉|白虎血脉|麒麟血脉|饕餮血脉|鲲鹏血脉|太阳真火|南明离火|太阴真火|混沌青莲火|异火|霸体|圣体|战体|金刚不坏|龙象般若)/;
+
+const CROSS_REALM_ARTIFACT_NAME_RE = /^(?:真[·・](?:伴生帝兵|至尊骨|佛怒火莲))$/;
+
+const NEGATIVE_FORTUNE_RE =
+  /非酋|招黑|禁地体质|寒毒入体|火毒攻心|丹毒缠身|走火入魔|残魂转世|夺舍重生|雷亟之体|经脉寸断|气海破碎|灵根残缺|天生绝脉|九阳绝脉|灾星|天煞孤星|厄运|废柴|受损严重.*累赘|曾被挖去.*虚弱|淫纹诅咒/;
+
+/**
+ * Classifies a single fortune into its Heavenly Dao combat slot category.
+ * Strictly excludes erotic/Kunze/Qianyuan-sensual/damaged/negative physiques from `same_realm_external_body`.
+ */
+export function classifyFortuneHeavenlyDaoSlot(qName, effText = '') {
+  const name = String(qName || '').trim();
+  const eff = String(effText || '').trim();
+  const blob = `${name} ${eff}`;
+  const isTrue = /^真[·・]/.test(name);
+
+  if (!isTrue && NEGATIVE_FORTUNE_RE.test(blob)) {
+    return {
+      slot: 'negative_flaw',
+      label: '负面瑕疵（气运+0）',
+      countsAsSameRealmExternal: false,
+      countsAsCrossRealmArtifact: false,
+      eligibleForActiveFortune15: false,
+    };
   }
 
-  const enemyResistUpRe =
-    /(?:目标|对方|敌方|周遭)[^。；;，,]{0,10}?(?:抵抗|抗性|豁免|防御|心防)[^。；;，,]{0,6}?DC\s*[:：]?\s*[+＋]\s*(\d+)/gi;
-  for (const m of cleaned.matchAll(enemyResistUpRe)) {
-    const val = Number(m[1]);
-    if (Number.isFinite(val) && val > 0 && val <= 500) candidates.push(val);
+  if (CROSS_REALM_ARTIFACT_NAME_RE.test(name) || /越阶外物双模式/.test(eff)) {
+    return {
+      slot: 'cross_realm_artifact',
+      label: '越阶外物（自保+20 / 燃血攻+15）',
+      countsAsSameRealmExternal: false,
+      countsAsCrossRealmArtifact: true,
+      eligibleForActiveFortune15: true,
+    };
   }
 
-  const directBuffRe =
-    /(?:(?:自身|主角|我方|全属性|全维度|魅力|神识|交涉|洞察|破防|双修)?(?:检定|判定)(?:加值|修正|结果|值)?\s*[:：]?\s*[+＋]\s*(\d+)(?!\s*%)|(?:自身|主角|等效|战力|境界)\s*DC\s*[:：]?\s*[+＋]\s*(\d+)|视为高出\s*(\d+)\s*点?\s*DC)/gi;
-  for (const m of cleaned.matchAll(directBuffRe)) {
-    const val = Number(m[1] || m[2] || m[3]);
-    if (Number.isFinite(val) && val > 0 && val <= 500) candidates.push(val);
+  const excludedAsCombatBody = EXCLUDE_COMBAT_BODY_RE.test(blob);
+  const isCombatBody =
+    !excludedAsCombatBody &&
+    (POSITIVE_COMBAT_BODY_NAME_RE.test(name) || /\[天道槽位\]\s*常驻计入同阶外物/.test(eff));
+
+  if (isCombatBody) {
+    return {
+      slot: 'same_realm_external_body',
+      label: '同阶外物 +1 · 催动+15',
+      countsAsSameRealmExternal: true,
+      countsAsCrossRealmArtifact: false,
+      eligibleForActiveFortune15: true,
+    };
   }
 
-  const generalDcPlusRe =
-    /([^。；;，,]{0,10}?)DC\s*[:：]?\s*[+＋]\s*(\d+)\s*(?:修正|加成|加值|点)?(?!\s*%)/gi;
-  for (const m of cleaned.matchAll(generalDcPlusRe)) {
-    const prefix = m[1] || '';
-    if (/(?:难度|门槛|需求)\s*$/.test(prefix) && !/抵抗|抗性|豁免/.test(prefix)) continue;
-    const val = Number(m[2]);
-    if (Number.isFinite(val) && val > 0 && val <= 500) candidates.push(val);
+  if (/\[天道槽位\]\s*斗法(?:催动|搏杀|危局|攻心)|主动气运\s*\+15/.test(eff) || isTrue) {
+    return {
+      slot: 'active_fortune_15',
+      label: '主动气运槽（催动 +15 封顶）',
+      countsAsSameRealmExternal: false,
+      countsAsCrossRealmArtifact: false,
+      eligibleForActiveFortune15: true,
+    };
   }
 
-  if (candidates.length > 0) return Math.max(...candidates);
+  return {
+    slot: 'non_combat',
+    label: '非斗法 / 催动气运槽（+15 封顶）',
+    countsAsSameRealmExternal: false,
+    countsAsCrossRealmArtifact: false,
+    eligibleForActiveFortune15: true,
+  };
+}
 
-  const penaltyRe =
-    /(?:(?:检定|判定)(?:惩罚|减值|劣势|结果|受损|加成|加值|修正)?\s*[:：]?\s*[-−－]\s*(\d+)(?!\s*%)|(?:自身|主角|我方)(?:战力|境界)\s*DC\s*[:：]?\s*[-−－]\s*(\d+)(?!\s*%))/i;
-  const pm = cleaned.match(penaltyRe);
-  if (pm) {
-    const pVal = Number(pm[1] || pm[2]);
-    if (Number.isFinite(pVal) && pVal > 0 && pVal <= 500) return -pVal;
+/**
+ * Two-stage priority parser for `stat_data.主角.灵根`:
+ *  Stage 1: Explicit grade prefix (`天品 +3 / 地品 +2 / 玄品 +1 / 黄品·凡品 +0`) ALWAYS wins immediately
+ *           (prevents `玄品异灵根` from being misread as `+2` or `黄品双灵根` as `+2`).
+ *  Stage 2: Fallback to root form ONLY when no explicit grade word appears.
+ */
+export function parseSpiritRootBonus(spiritRootStr, isMortal = false) {
+  if (isMortal) return { bonus: 0, tierLabel: '凡人无灵根加成', source: 'mortal_guard' };
+  const s = String(safeVal(spiritRootStr) || '').trim();
+  if (!s || /^(?:未知|无|—|-)$/.test(s)) {
+    return { bonus: 0, tierLabel: '未明（+0）', source: 'empty' };
   }
-  return 0;
+
+  // Stage 1: Explicit grade prefix takes absolute precedence
+  if (/天品|仙品|神品|圣品|极品灵根/.test(s)) {
+    return { bonus: 3, tierLabel: '天品（+3）', source: 'explicit_tier' };
+  }
+  if (/地品/.test(s)) {
+    return { bonus: 2, tierLabel: '地品（+2）', source: 'explicit_tier' };
+  }
+  if (/玄品/.test(s)) {
+    return { bonus: 1, tierLabel: '玄品（+1）', source: 'explicit_tier' };
+  }
+  if (/黄品|凡品|废灵根|伪灵根|无灵根|杂灵根/.test(s)) {
+    return { bonus: 0, tierLabel: '黄品/凡品（+0）', source: 'explicit_tier' };
+  }
+
+  // Stage 2: Root form fallback (only when no explicit grade keyword was found)
+  if (/天灵根|极品单灵根|混沌灵根|仙灵根|神灵根|鸿蒙灵根|源初|先天道胎|先天纯阳圣骨|先天剑骨|单灵根/.test(s)) {
+    return { bonus: 3, tierLabel: '天品推算（+3）', source: 'form_fallback' };
+  }
+  if (/地灵根|变异灵根|异灵根|雷灵根|冰灵根|风灵根|暗灵根|光灵根|剑灵根|太阴.*灵根|纯阳.*灵根|双灵根|真灵根/.test(s)) {
+    return { bonus: 2, tierLabel: '地品推算（+2）', source: 'form_fallback' };
+  }
+  if (/玄灵根|三灵根|上品灵根/.test(s)) {
+    return { bonus: 1, tierLabel: '玄品推算（+1）', source: 'form_fallback' };
+  }
+  return { bonus: 0, tierLabel: '黄品及以下（+0）', source: 'default' };
+}
+
+/**
+ * Parses highest learned manual grade from `stat_data.主角.功法` (non-stacking: 天+6 / 地+3 / 玄+1 / 黄+0).
+ */
+export function parseHighestManualBonus(manualsMap, isMortal = false) {
+  if (isMortal) return { bonus: 0, tierLabel: '凡人无功法加成', bestManualName: '' };
+  if (!manualsMap || typeof manualsMap !== 'object') {
+    return { bonus: 0, tierLabel: '无功法（+0）', bestManualName: '' };
+  }
+  let bestBonus = 0;
+  let bestTier = '黄阶及以下（+0）';
+  let bestName = '';
+
+  for (const [mName, mVal] of Object.entries(manualsMap)) {
+    if (!mName || mName.startsWith('$') || !mVal || typeof mVal !== 'object') continue;
+    const stage = String(safeVal(mVal.境界) || '').trim();
+    if (/未入门|未修|未习|无/.test(stage)) continue;
+    const blob = `${mName} ${String(safeVal(mVal.类型) || '')} ${stage} ${String(safeVal(mVal.描述) || '')}`;
+    let b = 0;
+    let tier = '黄阶及以下（+0）';
+    if (/天阶|天品|仙品|仙经|仙诀|帝经|帝诀|神品|神诀|镇派|太古|圣阶|圣品/.test(blob)) {
+      b = 6;
+      tier = '天阶（+6）';
+    } else if (/地阶|地品|镇宗|上乘|灵诀|秘典/.test(blob)) {
+      b = 3;
+      tier = '地阶（+3）';
+    } else if (/玄阶|玄品|中乘/.test(blob)) {
+      b = 1;
+      tier = '玄阶（+1）';
+    }
+    if (b > bestBonus || (b === bestBonus && !bestName)) {
+      bestBonus = b;
+      bestTier = tier;
+      bestName = mName;
+    }
+  }
+  if (!bestName) return { bonus: 0, tierLabel: '未习功法（+0）', bestManualName: '' };
+  return { bonus: bestBonus, tierLabel: bestTier, bestManualName: bestName };
+}
+
+/**
+ * Pure read-only Heavenly Dao Effective DC Calculator strictly conforming to《修仙战斗系统·天道判定规则》.
+ * Computes dual tracks:
+ *  - `normalEffectiveDc = baseDc + manualBonus + spiritRootBonus + normalExternalBonus`
+ *  - `activeFortuneDc   = normalEffectiveDc + fortuneSlotBonus` (`fortuneSlotBonus ∈ {0, 15}`)
+ *  - `maxCapEffectiveDc = baseDc + manualBonus + spiritRootBonus + 3 + fortuneSlotBonus`
+ */
+export function computeHeavenlyDaoEffectiveDc(statData, sidecarData = null) {
+  const hero = statData?.主角 && typeof statData.主角 === 'object' ? statData.主角 : {};
+  const realmStr = String(safeVal(hero.境界) || '凡人（DC:0）').trim();
+  const baseDc = Math.max(0, parseRealDcNumber(realmStr) ?? 0);
+  const isMortal = baseDc === 0 && /凡人|未修|凡胎|^未知$|^$/.test(realmStr);
+
+  const manualInfo = parseHighestManualBonus(hero.功法, isMortal);
+  const rootInfo = parseSpiritRootBonus(hero.灵根, isMortal);
+
+  const externalSources = [];
+  let hasCrossRealmArtifact = false;
+  const crossRealmArtifacts = [];
+
+  // 1. Active undamaged `主角.器物` (NEVER counts `储物袋`)
+  const artifactsMap = hero.器物 && typeof hero.器物 === 'object' ? hero.器物 : {};
+  for (const [aName, aVal] of Object.entries(artifactsMap)) {
+    if (!aName || aName.startsWith('$') || !aVal || typeof aVal !== 'object') continue;
+    const wear = Number(safeVal(aVal.损耗度) ?? 0);
+    const st = String(safeVal(aVal.状态) || '正常').trim();
+    const grade = String(safeVal(aVal.等级) || '').trim();
+    const desc = String(safeVal(aVal.描述) || '').trim();
+    if (Number.isFinite(wear) && wear >= 100) continue;
+    if (/损毁|破碎|封印|死寂|失效|未启用|未开启|休眠|遗失|损坏|报废/.test(st)) continue;
+    if (/帝兵|仙器|至宝|越阶外物|极道/.test(`${aName} ${grade} ${desc}`)) {
+      hasCrossRealmArtifact = true;
+      crossRealmArtifacts.push(aName);
+    }
+    externalSources.push({ name: aName, category: '器物', bonus: 1 });
+  }
+
+  // 2. Active non-suppressed fortunes (combat bodies -> same-realm external +1; non-negative -> fortune slot +15)
+  const qiyunMap = hero.气运 && typeof hero.气运 === 'object' ? hero.气运 : {};
+  const sidecarComp =
+    sidecarData?.气运补全 && typeof sidecarData.气运补全 === 'object' ? sidecarData.气运补全 : {};
+  const eligibleFortuneNames = [];
+  const negativeFortuneNames = [];
+  for (const [qName, qVal] of Object.entries(qiyunMap)) {
+    if (!qName || qName.startsWith('$') || isQiyunItemSuppressed(qVal)) continue;
+    const rawEff = String(safeVal(qVal?.效果) ?? safeVal(qVal?.描述) ?? '').trim();
+    const sideEff = String(safeVal(sidecarComp[qName]) || '').trim();
+    const eff = rawEff || sideEff;
+    const cls = classifyFortuneHeavenlyDaoSlot(qName, eff);
+    if (cls.slot === 'negative_flaw') {
+      negativeFortuneNames.push(qName);
+      continue;
+    }
+    if (cls.countsAsCrossRealmArtifact) {
+      hasCrossRealmArtifact = true;
+      crossRealmArtifacts.push(qName);
+    }
+    if (cls.countsAsSameRealmExternal) {
+      externalSources.push({ name: qName, category: '体质/血脉', bonus: 1 });
+    }
+    if (cls.eligibleForActiveFortune15) {
+      eligibleFortuneNames.push(qName);
+    }
+  }
+
+  // 3. Active combat-ready `stat_data.灵宠`
+  const petsMap = statData?.灵宠 && typeof statData.灵宠 === 'object' ? statData.灵宠 : {};
+  for (const [pName, pVal] of Object.entries(petsMap)) {
+    if (!pName || pName.startsWith('$') || !pVal || typeof pVal !== 'object') continue;
+    const st = String(safeVal(pVal.状态) || '正常').trim();
+    const hp = parseRealBoundedPct(pVal.生命);
+    if (hp !== null && hp <= 0) continue;
+    if (/重伤|濒死|休眠|封印|死亡|阵亡|幼生未战|未孵化|昏迷|沉睡/.test(st)) continue;
+    externalSources.push({ name: pName, category: '灵宠', bonus: 1 });
+  }
+
+  const rawExternalCount = externalSources.length;
+  const normalExternalBonus = Math.min(3, rawExternalCount);
+  const fortuneSlotBonus = eligibleFortuneNames.length > 0 ? 15 : 0;
+
+  const normalEffectiveDc = baseDc + manualInfo.bonus + rootInfo.bonus + normalExternalBonus;
+  const activeFortuneDc = normalEffectiveDc + fortuneSlotBonus;
+  const maxCapEffectiveDc = baseDc + manualInfo.bonus + rootInfo.bonus + 3 + fortuneSlotBonus;
+
+  const heroHp = parseRealBoundedPct(hero.生命) ?? 100;
+  const heroEssence = parseRealBoundedPct(hero.精血) ?? 100;
+
+  return {
+    baseDc,
+    isMortal,
+    manualBonus: manualInfo.bonus,
+    manualTierLabel: manualInfo.tierLabel,
+    bestManualName: manualInfo.bestManualName,
+    spiritRootBonus: rootInfo.bonus,
+    spiritRootTierLabel: rootInfo.tierLabel,
+    normalExternalBonus,
+    rawExternalCount,
+    externalSources,
+    fortuneSlotBonus,
+    eligibleFortuneCount: eligibleFortuneNames.length,
+    eligibleFortuneNames,
+    negativeFortuneNames,
+    hasCrossRealmArtifact,
+    crossRealmArtifacts,
+    normalBonusTotal: manualInfo.bonus + rootInfo.bonus + normalExternalBonus,
+    normalEffectiveDc,
+    activeFortuneDc,
+    maxCapEffectiveDc,
+    burstRef: {
+      heroHp,
+      heroEssence,
+      canBurnEssence40: heroEssence >= 40,
+      canDesperateCrossRealm: hasCrossRealmArtifact && heroHp >= 80 && heroEssence >= 60,
+    },
+  };
 }
 
 export function lookupCanonicalFortunePreset(qName, effText = '') {
@@ -454,39 +667,41 @@ export function lookupCanonicalFortunePreset(qName, effText = '') {
     const base = CANONICAL_FORTUNE_BONUS_PRESETS[strippedTrue];
     if (base) {
       return {
-        dc: Math.round((base.dc || 15) * 1.6),
         mult: Math.max(2, Number(((base.mult || 1.5) * 1.5).toFixed(1))),
         cultPct: Math.round((base.cultPct || 30) * 1.5),
         ignoreSuppression: true,
       };
     }
-    return { dc: 22, mult: 2.5, cultPct: 45, ignoreSuppression: true };
+    return { mult: 2.5, cultPct: 45, ignoreSuppression: true };
   }
-  // Literary-only fallback for unquantified known archetypes
   const blob = `${cleanName} ${effText}`;
   if (/圣体|道体|仙体|神体|帝体|剑骨|重瞳|天命/.test(blob)) {
-    return { dc: 14, mult: 1.8, cultPct: 35, crossDelta: 15 };
+    return { mult: 1.8, cultPct: 35, crossDelta: 15 };
   }
   if (/系统|模拟器|加点|签到|聊天群|返还/.test(blob)) {
-    return { dc: 12, mult: 2, cultPct: 40, crossDelta: 10 };
+    return { mult: 2, cultPct: 40, crossDelta: 10 };
   }
   if (/双修|炉鼎|媚骨|合欢|采补/.test(blob)) {
-    return { dc: 10, mult: 1.8, cultPct: 40, crossDelta: 10 };
+    return { mult: 1.8, cultPct: 40, crossDelta: 10 };
   }
-  if (/看破|读心|望气|洞察|透视|破妄|天机/.test(blob)) {
-    return { dc: 10, mult: 1.4, cultPct: 15, crossDelta: 15 };
+  if (/看破|读心|阴阳眼|洞察|透视|破妄|天机/.test(blob)) {
+    return { mult: 1.4, cultPct: 15, crossDelta: 15 };
   }
   return null;
 }
 
 /**
- * Pure S0 helper: computes real aggregate DC bonuses, multipliers, and cultivation speed.
- * Automatically backfills unquantified save fortunes from `sidecarData.气运补全` and canonical presets
- * whenever `qVal.效果` lacks explicit numeric DC/multiplier/cultivation clauses.
+ * Pure S0 helper: computes Heavenly Dao Effective DC dual tracks alongside non-combat cultivation,
+ * multiplier, and HUD ocular visibility-gating flags (`ignoreSuppression` / `crossRealmDelta`).
+ * Accepts optional 4th argument `fullStatData` to include `主角.功法`, `主角.灵根`, `主角.器物`, and `灵宠`.
  */
-export function computeRealHeroBonuses(heroRealm, qiyunMap, sidecarData = null) {
-  const baseDc = parseRealDcNumber(heroRealm) ?? 0;
-  let bonusDc = 0;
+export function computeRealHeroBonuses(heroRealm, qiyunMap, sidecarData = null, fullStatData = null) {
+  const synthStat =
+    fullStatData && typeof fullStatData === 'object'
+      ? fullStatData
+      : { 主角: { 境界: heroRealm, 气运: qiyunMap || {} } };
+  const hd = computeHeavenlyDaoEffectiveDc(synthStat, sidecarData);
+
   let maxMultiplier = 1;
   let cultivationPct = 0;
   let ignoreSuppression = false;
@@ -517,13 +732,6 @@ export function computeRealHeroBonuses(heroRealm, qiyunMap, sidecarData = null) 
       crossRealmDelta = Math.max(crossRealmDelta, Number(deltaHit[1]) || 0);
     } else if (preset?.crossDelta) {
       crossRealmDelta = Math.max(crossRealmDelta, preset.crossDelta);
-    }
-
-    const explicitDc = extractSingleFortuneDcBonus(eff);
-    if (explicitDc !== 0) {
-      bonusDc += explicitDc;
-    } else if (preset?.dc) {
-      bonusDc += preset.dc;
     }
 
     let foundExplicitMult = false;
@@ -571,9 +779,14 @@ export function computeRealHeroBonuses(heroRealm, qiyunMap, sidecarData = null) 
   }
 
   return {
-    baseDc,
-    bonusDc,
-    effectiveDc: Math.max(0, baseDc + bonusDc),
+    baseDc: hd.baseDc,
+    bonusDc: hd.normalBonusTotal,
+    effectiveDc: hd.normalEffectiveDc,
+    normalEffectiveDc: hd.normalEffectiveDc,
+    activeFortuneDc: hd.activeFortuneDc,
+    maxCapEffectiveDc: hd.maxCapEffectiveDc,
+    fortuneSlotBonus: hd.fortuneSlotBonus,
+    heavenlyDao: hd,
     maxMultiplier,
     cultivationPct,
     ignoreSuppression,
@@ -652,9 +865,21 @@ export function extractRealFortuneClauses(rawEffect, fortuneName = '') {
     }
   };
 
+  if (fortuneName) {
+    const slotInfo = classifyFortuneHeavenlyDaoSlot(fortuneName, cleaned);
+    if (slotInfo.slot === 'cross_realm_artifact') {
+      pushTag('越阶外物');
+    } else if (slotInfo.slot === 'same_realm_external_body') {
+      pushTag('同阶外物+1');
+    } else if (slotInfo.slot === 'negative_flaw') {
+      pushTag('负面+0');
+    } else if (slotInfo.slot === 'active_fortune_15') {
+      pushTag('主动气运+15');
+    }
+  }
+
   if (cleaned) {
     const tagPatterns = [
-      /DC\s*[+＋−-]\s*\d+/gi,
       /ΔDC\s*[≤>=<]+\s*\d+/gi,
       /[×x]\s*\d+(?:\.\d+)?\s*[%％倍]?/gi,
       /(?:十倍|百倍|千倍|万倍)/g,
@@ -667,13 +892,12 @@ export function extractRealFortuneClauses(rawEffect, fortuneName = '') {
     }
   }
 
-  if (explicitTags.length === 0 && fortuneName) {
+  if (explicitTags.length < 2 && fortuneName) {
     const preset = lookupCanonicalFortunePreset(fortuneName, cleaned);
     if (preset) {
-      if (preset.dc) pushTag(`检定+${preset.dc}`);
       if (preset.mult && preset.mult > 1) pushTag(`×${preset.mult}`);
-      if (preset.ignoreSuppression) pushTag('真·无视压制');
-      else if (preset.crossDelta) pushTag(`越阶Δ${preset.crossDelta}`);
+      if (preset.ignoreSuppression) pushTag('真·视界无视压制');
+      else if (preset.crossDelta) pushTag(`视界越阶Δ${preset.crossDelta}`);
     }
   }
 
@@ -1152,7 +1376,7 @@ export function buildS012MysticEyePrompt(statData, opts = {}) {
     s1FieldHints.push('"性别","模式"("情缘"|"交涉"),"唤醒"(0~100),"状态简评","印记"');
   }
   if (activeDomains.has('obsession')) s1FieldHints.push('"隐藏执念"');
-  if (activeDomains.has('acupoint')) s1FieldHints.push('"弱点识破"(["部位｜反应（倍率·检定DC）"])');
+  if (activeDomains.has('acupoint')) s1FieldHints.push('"弱点识破"(["部位｜反应（倍率·破绽简析）"])');
   if (activeDomains.has('seethrough')) s1FieldHints.push('"弱点看破","破防建议"');
   if (activeDomains.has('spoiler')) s1FieldHints.push('"剧本剧透"(["事件｜时机与机缘"])');
   if (activeDomains.has('appraisal')) {
@@ -1174,12 +1398,12 @@ export function buildS012MysticEyePrompt(statData, opts = {}) {
 
   const backfillClause =
     missingEffectNames.length > 0
-      ? `\n- "气运补全": 为空效果气运 [${missingEffectNames.slice(0, 4).join('、')}] 补齐简明法则描述`
+      ? `\n- "气运补全": 为空效果气运 [${missingEffectNames.slice(0, 4).join('、')}] 补齐简明法则描述（严禁编造个体 ±DC 数值，须遵守天道槽位）`
       : '';
 
   return `<Daoyuan_MysticEye_Rule>
 回复末尾在照常完整输出原卡 \`<UpdateVariable>\` 之外（严禁省略或替代原卡变量更新），紧随追加单块紧凑 JSON \`<MysticEyeData>...</MysticEyeData>\`（切勿加代码块围栏）：
-- 底层 JSON 键名必须严格锁定为：${s1FieldHints.length > 0 ? `"在场": { "<角色名>": { ${s1FieldHints.join(', ')} } }` : '"在场": {}'}（灵宠目标严禁输出任何情欲/印记词汇；男主视直男走道心攻心博弈文案；女主视男修走阳元破绽/乾阳品鉴文案）。${s2Clause}${backfillClause}
+- 底层 JSON 键名必须严格锁定为：${s1FieldHints.length > 0 ? `"在场": { "<角色名>": { ${s1FieldHints.join(', ')} } }` : '"在场": {}'}（灵宠目标严禁输出任何情欲/印记词汇；男主视直男走道心攻心博弈文案；女主视男修走阳元破绽/乾阳品鉴文案；严禁为单项气运编造个体 ±DC 或免死锁血规则）。${s2Clause}${backfillClause}
 </Daoyuan_MysticEye_Rule>`;
 }
 

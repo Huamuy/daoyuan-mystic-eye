@@ -58,6 +58,7 @@ import {
   createL2WidgetBridge,
   detectWidgetActiveInput,
   ensureWidgetCssInShadowRoot,
+  extractExternalWidgetIdFromVisionTab,
   getL2Widget,
   getL2WidgetDebugForceUnlock,
   getUnlockedL2Widgets,
@@ -65,6 +66,7 @@ import {
   isL2WidgetUnlocked,
   isWidgetFormControlElement,
   listL2Widgets,
+  normalizeExternalVisionTabId,
   resolveSupersededFortuneSets,
 } from './l2WidgetRegistry.js';
 
@@ -315,6 +317,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
   const mountedUserWidgets = new Map();
   /** @type {Map<string, { widget: any, rootEl: HTMLElement, cleanup: (() => void) | null, ctx: any }>} */
   const mountedCharWidgets = new Map();
+  /** @type {Map<string, any>} */
+  let lastCollectedCharsByName = new Map();
 
   let hostListenersBound = false;
   let lastDeviceMode = null;
@@ -1085,7 +1089,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     const wrap = shadowRoot?.querySelector?.('.nyp-wrap');
     if (!wrap) return;
     const targetSide = opts?.side === 'user' ? 'user' : 'char';
-    const targetWidgetId = String(opts?.widgetId || '').trim();
+    const rawWidgetId = String(opts?.widgetId || '').trim();
+    const targetWidgetId = extractExternalWidgetIdFromVisionTab(rawWidgetId) || rawWidgetId;
     if (targetSide === 'user') {
       wrap.__nypOpenRightUser?.({ preserveScroll: false });
       wrap.__nypActivateUserL2Tab?.(targetWidgetId || 'qiyun');
@@ -1157,11 +1162,45 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     };
   }
 
-  function buildWidgetCtx(side, targetCharName = '', containerEl = null) {
+  function resolveCharRecordForWidgetCtx(statData, charName) {
+    const clean = String(charName || '').trim();
+    if (!clean) return { charData: null, charItem: null, isSpiritPet: false };
+    const cached = lastCollectedCharsByName.get(clean) || null;
+    if (cached) {
+      return {
+        charData: cached.rawObj ?? null,
+        charItem: cached,
+        isSpiritPet: Boolean(cached.isSpiritPet),
+      };
+    }
+    const sd = statData || {};
+    if (sd.道侣 && Object.prototype.hasOwnProperty.call(sd.道侣, clean)) {
+      return { charData: safeVal(sd.道侣[clean]) || sd.道侣[clean], charItem: null, isSpiritPet: false };
+    }
+    if (sd.灵宠 && Object.prototype.hasOwnProperty.call(sd.灵宠, clean)) {
+      return { charData: safeVal(sd.灵宠[clean]) || sd.灵宠[clean], charItem: null, isSpiritPet: true };
+    }
+    if (sd.人物 && Object.prototype.hasOwnProperty.call(sd.人物, clean)) {
+      return { charData: safeVal(sd.人物[clean]) || sd.人物[clean], charItem: null, isSpiritPet: false };
+    }
+    return { charData: null, charItem: null, isSpiritPet: false };
+  }
+
+  function buildWidgetCtx(side, targetCharName = '', containerEl = null, extraCtx = {}) {
     const snap = hostAdapter.getSnapshot() || {};
+    const cleanCharName = side === 'char' ? String(targetCharName || '').trim() : '';
+    const resolvedChar =
+      side === 'char'
+        ? resolveCharRecordForWidgetCtx(snap.statData || {}, cleanCharName)
+        : { charData: null, charItem: null, isSpiritPet: false };
     return {
       side,
-      targetCharName,
+      charName: cleanCharName,
+      targetCharName: cleanCharName,
+      charData: resolvedChar.charData,
+      charItem: resolvedChar.charItem,
+      isSpiritPet: resolvedChar.isSpiritPet,
+      charActivated: Boolean(extraCtx?.charActivated),
       isMobileMode: getDeviceMode() === 'mobile',
       theme: snap.settings?.theme || 'pine-gold',
       hasActiveInput: detectWidgetActiveInput(shadowRoot, containerEl),
@@ -1222,10 +1261,16 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     const activeView = shadowRoot.querySelector('.nyp-char-detail-view.is-active');
     if (!activeView) return;
     const charName = charNameOverride || activeView.getAttribute('data-char-name') || '';
+    const normalizedVisionId = normalizeExternalVisionTabId(visionIdOverride);
+    const overrideWidgetId = extractExternalWidgetIdFromVisionTab(visionIdOverride);
     const activePanel =
-      (visionIdOverride
-        ? activeView.querySelector(`.nyp-vision-panel[data-vision-panel="${visionIdOverride}"]`)
-        : null) || activeView.querySelector('.nyp-vision-panel.is-active');
+      (normalizedVisionId
+        ? activeView.querySelector(`.nyp-vision-panel[data-vision-panel="${normalizedVisionId}"]`)
+        : null) ||
+      (overrideWidgetId
+        ? activeView.querySelector(`.nyp-vision-panel[data-l2-widget-panel="${overrideWidgetId}"]`)
+        : null) ||
+      activeView.querySelector('.nyp-vision-panel.is-active');
     const widgetId = activePanel?.getAttribute('data-l2-widget-panel') || '';
     if (!widgetId) return;
 
@@ -1236,7 +1281,9 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
     ensureWidgetCssInShadowRoot(shadowRoot, widget);
     const bridge = createL2WidgetBridge(widget, buildWidgetHostDeps());
-    const ctx = buildWidgetCtx('char', charName, mountEl);
+    const ctx = buildWidgetCtx('char', charName, mountEl, {
+      charActivated: Boolean(updateOpts?.charActivated),
+    });
     const mapKey = `${charName}::${widgetId}`;
     const existing = mountedCharWidgets.get(mapKey);
     const reason = updateOpts?.reason === 'passive' ? 'passive' : 'active';
@@ -1938,6 +1985,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             const eff = resolveEffectiveWidgetPromptConfig(w, curPm);
             const unlocked = isL2WidgetUnlocked(w, liveSnapForPm.statData || {}, {
               debugForceUnlock: debugUnlockNow,
+              side: 'prompt',
             });
             const pendingCount = getWidgetPendingBuffer(w.id).length;
             const isEditingThis = editingWidgetId === w.id;
@@ -1955,12 +2003,16 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
               : eff.origin === 'promptSpec'
                 ? 'is-jade'
                 : 'is-muted';
+            const isAllMode = w.matchMode === 'all';
+            const gateJoiner = isAllMode ? ' + ' : ' / ';
+            const gatePrefix = isAllMode ? '全满足：' : '';
+            const dynamicTag = typeof w.canShow === 'function' ? ' · 动态裁剪' : '';
             const gateText =
               w.matchFortunes.length === 0
-                ? '常驻解锁'
+                ? `常驻解锁${dynamicTag}`
                 : unlocked
-                  ? `已解锁（${w.matchFortunes[0]}）`
-                  : `未解锁（需：${w.matchFortunes.join('/')}）`;
+                  ? `已解锁（${gatePrefix}${w.matchFortunes.join(gateJoiner)}）${dynamicTag}`
+                  : `未解锁（需${gatePrefix}${w.matchFortunes.join(gateJoiner)}）${dynamicTag}`;
             const gateCls = unlocked ? 'is-jade' : 'is-warn';
             const triggerLabel = eff.triggerMode === 'on_demand' ? '有动作触发(闲置0Tok)' : '门控解锁每轮生效';
             const injectLabel =
@@ -3277,9 +3329,15 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       })
       .join(',');
     const charDigest = [
-      Object.entries(snap.statData?.道侣 || {}).map(([k, v]) => `${k}:${safeVal(v?.亲密)}`).join(','),
-      Object.entries(snap.statData?.灵宠 || {}).map(([k, v]) => `${k}:${safeVal(v?.亲密度)}`).join(','),
-      Object.entries(snap.statData?.人物 || {}).map(([k, v]) => `${k}:${safeVal(v?.好感)}`).join(','),
+      Object.entries(snap.statData?.道侣 || {})
+        .map(([k, v]) => `${k}:${safeVal(v?.亲密)}:${safeVal(v?.性别) || ''}:${safeVal(v?.种族) || ''}`)
+        .join(','),
+      Object.entries(snap.statData?.灵宠 || {})
+        .map(([k, v]) => `${k}:${safeVal(v?.亲密度)}:${safeVal(v?.性别) || ''}:${safeVal(v?.种族) || ''}`)
+        .join(','),
+      Object.entries(snap.statData?.人物 || {})
+        .map(([k, v]) => `${k}:${safeVal(v?.好感)}:${safeVal(v?.性别) || ''}:${safeVal(v?.种族) || ''}`)
+        .join(','),
     ].join('|');
     const sideDigest = Object.keys(snap.sidecarData?.在场 || {}).join(',') + '|' + Object.keys(snap.sidecarData?.ext_panels || {}).join(',');
     const widgetDigest =
@@ -3287,7 +3345,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       listL2Widgets({ side: 'all' })
         .map(
           (w) =>
-            `${w.id}@${w.version}:${w.side}:${w.enabled !== false ? 1 : 0}:${w.supersedeBuiltin !== false ? 1 : 0}:${w.foldUserHeaderBlocks ? 1 : 0}:${(w.matchFortunes || []).join('|')}`
+            `${w.id}@${w.version}:${w.side}:${w.enabled !== false ? 1 : 0}:${w.supersedeBuiltin !== false ? 1 : 0}:${w.foldUserHeaderBlocks ? 1 : 0}:${w.matchMode || 'any'}:${typeof w.canShow === 'function' ? 1 : 0}:${(w.matchFortunes || []).join('|')}`
         )
         .join(',');
     return [
@@ -3427,18 +3485,22 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     shadowRoot?.querySelector?.('.nyp-wrap')?.__nypDestroy?.();
     lastRenderSig = nextSig;
 
-    const bonuses = computeRealHeroBonuses(heroRealm, qiyunMap, sidecarData);
+    const bonuses = computeRealHeroBonuses(heroRealm, qiyunMap, sidecarData, statData);
     const widgetHostDeps = buildWidgetHostDeps();
+    lastCollectedCharsByName = new Map(chars.map((c) => [c.name, c]));
     const unlockedUserWidgets = getUnlockedL2Widgets('user', statData);
-    const unlockedCharWidgets = getUnlockedL2Widgets('char', statData).map((w) => {
+    const charWidgetBadgeCache = new Map();
+    const resolveCharWidgetBadge = (w) => {
+      if (charWidgetBadgeCache.has(w.id)) return charWidgetBadgeCache.get(w.id);
       let badge = null;
       if (typeof w.getBadge === 'function') {
         try {
           badge = w.getBadge(createL2WidgetBridge(w, widgetHostDeps));
         } catch {}
       }
-      return { id: w.id, title: w.title, icon: w.icon, badge };
-    });
+      charWidgetBadgeCache.set(w.id, badge);
+      return badge;
+    };
     const supersedeInfo = resolveSupersededFortuneSets(statData);
     if (
       uiMem.activeUserL2Tab !== 'qiyun' &&
@@ -3589,6 +3651,23 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       let visionHtml = '';
       let visionCount = 0;
       if (!suppressed) {
+        const perCharUnlockedWidgets = getUnlockedL2Widgets('char', statData, {
+          charName: c.name,
+          charData: c.rawObj,
+          charItem: c,
+          isSpiritPet: c.isSpiritPet,
+        }).map((w) => ({
+          id: w.id,
+          title: w.title,
+          icon: w.icon,
+          badge: resolveCharWidgetBadge(w),
+        }));
+        const perCharSupersede = resolveSupersededFortuneSets(statData, {
+          charName: c.name,
+          charData: c.rawObj,
+          charItem: c,
+          isSpiritPet: c.isSpiritPet,
+        });
         const visRes = renderCharDynamicVisionSection(
           {
             qiyunMap,
@@ -3597,8 +3676,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             charItem: c,
             sidecar: c.sidecar,
             activeDomainId: uiMem.activeVisionByChar[c.name] || '',
-            extraCharWidgets: unlockedCharWidgets,
-            supersededCharFortunes: supersedeInfo.supersededCharFortunes,
+            extraCharWidgets: perCharUnlockedWidgets,
+            supersededCharFortunes: perCharSupersede.supersededCharFortunes,
           },
           escapeHtml
         );
@@ -3663,7 +3742,11 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       {
         baseDc: bonuses.baseDc,
         fortuneDcBonus: bonuses.bonusDc,
-        effectiveDc: bonuses.effectiveDc,
+        effectiveDc: bonuses.normalEffectiveDc ?? bonuses.effectiveDc,
+        normalEffectiveDc: bonuses.normalEffectiveDc ?? bonuses.effectiveDc,
+        maxCapEffectiveDc: bonuses.maxCapEffectiveDc ?? bonuses.effectiveDc,
+        fortuneSlotBonus: bonuses.fortuneSlotBonus ?? 0,
+        heavenlyDao: bonuses.heavenlyDao || null,
         maxMultiplier: bonuses.maxMultiplier || 1,
         cultivationPct: bonuses.cultivationPct || 0,
         ignoreSuppression: bonuses.ignoreSuppression,
@@ -3782,19 +3865,25 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         </details>`
       : '';
 
+    const hd = bonuses.heavenlyDao || {
+      baseDc: bonuses.baseDc,
+      manualBonus: 0,
+      spiritRootBonus: 0,
+      normalExternalBonus: 0,
+      fortuneSlotBonus: bonuses.fortuneSlotBonus ?? 0,
+      normalEffectiveDc: bonuses.normalEffectiveDc ?? bonuses.effectiveDc,
+      maxCapEffectiveDc: bonuses.maxCapEffectiveDc ?? bonuses.effectiveDc,
+    };
     const summaryMetrics = [
-      bonuses.ignoreSuppression
-        ? '真·无视ΔDC压制'
-        : bonuses.crossRealmDelta > 0
-          ? `越阶上限 Δ${bonuses.crossRealmDelta}`
-          : '常规 ΔDC<30',
+      `功法+${hd.manualBonus}`,
+      `灵根+${hd.spiritRootBonus}`,
+      `同阶外物 ${hd.normalExternalBonus}/3`,
+      hd.fortuneSlotBonus > 0 ? '气运槽 +15' : '气运槽 +0',
     ];
     if ((bonuses.maxMultiplier || 1) > 1) summaryMetrics.push(`倍率 ×${bonuses.maxMultiplier}`);
     if ((bonuses.cultivationPct || 0) > 0) summaryMetrics.push(`修炼 +${bonuses.cultivationPct}%`);
 
-    const dcChunksHtml = bonuses.bonusDc !== 0
-      ? `<span class="nyp-dc-chunk">基准 DC ${bonuses.baseDc}</span><span class="nyp-dc-chunk">${bonuses.bonusDc > 0 ? '+' : '−'} 气运 ${Math.abs(bonuses.bonusDc)}</span><span class="nyp-dc-chunk">= 有效 DC ${bonuses.effectiveDc}</span>`
-      : `<span class="nyp-dc-chunk">基准 DC ${bonuses.baseDc}</span><span class="nyp-dc-chunk">= 有效 DC ${bonuses.effectiveDc}</span>`;
+    const dcChunksHtml = `<span class="nyp-dc-chunk is-normal">常态 DC ${hd.normalEffectiveDc}</span><span class="nyp-dc-chunk is-sep">·</span><span class="nyp-dc-chunk is-max">催动上限 ${hd.maxCapEffectiveDc}</span>`;
 
     const heroRealmShort = heroRealm.replace(/[（(][^）)]*[）)]/g, '').trim() || heroRealm;
     const heroHeadRow2Parts = [`<span class="nyp-char-l2-realm">${escapeHtml(heroRealmShort)}</span>`];
@@ -4007,14 +4096,20 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           mountOrUpdateUserWidget(uiMem.activeUserL2Tab);
         }
       },
-      onCharActiveChange: (charName, charKey) => {
+      onCharActiveChange: (charName, charKey, meta = {}) => {
         uiMem.activeCharKey = charKey;
         if (charName) uiMem.activeCharName = charName;
-        mountOrUpdateActiveCharWidget(charName);
+        if (charName && meta?.visionId) {
+          uiMem.activeVisionByChar[charName] = meta.visionId;
+        }
+        mountOrUpdateActiveCharWidget(charName, meta?.visionId || '', {
+          reason: 'active',
+          charActivated: meta?.charActivated !== false,
+        });
       },
       onVisionTabChange: (charName, domainId) => {
         uiMem.activeVisionByChar[charName] = domainId;
-        mountOrUpdateActiveCharWidget(charName, domainId);
+        mountOrUpdateActiveCharWidget(charName, domainId, { reason: 'active' });
       },
       onQyFilterChange: (filterMode) => {
         uiMem.qyFilter = filterMode;
