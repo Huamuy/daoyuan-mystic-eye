@@ -67,6 +67,7 @@ import {
   extractExternalWidgetIdFromVisionTab,
   getL2Widget,
   getL2WidgetDebugForceUnlock,
+  getPendingActionBuffersSignature,
   getUnlockedL2Widgets,
   getWidgetPendingBuffer,
   isL2WidgetUnlocked,
@@ -338,6 +339,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
   let hostListenersBound = false;
   let lastDeviceMode = null;
   let lastRenderSig = '';
+  let lastSyncedOutputMode = '';
   let lastDrawerOpenedAt = 0;
   let justDraggedUntil = 0;
   let resizeRafId = null;
@@ -1116,9 +1118,22 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     wrap.__nypActivateCharByName?.(targetCharName, visionModule, { preserveScroll: false });
   }
 
+  function getCurrentOutputMode(snapOverride = null) {
+    if (typeof hostAdapter.getOutputMode === 'function') {
+      try {
+        return hostAdapter.getOutputMode() === 'extra-api' ? 'extra-api' : 'main-chat';
+      } catch {
+        // fallback below
+      }
+    }
+    const snap = snapOverride || hostAdapter.getSnapshot() || {};
+    return normalizeExtraApiConfig(snap.settings?.extraApi).enabled ? 'extra-api' : 'main-chat';
+  }
+
   function buildWidgetHostDeps() {
     const getLiveSnap = () => hostAdapter.getSnapshot() || {};
     return {
+      getOutputMode: () => getCurrentOutputMode(),
       getStatData: () => getLiveSnap().statData || {},
       mutateStatData: async (fn) => {
         if (typeof hostAdapter.mutateStatDataSafeViaMvu === 'function') {
@@ -1218,6 +1233,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       charActivated: Boolean(extraCtx?.charActivated),
       isMobileMode: getDeviceMode() === 'mobile',
       theme: snap.settings?.theme || 'pine-gold',
+      outputMode: getCurrentOutputMode(snap),
       hasActiveInput: detectWidgetActiveInput(shadowRoot, containerEl),
     };
   }
@@ -1402,6 +1418,42 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     }
   }
 
+  function refreshMountedL2WidgetsOnOutputModeChange() {
+    if (!shadowRoot || destroyed) return;
+    // Notify all mounted User-side L2 widgets with focus-protection (`reason: 'passive'`)
+    for (const widgetId of Array.from(mountedUserWidgets.keys())) {
+      mountOrUpdateUserWidget(widgetId, { reason: 'passive' });
+    }
+    // Notify all mounted Char-side L2 widgets with focus-protection (`reason: 'passive'`)
+    const hostDeps = buildWidgetHostDeps();
+    for (const [mapKey, entry] of Array.from(mountedCharWidgets.entries())) {
+      const sepIdx = mapKey.lastIndexOf('::');
+      const charName = sepIdx > 0 ? mapKey.slice(0, sepIdx) : '';
+      const widgetId = sepIdx > 0 ? mapKey.slice(sepIdx + 2) : entry?.widget?.id || '';
+      if (!widgetId || !entry?.rootEl || entry.rootEl.isConnected === false) continue;
+      const widget = getL2Widget(widgetId);
+      if (!widget) continue;
+      const ctx = buildWidgetCtx('char', charName, entry.rootEl);
+      entry.ctx = ctx;
+      if (ctx.hasActiveInput) {
+        deferredPassiveCharWidgetKeys.add(mapKey);
+        continue;
+      }
+      if (typeof widget.update === 'function') {
+        try {
+          const bridge = createL2WidgetBridge(widget, {
+            ...hostDeps,
+            side: 'char',
+            targetCharName: charName,
+          });
+          widget.update(entry.rootEl, bridge, ctx);
+        } catch (err) {
+          entry.rootEl.innerHTML = `<div class="nyp-widget-err-card">组件「${escapeHtml(widget.title)}」更新失败：${escapeHtml(err?.message || '未知异常')}</div>`;
+        }
+      }
+    }
+  }
+
   function buildOutputModeBtnState(settings, liveStatus, isMobileMode) {
     const apiCfg = normalizeExtraApiConfig(settings?.extraApi);
     const enabled = Boolean(apiCfg.enabled);
@@ -1474,6 +1526,14 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       if (popAutoChk && popAutoChk !== shadowRoot.activeElement) {
         popAutoChk.checked = Boolean(apiCfg.autoParseOnMissing);
       }
+    }
+
+    const curOutputMode = modeState.mode;
+    if (lastSyncedOutputMode && lastSyncedOutputMode !== curOutputMode) {
+      lastSyncedOutputMode = curOutputMode;
+      refreshMountedL2WidgetsOnOutputModeChange();
+    } else if (!lastSyncedOutputMode) {
+      lastSyncedOutputMode = curOutputMode;
     }
   }
 
@@ -3610,6 +3670,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       charDigest,
       sideDigest,
       widgetDigest,
+      getPendingActionBuffersSignature(),
     ].join('::');
   }
 

@@ -955,8 +955,147 @@ export function extractRealFortuneClauses(rawEffect, fortuneName = '') {
 }
 
 /**
- * Loose JSON repairer matching v0.28:
- * fixes Chinese quotes, single-line `//` comments, unquoted `35%`, trailing commas, and unclosed braces/brackets.
+ * String-aware single-pass scanner that repairs structural Chinese smart quotes (`“` / `”`),
+ * fullwidth colons (`：`), and `//` single-line comments ONLY outside valid JSON string literals.
+ * Never corrupts valid JSON strings containing Chinese dialogue quotes (e.g. `"她低语道：“不可。”"`)
+ * or URLs (`"https://..."`).
+ * @param {string} src
+ * @returns {string}
+ */
+function repairJsonStructureOutsideStrings(src) {
+  let out = '';
+  /** @type {'' | '"' | 'smart'} */
+  let strDelim = '';
+  let escaped = false;
+
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+
+    if (strDelim) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+        continue;
+      }
+      if (ch === '\\') {
+        out += ch;
+        escaped = true;
+        continue;
+      }
+      if (strDelim === '"') {
+        // Inside a standard ASCII double-quoted string: preserve `“`, `”`, `：`, `//` verbatim!
+        if (ch === '"') {
+          strDelim = '';
+        }
+        out += ch;
+        continue;
+      }
+      // Inside a malformed smart-quoted structural string (`“...”）
+      if (ch === '”') {
+        strDelim = '';
+        out += '"';
+        continue;
+      }
+      if (ch === '“') {
+        // Handle AI accidentally using `“` as a closing delimiter before `:`, `,`, `}`, `]`
+        let j = i + 1;
+        while (j < src.length && /\s/.test(src[j])) j += 1;
+        const nextCh = src[j] || '';
+        if (!nextCh || nextCh === ':' || nextCh === '：' || nextCh === ',' || nextCh === '}' || nextCh === ']') {
+          strDelim = '';
+          out += '"';
+          continue;
+        }
+      }
+      if (ch === '"') {
+        out += '\\"';
+        continue;
+      }
+      out += ch;
+      continue;
+    }
+
+    // Outside string literals
+    if (ch === '"') {
+      strDelim = '"';
+      out += '"';
+      continue;
+    }
+    if (ch === '“' || ch === '”') {
+      strDelim = 'smart';
+      out += '"';
+      continue;
+    }
+    if (ch === '：') {
+      out += ':';
+      continue;
+    }
+    if (ch === '，') {
+      out += ',';
+      continue;
+    }
+    if (ch === '/' && src[i + 1] === '/') {
+      // Strip single-line `//` comment outside strings
+      let j = i + 2;
+      while (j < src.length && src[j] !== '\n' && src[j] !== '\r') j += 1;
+      i = j - 1;
+      continue;
+    }
+    out += ch;
+  }
+
+  return out;
+}
+
+/**
+ * Extracts a balanced JSON `{ ... }` sub-object starting at `openBraceIdx`,
+ * strictly respecting ASCII double-quoted string literals and backslash escapes.
+ * Returns `null` if the object is not closed before end of input.
+ * @param {string} text
+ * @param {number} openBraceIdx
+ */
+function extractBalancedJsonObjectAt(text, openBraceIdx) {
+  if (!text || openBraceIdx < 0 || text[openBraceIdx] !== '{') return null;
+  let inStr = false;
+  let escaped = false;
+  let depth = 0;
+
+  for (let i = openBraceIdx; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inStr) {
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === '\\') {
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        inStr = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      continue;
+    }
+    if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return { text: text.slice(openBraceIdx, i + 1), endIndex: i };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Loose JSON repairer matching v0.28 + string-aware state machine:
+ * fixes structural Chinese quotes & fullwidth colons ONLY outside string literals,
+ * strips `//` comments outside strings, fixes unquoted `35%`, trailing commas, and unclosed braces/brackets.
  * @param {string} raw
  * @returns {string}
  */
@@ -972,10 +1111,9 @@ export function repairLooseJsonString(raw) {
   const firstBrace = s.indexOf('{');
   if (firstBrace > 0) s = s.slice(firstBrace);
 
-  // Strip `//` comments outside quotes (simple line-level pass)
-  s = s.replace(/(^|\s)\/\/[^\n]*/g, '$1');
-  // Replace Chinese smart quotes & fullwidth punctuation around JSON structure
-  s = s.replace(/[“”]/g, '"').replace(/：(?=\s*["{\[\d-])/g, ':');
+  // State-machine pass: fix structural smart quotes, fullwidth colons, and `//` comments ONLY outside strings
+  s = repairJsonStructureOutsideStrings(s);
+
   // Fix unquoted percentage numbers like `"唤醒": 35%` -> `"唤醒": 35`
   s = s.replace(/(:\s*)([+-]?\d+(?:\.\d+)?)\s*%/g, '$1$2');
   // Remove trailing commas before `}` or `]`
@@ -1016,9 +1154,12 @@ export function repairLooseJsonString(raw) {
 }
 
 /**
- * Rescues malformed `<MysticEyeData>` inner text via repaired JSON or character-level regex extraction.
- * Strictly scopes regex character-block rescue to the `"在场"` sub-object and filters out reserved keys,
- * kebab-case keys, and registered L2 widget IDs so widget payloads are NEVER promoted into fake NPCs.
+ * Rescues malformed `<MysticEyeData>` inner text via repaired JSON or scoped balanced-object extraction.
+ * Independently rescues:
+ *  1. Character blocks strictly scoped inside `"在场": { ... }` (excluding reserved keys, kebab-case IDs,
+ *     and registered L2 widget IDs so widget payloads NEVER leak into `"在场"`).
+ *  2. Properly closed `"l2Widgets": { ... }` sub-objects (or individually closed `"<widgetId>": { ... }`
+ *     entries inside a truncated `"l2Widgets"` block), even when `"在场"` is absent or truncated.
  * @param {string} innerText
  */
 export function rescueMalformedMysticEyeBlock(innerText) {
@@ -1030,23 +1171,11 @@ export function rescueMalformedMysticEyeBlock(innerText) {
         return parsed;
       }
     } catch {
-      // fall through to partial character-block rescue
+      // fall through to partial scoped sub-object rescue
     }
   }
 
-  // Last-resort regex rescue strictly scoped inside `"在场": { ... }`
-  const raw = String(innerText || '');
-  const presentAnchor = raw.match(/"在场"\s*:\s*\{/);
-  if (!presentAnchor || typeof presentAnchor.index !== 'number') {
-    return null;
-  }
-  const afterPresent = raw.slice(presentAnchor.index + presentAnchor[0].length);
-  const nextSection = afterPresent.match(/"(?:气运补全|ext_panels|l2Widgets|userSystems)"\s*:/);
-  const presentSlice =
-    nextSection && typeof nextSection.index === 'number'
-      ? afterPresent.slice(0, nextSection.index)
-      : afterPresent;
-
+  const raw = repairJsonStructureOutsideStrings(String(innerText || ''));
   const registeredWidgetIds = new Set(
     (typeof listL2Widgets === 'function' ? listL2Widgets({ side: 'all' }) : []).map((w) =>
       String(w?.id || '').trim()
@@ -1054,31 +1183,119 @@ export function rescueMalformedMysticEyeBlock(innerText) {
   );
   const kebabIdRe = /^[a-z0-9]+(?:-[a-z0-9]+)+$/;
 
+  // 1. Rescue character entries strictly scoped inside `"在场": { ... }`
   const rescuedPresent = {};
-  const charBlockRe = /"([^"\n]{1,20})"\s*:\s*\{([^{}]*)\}/g;
-  for (const m of presentSlice.matchAll(charBlockRe)) {
-    const name = m[1].trim();
-    if (
-      !name ||
-      name === '在场' ||
-      isReservedNonCharSidecarKey(name) ||
-      kebabIdRe.test(name) ||
-      registeredWidgetIds.has(name)
-    ) {
-      continue;
+  const presentAnchor = raw.match(/"在场"\s*:\s*\{/);
+  if (presentAnchor && typeof presentAnchor.index === 'number') {
+    const presentOpenIdx = presentAnchor.index + presentAnchor[0].length - 1;
+    const balancedPresent = extractBalancedJsonObjectAt(raw, presentOpenIdx);
+    let presentSlice = '';
+    if (balancedPresent) {
+      presentSlice = balancedPresent.text.slice(1, -1);
+    } else {
+      const afterPresent = raw.slice(presentAnchor.index + presentAnchor[0].length);
+      const nextSection = afterPresent.match(/"(?:气运补全|ext_panels|l2Widgets|userSystems)"\s*:/);
+      presentSlice =
+        nextSection && typeof nextSection.index === 'number'
+          ? afterPresent.slice(0, nextSection.index)
+          : afterPresent;
     }
-    const body = repairLooseJsonString(`{${m[2]}}`);
-    try {
-      const obj = JSON.parse(body);
-      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
-        rescuedPresent[name] = obj;
+
+    const entryKeyRe = /"([^"\n]{1,20})"\s*:\s*\{/g;
+    let cursor = 0;
+    let m;
+    while ((m = entryKeyRe.exec(presentSlice)) !== null) {
+      if (m.index < cursor) continue;
+      const name = m[1].trim();
+      const braceIdx = m.index + m[0].length - 1;
+      const balancedChar = extractBalancedJsonObjectAt(presentSlice, braceIdx);
+      if (!balancedChar) continue;
+      cursor = balancedChar.endIndex + 1;
+      if (
+        !name ||
+        name === '在场' ||
+        isReservedNonCharSidecarKey(name) ||
+        kebabIdRe.test(name) ||
+        registeredWidgetIds.has(name)
+      ) {
+        continue;
       }
-    } catch {
-      // ignore unrecoverable single block
+      const body = repairLooseJsonString(balancedChar.text);
+      try {
+        const obj = JSON.parse(body);
+        if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+          rescuedPresent[name] = obj;
+        }
+      } catch {
+        // ignore unrecoverable single block
+      }
     }
   }
-  if (Object.keys(rescuedPresent).length > 0) {
-    return { 在场: rescuedPresent, 气运补全: {}, ext_panels: {} };
+
+  // 2. Independently rescue closed `"l2Widgets": { ... }` (or closed individual widget sub-objects)
+  const rescuedWidgets = {};
+  const l2Anchor = raw.match(/"l2Widgets"\s*:\s*\{/);
+  if (l2Anchor && typeof l2Anchor.index === 'number') {
+    const l2OpenIdx = l2Anchor.index + l2Anchor[0].length - 1;
+    const balancedL2 = extractBalancedJsonObjectAt(raw, l2OpenIdx);
+    let wholeParsed = false;
+    if (balancedL2) {
+      try {
+        const obj = JSON.parse(repairLooseJsonString(balancedL2.text));
+        if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+          for (const [wid, val] of Object.entries(obj)) {
+            const cleanWid = String(wid || '').trim();
+            if (!cleanWid || cleanWid.startsWith('$') || isReservedNonCharSidecarKey(cleanWid)) continue;
+            if (val !== undefined) {
+              rescuedWidgets[cleanWid] = val;
+            }
+          }
+          wholeParsed = Object.keys(rescuedWidgets).length > 0;
+        }
+      } catch {
+        // fall back to per-widget balanced scan below
+      }
+    }
+
+    if (!wholeParsed) {
+      const afterL2 = raw.slice(l2Anchor.index + l2Anchor[0].length);
+      const nextRootSection = afterL2.match(/"(?:在场|气运补全|ext_panels|userSystems)"\s*:/);
+      const l2Slice =
+        nextRootSection && typeof nextRootSection.index === 'number'
+          ? afterL2.slice(0, nextRootSection.index)
+          : afterL2;
+
+      const widKeyRe = /"([^"\n]{1,64})"\s*:\s*\{/g;
+      let cursor = 0;
+      let wm;
+      while ((wm = widKeyRe.exec(l2Slice)) !== null) {
+        if (wm.index < cursor) continue;
+        const wid = wm[1].trim();
+        const braceIdx = wm.index + wm[0].length - 1;
+        const balancedEntry = extractBalancedJsonObjectAt(l2Slice, braceIdx);
+        if (!balancedEntry) continue;
+        cursor = balancedEntry.endIndex + 1;
+        if (!wid || wid.startsWith('$') || wid === '在场' || isReservedNonCharSidecarKey(wid)) {
+          continue;
+        }
+        try {
+          const obj = JSON.parse(repairLooseJsonString(balancedEntry.text));
+          if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+            rescuedWidgets[wid] = obj;
+          }
+        } catch {
+          // ignore unrecoverable single widget entry
+        }
+      }
+    }
+  }
+
+  if (Object.keys(rescuedPresent).length > 0 || Object.keys(rescuedWidgets).length > 0) {
+    const out = { 在场: rescuedPresent, 气运补全: {}, ext_panels: {} };
+    if (Object.keys(rescuedWidgets).length > 0) {
+      out.l2Widgets = rescuedWidgets;
+    }
+    return out;
   }
   return null;
 }

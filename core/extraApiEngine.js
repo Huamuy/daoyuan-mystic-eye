@@ -918,6 +918,7 @@ export function createExtraApiEngine(opts) {
     getSnapshot,
     getStContext,
     getTavernHelper,
+    getWindow,
     getLatestNarrativeText,
     getL2WidgetsPromptAddon,
     getWidgetHostDeps,
@@ -1645,8 +1646,10 @@ export function createExtraApiEngine(opts) {
     });
 
     try {
-      const win = typeof window !== 'undefined' ? window : globalThis;
-      const stCtx = getStContext?.() || win?.SillyTavern?.getContext?.() || null;
+      const baseWin = getWindow?.() || (typeof window !== 'undefined' ? window : globalThis);
+      const th = getTavernHelper?.() || baseWin?.TavernHelper || null;
+      const win = th && baseWin?.TavernHelper !== th ? { ...baseWin, TavernHelper: th } : baseWin;
+      const stCtx = getStContext?.() || baseWin?.SillyTavern?.getContext?.() || null;
       const narrative =
         typeof runOpts.narrativeText === 'string'
           ? runOpts.narrativeText
@@ -1669,6 +1672,7 @@ export function createExtraApiEngine(opts) {
         hostDeps,
         debugForceUnlock: Boolean(runOpts.debugForceUnlock),
         win,
+        tavernHelper: th,
         stContext: stCtx,
       };
 
@@ -1807,6 +1811,10 @@ export function createExtraApiEngine(opts) {
     const timeoutMs = Math.min(180_000, Math.max(15_000, (Number(cfg.timeoutSec) || 120) * 1000));
 
     try {
+      const baseWin = getWindow?.() || (typeof window !== 'undefined' ? window : globalThis);
+      const th = getTavernHelper?.() || baseWin?.TavernHelper || null;
+      const win = th && baseWin?.TavernHelper !== th ? { ...baseWin, TavernHelper: th } : baseWin;
+      const stCtx = getStContext?.() || baseWin?.SillyTavern?.getContext?.() || null;
       const narrative =
         typeof runOpts.narrativeText === 'string'
           ? runOpts.narrativeText
@@ -1827,6 +1835,9 @@ export function createExtraApiEngine(opts) {
         hostDeps,
         debugForceUnlock: Boolean(runOpts.debugForceUnlock),
         widgetId,
+        win,
+        tavernHelper: th,
+        stContext: stCtx,
       });
 
       let rawOutput = '';

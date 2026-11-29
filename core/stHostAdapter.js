@@ -696,6 +696,9 @@ export function createStHostAdapter(opts = {}) {
         latestNarrativeText: getLatestNarrativeText(),
         hostDeps: buildWidgetHostDeps(),
         widgetId: cleanWidgetId,
+        win,
+        tavernHelper: win?.TavernHelper || null,
+        stContext: getStContext(),
       });
       const timeoutMs = Math.min(180_000, Math.max(15_000, (Number(extraCfg.timeoutSec) || 120) * 1000));
       const ch2Ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -780,6 +783,7 @@ export function createStHostAdapter(opts = {}) {
 
   function buildWidgetHostDeps() {
     return {
+      getOutputMode: () => (normalizeExtraApiConfig(getSettings().extraApi).enabled ? 'extra-api' : 'main-chat'),
       getStatData: () => getSnapshot().statData,
       mutateStatData: mutateStatDataSafeViaMvu,
       getWidgetState: getL2WidgetState,
@@ -904,6 +908,7 @@ export function createStHostAdapter(opts = {}) {
     getWidgetHostDeps: buildWidgetHostDeps,
     getStContext,
     getTavernHelper: () => win?.TavernHelper || null,
+    getWindow: () => win,
     onSidecarParsed: (parsed, meta = {}) => {
       const ctx = getStContext();
       const resolved = resolveLatestValidFloorSnapshot(ctx);

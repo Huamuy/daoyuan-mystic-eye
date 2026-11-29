@@ -1824,10 +1824,88 @@ export function buildMode3NativeGeneratePayload(rawPromptCfg, ctx = {}) {
   };
 }
 
+const IMMEDIATE_PRESET_SKIP_CATEGORIES = new Set([
+  'marker',
+  'trailing_prefill',
+  'status_tracker',
+  'wordcount',
+  'style',
+]);
+
+function collectImmediateJailbreakPrefixMessages(cfg, ctx = {}, expandCtx = {}) {
+  const prefixMessages = [];
+
+  if (cfg.mode === 'st-preset-inherit' || cfg.mode === 'st-preset-native-pipeline') {
+    const effectiveWin =
+      ctx.win ||
+      (ctx.tavernHelper ? { TavernHelper: ctx.tavernHelper } : typeof window !== 'undefined' ? window : undefined);
+    const parsedPreset =
+      ctx.parsedPreset ||
+      readTavernPresetByName(
+        cfg.selectedPresetName,
+        effectiveWin,
+        ctx.stContext,
+        cfg.uploadedPreset
+      );
+
+    if (parsedPreset && Array.isArray(parsedPreset.entries)) {
+      const hasExplicitSelection = Array.isArray(cfg.selectedPresetEntryIds);
+      const selectedSet = hasExplicitSelection ? new Set(cfg.selectedPresetEntryIds) : null;
+      const total = parsedPreset.entries.length;
+
+      for (let idx = 0; idx < total; idx += 1) {
+        const entry = parsedPreset.entries[idx];
+        if (!entry || entry.marker || !String(entry.content || '').trim()) continue;
+        // Never prepend assistant prefills to floorless immediate JSON settlement requests
+        if (String(entry.role || '').trim().toLowerCase() === 'assistant') continue;
+
+        const cls = entry.classification || classifyTavernPresetEntry(entry, idx, total);
+        if (IMMEDIATE_PRESET_SKIP_CATEGORIES.has(cls?.category)) continue;
+
+        const shouldUse = hasExplicitSelection
+          ? selectedSet.has(entry.identifier)
+          : Boolean(entry.defaultSelected || entry.autoSelect || cls?.autoSelect);
+        if (!shouldUse) continue;
+
+        const expanded = expandPromptMacros(entry.content, expandCtx).trim();
+        if (!expanded) continue;
+        prefixMessages.push({
+          role: entry.role === 'user' ? 'user' : 'system',
+          content: expanded,
+        });
+      }
+    }
+    return prefixMessages;
+  }
+
+  // builtin-stack: prepend all user-enabled, non-core custom `system` entries (regardless of scope)
+  for (const entry of Array.isArray(cfg.entries) ? cfg.entries : []) {
+    if (!entry || !entry.enabled) continue;
+    if (
+      entry.isCore ||
+      entry.id === CORE_MAIN_PROTOCOL_ENTRY_ID ||
+      entry.id === CORE_EXTRA_SYSTEM_ENTRY_ID ||
+      entry.id === CORE_EXTRA_USER_ENTRY_ID
+    ) {
+      continue;
+    }
+    if (String(entry.role || '').trim().toLowerCase() !== 'system') continue;
+
+    const expanded = expandPromptMacros(entry.content, expandCtx).trim();
+    if (!expanded) continue;
+    prefixMessages.push({
+      role: 'system',
+      content: expanded,
+    });
+  }
+  return prefixMessages;
+}
+
 /**
  * Builds ultra-lightweight messages specifically for floorless `enqueueAction(rec, { immediate: true })`
  * live L2 widget settlement. Compiles ONLY the target `widgetId`'s standalone prompt from `promptManager`
- * (strictly isolating other idle/active plugins) with fixed host routing shell `l2Widgets["<id>"]`.
+ * (strictly isolating other idle/active plugins) with fixed host routing shell `l2Widgets["<id>"]`,
+ * while automatically inheriting active jailbreak/NSFW prefix rules so immediate scans do not trigger safety refusals.
  */
 export function buildImmediateL2ActionMessages(ctx = {}) {
   const cfg = normalizePromptManagerConfig(ctx.promptManager || ctx.promptConfig || null);
@@ -1836,6 +1914,13 @@ export function buildImmediateL2ActionMessages(ctx = {}) {
     ...ctx,
     l2WidgetsPromptAddon: '',
   });
+  const expandCtx = {
+    ...ctx,
+    l2WidgetsPromptAddon: '',
+    _macroMap: macroMap,
+  };
+  const prefixMessages = collectImmediateJailbreakPrefixMessages(cfg, ctx, expandCtx);
+
   const compiled = compileWidgetPromptsForChannel(cfg, {
     channel: 'immediate',
     statData: ctx.statData,
@@ -1876,6 +1961,7 @@ export function buildImmediateL2ActionMessages(ctx = {}) {
     .join('\n\n');
 
   return [
+    ...prefixMessages,
     { role: 'system', content: systemContent },
     { role: 'user', content: userContent },
   ];

@@ -960,6 +960,23 @@ export function clearWidgetPendingBuffer(widgetId) {
 }
 
 /**
+ * Returns a compact deterministic signature of all non-empty `pendingActionBuffers` lengths
+ * (e.g. `"dao-body-jade:1,storage-bag:2"`) so HUD signature & badge refresh stay in sync.
+ */
+export function getPendingActionBuffersSignature() {
+  if (pendingActionBuffers.size === 0) return '';
+  const parts = [];
+  for (const [wid, list] of pendingActionBuffers.entries()) {
+    const len = Array.isArray(list) ? list.length : 0;
+    if (wid && len > 0) {
+      parts.push(`${wid}:${len}`);
+    }
+  }
+  parts.sort();
+  return parts.join(',');
+}
+
+/**
  * Formats a widget's pendingActionBuffers into a compact structured summary string.
  * @param {Array<any>} pendingList
  * @returns {string}
@@ -992,6 +1009,18 @@ function resolveBridgeIsMobile(hostDeps) {
   return false;
 }
 
+function resolveBridgeOutputMode(hostDeps) {
+  if (typeof hostDeps?.getOutputMode === 'function') {
+    try {
+      return hostDeps.getOutputMode() === 'extra-api' ? 'extra-api' : 'main-chat';
+    } catch {
+      return 'main-chat';
+    }
+  }
+  if (hostDeps?.outputMode === 'extra-api') return 'extra-api';
+  return 'main-chat';
+}
+
 /**
  * Builds the standardized isomorphic `bridge` instance injected into a widget's
  * `mount / update / getBadge / sidecarSpec / promptSpec.buildContext` hooks.
@@ -1011,6 +1040,8 @@ function resolveBridgeIsMobile(hostDeps) {
  *   resolvePortrait?: (name: string, opts?: any) => any,
  *   notify?: (level: 'info' | 'success' | 'warning' | 'error', msg: string) => void,
  *   onWidgetStateChanged?: (widgetId: string) => void,
+ *   getOutputMode?: () => 'main-chat' | 'extra-api',
+ *   outputMode?: 'main-chat' | 'extra-api',
  *   isMobile?: boolean,
  *   getIsMobile?: () => boolean,
  * }} [hostDeps]
@@ -1049,6 +1080,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
     get isMobile() {
       return resolveBridgeIsMobile(hostDeps);
     },
+    getOutputMode: () => resolveBridgeOutputMode(hostDeps),
     getStatData: () => {
       try {
         const raw = typeof hostDeps.getStatData === 'function' ? hostDeps.getStatData() : {};
@@ -1115,7 +1147,14 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       }
     },
     getPendingActions: () => getWidgetPendingBuffer(widgetId),
-    clearPendingActions: () => clearWidgetPendingBuffer(widgetId),
+    clearPendingActions: () => {
+      clearWidgetPendingBuffer(widgetId);
+      try {
+        hostDeps.onWidgetStateChanged?.(widgetId);
+      } catch {
+        // ignore listener failure
+      }
+    },
     enqueueAction: async (record, opts = {}) => {
       actionSeq += 1;
       const normalized = {
@@ -1128,6 +1167,11 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       cur.push(normalized);
       if (cur.length > 20) cur.splice(0, cur.length - 20);
       pendingActionBuffers.set(widgetId, cur);
+      try {
+        hostDeps.onWidgetStateChanged?.(widgetId);
+      } catch {
+        // ignore listener failure
+      }
 
       if (opts?.immediate) {
         if (typeof hostDeps.triggerImmediateAction === 'function') {
@@ -1210,6 +1254,7 @@ export function createHeadlessL2WidgetBridge(widget, hostDeps = {}) {
       return base.isMobile;
     },
     isHeadless: true,
+    getOutputMode: base.getOutputMode,
     getStatData: base.getStatData,
     getWidgetState: base.getWidgetState,
     getUiSettings: base.getUiSettings,
