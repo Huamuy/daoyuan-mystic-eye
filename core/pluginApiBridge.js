@@ -13,8 +13,10 @@ import {
   sanitizePromptManagerForExport,
 } from './promptManager.js';
 import {
+  getL2WidgetDebugForceUnlock,
   listL2Widgets,
   registerL2Widget,
+  setL2WidgetDebugForceUnlock,
   setL2WidgetEnabled,
   unregisterL2Widget,
 } from '../modules/l2WidgetRegistry.js';
@@ -261,6 +263,25 @@ export function createPluginApiBridge({ win, adapter, hud }) {
     },
     listL2Widgets: (opts = {}) => {
       return listL2Widgets({ ...(opts || {}), summaryOnly: true });
+    },
+    getDebugForceUnlock: () => {
+      if (typeof adapter?.getDebugForceUnlock === 'function') {
+        return Boolean(adapter.getDebugForceUnlock());
+      }
+      return Boolean(adapter?.getSettings?.()?.debugForceUnlock || getL2WidgetDebugForceUnlock());
+    },
+    setDebugForceUnlock: (enabled) => {
+      const flag = Boolean(enabled);
+      if (typeof adapter?.setDebugForceUnlock === 'function') {
+        adapter.setDebugForceUnlock(flag);
+      } else {
+        setL2WidgetDebugForceUnlock(flag);
+        adapter?.onUpdateSettings?.({ debugForceUnlock: flag });
+      }
+      emit('l2-widgets', { action: 'debug-force-unlock', enabled: flag });
+      emit('settings', { debugForceUnlock: flag });
+      void hud?.refresh?.(true);
+      return flag;
     },
     subscribe: (listener) => {
       if (typeof listener !== 'function') return () => {};

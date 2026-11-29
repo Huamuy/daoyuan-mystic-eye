@@ -1,5 +1,5 @@
 /**
- * Verbatim v0.28 `.nyp-*` ShadowDOM Stylesheet & 4-Theme Palettes + Narrow-Safe L2 Sub-Widget Styles (《道渊 5.5》 v1.0.0).
+ * Verbatim v0.28 `.nyp-*` ShadowDOM Stylesheet & 4-Theme Palettes + Narrow-Safe L2 Sub-Widget Styles (《道渊 5.5》 v1.3.0).
  *
  * Strict ShadowDOM Boundary (Redlines 1, 2, 3, 5):
  *  - 100% of `.nyp-*` dual-pane scroll & L2 sub-instrument styles are injected inline inside the Mystic Eye ShadowRoot `<style>`.
@@ -614,6 +614,13 @@ export function buildHostFloatingShellCss(themeKey) {
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+    }
+    @media (max-width: 640px), (pointer: coarse) {
+      #nyp-global-lightbox {
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+        background: rgba(5, 10, 9, 0.92);
+      }
     }
   `;
 }
@@ -1741,7 +1748,10 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-mobile-mode .nyp-widget-submodal-mask,
   .nyp-wrap.is-mobile-mode .nyp-widget-submodal-mask.is-stacked,
   .nyp-widget-submodal-mask.is-mobile-mode,
-  .nyp-widget-submodal-mask.is-mobile-mode.is-stacked {
+  .nyp-widget-submodal-mask.is-mobile-mode.is-stacked,
+  .nyp-hud-scroll.is-mobile-mode .nyp-api-popover-mask,
+  .nyp-wrap.is-mobile-mode ~ .nyp-api-popover-mask,
+  .is-mobile-mode .nyp-api-popover-mask {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     background: rgba(${scrimRgb}, 0.86);

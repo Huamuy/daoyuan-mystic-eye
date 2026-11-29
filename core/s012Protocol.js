@@ -1,5 +1,5 @@
 /**
- * S0 / S1 / S2 Three-Tier On-Demand Micro-Protocol Engine for 《道渊 5.5》 v1.0.0.
+ * S0 / S1 / S2 Three-Tier On-Demand Micro-Protocol Engine for 《道渊 5.5》 v1.3.0.
  *
  * - S0: Pure `stat_data` real numeric & prose mapping with VWD tuple `safeVal` & `$meta` stripping.
  * - S1: 100% backward-compatible `<MysticEyeData>` sidecar keys (`在场`, `气运补全`),
@@ -19,7 +19,7 @@ import {
   resolveFortuneVisionDomains,
   resolveUserSystemSpec,
 } from '../modules/fortuneUiRegistry.js';
-import { resolveSupersededFortuneSets } from '../modules/l2WidgetRegistry.js';
+import { listL2Widgets, resolveSupersededFortuneSets } from '../modules/l2WidgetRegistry.js';
 
 export const MAX_S2_EXT_PANEL_SLOTS = 3;
 
@@ -44,35 +44,57 @@ const SIDE_TAG_BLOCK_RE = /<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)\b[^>
 const SIDE_TAG_UNCLOSED_RE = /<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)\b[^>]*>[\s\S]*$/gi;
 const SIDE_TAG_OPEN_RE = /<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)\b/i;
 
+// Plain list keys that must NEVER be mistaken for MVU VWD `[value, description]` 2-element tuples
+export const NON_VWD_ARRAY_KEYS = new Set([
+  '$器灵台词',
+  '弱点识破',
+  '天机洞察',
+  '破防建议',
+  '剧本剧透',
+  '灵根鉴识',
+  '弱点',
+  'tags',
+  'entries',
+]);
+
 /**
- * Unwraps VWD `[value, description]` tuples cleanly while leaving regular arrays/objects intact.
+ * Unwraps VWD `[value, description]` tuples cleanly (including plain-object VWD tuples `[obj, desc]`)
+ * while leaving regular arrays and protected list keys (`NON_VWD_ARRAY_KEYS`) intact.
  * @param {any} val
+ * @param {string} [keyName]
  */
-export function safeVal(val) {
-  if (
-    Array.isArray(val) &&
-    val.length === 2 &&
-    typeof val[1] === 'string' &&
-    (typeof val[0] === 'number' || typeof val[0] === 'string' || typeof val[0] === 'boolean')
-  ) {
-    return val[0];
+export function safeVal(val, keyName = '') {
+  if (keyName && NON_VWD_ARRAY_KEYS.has(keyName)) {
+    return val;
+  }
+  if (Array.isArray(val) && val.length === 2 && typeof val[1] === 'string') {
+    const v0 = val[0];
+    if (
+      typeof v0 === 'number' ||
+      typeof v0 === 'string' ||
+      typeof v0 === 'boolean' ||
+      (v0 !== null && typeof v0 === 'object' && !Array.isArray(v0))
+    ) {
+      return v0;
+    }
   }
   return val;
 }
 
 /**
  * Strips MVU internal meta keys (`$meta`, `$internal`, `$__META_EXTENSIBLE__$`, etc.) recursively,
- * while preserving `stat_data.$器灵台词` at the root.
+ * while preserving `stat_data.$器灵台词` at the root and respecting `NON_VWD_ARRAY_KEYS`.
  * @param {any} input
  * @param {boolean} [isRoot]
+ * @param {string} [keyName]
  */
-export function omitMetaKeys(input, isRoot = false) {
-  const unwrapped = safeVal(input);
+export function omitMetaKeys(input, isRoot = false, keyName = '') {
+  const unwrapped = safeVal(input, keyName);
   if (unwrapped === null || unwrapped === undefined || typeof unwrapped !== 'object') {
     return unwrapped;
   }
   if (Array.isArray(unwrapped)) {
-    return unwrapped.map((item) => omitMetaKeys(item, false));
+    return unwrapped.map((item) => omitMetaKeys(item, false, ''));
   }
   const out = {};
   for (const [k, v] of Object.entries(unwrapped)) {
@@ -83,7 +105,7 @@ export function omitMetaKeys(input, isRoot = false) {
     if (k.startsWith('$') && !(isRoot && k === '$器灵台词')) {
       continue;
     }
-    out[k] = omitMetaKeys(v, false);
+    out[k] = omitMetaKeys(v, false, k);
   }
   return out;
 }
@@ -393,20 +415,25 @@ const POSITIVE_COMBAT_BODY_NAME_RE =
 
 const CROSS_REALM_ARTIFACT_NAME_RE = /^(?:真[·・](?:伴生帝兵|至尊骨|佛怒火莲))$/;
 
+const NEGATIVE_TYPE_RE = /负面|诅咒|减益|瑕疵|厄运|惩罚/;
+
 const NEGATIVE_FORTUNE_RE =
-  /非酋|招黑|禁地体质|寒毒入体|火毒攻心|丹毒缠身|走火入魔|残魂转世|夺舍重生|雷亟之体|经脉寸断|气海破碎|灵根残缺|天生绝脉|九阳绝脉|灾星|天煞孤星|厄运|废柴|受损严重.*累赘|曾被挖去.*虚弱|淫纹诅咒/;
+  /非酋|招黑|禁地体质|无惨女修|生命共享[（(]负面[）)]|寒毒入体|火毒攻心|丹毒缠身|走火入魔|残魂转世|夺舍重生|雷亟之体|经脉寸断|气海破碎|灵根残缺|天生绝脉|九阳绝脉|九阴绝脉|血脉诅咒|贞洁诅咒|淫纹诅咒|灾星|天煞孤星|厄运|废柴|受损严重.*累赘|曾被挖去.*虚弱/;
 
 /**
  * Classifies a single fortune into its Heavenly Dao combat slot category.
  * Strictly excludes erotic/Kunze/Qianyuan-sensual/damaged/negative physiques from `same_realm_external_body`.
+ * NOTE: Beneficial `（M）` Kunze fortunes with counter-attack or cultivation gains (e.g. 快感反噬/被缚之舞/破碎新生)
+ * are NEVER blanket-classified as `negative_flaw`.
  */
-export function classifyFortuneHeavenlyDaoSlot(qName, effText = '') {
+export function classifyFortuneHeavenlyDaoSlot(qName, effText = '', qType = '') {
   const name = String(qName || '').trim();
   const eff = String(effText || '').trim();
+  const typeStr = String(qType || '').trim();
   const blob = `${name} ${eff}`;
   const isTrue = /^真[·・]/.test(name);
 
-  if (!isTrue && NEGATIVE_FORTUNE_RE.test(blob)) {
+  if (!isTrue && (NEGATIVE_TYPE_RE.test(typeStr) || NEGATIVE_FORTUNE_RE.test(blob))) {
     return {
       slot: 'negative_flaw',
       label: '负面瑕疵（气运+0）',
@@ -550,7 +577,9 @@ export function computeHeavenlyDaoEffectiveDc(statData, sidecarData = null) {
   const hero = statData?.主角 && typeof statData.主角 === 'object' ? statData.主角 : {};
   const realmStr = String(safeVal(hero.境界) || '凡人（DC:0）').trim();
   const baseDc = Math.max(0, parseRealDcNumber(realmStr) ?? 0);
-  const isMortal = baseDc === 0 && /凡人|未修|凡胎|^未知$|^$/.test(realmStr);
+  const isMortal =
+    baseDc <= 0 &&
+    !/炼气|筑基|金丹|元婴|化神|炼虚|合体|大乘|渡劫|真仙|金仙|太乙|大罗|道祖/.test(realmStr);
 
   const manualInfo = parseHighestManualBonus(hero.功法, isMortal);
   const rootInfo = parseSpiritRootBonus(hero.灵根, isMortal);
@@ -585,9 +614,10 @@ export function computeHeavenlyDaoEffectiveDc(statData, sidecarData = null) {
   for (const [qName, qVal] of Object.entries(qiyunMap)) {
     if (!qName || qName.startsWith('$') || isQiyunItemSuppressed(qVal)) continue;
     const rawEff = String(safeVal(qVal?.效果) ?? safeVal(qVal?.描述) ?? '').trim();
+    const rawType = String(safeVal(qVal?.类型) || '').trim();
     const sideEff = String(safeVal(sidecarComp[qName]) || '').trim();
     const eff = rawEff || sideEff;
-    const cls = classifyFortuneHeavenlyDaoSlot(qName, eff);
+    const cls = classifyFortuneHeavenlyDaoSlot(qName, eff, rawType);
     if (cls.slot === 'negative_flaw') {
       negativeFortuneNames.push(qName);
       continue;
@@ -987,6 +1017,8 @@ export function repairLooseJsonString(raw) {
 
 /**
  * Rescues malformed `<MysticEyeData>` inner text via repaired JSON or character-level regex extraction.
+ * Strictly scopes regex character-block rescue to the `"在场"` sub-object and filters out reserved keys,
+ * kebab-case keys, and registered L2 widget IDs so widget payloads are NEVER promoted into fake NPCs.
  * @param {string} innerText
  */
 export function rescueMalformedMysticEyeBlock(innerText) {
@@ -1002,16 +1034,43 @@ export function rescueMalformedMysticEyeBlock(innerText) {
     }
   }
 
-  // Last-resort regex rescue for individual character entries inside `"在场": { "角色名": { ... } }`
+  // Last-resort regex rescue strictly scoped inside `"在场": { ... }`
+  const raw = String(innerText || '');
+  const presentAnchor = raw.match(/"在场"\s*:\s*\{/);
+  if (!presentAnchor || typeof presentAnchor.index !== 'number') {
+    return null;
+  }
+  const afterPresent = raw.slice(presentAnchor.index + presentAnchor[0].length);
+  const nextSection = afterPresent.match(/"(?:气运补全|ext_panels|l2Widgets|userSystems)"\s*:/);
+  const presentSlice =
+    nextSection && typeof nextSection.index === 'number'
+      ? afterPresent.slice(0, nextSection.index)
+      : afterPresent;
+
+  const registeredWidgetIds = new Set(
+    (typeof listL2Widgets === 'function' ? listL2Widgets({ side: 'all' }) : []).map((w) =>
+      String(w?.id || '').trim()
+    )
+  );
+  const kebabIdRe = /^[a-z0-9]+(?:-[a-z0-9]+)+$/;
+
   const rescuedPresent = {};
   const charBlockRe = /"([^"\n]{1,20})"\s*:\s*\{([^{}]*)\}/g;
-  for (const m of String(innerText || '').matchAll(charBlockRe)) {
+  for (const m of presentSlice.matchAll(charBlockRe)) {
     const name = m[1].trim();
-    if (!name || name === '在场' || name === '气运补全' || name === 'ext_panels') continue;
+    if (
+      !name ||
+      name === '在场' ||
+      isReservedNonCharSidecarKey(name) ||
+      kebabIdRe.test(name) ||
+      registeredWidgetIds.has(name)
+    ) {
+      continue;
+    }
     const body = repairLooseJsonString(`{${m[2]}}`);
     try {
       const obj = JSON.parse(body);
-      if (obj && typeof obj === 'object') {
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
         rescuedPresent[name] = obj;
       }
     } catch {
@@ -1058,50 +1117,13 @@ function isReservedNonCharSidecarKey(key) {
   return NON_CHAR_SIDECAR_META_KEYS.has(clean);
 }
 
-/**
- * Parses `<MysticEyeData>{...}</MysticEyeData>` (and alias tags `<mystic_eye_data>` / `<daoyuan_qiyun>`,
- * including unclosed streaming tails) with loose JSON repair & rescue.
- * @param {string} rawText
- * @returns {{ 在场: Record<string, any>, 气运补全: Record<string, string>, ext_panels: Record<string, any>, l2Widgets: Record<string, any>, userSystems: Record<string, any> } | null}
- */
-export function parseMysticEyeSidecarFromText(rawText) {
-  const src = String(rawText || '');
-  const strippedThink = src.replace(/<think>[\s\S]*?<\/think>/gi, '');
-
-  if (!SIDE_TAG_OPEN_RE.test(strippedThink)) {
-    return extractLegacyInsightFromUpdateVar(strippedThink);
-  }
-
-  const closedMatches = Array.from(
-    strippedThink.matchAll(/<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)\b[^>]*>([\s\S]*?)<\/(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)>/gi)
-  );
-
-  let rawInner = '';
-  if (closedMatches.length > 0) {
-    rawInner = closedMatches[closedMatches.length - 1][1];
-  } else {
-    const openMatch = strippedThink.match(/<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)\b[^>]*>([\s\S]*)$/i);
-    if (openMatch) rawInner = openMatch[1];
-  }
-
-  const trimmed = String(rawInner || '')
-    .replace(/^\s*```(?:json)?\s*/i, '')
-    .replace(/\s*```\s*$/i, '')
-    .trim();
-  if (!trimmed) return null;
-
-  let parsed = null;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    parsed = rescueMalformedMysticEyeBlock(trimmed);
-  }
-
+function normalizeParsedSidecarPayload(parsed) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
 
-  const rawPresent = parsed.在场 && typeof parsed.在场 === 'object' && !Array.isArray(parsed.在场)
-    ? parsed.在场
-    : {};
+  const rawPresent =
+    parsed.在场 && typeof parsed.在场 === 'object' && !Array.isArray(parsed.在场)
+      ? parsed.在场
+      : {};
   const cleanPresent = {};
   const hoistedL2Widgets =
     parsed.l2Widgets && typeof parsed.l2Widgets === 'object' && !Array.isArray(parsed.l2Widgets)
@@ -1137,20 +1159,117 @@ export function parseMysticEyeSidecarFromText(rawText) {
   };
 }
 
+function extractTrailingBareSidecarJson(strippedThink) {
+  const src = String(strippedThink || '');
+  const matches = Array.from(src.matchAll(/\{\s*"(?:在场|气运补全|ext_panels|l2Widgets|userSystems)"\s*:/g));
+  if (matches.length === 0) return null;
+
+  for (let idx = matches.length - 1; idx >= 0; idx -= 1) {
+    const startIdx = matches[idx].index;
+    if (typeof startIdx !== 'number') continue;
+    const endIdx = findBalancedJsonEnd(src, startIdx);
+    const candidate = endIdx > startIdx ? src.slice(startIdx, endIdx) : src.slice(startIdx);
+    const trailingAfter = endIdx > startIdx ? src.slice(endIdx).replace(/```/g, '').trim() : '';
+    if (endIdx > startIdx && trailingAfter.length > 0) continue;
+
+    let parsed = null;
+    try {
+      parsed = JSON.parse(candidate);
+    } catch {
+      parsed = rescueMalformedMysticEyeBlock(candidate);
+    }
+    const normalized = normalizeParsedSidecarPayload(parsed);
+    if (normalized) return normalized;
+  }
+  return null;
+}
+
+function parseMysticEyeSidecarDetailed(rawText) {
+  const src = String(rawText || '');
+  const strippedThink = src.replace(/<think>[\s\S]*?<\/think>/gi, '');
+
+  if (!SIDE_TAG_OPEN_RE.test(strippedThink)) {
+    const bareParsed = extractTrailingBareSidecarJson(strippedThink);
+    if (bareParsed) {
+      return { parsed: bareParsed, source: 'bare-json' };
+    }
+    const legacy = extractLegacyInsightFromUpdateVar(strippedThink);
+    return legacy ? { parsed: legacy, source: 'legacy-update-var' } : { parsed: null, source: 'none' };
+  }
+
+  const closedMatches = Array.from(
+    strippedThink.matchAll(
+      /<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)\b[^>]*>([\s\S]*?)<\/(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)>/gi
+    )
+  );
+
+  let rawInner = '';
+  if (closedMatches.length > 0) {
+    rawInner = closedMatches[closedMatches.length - 1][1];
+  } else {
+    const openMatch = strippedThink.match(/<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)\b[^>]*>([\s\S]*)$/i);
+    if (openMatch) rawInner = openMatch[1];
+  }
+
+  const trimmed = String(rawInner || '')
+    .replace(/^\s*```(?:json)?\s*/i, '')
+    .replace(/\s*```\s*$/i, '')
+    .trim();
+  if (!trimmed) return { parsed: null, source: 'none' };
+
+  let parsed = null;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    parsed = rescueMalformedMysticEyeBlock(trimmed);
+  }
+
+  const normalized = normalizeParsedSidecarPayload(parsed);
+  return normalized ? { parsed: normalized, source: 'tag' } : { parsed: null, source: 'none' };
+}
+
+/**
+ * Parses `<MysticEyeData>{...}</MysticEyeData>` (alias tags `<mystic_eye_data>` / `<daoyuan_qiyun>`,
+ * unclosed streaming tails, and trailing stripped-tag bare sidecar JSON) with loose JSON repair & rescue.
+ * @param {string} rawText
+ * @returns {{ 在场: Record<string, any>, 气运补全: Record<string, string>, ext_panels: Record<string, any>, l2Widgets: Record<string, any>, userSystems: Record<string, any> } | null}
+ */
+export function parseMysticEyeSidecarFromText(rawText) {
+  return parseMysticEyeSidecarDetailed(rawText).parsed;
+}
+
 /**
  * Collects sidecar insights up to 60 floors back with Swipe-level caching (`chatItem.extra.nyp_mystic_eye`).
  * Strictly filters out non-character reserved meta-keys (`userSystems`, `l2Widgets`, `$*`) from `在场`
  * so L2 widget payloads are NEVER misrendered as fake NPCs in the Left Pane.
+ * Also reports `latestFloorHasSidecar` strictly for the latest non-user floor's own genuine sidecar
+ * (`<MysticEyeData>` tag or trailing bare sidecar JSON — NEVER historical 60-floor merges or `<UpdateVariable>` fallback).
  * @param {any[]} chatArr
  * @param {number} maxIdx
  * @param {number} [lookbackDepth]
  */
 export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 60) {
   if (!Array.isArray(chatArr) || chatArr.length === 0) {
-    return { 在场: {}, 气运补全: {}, ext_panels: {}, l2Widgets: {}, userSystems: {}, latestFloorNames: [] };
+    return {
+      在场: {},
+      气运补全: {},
+      ext_panels: {},
+      l2Widgets: {},
+      userSystems: {},
+      latestFloorNames: [],
+      latestFloorHasSidecar: false,
+    };
   }
   const safeMax = Math.max(0, Math.min(chatArr.length - 1, Number(maxIdx)));
   const minScan = Math.max(0, safeMax - Math.max(1, lookbackDepth));
+
+  let latestNonUserIdx = -1;
+  for (let i = safeMax; i >= 0; i -= 1) {
+    if (chatArr[i] && !chatArr[i].is_user) {
+      latestNonUserIdx = i;
+      break;
+    }
+  }
 
   const mergedPresent = {};
   const mergedBackfill = {};
@@ -1158,6 +1277,7 @@ export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 
   const mergedL2Widgets = {};
   const mergedUserSystems = {};
   let latestFloorNames = [];
+  let latestFloorHasSidecar = false;
 
   for (let i = minScan; i <= safeMax; i += 1) {
     const msg = chatArr[i];
@@ -1165,8 +1285,12 @@ export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 
     const swipeId = Number.isFinite(Number(msg.swipe_id)) ? Number(msg.swipe_id) : 0;
     const mesText = String(msg.mes || '');
 
-    let parsed = parseMysticEyeSidecarFromText(mesText);
+    const detailed = parseMysticEyeSidecarDetailed(mesText);
+    let parsed = detailed.parsed;
     if (parsed) {
+      if (i === latestNonUserIdx && (detailed.source === 'tag' || detailed.source === 'bare-json')) {
+        latestFloorHasSidecar = true;
+      }
       // Cache per-swipe inside `msg.extra.nyp_mystic_eye` (non-invasive metadata cache)
       try {
         if (!msg.extra || typeof msg.extra !== 'object') msg.extra = {};
@@ -1210,22 +1334,45 @@ export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 
     l2Widgets: mergedL2Widgets,
     userSystems: mergedUserSystems,
     latestFloorNames,
+    latestFloorHasSidecar,
   };
 }
 
 /**
- * Strips `<MysticEyeData>` / `<mystic_eye_data>` / `<daoyuan_qiyun>` blocks from transient prompt strings.
+ * Strips `<MysticEyeData>` / `<mystic_eye_data>` / `<daoyuan_qiyun>` blocks AND trailing bare sidecar JSON
+ * (`{"在场":...}`, `{"气运补全":...}`, `{"ext_panels":...}`, `{"l2Widgets":...}`, `{"userSystems":...}`)
+ * from transient prompt strings without ever touching story prose.
  * @param {string} text
  */
 export function stripMysticEyeBlocksFromText(text) {
-  const s = String(text ?? '');
-  if (!SIDE_TAG_OPEN_RE.test(s)) return s;
-  return s.replace(SIDE_TAG_BLOCK_RE, '').replace(SIDE_TAG_UNCLOSED_RE, '').trim();
+  let out = String(text ?? '');
+  if (SIDE_TAG_OPEN_RE.test(out)) {
+    out = out.replace(SIDE_TAG_BLOCK_RE, '').replace(SIDE_TAG_UNCLOSED_RE, '').trim();
+  }
+  const bareMatches = Array.from(
+    out.matchAll(/\{\s*"(?:在场|气运补全|ext_panels|l2Widgets|userSystems)"\s*:/g)
+  );
+  if (bareMatches.length > 0) {
+    for (let idx = bareMatches.length - 1; idx >= 0; idx -= 1) {
+      const startIdx = bareMatches[idx].index;
+      if (typeof startIdx !== 'number') continue;
+      const endIdx = findBalancedJsonEnd(out, startIdx);
+      const trailingAfter = endIdx > startIdx ? out.slice(endIdx).replace(/```/g, '').trim() : '';
+      if (endIdx > startIdx && trailingAfter.length > 0) continue;
+      const prefix = out
+        .slice(0, startIdx)
+        .replace(/```(?:json)?\s*$/i, '')
+        .trimEnd();
+      out = prefix;
+      break;
+    }
+  }
+  return out;
 }
 
 /**
  * Safely sanitizes transient `evData.chat` inside `CHAT_COMPLETION_PROMPT_READY`:
- *  1. Runs ONLY when `isDaoyuanActive === true` for stripping `<MysticEyeData>` blocks.
+ *  1. Runs ONLY when `isDaoyuanActive === true` for stripping `<MysticEyeData>` blocks & trailing bare sidecar JSON.
  *  2. Handles BOTH `typeof msg.content === 'string'` AND multimodal `Array.isArray(msg.content)`
  *     (leaving image/non-text parts untouched).
  *  3. Removes `<Daoyuan_MysticEye_Rule>` messages if non-Daoyuan or during extra-model analysis.
@@ -1256,9 +1403,15 @@ export function sanitizeTransientPromptChat(
         }
         continue;
       }
-      if (isDaoyuanActive && SIDE_TAG_OPEN_RE.test(msg.content)) {
-        msg.content = stripMysticEyeBlocksFromText(msg.content);
-        changed = true;
+      if (
+        isDaoyuanActive &&
+        (SIDE_TAG_OPEN_RE.test(msg.content) || BARE_SIDECAR_INLINE_RE.test(msg.content))
+      ) {
+        const nextText = stripMysticEyeBlocksFromText(msg.content);
+        if (nextText !== msg.content) {
+          msg.content = nextText;
+          changed = true;
+        }
       }
     } else if (Array.isArray(msg.content)) {
       const isRuleMsg = msg.content.some(
@@ -1273,9 +1426,16 @@ export function sanitizeTransientPromptChat(
       }
       if (isDaoyuanActive) {
         for (const part of msg.content) {
-          if (part && typeof part.text === 'string' && SIDE_TAG_OPEN_RE.test(part.text)) {
-            part.text = stripMysticEyeBlocksFromText(part.text);
-            changed = true;
+          if (
+            part &&
+            typeof part.text === 'string' &&
+            (SIDE_TAG_OPEN_RE.test(part.text) || BARE_SIDECAR_INLINE_RE.test(part.text))
+          ) {
+            const nextPart = stripMysticEyeBlocksFromText(part.text);
+            if (nextPart !== part.text) {
+              part.text = nextPart;
+              changed = true;
+            }
           }
         }
       }
@@ -1414,11 +1574,12 @@ export function buildS012MysticEyePrompt(statData, opts = {}) {
  *
  * @param {any} evData
  * @param {Array<{ id: string, role: string, position: string, depth: number, content: string }>} entries
- * @param {{ isDaoyuanActive: boolean, isExtraAnalysis?: boolean, enabled?: boolean }} opts
+ * @param {{ isDaoyuanActive?: boolean, activeOnDaoyuan?: boolean, isExtraAnalysis?: boolean, enabled?: boolean }} opts
  */
 export function injectTransientMainChatPrompts(evData, entries, opts = {}) {
   if (!evData || !Array.isArray(evData.chat) || !Array.isArray(entries)) return 0;
-  if (!opts.isDaoyuanActive || opts.isExtraAnalysis || opts.enabled === false) return 0;
+  const isDaoyuan = Boolean(opts?.isDaoyuanActive ?? opts?.activeOnDaoyuan);
+  if (!isDaoyuan || opts?.isExtraAnalysis || opts?.enabled === false) return 0;
 
   // Remove any previously injected transient entries from this extension to keep idempotency
   for (let i = evData.chat.length - 1; i >= 0; i -= 1) {
@@ -1507,8 +1668,8 @@ export function syncExtensionPromptWithHost(params) {
   return { activeOnDaoyuan, promptText };
 }
 
-const BARE_SIDECAR_START_RE = /^\{\s*"(?:在场|气运补全|ext_panels)"\s*:/;
-const BARE_SIDECAR_INLINE_RE = /\{\s*"(?:在场|气运补全|ext_panels)"\s*:/;
+const BARE_SIDECAR_START_RE = /^\{\s*"(?:在场|气运补全|ext_panels|l2Widgets|userSystems)"\s*:/;
+const BARE_SIDECAR_INLINE_RE = /\{\s*"(?:在场|气运补全|ext_panels|l2Widgets|userSystems)"\s*:/;
 
 /**
  * Counts net `{` / `}` brace balance of a text fragment while respecting JSON string literals and escapes.
@@ -1593,7 +1754,7 @@ function truncateInlineTailBareJson(el) {
   if (rawHtml) {
     // Match trailing bare JSON object (optionally preceded by `<br>`, whitespace, or `<code>` wrapper)
     const match = rawHtml.match(
-      /(?:<br\s*\/?>|\r?\n|\s)*(?:<code\b[^>]*>\s*)?(\{\s*(?:&quot;|")?(?:在场|气运补全|ext_panels)(?:&quot;|")?\s*:[\s\S]*)$/i
+      /(?:<br\s*\/?>|\r?\n|\s)*(?:<code\b[^>]*>\s*)?(\{\s*(?:&quot;|")?(?:在场|气运补全|ext_panels|l2Widgets|userSystems)(?:&quot;|")?\s*:[\s\S]*)$/i
     );
     if (match && typeof match.index === 'number') {
       const prefix = rawHtml.slice(0, match.index).replace(/(?:<br\s*\/?>|\s)+$/i, '');

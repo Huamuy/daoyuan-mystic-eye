@@ -1,5 +1,5 @@
 /**
- * Native SillyTavern Host Bridge Adapter (`stHostAdapter.js`) for 《道渊 5.5》 v1.1.0.
+ * Native SillyTavern Host Bridge Adapter (`stHostAdapter.js`) for 《道渊 5.5》 v1.3.0.
  *
  * Strict Host Isolation & Anti-Blank Guarantees:
  *  - Zero relative host script imports! Resolves via `window.SillyTavern?.getContext()`,
@@ -51,7 +51,9 @@ import {
   L2_WIDGET_METADATA_KEY,
   dispatchL2WidgetsRollbackFloor,
   dispatchL2WidgetsSidecarIngest,
+  getL2WidgetDebugForceUnlock,
   mutateStatDataSafe,
+  setL2WidgetDebugForceUnlock,
 } from '../modules/l2WidgetRegistry.js';
 
 const EXTRA_ANALYSIS_LOCK_TIMEOUT_MS = 180_000;
@@ -222,7 +224,15 @@ export function readSafeDaoyuanStatData(stContext, floorTarget = 'latest') {
 export function readAggregatedSidecarFromChat(stContext, maxFloorIdx = -1) {
   const chat = Array.isArray(stContext?.chat) ? stContext.chat : [];
   if (chat.length === 0) {
-    return { 在场: {}, 气运补全: {}, ext_panels: {}, latestFloorNames: [] };
+    return {
+      在场: {},
+      气运补全: {},
+      ext_panels: {},
+      l2Widgets: {},
+      userSystems: {},
+      latestFloorNames: [],
+      latestFloorHasSidecar: false,
+    };
   }
   const safeMaxIdx =
     Number.isInteger(maxFloorIdx) && maxFloorIdx >= 0
@@ -248,6 +258,11 @@ function mergeSidecarWithExtraOverride(baseSidecar, extraOverride) {
       ...Object.keys(extraInScene),
     ])
   );
+  const extraHasAny =
+    Object.keys(extraInScene).length > 0 ||
+    Object.keys(extraOverride.l2Widgets || {}).length > 0 ||
+    Object.keys(extraOverride.ext_panels || {}).length > 0 ||
+    Object.keys(extraOverride.气运补全 || {}).length > 0;
   return {
     在场: mergedInScene,
     气运补全: { ...(baseSidecar?.气运补全 || {}), ...(extraOverride.气运补全 || {}) },
@@ -255,6 +270,7 @@ function mergeSidecarWithExtraOverride(baseSidecar, extraOverride) {
     l2Widgets: { ...(baseSidecar?.l2Widgets || {}), ...(extraOverride.l2Widgets || {}) },
     userSystems: { ...(baseSidecar?.userSystems || {}), ...(extraOverride.userSystems || {}) },
     latestFloorNames: mergedLatestNames,
+    latestFloorHasSidecar: Boolean(baseSidecar?.latestFloorHasSidecar || extraHasAny),
   };
 }
 
@@ -280,6 +296,8 @@ export function createStHostAdapter(opts = {}) {
   const widgetStateListeners = new Set();
   /** @type {Set<string>} */
   const inFlightImmediateWidgets = new Set();
+  /** @type {AbortController | null} */
+  let silentImmediateController = null;
 
   function emitWidgetStateChanged(widgetId) {
     const cleanId = String(widgetId || '').trim();
@@ -328,6 +346,10 @@ export function createStHostAdapter(opts = {}) {
         ...persisted
       } = partial;
       Object.assign(current, persisted);
+      if ('debugForceUnlock' in persisted) {
+        current.debugForceUnlock = Boolean(current.debugForceUnlock);
+        setL2WidgetDebugForceUnlock(current.debugForceUnlock);
+      }
       if (rawUserDefaultPortraits && typeof rawUserDefaultPortraits === 'object') {
         current.userDefaultPortraits = normalizeUserDefaultPortraitsSettings({
           ...(current.userDefaultPortraits || DEFAULT_USER_PORTRAITS),
@@ -355,6 +377,17 @@ export function createStHostAdapter(opts = {}) {
       }
     }
     return current;
+  }
+
+  // Sync persisted debugForceUnlock flag once on adapter startup if explicitly configured
+  try {
+    const bootCtx = getStContext();
+    const bootSaved = bootCtx?.extensionSettings?.[EXT_SETTINGS_NAMESPACE];
+    if (bootSaved && typeof bootSaved === 'object' && 'debugForceUnlock' in bootSaved) {
+      setL2WidgetDebugForceUnlock(Boolean(bootSaved.debugForceUnlock));
+    }
+  } catch {
+    // ignore boot sync error
   }
 
   function getLatestNarrativeText() {
@@ -418,15 +451,29 @@ export function createStHostAdapter(opts = {}) {
 
     let sidecarData = activeOnDaoyuan
       ? readAggregatedSidecarFromChat(ctx, resolved.displayFloorIdx)
-      : { 在场: {}, 气运补全: {}, ext_panels: {}, latestFloorNames: [] };
+      : {
+          在场: {},
+          气运补全: {},
+          ext_panels: {},
+          l2Widgets: {},
+          userSystems: {},
+          latestFloorNames: [],
+          latestFloorHasSidecar: false,
+        };
 
+    let hasExtraCacheForFloor = false;
     if (activeOnDaoyuan) {
       const cacheKey = getChatFloorCacheKey(ctx, resolved.displayFloorIdx);
       const cachedExtra = extraSidecarCache.get(cacheKey);
       if (cachedExtra) {
+        hasExtraCacheForFloor = true;
         sidecarData = mergeSidecarWithExtraOverride(sidecarData, cachedExtra);
       }
     }
+
+    const hasCurrentFloorSidecar = activeOnDaoyuan
+      ? Boolean(sidecarData?.latestFloorHasSidecar || hasExtraCacheForFloor)
+      : false;
 
     const floorLabel =
       resolved.displayFloorIdx >= 0
@@ -437,6 +484,7 @@ export function createStHostAdapter(opts = {}) {
       statData: statData || { 世界: {}, 主角: { 气运: {} } },
       prevStatData,
       sidecarData,
+      hasCurrentFloorSidecar,
       settings,
       activeOnDaoyuan,
       portraits: settings.customPortraits || {},
@@ -559,16 +607,27 @@ export function createStHostAdapter(opts = {}) {
       notifyHost('warning', reason);
       return { ok: false, reason };
     }
-    let scope = { type: 'message', message_id: 'latest' };
-    let currentMvu = null;
-    try {
-      currentMvu = mvu.getMvuData(scope);
-    } catch {
-      currentMvu = null;
+    const resolved = resolveLatestValidFloorSnapshot(getStContext());
+    const candidateScopes = [];
+    if (resolved.latestValidIdx >= 0) {
+      candidateScopes.push({ type: 'message', message_id: resolved.latestValidIdx });
     }
-    if (!currentMvu || typeof currentMvu !== 'object' || !currentMvu.stat_data) {
-      scope = { type: 'chat' };
-      currentMvu = mvu.getMvuData(scope);
+    candidateScopes.push({ type: 'message', message_id: 'latest' });
+    candidateScopes.push({ type: 'chat' });
+
+    let scope = candidateScopes[0];
+    let currentMvu = null;
+    for (const cand of candidateScopes) {
+      try {
+        const fetched = mvu.getMvuData(cand);
+        if (fetched && typeof fetched === 'object' && fetched.stat_data) {
+          scope = cand;
+          currentMvu = fetched;
+          break;
+        }
+      } catch {
+        // try next fallback scope
+      }
     }
     if (!currentMvu || typeof currentMvu !== 'object') {
       const reason = '当前楼层尚无有效 MVU stat_data 快照';
@@ -636,12 +695,22 @@ export function createStHostAdapter(opts = {}) {
         widgetId: cleanWidgetId,
       });
       const timeoutMs = Math.min(180_000, Math.max(15_000, (Number(extraCfg.timeoutSec) || 120) * 1000));
-      const silentRes = await invokeSilentStGeneration({
-        messages,
-        tavernHelper: win?.TavernHelper || null,
-        stContext: getStContext(),
-        timeoutMs,
-      });
+      const ch2Ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      silentImmediateController = ch2Ctrl;
+      let silentRes = null;
+      try {
+        silentRes = await invokeSilentStGeneration({
+          messages,
+          tavernHelper: win?.TavernHelper || null,
+          stContext: getStContext(),
+          timeoutMs,
+          signal: ch2Ctrl?.signal || null,
+        });
+      } finally {
+        if (silentImmediateController === ch2Ctrl) {
+          silentImmediateController = null;
+        }
+      }
 
       const parsed = parseExtraModelSidecarOutput(String(silentRes.text || ''), {
         targetWidgetId: cleanWidgetId,
@@ -681,6 +750,9 @@ export function createStHostAdapter(opts = {}) {
         requestId,
       };
     } catch (err) {
+      if (err?.isManualAbort || err?.name === 'ManualAbortError') {
+        return { ok: false, aborted: true, error: '已手动中止即时推演', notified: true };
+      }
       const msg = err?.message || '免推楼层静默推演异常';
       notifyHost('error', `即时推演失败：${msg}（待办动作已保留在队列中）`);
       return { ok: false, error: msg, notified: true };
@@ -784,12 +856,36 @@ export function createStHostAdapter(opts = {}) {
 
   function handleFloorRollback(rollbackMeta = {}) {
     const ctx = getStContext();
-    const resolved = resolveLatestValidFloorSnapshot(ctx);
-    const cacheKey = getChatFloorCacheKey(ctx, resolved.displayFloorIdx);
-    extraSidecarCache.delete(cacheKey);
+    const cleanMeta = {};
+    if (rollbackMeta && typeof rollbackMeta === 'object') {
+      for (const [k, v] of Object.entries(rollbackMeta)) {
+        if (v !== undefined && v !== null) cleanMeta[k] = v;
+      }
+    }
+    const chatKey = String(cleanMeta.chatId || ctx?.chatId || ctx?.characterId || 'default');
+    const prefix = `${chatKey}::`;
+    const hasExplicitNum =
+      cleanMeta.messageId !== undefined &&
+      cleanMeta.messageId !== '' &&
+      Number.isFinite(Number(cleanMeta.messageId));
+    const targetFloor = hasExplicitNum ? Number(cleanMeta.messageId) : NaN;
+
+    for (const key of Array.from(extraSidecarCache.keys())) {
+      if (!key.startsWith(prefix)) continue;
+      const floorPart = key.slice(prefix.length);
+      if (!hasExplicitNum || floorPart === 'latest') {
+        extraSidecarCache.delete(key);
+        continue;
+      }
+      const floorNum = Number(floorPart);
+      if (!Number.isFinite(floorNum) || floorNum >= targetFloor) {
+        extraSidecarCache.delete(key);
+      }
+    }
+
     const snap = getSnapshot();
     if (!snap.activeOnDaoyuan) return { notifiedIds: [] };
-    const meta = { ...getLatestFloorMeta(), ...(rollbackMeta || {}) };
+    const meta = { ...getLatestFloorMeta(), ...cleanMeta };
     return dispatchL2WidgetsRollbackFloor({
       meta,
       statData: snap.statData,
@@ -889,11 +985,13 @@ export function createStHostAdapter(opts = {}) {
       hostDeps: buildWidgetHostDeps(),
       extraApiEnabled: Boolean(settings.extraApi?.enabled),
     });
-    return injectTransientMainChatPrompts(evData, entries, {
+    const injectedCount = injectTransientMainChatPrompts(evData, entries, {
+      isDaoyuanActive: snap.activeOnDaoyuan,
       activeOnDaoyuan: snap.activeOnDaoyuan,
       enabled: settings.enabled !== false && settings.enableProtocolInjection !== false,
       isExtraAnalysis: false,
     });
+    return { injectedCount, skipped: false };
   }
 
   function getPromptConfig() {
@@ -1056,10 +1154,20 @@ export function createStHostAdapter(opts = {}) {
       clearTimeout(extraLockTimer);
       extraLockTimer = null;
     }
+    if (silentImmediateController) {
+      try {
+        silentImmediateController.abort('宿主适配器销毁');
+      } catch {
+        // ignore
+      }
+      silentImmediateController = null;
+    }
     extraSidecarCache.clear();
     settingsListeners.clear();
     portraitListeners.clear();
     extraApiStatusListeners.clear();
+    widgetStateListeners.clear();
+    inFlightImmediateWidgets.clear();
     portraitManager?.destroy?.();
     portraitManager = null;
     portraitInitPromise = null;
@@ -1120,7 +1228,44 @@ export function createStHostAdapter(opts = {}) {
       return () => widgetStateListeners.delete(cb);
     },
     getExtraApiStatus: () => extraApiEngine.getStatus(),
-    abortExtraApiRequest: (reason) => extraApiEngine.abortCurrentRequest(reason),
+    abortExtraApiRequest: (reason) => {
+      const res = extraApiEngine.abortCurrentRequest(reason);
+      let abortedSilent = false;
+      if (silentImmediateController) {
+        abortedSilent = true;
+        const ctrl = silentImmediateController;
+        silentImmediateController = null;
+        try {
+          ctrl.abort(reason || '已手动中止当前请求');
+        } catch {
+          // ignore
+        }
+      }
+      inFlightImmediateWidgets.clear();
+      return {
+        ok: Boolean(res?.ok || abortedSilent),
+        aborted: Boolean(res?.aborted || abortedSilent),
+        message:
+          res?.aborted || abortedSilent
+            ? reason || '已手动中止当前请求'
+            : res?.message || '当前无进行中的请求',
+      };
+    },
+    getDebugForceUnlock: () => Boolean(getSettings().debugForceUnlock || getL2WidgetDebugForceUnlock()),
+    setDebugForceUnlock: (enabled) => {
+      const flag = Boolean(enabled);
+      saveSettings({ debugForceUnlock: flag });
+      setL2WidgetDebugForceUnlock(flag);
+      syncPrompt(false);
+      for (const cb of settingsListeners) {
+        try {
+          cb({ debugForceUnlock: flag });
+        } catch {
+          // ignore
+        }
+      }
+      return flag;
+    },
     fetchExtraApiModels: (overrideCfg) => extraApiEngine.fetchAvailableModels(overrideCfg),
     testExtraApiConnection: (overrideCfg) => extraApiEngine.testConnection(overrideCfg),
     runExtraSidecarAnalysis: (runOpts) => extraApiEngine.runSidecarAnalysis(runOpts),

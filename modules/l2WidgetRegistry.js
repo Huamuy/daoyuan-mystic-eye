@@ -42,7 +42,7 @@
  */
 
 import { isQiyunItemSuppressed } from './fortuneUiRegistry.js';
-import { safeVal } from '../core/s012Protocol.js';
+import { NON_VWD_ARRAY_KEYS, safeVal } from '../core/s012Protocol.js';
 
 export const L2_WIDGET_METADATA_KEY = 'daoyuan_l2_widgets_v1';
 export const VALID_L2_WIDGET_SIDES = ['user', 'char', 'both'];
@@ -149,16 +149,7 @@ export function extractActiveHeroFortunes(statData) {
   return { activeFortunes, isFortuneActive };
 }
 
-// Known plain string arrays in 《道渊 5.5》 stat_data that MUST NEVER be mistaken for VWD [value, desc] tuples
-const NON_VWD_ARRAY_KEYS = new Set([
-  '$器灵台词',
-  '弱点识破',
-  '天机洞察',
-  '破防建议',
-  '弱点',
-  'tags',
-  'entries',
-]);
+// Re-use canonical `NON_VWD_ARRAY_KEYS` imported from `../core/s012Protocol.js`
 
 const PROTAGONIST_BOUNDED_VITALS = new Set([
   '生命',
@@ -623,6 +614,7 @@ export function evaluateL2WidgetCanShow(widget, statData, opts = {}, fortuneInfo
     statData: statData || {},
     activeFortunes: [...resolvedFortune.activeFortunes],
     isFortuneActive: resolvedFortune.isFortuneActive,
+    debugForceUnlock: Boolean(opts?.debugForceUnlock || globalDebugForceUnlock),
   };
   try {
     return widget.canShow(ctx) !== false;
@@ -1052,6 +1044,8 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
 
   return {
     widgetId,
+    side: String(hostDeps?.side || ''),
+    targetCharName: String(hostDeps?.targetCharName || ''),
     get isMobile() {
       return resolveBridgeIsMobile(hostDeps);
     },
@@ -1210,6 +1204,8 @@ export function createHeadlessL2WidgetBridge(widget, hostDeps = {}) {
   });
   return {
     widgetId: base.widgetId,
+    side: base.side,
+    targetCharName: base.targetCharName,
     get isMobile() {
       return base.isMobile;
     },
@@ -1433,9 +1429,7 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
             : undefined;
     if (payload === undefined) continue;
 
-    const idemKey = reqId
-      ? `${chatId}::${messageId}::${swipeId}::${w.id}::${reqId}`
-      : `${chatId}::${messageId}::${swipeId}::${w.id}`;
+    const idemKey = JSON.stringify([chatId, messageId, swipeId, w.id, reqId || '']);
     if (ingestedSidecarKeys.has(idemKey)) continue;
 
     const unlocked = isL2WidgetUnlocked(w, statData, { debugForceUnlock, side: 'prompt' });
@@ -1478,9 +1472,21 @@ export function dispatchL2WidgetsRollbackFloor(params = {}) {
   const hasNum = Number.isFinite(targetMsgNum);
 
   for (const key of Array.from(ingestedSidecarKeys)) {
-    const parts = key.split('::');
-    if (parts[0] !== chatId) continue;
-    const keyMsgNum = Number(parts[1]);
+    let keyChatId = '';
+    let keyMsgRaw = '';
+    try {
+      const parsedKey = JSON.parse(key);
+      if (Array.isArray(parsedKey)) {
+        keyChatId = String(parsedKey[0] ?? '');
+        keyMsgRaw = String(parsedKey[1] ?? '');
+      }
+    } catch {
+      const parts = key.split('::');
+      keyChatId = parts[0] || '';
+      keyMsgRaw = parts[1] || '';
+    }
+    if (keyChatId !== chatId) continue;
+    const keyMsgNum = Number(keyMsgRaw);
     if (!hasNum || !Number.isFinite(keyMsgNum) || keyMsgNum >= targetMsgNum) {
       ingestedSidecarKeys.delete(key);
     }

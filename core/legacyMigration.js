@@ -99,6 +99,7 @@ export const DEFAULT_EXTENSION_SETTINGS = {
   enabled: true,
   enableDomPurifier: true,
   portraitAutoSniff: true,
+  debugForceUnlock: false,
   theme: 'pine-gold',
   genderFilterMode: 'male-strict-female-bi',
   hudMaxWidthPx: 940,
@@ -242,8 +243,9 @@ export function ensureAndMigrateExtensionSettings(extensionSettingsRoot, storage
   const merged = {
     ...DEFAULT_EXTENSION_SETTINGS,
     ...existing,
-    version: '1.1.0',
+    version: '1.3.0',
   };
+  merged.debugForceUnlock = Boolean(merged.debugForceUnlock);
 
   // Normalize any legacy v1.0.0 {edge, y} or {x, y} already saved in extensionSettings
   const normExistingDock = normalizeMobileOrbDock(merged.mobileOrbDock);

@@ -1,5 +1,5 @@
 /**
- * Isomorphic Verbatim v0.28 Dual-Pane Mystic Eye HUD Renderer (`hudRenderer.js`, v1.0.0).
+ * Isomorphic Verbatim v0.28 Dual-Pane Mystic Eye HUD Renderer (`hudRenderer.js`, v1.3.0).
  *
  * Unifies Real SillyTavern Native Extension AND AI Studio Sandbox Preview on ONE exact runtime:
  *  - Identical expand/collapse state machine (`openFloatingDrawer` / `closeFloatingDrawer` + `--nyp-origin-x/y` radial zoom)
@@ -15,9 +15,11 @@ import { SANDBOX_HUD_STORAGE_KEY } from '../core/legacyMigration.js';
 import {
   PROMPT_MANAGER_MACROS,
   WIDGET_PROMPT_LIVE_MACROS,
+  clonePresetEntriesToBuiltinStack,
   exportPromptManagerConfigJson,
   extractPresetEntries,
   normalizePromptManagerConfig,
+  parseTavernPresetObject,
   resetCorePromptEntries,
   resetWidgetPromptToDefault,
   resolveEffectiveWidgetPromptConfig,
@@ -68,6 +70,7 @@ import {
   listL2Widgets,
   normalizeExternalVisionTabId,
   resolveSupersededFortuneSets,
+  setL2WidgetDebugForceUnlock,
 } from './l2WidgetRegistry.js';
 
 const HOST_STYLE_ID = 'nyp-mvu-floating-host-style';
@@ -79,6 +82,14 @@ function escapeHtml(val) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+function cssAttrEscape(val) {
+  const s = String(val ?? '');
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(s);
+  }
+  return s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\A ');
 }
 
 function highlightMetricsHtml(rawText) {
@@ -117,7 +128,7 @@ function lookupPrevBondVal(prevStatData, category, name) {
  * Fixes v1.0.0 regression: Spirit Pets are ALWAYS kept regardless of gender filter mode (1:1 v0.28),
  * while strictly stripped of all erotic/taming/desire slots downstream.
  */
-function collectCharactersFromStatData(statData, prevStatData, sidecarData, genderFilterMode, heroGender) {
+export function collectCharactersFromStatData(statData, prevStatData, sidecarData, genderFilterMode, heroGender) {
   const rawList = [];
   const presentMap = sidecarData?.在场 && typeof sidecarData.在场 === 'object' ? sidecarData.在场 : {};
   const latestNames = new Set(
@@ -194,7 +205,7 @@ function collectCharactersFromStatData(statData, prevStatData, sidecarData, gend
       return heroIsFemale ? true : !isMale;
     }
     if (mode === 'opposite-only') {
-      if (heroIsFemale) return isMale || c.isDaolv;
+      if (heroIsFemale) return !isFemale || c.isDaolv;
       return !isMale;
     }
     return true;
@@ -1211,11 +1222,17 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     if (!shadowRoot || !widgetId || widgetId === 'qiyun') return;
     const widget = getL2Widget(widgetId);
     if (!widget) return;
-    const slotEl = shadowRoot.querySelector(`.nyp-user-l2-widget-slot[data-user-widget-slot="${widgetId}"]`);
+    const slotEl = shadowRoot.querySelector(
+      `.nyp-user-l2-widget-slot[data-user-widget-slot="${cssAttrEscape(widgetId)}"]`
+    );
     if (!slotEl) return;
 
     ensureWidgetCssInShadowRoot(shadowRoot, widget);
-    const bridge = createL2WidgetBridge(widget, buildWidgetHostDeps());
+    const bridge = createL2WidgetBridge(widget, {
+      ...buildWidgetHostDeps(),
+      side: 'user',
+      targetCharName: '',
+    });
     const ctx = buildWidgetCtx('user', '', slotEl);
     const existing = mountedUserWidgets.get(widgetId);
     const reason = updateOpts?.reason === 'passive' ? 'passive' : 'active';
@@ -1265,10 +1282,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     const overrideWidgetId = extractExternalWidgetIdFromVisionTab(visionIdOverride);
     const activePanel =
       (normalizedVisionId
-        ? activeView.querySelector(`.nyp-vision-panel[data-vision-panel="${normalizedVisionId}"]`)
+        ? activeView.querySelector(`.nyp-vision-panel[data-vision-panel="${cssAttrEscape(normalizedVisionId)}"]`)
         : null) ||
       (overrideWidgetId
-        ? activeView.querySelector(`.nyp-vision-panel[data-l2-widget-panel="${overrideWidgetId}"]`)
+        ? activeView.querySelector(`.nyp-vision-panel[data-l2-widget-panel="${cssAttrEscape(overrideWidgetId)}"]`)
         : null) ||
       activeView.querySelector('.nyp-vision-panel.is-active');
     const widgetId = activePanel?.getAttribute('data-l2-widget-panel') || '';
@@ -1276,11 +1293,17 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
     const widget = getL2Widget(widgetId);
     if (!widget) return;
-    const mountEl = activePanel.querySelector(`.nyp-char-widget-mount[data-l2-widget-mount="${widgetId}"]`);
+    const mountEl = activePanel.querySelector(
+      `.nyp-char-widget-mount[data-l2-widget-mount="${cssAttrEscape(widgetId)}"]`
+    );
     if (!mountEl) return;
 
     ensureWidgetCssInShadowRoot(shadowRoot, widget);
-    const bridge = createL2WidgetBridge(widget, buildWidgetHostDeps());
+    const bridge = createL2WidgetBridge(widget, {
+      ...buildWidgetHostDeps(),
+      side: 'char',
+      targetCharName: charName,
+    });
     const ctx = buildWidgetCtx('char', charName, mountEl, {
       charActivated: Boolean(updateOpts?.charActivated),
     });
@@ -1329,18 +1352,38 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     const hostDeps = buildWidgetHostDeps();
     const widget = getL2Widget(changedWidgetId);
     if (widget && typeof widget.getBadge === 'function') {
-      let badgeVal = null;
+      const escWid = cssAttrEscape(changedWidgetId);
+      // Update Right-Pane User tab badge with `side: 'user'`
+      let userBadgeVal = null;
       try {
-        badgeVal = widget.getBadge(createL2WidgetBridge(widget, hostDeps));
+        userBadgeVal = widget.getBadge(
+          createL2WidgetBridge(widget, { ...hostDeps, side: 'user', targetCharName: '' }),
+          { side: 'user', charName: '', targetCharName: '' }
+        );
       } catch {}
-      const badgeHtml = renderWidgetBadgeHtml(badgeVal);
+      const userBadgeHtml = renderWidgetBadgeHtml(userBadgeVal);
       shadowRoot
-        .querySelectorAll(
-          `.nyp-user-l2-tab[data-user-l2-tab="${changedWidgetId}"], .nyp-vision-tab[data-l2-widget-id="${changedWidgetId}"]`
-        )
+        .querySelectorAll(`.nyp-user-l2-tab[data-user-l2-tab="${escWid}"]`)
         .forEach((btn) => {
           btn.querySelectorAll('.nyp-l2-badge-dot, .nyp-l2-badge-count').forEach((n) => n.remove());
-          if (badgeHtml) btn.insertAdjacentHTML('beforeend', badgeHtml);
+          if (userBadgeHtml) btn.insertAdjacentHTML('beforeend', userBadgeHtml);
+        });
+      // Update Left-Pane Char micro-tab badges independently per character view
+      shadowRoot
+        .querySelectorAll(`.nyp-vision-tab[data-l2-widget-id="${escWid}"]`)
+        .forEach((btn) => {
+          const charView = btn.closest?.('.nyp-char-detail-view');
+          const cName = String(charView?.getAttribute?.('data-char-name') || '').trim();
+          let charBadgeVal = null;
+          try {
+            charBadgeVal = widget.getBadge(
+              createL2WidgetBridge(widget, { ...hostDeps, side: 'char', targetCharName: cName }),
+              { side: 'char', charName: cName, targetCharName: cName }
+            );
+          } catch {}
+          const charBadgeHtml = renderWidgetBadgeHtml(charBadgeVal);
+          btn.querySelectorAll('.nyp-l2-badge-dot, .nyp-l2-badge-count').forEach((n) => n.remove());
+          if (charBadgeHtml) btn.insertAdjacentHTML('beforeend', charBadgeHtml);
         });
     }
     // Active state updates execute immediately with live `ctx.hasActiveInput`
@@ -1430,6 +1473,9 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           <div class="nyp-api-pop-row is-inline">
             <label class="nyp-api-pop-lbl"><input type="checkbox" data-api-field="enabled"${curApi.enabled ? ' checked' : ''} /> 启用独立解析 API</label>
             <label class="nyp-api-pop-lbl"><input type="checkbox" data-api-field="autoParseOnMissing"${curApi.autoParseOnMissing ? ' checked' : ''} /> 缺侧车时自动补全</label>
+          </div>
+          <div class="nyp-api-pop-row is-inline">
+            <label class="nyp-api-pop-lbl"><input type="checkbox" data-api-field="debugForceUnlock"${(hostAdapter.getDebugForceUnlock?.() ?? Boolean(snap.settings?.debugForceUnlock) ?? getL2WidgetDebugForceUnlock()) ? ' checked' : ''} /> 调试强开全部二级扩展组件（跳过气运门控，保留性别/灵宠裁剪）</label>
           </div>
           <div class="nyp-api-pop-row">
             <span class="nyp-api-pop-lbl">通道类型</span>
@@ -1608,6 +1654,23 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     vertexModeSel?.addEventListener('change', syncProviderVisibility);
     vertexAuthSel?.addEventListener('change', syncProviderVisibility);
 
+    const debugUnlockChk = mask.querySelector('[data-api-field="debugForceUnlock"]');
+    debugUnlockChk?.addEventListener('change', () => {
+      const nextVal = Boolean(debugUnlockChk.checked);
+      if (typeof hostAdapter.setDebugForceUnlock === 'function') {
+        hostAdapter.setDebugForceUnlock(nextVal);
+      } else {
+        setL2WidgetDebugForceUnlock(nextVal);
+        hostAdapter.onUpdateSettings?.({ debugForceUnlock: nextVal });
+      }
+      setPopStatus(
+        nextVal
+          ? '已开启「调试强开全部二级扩展组件」（仅跳过气运门控，仍遵循性别与灵宠过滤）'
+          : '已关闭调试强开模式，恢复正常气运解锁门控'
+      );
+      void refresh(true);
+    });
+
     vertexSaFile?.addEventListener('change', async () => {
       const file = vertexSaFile.files?.[0];
       if (!file) return;
@@ -1732,16 +1795,26 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         )
         .join('');
 
+      const normalizedActiveTarget =
+        curPm.uploadedPresetJson && String(activeTarget).startsWith('uploaded:')
+          ? '__uploaded__'
+          : activeTarget;
+      const dedupPresetNames = presetNames.filter((n) => {
+        const sName = String(n || '').trim();
+        if (!sName) return false;
+        if (curPm.uploadedPresetJson && sName.startsWith('uploaded:')) return false;
+        return true;
+      });
       const inUseLabel = presetInfo.activeName
         ? `当前酒馆启用预设 (in_use · ${escapeHtml(presetInfo.activeName)})`
         : '当前酒馆启用预设 (in_use)';
       const presetOptsHtml = [
-        `<option value="in_use"${activeTarget === 'in_use' ? ' selected' : ''}>${inUseLabel}</option>`,
-        ...presetNames.map(
-          (n) => `<option value="${escapeHtml(n)}"${activeTarget === n ? ' selected' : ''}>${escapeHtml(n)}</option>`
+        `<option value="in_use"${normalizedActiveTarget === 'in_use' ? ' selected' : ''}>${inUseLabel}</option>`,
+        ...dedupPresetNames.map(
+          (n) => `<option value="${escapeHtml(n)}"${normalizedActiveTarget === n ? ' selected' : ''}>${escapeHtml(n)}</option>`
         ),
         curPm.uploadedPresetJson
-          ? `<option value="__uploaded__"${activeTarget === '__uploaded__' ? ' selected' : ''}>本地上传：${escapeHtml(curPm.uploadedPresetName || '自定义预设')}</option>`
+          ? `<option value="__uploaded__"${normalizedActiveTarget === '__uploaded__' ? ' selected' : ''}>本地上传：${escapeHtml(curPm.uploadedPresetName || '自定义预设')}</option>`
           : '',
       ].join('');
 
@@ -1877,7 +1950,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
               </div>
               <div class="nyp-api-pop-row">
                 <span class="nyp-api-pop-lbl">@D 深度（0=最末）</span>
-                <input type="number" min="0" max="99" class="nyp-api-pop-inp" data-pm-ed="depth" value="${escapeHtml(editingEntry.depth ?? 1)}" />
+                <input type="number" min="0" max="20" class="nyp-api-pop-inp" data-pm-ed="depth" value="${escapeHtml(editingEntry.depth ?? 1)}" />
               </div>
             </div>
             <div class="nyp-api-pop-row">
@@ -2345,7 +2418,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           return;
         }
         if (wAct === 'save' && wid) {
-          const editorEl = promptsPanelEl.querySelector(`[data-pm-weditor="${wid}"]`);
+          const editorEl = promptsPanelEl.querySelector(`[data-pm-weditor="${cssAttrEscape(wid)}"]`);
           const w = getL2Widget(wid);
           if (editorEl && w) {
             const eff = resolveEffectiveWidgetPromptConfig(w, curPm);
@@ -2470,7 +2543,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         const role = String(editorEl.querySelector('[data-pm-ed="role"]')?.value || 'system');
         const scope = String(editorEl.querySelector('[data-pm-ed="scope"]')?.value || 'extra-api');
         const position = String(editorEl.querySelector('[data-pm-ed="position"]')?.value || 'relative');
-        const depth = Math.max(0, Math.min(99, Math.round(Number(editorEl.querySelector('[data-pm-ed="depth"]')?.value) || 0)));
+        const depth = Math.max(0, Math.min(20, Math.round(Number(editorEl.querySelector('[data-pm-ed="depth"]')?.value) || 0)));
         const content = String(editorEl.querySelector('[data-pm-ed="content"]')?.value || '');
         const existingIdx = curPm.entries.findIndex((e) => e.id === id);
         const nextEntries = [...curPm.entries];
@@ -2533,34 +2606,31 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         importPickerOpen = false;
         renderPromptsTab();
       } else if (act === 'confirm-clone-import') {
-        const checkedIds = new Set(
-          Array.from(promptsPanelEl.querySelectorAll('[data-pm-clone-id]:checked')).map((i) =>
-            i.getAttribute('data-pm-clone-id')
-          )
-        );
+        const checkedIds = Array.from(
+          promptsPanelEl.querySelectorAll('[data-pm-clone-id]:checked')
+        )
+          .map((i) => i.getAttribute('data-pm-clone-id'))
+          .filter(Boolean);
         const srcObj = resolveActivePresetObj(curPm.presetTarget || 'in_use');
-        const items = extractPresetEntries(srcObj).filter((it) => checkedIds.has(it.identifier));
-        if (items.length === 0) {
+        const parsedSrc = srcObj ? parseTavernPresetObject(srcObj, curPm.uploadedPresetName || curPm.presetTarget || '当前预设') : null;
+        if (checkedIds.length === 0 || !parsedSrc) {
           pmStatusMsg = '请至少勾选 1 条预设条目后再导入';
           pmStatusIsErr = true;
           renderPromptsTab();
           return;
         }
-        const cloned = items.map((it, idx) => ({
-          id: `cloned_${Date.now()}_${idx}`,
-          name: `[预设] ${it.name}`,
-          enabled: true,
-          role: it.role === 'assistant' ? 'system' : it.role,
-          scope: 'extra-api',
-          position: 'relative',
-          depth: 0,
-          content: it.content,
-          isCore: false,
-        }));
+        const mergedEntries = clonePresetEntriesToBuiltinStack(parsedSrc, checkedIds, curPm.entries);
+        const addedCount = Math.max(0, mergedEntries.length - curPm.entries.length);
+        if (addedCount === 0) {
+          pmStatusMsg = '所选条目均为空内容或标记占位，未导入新条目';
+          pmStatusIsErr = true;
+          renderPromptsTab();
+          return;
+        }
         importPickerOpen = false;
         persistPm(
-          { ...curPm, mode: 'builtin-stack', entries: [...cloned, ...curPm.entries] },
-          `已从预设克隆导入 ${cloned.length} 条至内置条目栈顶部`
+          { ...curPm, mode: 'builtin-stack', entries: mergedEntries },
+          `已从预设克隆导入 ${addedCount} 条至内置条目栈`
         );
       } else if (act === 'toggle-preview') {
         previewOpen = !previewOpen;
@@ -2673,7 +2743,13 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       }
       const nextCfg = readFormConfig();
       if (act === 'save') {
-        hostAdapter.onUpdateSettings?.({ extraApi: nextCfg });
+        const debugVal = Boolean(mask.querySelector('[data-api-field="debugForceUnlock"]')?.checked);
+        if (typeof hostAdapter.setDebugForceUnlock === 'function') {
+          hostAdapter.setDebugForceUnlock(debugVal);
+        } else {
+          setL2WidgetDebugForceUnlock(debugVal);
+        }
+        hostAdapter.onUpdateSettings?.({ extraApi: nextCfg, debugForceUnlock: debugVal });
         syncApiHeaderBtnVisual();
         setPopStatus(
           `已保存配置（通道：${nextCfg.provider}${nextCfg.provider === 'vertex' ? `·${nextCfg.vertexMode}/${nextCfg.vertexLocation}` : ''} · 超时 ${nextCfg.timeoutSec}s）`
@@ -3339,7 +3415,27 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         .map(([k, v]) => `${k}:${safeVal(v?.好感)}:${safeVal(v?.性别) || ''}:${safeVal(v?.种族) || ''}`)
         .join(','),
     ].join('|');
-    const sideDigest = Object.keys(snap.sidecarData?.在场 || {}).join(',') + '|' + Object.keys(snap.sidecarData?.ext_panels || {}).join(',');
+    const sideDigest = [
+      Object.keys(snap.sidecarData?.在场 || {}).join(','),
+      Object.keys(snap.sidecarData?.ext_panels || {}).join(','),
+      Object.keys(snap.sidecarData?.l2Widgets || {}).join(','),
+    ].join('|');
+    const gongfaDigest = Object.entries(hero.功法 || {})
+      .filter(([k]) => k && !k.startsWith('$'))
+      .map(([k, v]) => {
+        const uv = safeVal(v);
+        if (!uv || typeof uv !== 'object') return k;
+        return `${k}:${safeVal(uv.境界) || ''}:${safeVal(uv.熟练度) ?? ''}`;
+      })
+      .join(',');
+    const gearDigest = Object.entries(hero.器物 || {})
+      .filter(([k]) => k && !k.startsWith('$'))
+      .map(([k, v]) => {
+        const uv = safeVal(v);
+        if (!uv || typeof uv !== 'object') return k;
+        return `${k}:${safeVal(uv.等级) || ''}:${safeVal(uv.状态) || ''}:${safeVal(uv.损耗度) ?? ''}`;
+      })
+      .join(',');
     const widgetDigest =
       (getL2WidgetDebugForceUnlock() ? 'U1:' : 'U0:') +
       listL2Widgets({ side: 'all' })
@@ -3361,11 +3457,16 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       safeVal(hero.姓名),
       safeVal(hero.境界),
       safeVal(hero.性别),
+      safeVal(hero.灵根),
+      safeVal(hero.生命),
+      safeVal(hero.精血),
       safeVal(hero.修为),
       safeVal(hero.灵力),
       safeVal(world.当前地点),
       safeVal(world.危机程度),
       qKeys,
+      gongfaDigest,
+      gearDigest,
       charDigest,
       sideDigest,
       widgetDigest,
@@ -3490,15 +3591,20 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     lastCollectedCharsByName = new Map(chars.map((c) => [c.name, c]));
     const unlockedUserWidgets = getUnlockedL2Widgets('user', statData);
     const charWidgetBadgeCache = new Map();
-    const resolveCharWidgetBadge = (w) => {
-      if (charWidgetBadgeCache.has(w.id)) return charWidgetBadgeCache.get(w.id);
+    const resolveCharWidgetBadge = (w, charName = '') => {
+      const cleanName = String(charName || '').trim();
+      const cacheKey = `${w.id}::${cleanName}`;
+      if (charWidgetBadgeCache.has(cacheKey)) return charWidgetBadgeCache.get(cacheKey);
       let badge = null;
       if (typeof w.getBadge === 'function') {
         try {
-          badge = w.getBadge(createL2WidgetBridge(w, widgetHostDeps));
+          badge = w.getBadge(
+            createL2WidgetBridge(w, { ...widgetHostDeps, side: 'char', targetCharName: cleanName }),
+            { side: 'char', charName: cleanName, targetCharName: cleanName }
+          );
         } catch {}
       }
-      charWidgetBadgeCache.set(w.id, badge);
+      charWidgetBadgeCache.set(cacheKey, badge);
       return badge;
     };
     const supersedeInfo = resolveSupersededFortuneSets(statData);
@@ -3660,7 +3766,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           id: w.id,
           title: w.title,
           icon: w.icon,
-          badge: resolveCharWidgetBadge(w),
+          badge: resolveCharWidgetBadge(w, c.name),
         }));
         const perCharSupersede = resolveSupersededFortuneSets(statData, {
           charName: c.name,
@@ -3957,7 +4063,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                 let badgeVal = null;
                 if (typeof w.getBadge === 'function') {
                   try {
-                    badgeVal = w.getBadge(createL2WidgetBridge(w, widgetHostDeps));
+                    badgeVal = w.getBadge(
+                      createL2WidgetBridge(w, { ...widgetHostDeps, side: 'user', targetCharName: '' }),
+                      { side: 'user', charName: '', targetCharName: '' }
+                    );
                   } catch {}
                 }
                 const badgeHtml = renderWidgetBadgeHtml(badgeVal);

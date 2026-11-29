@@ -811,6 +811,7 @@ export function createExtraApiEngine(opts) {
   let isRunning = false;
   let isImmediateRunning = false;
   let activeController = null;
+  let immediateController = null;
   let activePhase = '';
   let status = {
     state: 'idle', // 'idle' | 'running' | 'ok' | 'error'
@@ -855,9 +856,11 @@ export function createExtraApiEngine(opts) {
   }
 
   function abortCurrentRequest(reason = '已手动中止当前请求') {
-    const hadActive = Boolean(activeController || isRunning);
+    const hadActive = Boolean(activeController || immediateController || isRunning || isImmediateRunning);
     const ctrl = activeController;
+    const immCtrl = immediateController;
     activeController = null;
+    immediateController = null;
     activePhase = '';
     if (ctrl) {
       try {
@@ -866,8 +869,16 @@ export function createExtraApiEngine(opts) {
         // ignore
       }
     }
+    if (immCtrl) {
+      try {
+        immCtrl.abort(reason);
+      } catch {
+        // ignore
+      }
+    }
     if (hadActive) {
       isRunning = false;
+      isImmediateRunning = false;
       emitStatus({ state: 'aborted', phase: '', message: reason });
     }
     return { ok: hadActive, aborted: hadActive, message: hadActive ? reason : '当前无进行中的请求' };
@@ -885,7 +896,7 @@ export function createExtraApiEngine(opts) {
     return normalizePromptManagerConfig({ ...basePrompt, ...overridePromptConfig });
   }
 
-  async function resolveVertexRequestHeaders(cfg, timeoutMs = 20_000) {
+  async function resolveVertexRequestHeaders(cfg, timeoutMs = 20_000, signal = null) {
     const headers = { 'Content-Type': 'application/json' };
     if (cfg.vertexAuthMode === 'express') {
       if (cfg.apiKey) headers['x-goog-api-key'] = cfg.apiKey;
@@ -938,7 +949,7 @@ export function createExtraApiEngine(opts) {
         body,
       },
       Math.min(25_000, timeoutMs),
-      activeController?.signal || null
+      signal || activeController?.signal || null
     );
     if (!tokenRes.ok) {
       const errTxt = await tokenRes.text().catch(() => '');
@@ -975,6 +986,7 @@ export function createExtraApiEngine(opts) {
     topP = null,
     maxOutputTokens = null,
     timeoutMs = 180_000,
+    signal = null,
   }) {
     if (!fetchImpl) throw new Error('当前环境不支持 fetch 请求');
 
@@ -1011,9 +1023,10 @@ export function createExtraApiEngine(opts) {
       throw new Error('接口地址 Base URL 未配置');
     }
 
+    const extSignal = signal || activeController?.signal || null;
     const headers =
       provider === 'vertex'
-        ? await resolveVertexRequestHeaders(cfg, timeoutMs)
+        ? await resolveVertexRequestHeaders(cfg, timeoutMs, extSignal)
         : {
             'Content-Type': 'application/json',
             ...(cfg.apiKey ? { 'x-goog-api-key': cfg.apiKey } : {}),
@@ -1044,7 +1057,6 @@ export function createExtraApiEngine(opts) {
       return JSON.stringify(payload);
     };
 
-    const extSignal = activeController?.signal || null;
     let res = await fetchWithTimeout(
       fetchImpl,
       endpoints.chatUrl,
@@ -1096,11 +1108,12 @@ export function createExtraApiEngine(opts) {
     mode3Payload = null,
     timeoutMs = 180_000,
     isProbe = false,
+    signal = null,
   }) {
     const win = typeof window !== 'undefined' ? window : globalThis;
     const ctx = getStContext?.() || win?.SillyTavern?.getContext?.() || null;
 
-    const extSignal = activeController?.signal || null;
+    const extSignal = signal || activeController?.signal || null;
     const withTimeout = async (promise) => {
       let timer = null;
       let onAbort = null;
@@ -1489,8 +1502,11 @@ export function createExtraApiEngine(opts) {
       if (!cfg.enabled || !cfg.autoParseOnMissing) {
         return { ok: false, skipped: true, reason: '未开启自动独立解析' };
       }
-      const existingInSceneCount = Object.keys(snap.sidecarData?.在场 || {}).length;
-      if (existingInSceneCount > 0) {
+      const hasCurrentFloorSidecar =
+        typeof snap.hasCurrentFloorSidecar === 'boolean'
+          ? snap.hasCurrentFloorSidecar
+          : Object.keys(snap.sidecarData?.在场 || {}).length > 0;
+      if (hasCurrentFloorSidecar) {
         return { ok: false, skipped: true, reason: '当前楼层已存在侧车洞察' };
       }
     }
@@ -1664,6 +1680,9 @@ export function createExtraApiEngine(opts) {
     }
 
     isImmediateRunning = true;
+    const immCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    immediateController = immCtrl;
+    const immSignal = immCtrl?.signal || null;
     const widgetId = String(runOpts.widgetId || '').trim();
     const requestId = String(runOpts.requestId || `imm_${Date.now()}`).trim();
     const timeoutMs = Math.min(180_000, Math.max(15_000, (Number(cfg.timeoutSec) || 120) * 1000));
@@ -1698,6 +1717,7 @@ export function createExtraApiEngine(opts) {
           mode3Payload: null,
           timeoutMs,
           isProbe: false,
+          signal: immSignal,
         });
       } else if (cfg.provider === 'vertex' || cfg.provider === 'gemini') {
         const res = await sendGeminiOrVertexGenerateContent({
@@ -1707,6 +1727,7 @@ export function createExtraApiEngine(opts) {
           temperature: 0.45,
           topP: null,
           timeoutMs,
+          signal: immSignal,
         });
         rawOutput = res.text;
       } else if (cfg.provider === 'openai') {
@@ -1730,11 +1751,18 @@ export function createExtraApiEngine(opts) {
             }),
           },
           timeoutMs,
-          null
+          immSignal
         );
         if (!res.ok) throw new Error(`OpenAI 兼容接口返回 HTTP ${res.status}`);
         const json = await res.json();
         rawOutput = extractTextFromProviderJson('openai', json);
+      }
+
+      if (immCtrl?.signal?.aborted) {
+        const abortErr = new Error('已手动中止即时推演');
+        abortErr.name = 'ManualAbortError';
+        abortErr.isManualAbort = true;
+        throw abortErr;
       }
 
       const parsed = parseExtraModelSidecarOutput(String(rawOutput || ''), {
@@ -1765,19 +1793,35 @@ export function createExtraApiEngine(opts) {
         l2WidgetCount: Object.keys(parsed.l2Widgets || {}).length,
       };
     } catch (err) {
+      if (isManualAbortError(err, immCtrl)) {
+        return {
+          ok: false,
+          aborted: true,
+          error: '已手动中止即时推演',
+          message: '已手动中止即时推演',
+          channel: `extra-api:${cfg.provider}`,
+        };
+      }
       const msg =
         err?.name === 'AbortError' || err?.isTimeout
           ? `即时推演超时（已达 ${Math.round(timeoutMs / 1000)} 秒上限）`
           : err?.message || '独立模型即时推演失败';
       return { ok: false, error: msg, channel: `extra-api:${cfg.provider}` };
     } finally {
+      if (immediateController === immCtrl) {
+        immediateController = null;
+      }
       isImmediateRunning = false;
     }
   }
 
   return {
     isRunning: () => isRunning || Boolean(activeController),
-    getStatus: () => ({ ...status, activePhase, running: isRunning || Boolean(activeController) }),
+    getStatus: () => ({
+      ...status,
+      activePhase,
+      running: isRunning || isImmediateRunning || Boolean(activeController) || Boolean(immediateController),
+    }),
     abortCurrentRequest,
     fetchAvailableModels,
     testConnection,

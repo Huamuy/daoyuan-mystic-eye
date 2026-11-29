@@ -6,11 +6,11 @@
  *  - 视觉 1:1 还原松烟玄玉 × 朱砂织金美学（宣纸气泡、瑶池红包、玄天剑胎鉴宝灵卡、双端频道栏、仅记缓冲拨杆）
  *  - 窄栏 380px 紧凑自适应（零横向溢出）+ 顶栏「⤢ 大屏」自包含宽屏模态（防 openSubModal 单槽位互顶）
  *  - 严守 stat_data 封闭契约：群聊与积分存组件私有状态，真实资产收支走 mutateStatData 且支持一次性幂等回滚
- *  - v1.0.3 实装标准结构化 promptSpec（支持在 ⚙ 枢机 → 📜 提示词与预设 中可视化独立编辑与宏替换）
+ *  - v1.0.4 对齐《道渊 v5.5.5》原版跨界大佬群像（荒天帝/叶天帝等随机轮换水群与造化红包）、--nyp-* 四套主题变量自适应与 >= messageId 级联楼层回滚
  */
 export default {
   id: 'xiuzhen-chat-group',
-  version: '1.0.3',
+  version: '1.0.4',
   title: '诸天聊天群',
   icon: '💬',
   side: 'user',
@@ -55,7 +55,7 @@ export default {
       background: rgba(4, 10, 9, 0.86);
     }
 
-    /* Root container */
+    /* Root container (inherits host --nyp-* theme tokens across all 4 light/dark themes) */
     .dyw-xzcg {
       width: 100%;
       max-width: 100%;
@@ -65,8 +65,8 @@ export default {
       padding: 8px;
       border-radius: 10px;
       border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.28));
-      background: linear-gradient(180deg, rgba(13, 31, 29, 0.96) 0%, rgba(8, 20, 19, 0.98) 100%);
-      color: #ebe6dd;
+      background: linear-gradient(180deg, var(--nyp-bg1, rgba(13, 31, 29, 0.96)) 0%, var(--nyp-bg2, rgba(8, 20, 19, 0.98)) 100%);
+      color: var(--nyp-ivory, var(--nyp-text-main, #ebe6dd));
       font-size: 12.5px;
       line-height: 1.5;
       overflow-x: hidden;
@@ -88,7 +88,7 @@ export default {
       gap: 8px;
       flex-wrap: wrap;
       padding-bottom: 6px;
-      border-bottom: 1px solid rgba(226, 194, 133, 0.18);
+      border-bottom: 1px solid var(--nyp-topbar-border, rgba(226, 194, 133, 0.18));
     }
     .dyw-xzcg-brand {
       display: flex;
@@ -99,7 +99,7 @@ export default {
     .dyw-xzcg-title {
       font-size: 15px;
       font-weight: 700;
-      color: #f6e3ba;
+      color: var(--nyp-gold, #f6e3ba);
       letter-spacing: 0.04em;
     }
     .dyw-xzcg-seal {
@@ -123,7 +123,7 @@ export default {
     }
     .dyw-xzcg-points-tag {
       font-size: 12px;
-      color: #c8d8d2;
+      color: var(--nyp-muted, #c8d8d2);
       font-variant-numeric: tabular-nums;
     }
 
@@ -133,7 +133,7 @@ export default {
       align-items: center;
       gap: 4px;
       flex-wrap: wrap;
-      border-bottom: 1px solid rgba(226, 194, 133, 0.2);
+      border-bottom: 1px solid var(--nyp-topbar-border, rgba(226, 194, 133, 0.2));
       padding-bottom: 4px;
     }
     .is-mobile-mode .dyw-xzcg-tabs-desktop {
@@ -150,20 +150,20 @@ export default {
       border-bottom: 2px solid transparent;
       border-radius: 6px 6px 0 0;
       background: transparent;
-      color: #b4c4be;
+      color: var(--nyp-muted, #b4c4be);
       font-size: 12px;
       font-weight: 600;
       cursor: pointer;
       transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
     }
     .dyw-xzcg-tab-desk:hover {
-      color: #f5e2ba;
-      background: rgba(226, 194, 133, 0.08);
+      color: var(--nyp-gold, #f5e2ba);
+      background: var(--nyp-topbar-bg, rgba(226, 194, 133, 0.08));
     }
     .dyw-xzcg-tab-desk.is-active {
-      color: #f8e5bd;
-      background: linear-gradient(180deg, rgba(226, 194, 133, 0.18) 0%, rgba(226, 194, 133, 0.04) 100%);
-      border-bottom-color: #e6c17a;
+      color: var(--nyp-gold, #f8e5bd);
+      background: var(--nyp-topbar-bg, rgba(226, 194, 133, 0.14));
+      border-bottom-color: var(--nyp-accent, var(--nyp-gold, #e6c17a));
     }
 
     .dyw-xzcg-tabs-mobile {
@@ -182,8 +182,8 @@ export default {
       flex-wrap: wrap;
       padding: 4px;
       border-radius: 22px;
-      border: 1px solid rgba(226, 194, 133, 0.36);
-      background: rgba(7, 17, 16, 0.85);
+      border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.36));
+      background: var(--nyp-card, rgba(7, 17, 16, 0.85));
       width: 100%;
     }
     .dyw-xzcg-capsule-btn {
@@ -193,7 +193,7 @@ export default {
       border: none;
       border-radius: 18px;
       background: transparent;
-      color: #c9d7d2;
+      color: var(--nyp-muted, #c9d7d2);
       font-size: 12.5px;
       font-weight: 600;
       cursor: pointer;
@@ -235,16 +235,16 @@ export default {
       width: 100%;
       padding: 7px 10px;
       border-radius: 8px;
-      border: 1px solid rgba(226, 194, 133, 0.22);
-      background: rgba(16, 36, 33, 0.84);
-      color: #f2dfb7;
+      border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.22));
+      background: var(--nyp-card, rgba(16, 36, 33, 0.84));
+      color: var(--nyp-gold, #f2dfb7);
       font-size: 12.5px;
       font-weight: 600;
       cursor: pointer;
       text-align: left;
     }
     .dyw-xzcg-roster-bar:hover {
-      border-color: rgba(226, 194, 133, 0.44);
+      border-color: var(--nyp-accent, rgba(226, 194, 133, 0.48));
     }
     .dyw-xzcg-roster-left {
       display: flex;
@@ -258,8 +258,8 @@ export default {
       gap: 6px;
       padding: 8px;
       border-radius: 8px;
-      border: 1px solid rgba(226, 194, 133, 0.16);
-      background: rgba(8, 20, 19, 0.78);
+      border: 1px solid var(--nyp-topbar-border, rgba(226, 194, 133, 0.18));
+      background: var(--nyp-card, rgba(8, 20, 19, 0.78));
     }
     .dyw-xzcg-member-chip {
       display: inline-flex;
@@ -268,15 +268,15 @@ export default {
       padding: 4px 8px;
       min-height: 32px;
       border-radius: 7px;
-      border: 1px solid rgba(226, 194, 133, 0.22);
-      background: rgba(17, 37, 34, 0.8);
-      color: #e6e0d4;
+      border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.22));
+      background: var(--nyp-bg1, rgba(17, 37, 34, 0.8));
+      color: var(--nyp-ivory, var(--nyp-text-main, #e6e0d4));
       font-size: 12px;
       cursor: pointer;
     }
     .dyw-xzcg-member-chip:hover {
-      border-color: rgba(226, 194, 133, 0.5);
-      background: rgba(25, 50, 46, 0.9);
+      border-color: var(--nyp-accent, rgba(226, 194, 133, 0.5));
+      background: var(--nyp-topbar-bg, rgba(25, 50, 46, 0.9));
     }
 
     /* Main Scrollable Feed */
@@ -312,9 +312,9 @@ export default {
       width: 38px;
       height: 38px;
       border-radius: 50%;
-      border: 1.5px solid rgba(226, 194, 133, 0.56);
-      background: radial-gradient(circle at 30% 25%, #244842 0%, #102320 100%);
-      color: #f6e2b8;
+      border: 1.5px solid var(--nyp-border, rgba(226, 194, 133, 0.56));
+      background: radial-gradient(circle at 30% 25%, var(--nyp-bg2, #244842) 0%, var(--nyp-bg1, #102320) 100%);
+      color: var(--nyp-gold, #f6e2b8);
       font-size: 14px;
       font-weight: 700;
       display: inline-flex;
@@ -350,7 +350,7 @@ export default {
     .dyw-xzcg-sender-name {
       font-size: 12.5px;
       font-weight: 700;
-      color: #e8dec8;
+      color: var(--nyp-ivory, var(--nyp-text-main, #e8dec8));
     }
     .dyw-xzcg-rank-stamp {
       display: inline-flex;
@@ -365,7 +365,7 @@ export default {
     }
     .dyw-xzcg-time-text {
       font-size: 12px;
-      color: #8ea7a1;
+      color: var(--nyp-muted, #8ea7a1);
       font-variant-numeric: tabular-nums;
     }
 
@@ -385,9 +385,9 @@ export default {
     }
     .dyw-xzcg-msg.is-self .dyw-xzcg-bubble {
       border-radius: 12px 4px 12px 12px;
-      background: linear-gradient(180deg, rgba(31, 68, 60, 0.96) 0%, rgba(19, 46, 41, 0.98) 100%);
-      border-color: rgba(226, 194, 133, 0.45);
-      color: #f4ebd8;
+      background: linear-gradient(180deg, var(--nyp-card, rgba(31, 68, 60, 0.96)) 0%, var(--nyp-bg2, rgba(19, 46, 41, 0.98)) 100%);
+      border-color: var(--nyp-border, rgba(226, 194, 133, 0.45));
+      color: var(--nyp-ivory, var(--nyp-text-main, #f4ebd8));
     }
 
     .dyw-xzcg-sys-note {
@@ -395,9 +395,9 @@ export default {
       text-align: center;
       padding: 5px 10px;
       border-radius: 6px;
-      background: rgba(226, 194, 133, 0.08);
-      border: 1px solid rgba(226, 194, 133, 0.16);
-      color: #c8d4cf;
+      background: var(--nyp-topbar-bg, rgba(226, 194, 133, 0.08));
+      border: 1px solid var(--nyp-topbar-border, rgba(226, 194, 133, 0.16));
+      color: var(--nyp-muted, #c8d4cf);
       font-size: 12px;
       word-break: break-word;
     }
@@ -527,7 +527,7 @@ export default {
       gap: 6px;
       flex-wrap: wrap;
       padding-top: 6px;
-      border-top: 1px solid rgba(226, 194, 133, 0.18);
+      border-top: 1px solid var(--nyp-topbar-border, rgba(226, 194, 133, 0.18));
     }
     .dyw-xzcg-tool-group {
       display: flex;
@@ -543,17 +543,17 @@ export default {
       min-height: 36px;
       padding: 5px 10px;
       border-radius: 18px;
-      border: 1px solid rgba(226, 194, 133, 0.36);
-      background: rgba(15, 34, 31, 0.9);
-      color: #f4e4c2;
+      border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.36));
+      background: var(--nyp-card, rgba(15, 34, 31, 0.9));
+      color: var(--nyp-gold, #f4e4c2);
       font-size: 12px;
       font-weight: 600;
       cursor: pointer;
       transition: background-color 0.15s ease, border-color 0.15s ease;
     }
     .dyw-xzcg-tool-btn:hover {
-      background: rgba(226, 194, 133, 0.18);
-      border-color: rgba(226, 194, 133, 0.62);
+      background: var(--nyp-topbar-bg, rgba(226, 194, 133, 0.18));
+      border-color: var(--nyp-accent, rgba(226, 194, 133, 0.62));
     }
     .is-mobile-mode .dyw-xzcg-tool-btn {
       min-height: 40px;
@@ -568,9 +568,9 @@ export default {
       min-height: 36px;
       padding: 4px 10px;
       border-radius: 18px;
-      border: 1px solid rgba(226, 194, 133, 0.3);
-      background: rgba(12, 28, 26, 0.9);
-      color: #dce5e0;
+      border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.3));
+      background: var(--nyp-card, rgba(12, 28, 26, 0.9));
+      color: var(--nyp-ivory, var(--nyp-text-main, #dce5e0));
       font-size: 12px;
       font-weight: 600;
       cursor: pointer;
@@ -582,14 +582,14 @@ export default {
       width: 32px;
       height: 18px;
       border-radius: 9px;
-      background: rgba(255, 255, 255, 0.18);
-      border: 1px solid rgba(226, 194, 133, 0.42);
+      background: rgba(128, 128, 128, 0.24);
+      border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.42));
       position: relative;
       display: inline-block;
       flex: 0 0 auto;
     }
     .dyw-xzcg-switch-btn.is-on .dyw-xzcg-switch-track {
-      background: rgba(90, 210, 186, 0.48);
+      background: var(--nyp-jade, rgba(90, 210, 186, 0.48));
     }
     .dyw-xzcg-switch-knob {
       position: absolute;
@@ -612,8 +612,8 @@ export default {
       gap: 6px;
       padding: 8px;
       border-radius: 8px;
-      border: 1px solid rgba(226, 194, 133, 0.24);
-      background: rgba(10, 24, 22, 0.92);
+      border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.24));
+      background: var(--nyp-card, rgba(10, 24, 22, 0.92));
     }
     .dyw-xzcg-quick-phrases {
       display: flex;
@@ -634,17 +634,17 @@ export default {
       width: 38px;
       height: 38px;
       border-radius: 50%;
-      border: 1px solid rgba(226, 194, 133, 0.42);
-      background: radial-gradient(circle at 50% 40%, #1d3c36 0%, #0d201d 100%);
-      color: #f3dfb6;
+      border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.42));
+      background: var(--nyp-card, radial-gradient(circle at 50% 40%, #1d3c36 0%, #0d201d 100%));
+      color: var(--nyp-gold, #f3dfb6);
       display: inline-flex;
       align-items: center;
       justify-content: center;
       cursor: pointer;
     }
     .dyw-xzcg-lotus-btn.is-active {
-      border-color: #f3d28e;
-      background: rgba(226, 194, 133, 0.22);
+      border-color: var(--nyp-accent, #f3d28e);
+      background: var(--nyp-topbar-bg, rgba(226, 194, 133, 0.22));
     }
     .is-mobile-mode .dyw-xzcg-lotus-btn {
       flex: 0 0 40px;
@@ -657,9 +657,9 @@ export default {
       min-height: 38px;
       padding: 6px 11px;
       border-radius: 19px;
-      border: 1px solid rgba(226, 194, 133, 0.34);
-      background: rgba(7, 16, 15, 0.9);
-      color: #f1eadc;
+      border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.34));
+      background: var(--nyp-card, rgba(7, 16, 15, 0.9));
+      color: var(--nyp-ivory, var(--nyp-text-main, #f1eadc));
       font-size: 12.5px;
       outline: none;
       user-select: text;
@@ -667,7 +667,7 @@ export default {
       pointer-events: auto;
     }
     .dyw-xzcg-input:focus {
-      border-color: rgba(235, 200, 130, 0.72);
+      border-color: var(--nyp-accent, rgba(235, 200, 130, 0.72));
     }
     .is-mobile-mode .dyw-xzcg-input {
       min-height: 40px;
@@ -704,9 +704,9 @@ export default {
       gap: 7px;
       padding: 7px 11px;
       border-radius: 8px;
-      border: 1px solid rgba(90, 210, 186, 0.34);
-      background: rgba(14, 34, 32, 0.88);
-      color: #b7efe3;
+      border: 1px solid var(--nyp-jade, rgba(90, 210, 186, 0.34));
+      background: var(--nyp-card, rgba(14, 34, 32, 0.88));
+      color: var(--nyp-jade, #b7efe3);
       font-size: 12px;
       font-weight: 600;
       word-break: break-word;
@@ -715,7 +715,7 @@ export default {
       width: 7px;
       height: 7px;
       border-radius: 50%;
-      background: #6ee7cf;
+      background: var(--nyp-jade, #6ee7cf);
       flex: 0 0 auto;
       animation: dyw-xzcg-pulse 1.2s ease-in-out infinite;
     }
@@ -742,8 +742,8 @@ export default {
     .dyw-xzcg-card {
       width: 100%;
       border-radius: 9px;
-      border: 1px solid rgba(226, 194, 133, 0.22);
-      background: rgba(13, 29, 27, 0.84);
+      border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.22));
+      background: var(--nyp-card, rgba(13, 29, 27, 0.84));
       padding: 10px;
       display: flex;
       flex-direction: column;
@@ -759,12 +759,12 @@ export default {
     .dyw-xzcg-card-title {
       font-size: 13px;
       font-weight: 700;
-      color: #f4e2bc;
+      color: var(--nyp-gold, #f4e2bc);
       word-break: break-word;
     }
     .dyw-xzcg-muted {
       font-size: 12px;
-      color: #a6bcb5;
+      color: var(--nyp-muted, #a6bcb5);
       word-break: break-word;
     }
     .dyw-xzcg-btn {
@@ -775,20 +775,21 @@ export default {
       min-height: 34px;
       padding: 5px 11px;
       border-radius: 7px;
-      border: 1px solid rgba(226, 194, 133, 0.36);
-      background: rgba(226, 194, 133, 0.14);
-      color: #f6e6c2;
+      border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.36));
+      background: var(--nyp-topbar-bg, rgba(226, 194, 133, 0.14));
+      color: var(--nyp-gold, #f6e6c2);
       font-size: 12px;
       font-weight: 600;
       cursor: pointer;
     }
     .dyw-xzcg-btn:hover {
-      background: rgba(226, 194, 133, 0.24);
+      border-color: var(--nyp-accent, rgba(226, 194, 133, 0.6));
+      filter: brightness(1.06);
     }
     .dyw-xzcg-btn.is-jade {
-      border-color: rgba(90, 210, 186, 0.44);
-      background: rgba(90, 210, 186, 0.14);
-      color: #cbf7ee;
+      border-color: var(--nyp-jade, rgba(90, 210, 186, 0.44));
+      background: var(--nyp-card, rgba(90, 210, 186, 0.14));
+      color: var(--nyp-jade, #cbf7ee);
     }
     .dyw-xzcg-btn.is-gold {
       border-color: #f4dfae;
@@ -833,8 +834,8 @@ export default {
       gap: 8px;
       min-height: 0;
       border-radius: 9px;
-      border: 1px solid rgba(226, 194, 133, 0.2);
-      background: rgba(11, 25, 23, 0.88);
+      border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.2));
+      background: var(--nyp-card, rgba(11, 25, 23, 0.88));
       padding: 10px;
       overflow-y: auto;
       overflow-x: hidden;
@@ -850,15 +851,15 @@ export default {
       gap: 8px;
       padding: 8px;
       border-radius: 8px;
-      border: 1px solid rgba(226, 194, 133, 0.22);
-      background: linear-gradient(135deg, rgba(20, 44, 40, 0.92) 0%, rgba(11, 26, 24, 0.94) 100%);
-      color: #f2e4c7;
+      border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.22));
+      background: linear-gradient(135deg, var(--nyp-bg2, rgba(20, 44, 40, 0.92)) 0%, var(--nyp-bg1, rgba(11, 26, 24, 0.94)) 100%);
+      color: var(--nyp-ivory, var(--nyp-text-main, #f2e4c7));
       cursor: pointer;
       text-align: left;
       width: 100%;
     }
     .dyw-xzcg-rail-card:hover {
-      border-color: rgba(235, 200, 130, 0.56);
+      border-color: var(--nyp-accent, rgba(235, 200, 130, 0.56));
     }
 
     /* Form controls inside SubModal or Big-Screen side drawer */
@@ -868,7 +869,7 @@ export default {
       gap: 10px;
       width: 100%;
       font-size: 12.5px;
-      color: #ebe6dd;
+      color: var(--nyp-ivory, var(--nyp-text-main, #ebe6dd));
     }
     .dyw-xzcg-field {
       display: flex;
@@ -878,7 +879,7 @@ export default {
     }
     .dyw-xzcg-label {
       font-size: 12px;
-      color: #b4c8c1;
+      color: var(--nyp-muted, #b4c8c1);
       font-weight: 600;
     }
     .dyw-xzcg-select,
@@ -887,9 +888,9 @@ export default {
       min-height: 36px;
       padding: 6px 10px;
       border-radius: 7px;
-      border: 1px solid rgba(226, 194, 133, 0.3);
-      background: rgba(7, 16, 15, 0.92);
-      color: #f2eadb;
+      border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.3));
+      background: var(--nyp-card, rgba(7, 16, 15, 0.92));
+      color: var(--nyp-ivory, var(--nyp-text-main, #f2eadb));
       font-size: 12.5px;
       outline: none;
       user-select: text;
@@ -905,8 +906,8 @@ export default {
     .dyw-xzcg-stone-pill {
       padding: 6px 8px;
       border-radius: 7px;
-      border: 1px solid rgba(226, 194, 133, 0.18);
-      background: rgba(7, 16, 15, 0.72);
+      border: 1px solid var(--nyp-topbar-border, rgba(226, 194, 133, 0.18));
+      background: var(--nyp-bg1, rgba(7, 16, 15, 0.72));
       display: flex;
       flex-direction: column;
       gap: 2px;
@@ -914,7 +915,7 @@ export default {
     .dyw-xzcg-stone-num {
       font-size: 13px;
       font-weight: 700;
-      color: #f4dfae;
+      color: var(--nyp-gold, #f4dfae);
       font-variant-numeric: tabular-nums;
     }
   `,
@@ -935,96 +936,104 @@ export default {
 
     const CORE_MEMBERS = [
       {
+        name: '荒天帝',
+        title: '仙帝',
+        realm: '独断万古·仙帝',
+        sect: '九天十地·荒天庭',
+        bio: '独断万古的绝世强者，爱在群里吹牛聊吃兽奶与烤凶兽，兴起时随手发出的雷劫液红包皆是逆天造化。',
+        glyph: '荒',
+      },
+      {
+        name: '叶天帝',
+        title: '天帝',
+        realm: '红尘仙·天庭之主',
+        sect: '遮天宇宙·天庭',
+        bio: '镇压世间一切敌的叶天帝，最爱在群里与荒天帝、黑皇互相拆台打屁，随手丢出的悟道古茶叶可助人破境。',
+        glyph: '叶',
+      },
+      {
+        name: '狠人大帝',
+        title: '女帝',
+        realm: '红尘仙·荒古女帝',
+        sect: '荒古禁地',
+        bio: '风华绝代、惜字如金的绝世女帝，平日多在群中静观，唯见奇珍剑胎或逆天因果时才偶露一语。',
+        glyph: '狠',
+      },
+      {
+        name: '无始大帝',
+        title: '大帝',
+        realm: '仙道绝巅·背对众生',
+        sect: '紫山·无始道统',
+        bio: '仙路尽头谁为峰，一见无始道成空。偶尔在群里晒出无始钟道纹残片，顺带吐槽黑皇又在外头惹祸。',
+        glyph: '始',
+      },
+      {
+        name: '韩天尊',
+        title: '道祖',
+        realm: '时间道祖·大罗巅峰',
+        sect: '人界·黄枫谷旧脉',
+        bio: '谨慎稳健的跨界老怪，逢红包必抢、逢宝必砍价，常在群里收购千年灵药并传授保命跑路心得。',
+        glyph: '韩',
+      },
+      {
         name: '九天玄女',
         title: '真仙',
         realm: '真仙后期',
         sect: '瑶池仙宫',
-        bio: '掌瑶池琼浆与星辰阵道，常在群内撒下瑶池红包提携后辈。',
+        bio: '掌瑶池琼浆与玄门阵道，性情温雅，常在群内发放瑶池灵石红包提携跨界后辈。',
         glyph: '玄',
-      },
-      {
-        name: '清虚仙子',
-        title: '大乘',
-        realm: '大乘中期',
-        sect: '清虚道庭',
-        bio: '精通炼丹鉴宝，对上古药材与护心灵玉颇有研究。',
-        glyph: '清',
-      },
-      {
-        name: '凤焰仙尊',
-        title: '合体',
-        realm: '合体圆满',
-        sect: '离火神殿',
-        bio: '性情爽烈，收藏诸多火系灵材与上古器胚，出手阔绰。',
-        glyph: '凤',
-      },
-      {
-        name: '天南老魔',
-        title: '化神',
-        realm: '化神后期',
-        sect: '天南散修盟',
-        bio: '消息最灵通的跨界老怪，成日在群里蹲守奇珍异宝与剑胎残片。',
-        glyph: '魔',
-      },
-      {
-        name: '玄天剑君',
-        title: '合体',
-        realm: '合体中期',
-        sect: '玄天剑宗',
-        bio: '剑痴一位，常晒出本命剑胎邀诸天道友品鉴切磋。',
-        glyph: '剑',
       },
     ];
 
     const QUICK_PHRASES = [
-      '诸位道友早安，今日可有人出丹药法宝？',
-      '@九天玄女 多谢仙子瑶池红包，祝仙子大道长青！',
-      '@玄天剑君 剑君这柄剑胎寒芒摄人，可愿易物？',
-      '在下刚闭关出关，冒泡混个脸熟。',
+      '@荒天帝 荒大佬烤太古凶兽算我一份，吹牛打屁我最在行！',
+      '@叶天帝 多谢叶天帝造化红包，悟道古茶叶真是逆天机缘！',
+      '@韩天尊 韩老魔可有稳健保命法门分享一二？',
+      '在下刚闭关出关，诸天各位大佬今日有何逆天奇珍出货？',
     ];
 
     const DEFAULT_MESSAGES = [
       {
         id: 'seed_msg_1',
         type: 'text',
-        sender: '天南老魔',
-        rank: '化神',
+        sender: '荒天帝',
+        rank: '仙帝',
         time: '戌时初',
-        text: '群里有谁出宝？老夫刚收了几瓶太虚灵液，拿灵石或剑胎来换！',
+        text: '刚在界海边烤了头太古遗种，群里哪个小友在线？吹两句牛，本帝心情好再撒波雷劫液造化红包！',
       },
       {
         id: 'seed_pkt_1',
         type: 'redpacket',
-        sender: '九天玄女',
-        rank: '真仙',
+        sender: '叶天帝',
+        rank: '天帝',
         time: '戌时初',
-        packetTitle: '瑶池红包',
+        packetTitle: '天庭造化红包',
         packetMode: 'lucky',
         targetName: '',
         rewardItem: '下品灵石',
         rewardQty: 120,
-        bonusItem: '青灵凝元丹',
+        bonusItem: '悟道古茶叶',
         bonusQty: 1,
         opened: false,
         claims: [
-          { name: '天南老魔', detail: '88 下品灵石' },
-          { name: '清虚仙子', detail: '106 下品灵石' },
+          { name: '韩天尊', detail: '88 下品灵石' },
+          { name: '荒天帝', detail: '106 下品灵石' },
         ],
       },
       {
         id: 'seed_trs_1',
         type: 'treasure',
-        sender: '玄天剑君',
-        rank: '合体',
+        sender: '无始大帝',
+        rank: '大帝',
         time: '戌时一刻',
-        treasureName: '玄天剑胎 · 鉴宝灵卡',
-        itemName: '玄天剑胎',
+        treasureName: '无始道纹剑胎 · 鉴宝灵卡',
+        itemName: '无始道纹剑胎',
         itemKind: '器物',
-        grade: '天阶下品',
+        grade: '天阶极品',
         artifactType: '剑胚',
         costStone: '上品灵石',
         costQty: 2,
-        desc: '剑脊凝结玄天庚金剑气，温养百年可晋升本命仙剑。',
+        desc: '沾染一丝无始钟先天道韵的奇异剑胚，温养百年可引动时间剑意。',
         exchanged: false,
       },
     ];
@@ -1032,42 +1041,42 @@ export default {
     const DEFAULT_BOUNTIES = [
       {
         id: 'bounty_1',
-        publisher: '天南老魔',
-        rank: '化神',
+        publisher: '韩天尊',
+        rank: '道祖',
         title: '求购千年寒潭玉露',
         costItem: '寒潭玉露',
         costQty: 1,
         rewardKind: '功法',
-        rewardName: '太虚剑意残卷',
-        rewardDesc: '天南老魔珍藏的跨界剑道残篇，研习可大幅增幅剑诀威力。',
+        rewardName: '青元剑诀残卷',
+        rewardDesc: '韩天尊珍藏的跨界剑道残篇，研习可大幅增幅本命飞剑威力。',
         rewardStone: '下品灵石',
         rewardStoneQty: 220,
         done: false,
       },
       {
         id: 'bounty_2',
-        publisher: '凤焰仙尊',
-        rank: '合体',
-        title: '离火神殿器胚易物',
+        publisher: '荒天帝',
+        rank: '仙帝',
+        title: '界海十凶雷羽易物',
         costItem: '中品灵石',
         costQty: 10,
         rewardKind: '器物',
-        rewardName: '赤凰焚天羽',
-        rewardDesc: '真凰遗羽炼制的火系法宝，护身焚邪两相宜。',
+        rewardName: '真凰雷火羽',
+        rewardDesc: '自太古十凶遗迹拾得的真凰宝羽，护身焚邪、引动天雷两相宜。',
         rewardStone: '',
         rewardStoneQty: 0,
         done: false,
       },
       {
         id: 'bounty_3',
-        publisher: '清虚仙子',
-        rank: '大乘',
-        title: '丹峰急需青灵凝元丹',
+        publisher: '叶天帝',
+        rank: '天帝',
+        title: '天庭丹阁急收青灵凝元丹',
         costItem: '青灵凝元丹',
         costQty: 1,
         rewardKind: '灵石',
         rewardName: '上品灵石',
-        rewardDesc: '清虚仙子以高纯度上品灵石溢价收购，并赠 40 群积分。',
+        rewardDesc: '叶天帝替天庭小辈高价收购基础灵丹，溢价回馈上品灵石并赠 40 群积分。',
         rewardStone: '上品灵石',
         rewardStoneQty: 4,
         rewardPoints: 40,
@@ -1190,30 +1199,36 @@ export default {
         }
         return st;
       }
+      const existingMsgs = Array.isArray(st.messages)
+        ? st.messages.filter((m) => m && !DEFAULT_MESSAGES.some((d) => d.id === m.id))
+        : [];
+      const existingLogs = Array.isArray(st.inboxLogs) ? st.inboxLogs : [];
       const seeded = {
         initialized: true,
-        activeChannel: 'chat',
-        rosterExpanded: false,
-        lotusOpen: false,
-        bufferOnly: false,
-        awaitingReply: false,
-        awaitingSince: 0,
-        points: 80,
-        lastSignInTime: '',
-        unreadCount: 1,
-        memberCount: 128,
-        messages: DEFAULT_MESSAGES,
-        bounties: DEFAULT_BOUNTIES,
+        activeChannel: st.activeChannel || 'chat',
+        rosterExpanded: Boolean(st.rosterExpanded),
+        lotusOpen: Boolean(st.lotusOpen),
+        bufferOnly: Boolean(st.bufferOnly),
+        awaitingReply: Boolean(st.awaitingReply),
+        awaitingSince: Number(st.awaitingSince || 0),
+        points: Number.isFinite(Number(st.points)) ? Number(st.points) : 80,
+        lastSignInTime: String(st.lastSignInTime || ''),
+        unreadCount: Math.max(1, Number(st.unreadCount || 0)),
+        memberCount: Number.isFinite(Number(st.memberCount)) ? Number(st.memberCount) : 128,
+        messages: [...DEFAULT_MESSAGES, ...existingMsgs].slice(-40),
+        bounties: Array.isArray(st.bounties) && st.bounties.length > 0 ? st.bounties : DEFAULT_BOUNTIES,
         inboxLogs: [
+          ...existingLogs,
           {
             id: 'init_log',
             time: '戌时初',
-            text: '已连通诸天万界「真·诸天聊天群」，九天玄女正在发放瑶池红包。',
+            text: '已连通诸天万界「真·诸天聊天群」，荒天帝正在吹水，叶天帝刚发出天庭造化红包。',
           },
-        ],
-        pendingRefunds: [],
-        floorSnapshots: {},
-        rollbacks: [],
+        ].slice(0, 24),
+        pendingRefunds: Array.isArray(st.pendingRefunds) ? [...st.pendingRefunds] : [],
+        floorSnapshots:
+          st.floorSnapshots && typeof st.floorSnapshots === 'object' ? { ...st.floorSnapshots } : {},
+        rollbacks: Array.isArray(st.rollbacks) ? [...st.rollbacks] : [],
       };
       return bridge.setWidgetState(seeded);
     };
@@ -2381,7 +2396,7 @@ export default {
                     <div class="dyw-xzcg-packet-body">
                       <div class="dyw-xzcg-packet-title">${esc(m.packetTitle)}</div>
                       <div class="dyw-xzcg-packet-sub">
-                        ${m.packetMode === 'exclusive' && m.targetName ? `专属 · @${esc(m.targetName)}` : '拼手气 · 灵石灵物'}
+                        ${m.packetMode === 'exclusive' && m.targetName ? `专属 · @${esc(m.targetName)}` : '拼手气 · 逆天造化'}${m.bonusItem && Number(m.bonusQty || 0) > 0 ? ` · 附赠「${esc(m.bonusItem)}」` : ''}
                       </div>
                       <button type="button" class="dyw-xzcg-packet-btn" data-open-pkt="${esc(m.id)}">
                         ${m.opened ? '查看手气榜' : '点击拆开'}
@@ -2864,17 +2879,19 @@ export default {
     scope: 'both',
     depth: 1,
     schemaHint:
-      '请在 <MysticEyeData> 的 l2Widgets["xiuzhen-chat-group"] 返回合法 JSON：{ "replies": [{ "sender": "群友道号", "rank": "境界", "text": "鲜活水群回复（15~60字）" }], "packetClaims": [{ "packetId": "可选红包ID", "name": "抢包群友", "detail": "抢得数额或调侃" }], "incomingPacket": { "sender": "发包人道号", "rank": "境界", "title": "红包标题", "stone": "下品灵石", "qty": 80 }, "appraisalNote": "可选：主角晒宝/易物时的群内鉴宝评语" }（仅返回本轮实际发生的字段，勿编造未发生的灵石扣除）。',
+      '请在 <MysticEyeData> 的 l2Widgets["xiuzhen-chat-group"] 返回合法 JSON：{ "replies": [{ "sender": "群友道号", "rank": "境界", "text": "鲜活吹牛水群回复（15~65字）" }], "packetClaims": [{ "packetId": "可选红包ID", "name": "抢包群友", "detail": "抢得数额或调侃" }], "incomingPacket": { "sender": "发包大佬道号", "rank": "境界", "title": "红包标题", "stone": "下品灵石", "qty": 120, "bonusItem": "可选逆天造化灵物名（如悟道古茶叶/雷劫液/仙丹残片）", "bonusQty": 1 }, "appraisalNote": "可选：主角晒宝/易物时的群内鉴宝评语" }（仅返回本轮实际发生的字段，勿编造未发生的灵石扣除）。',
     template: [
-      '【真·诸天聊天群 · 独立水群交互规则】',
-      '1. 诸天群友人设与水群口吻法则：',
-      '   - 九天玄女（真仙·瑶池仙宫）：清冷雍容却常发瑶池红包提携后辈，语调淡雅带仙气。',
-      '   - 清虚仙子（大乘·清虚道庭）：温婉知礼、精于丹道鉴宝，偶有慧眼点评灵材法宝。',
-      '   - 凤焰仙尊（合体·离火神殿）：爽烈豪迈、出手阔绰，爱在群里比拼手气与奇珍。',
-      '   - 天南老魔（化神·天南散修盟）：嘴毒话多、消息灵通的跨界老怪，逢红包必抢、逢宝必砍价。',
-      '   - 玄天剑君（合体·玄天剑宗）：惜字如金的剑痴，唯见名剑奇胚时才兴致高昂。',
-      '   - 若主角道侣在场或被提及，也可穿插鲜活吃醋、护短或打趣互动；避免生硬客服腔。',
-      '2. 结合当前群聊上下文与本轮主角动作，精准接梗水群、抢包吐槽、鉴宝点评或顺势回发红包（1~3 条回复为宜）。',
+      '【真·诸天聊天群 · 《道渊 v5.5.5》原味跨界水群法则】',
+      '原卡气运定位：「加入跨界聊天群，与荒天帝、叶天帝等大佬吹牛打屁，偶尔抢个红包就是逆天造化」。',
+      '1. 诸天跨界大佬名录与随机轮换铁律（每轮务必从诸天不同纪元、位面的群友中随机轮换 1~3 位不同人物接梗发言，严禁每轮只由固定两人复读！亦可让诸天其他知名散修/剑仙或主角在场道侣偶尔冒泡插话）：',
+      '   - 荒天帝（仙帝·九天十地）：独断万古却爱在群里吹牛聊烤凶兽、喝兽奶，兴起时随手发出的雷劫液或宝术残片红包皆为逆天造化。',
+      '   - 叶天帝（天帝·遮天宇宙）：镇压世间一切敌却最爱与荒天帝、黑皇互怼打屁，随手丢出的悟道古茶叶、源石皆能让下界修士破境。',
+      '   - 狠人大帝（女帝·荒古禁地）：风华绝代、惜字如金，常潜水观望，唯见奇珍剑胎或执念因果时方才现身一语定乾坤。',
+      '   - 无始大帝（大帝·紫山道统）：背对众生的高冷大佬，偶在群里晒无始道纹顺带吐槽大黑狗惹祸，反差感十足。',
+      '   - 韩天尊（道祖·凡人界）：谨慎稳健、逢红包必秒抢、逢宝必砍价的跨界老怪，常传授“打不过就跑、灵药先催熟”的保命真经。',
+      '   - 九天玄女（真仙·瑶池仙宫）：温雅大度，偶尔发瑶池灵石红包调和群内气氛、提携后辈。',
+      '   - 若主角道侣在场或被提及，也可顺势打趣、护短或吃醋；严禁生硬客服腔。',
+      '2. 红包与逆天造化规则：当群友被主角逗乐、吹牛投缘或答谢主角发包/晒宝时，可顺势回发 `incomingPacket`（支持填写 `stone`、`qty` 以及可选的 `bonusItem` 与 `bonusQty`，玩家拆包后将自动把灵石与附赠造化灵物一并存入 `stat_data.主角.储物袋`）。',
       '',
       '【当前群聊上下文】',
       '{{widget_context}}',
@@ -2899,11 +2916,12 @@ export default {
         .filter((k) => k && !k.startsWith('$'))
         .slice(0, 6);
       const rosterSummary = [
+        '荒天帝(仙帝)',
+        '叶天帝(天帝)',
+        '狠人大帝(女帝)',
+        '无始大帝(大帝)',
+        '韩天尊(道祖)',
         '九天玄女(真仙)',
-        '清虚仙子(大乘)',
-        '凤焰仙尊(合体)',
-        '天南老魔(化神)',
-        '玄天剑君(合体)',
         ...companionNames.map((n) => `${n}(道侣)`),
       ].join('、');
 
@@ -2916,7 +2934,7 @@ export default {
         ? liveMsgs
             .map((m) => {
               if (m.type === 'redpacket') {
-                return `${m.sender || '群友'}发红包「${m.packetTitle || '红包'}」(${m.opened ? '已拆' : '未拆'})`;
+                return `${m.sender || '群友'}发红包「${m.packetTitle || '红包'}」(${m.opened ? '已拆' : '未拆'}${m.bonusItem ? `·含${m.bonusItem}` : ''})`;
               }
               if (m.type === 'treasure') {
                 return `${m.sender || '群友'}晒宝「${m.treasureName || '灵宝'}」`;
@@ -2928,15 +2946,15 @@ export default {
             })
             .join(' | ')
         : [
-            '天南老魔:群里有谁出宝？老夫刚收了几瓶太虚灵液，拿灵石或剑胎来换！',
-            '九天玄女发红包「瑶池红包」(未拆，内含120下品灵石+青灵凝元丹)',
-            '玄天剑君晒宝「玄天剑胎 · 鉴宝灵卡」(天阶下品剑胚，2上品灵石可易物)',
+            '荒天帝:刚在界海边烤了头太古遗种，群里哪个小友在线？吹两句牛，本帝心情好再撒波雷劫液造化红包！',
+            '叶天帝发红包「天庭造化红包」(未拆，内含120下品灵石+悟道古茶叶)',
+            '无始大帝晒宝「无始道纹剑胎 · 鉴宝灵卡」(天阶极品剑胚，2上品灵石可易物)',
           ].join(' | ');
 
       const points = Number.isFinite(Number(st.points)) ? Number(st.points) : 80;
       return [
         `主角：${heroName}（${heroRealm}） · 当前历法：${worldTime} · 群积分：${points}`,
-        `核心群友与在场道侣：${rosterSummary}`,
+        `跨界诸天大佬与在场道侣：${rosterSummary}`,
         `近期群聊（最近6条${liveMsgs ? '' : '·初始群幕'}）：${recentSummary}`,
       ].join('\n');
     },
@@ -2959,11 +2977,12 @@ export default {
         .filter((k) => k && !k.startsWith('$'))
         .slice(0, 6);
       const rosterSummary = [
+        '荒天帝(仙帝)',
+        '叶天帝(天帝)',
+        '狠人大帝(女帝)',
+        '无始大帝(大帝)',
+        '韩天尊(道祖)',
         '九天玄女(真仙)',
-        '清虚仙子(大乘)',
-        '凤焰仙尊(合体)',
-        '天南老魔(化神)',
-        '玄天剑君(合体)',
         ...companionNames.map((n) => `${n}(道侣)`),
       ].join('、');
 
@@ -2993,10 +3012,10 @@ export default {
 
       return [
         `本轮主角「${heroName}」（${heroRealm}）在「真·诸天聊天群」触发互动。`,
-        `核心群友与在场道侣：${rosterSummary}。`,
+        `跨界大佬与在场道侣：${rosterSummary}（请随机轮换不同纪元大佬吹牛接梗，勿固定同一两人复读）。`,
         `近期群聊（最近6条）：${recentSummary}。`,
         `本轮主角动作：${pendingSummary}。`,
-        '请针对主角刚发的话或红包/晒宝精准接梗水群、抢包吐槽或反向发红包，并在 <MysticEyeData> 的 l2Widgets["xiuzhen-chat-group"] 返回：{ "replies": [{ "sender": "群友道号", "rank": "境界", "text": "鲜活水群回复" }], "packetClaims": [{ "packetId": "可选", "name": "抢包群友", "detail": "抢得数额" }], "incomingPacket": { "sender": "发包人", "rank": "境界", "title": "红包标题", "stone": "下品灵石", "qty": 80 } }。',
+        '请在 <MysticEyeData> 的 l2Widgets["xiuzhen-chat-group"] 返回：{ "replies": [{ "sender": "大佬道号", "rank": "境界", "text": "鲜活吹水回复" }], "packetClaims": [{ "packetId": "可选", "name": "抢包群友", "detail": "抢得数额" }], "incomingPacket": { "sender": "发包大佬", "rank": "境界", "title": "造化红包标题", "stone": "下品灵石", "qty": 120, "bonusItem": "可选逆天造化灵物", "bonusQty": 1 } }。',
       ].join('\n');
     },
 
@@ -3021,8 +3040,8 @@ export default {
             newMessages.push({
               id,
               type: 'text',
-              sender: String(rep.sender || '天南老魔'),
-              rank: String(rep.rank || '化神'),
+              sender: String(rep.sender || '荒天帝'),
+              rank: String(rep.rank || '仙帝'),
               time: shortTime,
               text: String(rep.text).trim(),
             });
@@ -3032,20 +3051,24 @@ export default {
         if (payload.incomingPacket && typeof payload.incomingPacket === 'object') {
           const inc = payload.incomingPacket;
           const id = `ai_pkt_${floorKey}_${Date.now().toString(36)}`;
+          const cleanBonusItem = String(inc.bonusItem || '').trim();
+          const cleanBonusQty = cleanBonusItem
+            ? Math.max(1, Math.floor(Number(inc.bonusQty || 1)))
+            : 0;
           addedMsgIds.push(id);
           newMessages.push({
             id,
             type: 'redpacket',
-            sender: String(inc.sender || '清虚仙子'),
-            rank: String(inc.rank || '大乘'),
+            sender: String(inc.sender || '叶天帝'),
+            rank: String(inc.rank || '天帝'),
             time: shortTime,
-            packetTitle: String(inc.title || '仙友贺礼红包'),
+            packetTitle: String(inc.title || '诸天造化红包'),
             packetMode: 'lucky',
             targetName: '',
             rewardItem: String(inc.stone || '下品灵石'),
             rewardQty: Math.max(1, Number(inc.qty || 80)),
-            bonusItem: String(inc.bonusItem || ''),
-            bonusQty: Math.max(0, Number(inc.bonusQty || 0)),
+            bonusItem: cleanBonusItem,
+            bonusQty: cleanBonusQty,
             opened: false,
             claims: [],
           });
@@ -3074,7 +3097,7 @@ export default {
               const target = curMsgs[targetIdx];
               const claims = Array.isArray(target.claims) ? [...target.claims] : [];
               claims.push({
-                name: String(cl.name || '神秘群友'),
+                name: String(cl.name || '神秘大佬'),
                 detail: String(cl.detail || '抢得灵石一份'),
               });
               curMsgs[targetIdx] = { ...target, claims };
@@ -3125,22 +3148,63 @@ export default {
     },
 
     onRollbackFloor(meta, bridge) {
-      const floorKey = String(meta?.messageId ?? 'latest');
+      const rawMsgId = meta?.messageId;
+      const floorKey = String(rawMsgId ?? 'latest');
+      const targetFloorNum =
+        rawMsgId !== undefined && rawMsgId !== null && rawMsgId !== '' ? Number(rawMsgId) : NaN;
+      const hasNumericFloor = Number.isFinite(targetFloorNum);
+      const targetChatId = String(meta?.chatId || '').trim();
+
       const st = bridge.getWidgetState() || {};
       const snapshots =
         st.floorSnapshots && typeof st.floorSnapshots === 'object' ? st.floorSnapshots : {};
-      const floorList = Array.isArray(snapshots[floorKey]) ? snapshots[floorKey] : [];
-      const pendingList = Array.isArray(st.pendingRefunds) ? st.pendingRefunds : [];
-      const toConsume = [...floorList, ...pendingList];
 
-      // One-shot idempotency guard: if nothing remains to consume for this floor, exit cleanly
+      const consumedKeys = [];
+      const floorRecords = [];
+      if (hasNumericFloor) {
+        const matchedEntries = [];
+        for (const [snapKey, snapList] of Object.entries(snapshots)) {
+          if (!Array.isArray(snapList)) continue;
+          let floorPart = snapKey;
+          if (snapKey.includes('::')) {
+            const sepIdx = snapKey.lastIndexOf('::');
+            const snapChatId = snapKey.slice(0, sepIdx);
+            if (targetChatId && snapChatId && snapChatId !== targetChatId) continue;
+            floorPart = snapKey.slice(sepIdx + 2);
+          }
+          const snapFloorNum = Number(floorPart);
+          if (Number.isFinite(snapFloorNum) && snapFloorNum >= targetFloorNum) {
+            matchedEntries.push({ key: snapKey, floorNum: snapFloorNum, list: snapList });
+          }
+        }
+        matchedEntries.sort((a, b) => a.floorNum - b.floorNum);
+        for (const entry of matchedEntries) {
+          consumedKeys.push(entry.key);
+          floorRecords.push(...entry.list);
+        }
+      } else {
+        if (Array.isArray(snapshots[floorKey])) {
+          consumedKeys.push(floorKey);
+          floorRecords.push(...snapshots[floorKey]);
+        }
+        const scopedKey = targetChatId ? `${targetChatId}::${floorKey}` : '';
+        if (scopedKey && scopedKey !== floorKey && Array.isArray(snapshots[scopedKey])) {
+          consumedKeys.push(scopedKey);
+          floorRecords.push(...snapshots[scopedKey]);
+        }
+      }
+
+      const pendingList = Array.isArray(st.pendingRefunds) ? st.pendingRefunds : [];
+      const toConsume = [...floorRecords, ...pendingList];
+
+      // One-shot idempotency guard: if nothing remains to consume for this floor range, exit cleanly
       if (toConsume.length === 0) {
         bridge.clearPendingActions();
         bridge.notify('info', `楼层 #${floorKey} 无待回滚资产（已幂等跳过）`);
         return;
       }
 
-      // Immediately consume & delete snapshot BEFORE mutating stat_data so re-entrant calls cannot double-refund
+      // Immediately consume & delete all matching >= targetFloor snapshots BEFORE mutating stat_data so re-entrant calls cannot double-refund
       const aggBagDeltas = {};
       const removeArtifacts = new Set();
       const removeArts = new Set();
@@ -3187,13 +3251,16 @@ export default {
         }
       }
 
-      // Delete consumed snapshot & revert widget state immediately
+      // Delete all consumed snapshots & revert widget state immediately
       bridge.setWidgetState((prev) => {
         const nextSnapshots = {
           ...(prev?.floorSnapshots && typeof prev.floorSnapshots === 'object'
             ? prev.floorSnapshots
             : {}),
         };
+        for (const key of consumedKeys) {
+          delete nextSnapshots[key];
+        }
         delete nextSnapshots[floorKey];
 
         const nextMsgs = (Array.isArray(prev?.messages) ? prev.messages : [])
@@ -3216,6 +3283,7 @@ export default {
         const nextRollbacks = Array.isArray(prev?.rollbacks) ? [...prev.rollbacks] : [];
         nextRollbacks.push({
           messageId: floorKey,
+          consumedKeys: [...consumedKeys],
           consumedCount: toConsume.length,
           at: Date.now(),
         });
@@ -3224,7 +3292,10 @@ export default {
         nextLogs.unshift({
           id: `rb_${Date.now()}`,
           time: '回滚',
-          text: `楼层 #${floorKey} 已回滚：逆向退还 ${toConsume.length} 项记录并销毁快照`,
+          text:
+            consumedKeys.length > 1
+              ? `楼层 #${floorKey} 级联回滚 ${consumedKeys.length} 层：逆向退还 ${toConsume.length} 项记录`
+              : `楼层 #${floorKey} 已回滚：逆向退还 ${toConsume.length} 项记录并销毁快照`,
         });
 
         return {
@@ -3276,7 +3347,9 @@ export default {
       bridge.clearPendingActions();
       bridge.notify(
         'info',
-        `诸天聊天群楼层 #${floorKey} 已回滚：资产已逆向退还并释放幂等锁`
+        consumedKeys.length > 1
+          ? `诸天聊天群已从楼层 #${floorKey} 级联回滚 ${consumedKeys.length} 层资产并释放幂等锁`
+          : `诸天聊天群楼层 #${floorKey} 已回滚：资产已逆向退还并释放幂等锁`
       );
     },
   },

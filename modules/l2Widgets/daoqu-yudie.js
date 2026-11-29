@@ -15,7 +15,7 @@
  */
 export default {
   id: 'daoqu-yudie',
-  version: '1.0.1',
+  version: '1.0.2',
   title: '道躯玉牒',
   icon: '玉',
   side: 'both',
@@ -120,8 +120,8 @@ export default {
     .nyp-wrap.is-mobile-mode ~ .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"] .nyp-widget-submodal-card,
     .is-mobile-mode .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"] .nyp-widget-submodal-card,
     .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"][data-dqyd-mode="mobile"] .nyp-widget-submodal-card {
-      width: min(95vw, 520px);
-      max-height: 84dvh;
+      width: min(94%, 520px);
+      max-height: 92%;
     }
 
     /* 主容器：全面继承宿主 --nyp-* 四套深浅主题令牌，零横向溢出 */
@@ -1176,30 +1176,82 @@ export default {
     },
 
     onRollbackFloor(meta, bridge) {
-      const floorKey = `${meta?.chatId || 'default'}::${meta?.messageId ?? 'latest'}`;
+      const targetChatId = String(meta?.chatId || 'default');
+      const rawMsgId = meta?.messageId;
+      const targetFloorNum =
+        rawMsgId !== undefined && rawMsgId !== null && rawMsgId !== '' ? Number(rawMsgId) : NaN;
+      const hasNumericFloor = Number.isFinite(targetFloorNum);
+      const exactKey = `${targetChatId}::${rawMsgId ?? 'latest'}`;
       let rolledBack = false;
+      let restoredCount = 0;
+
       bridge.setWidgetState((prev) => {
         const cur = prev && typeof prev === 'object' ? prev : {};
         const snaps =
           cur.floorSnapshots && typeof cur.floorSnapshots === 'object' ? { ...cur.floorSnapshots } : {};
-        const snap = snaps[floorKey];
+
+        if (hasNumericFloor) {
+          const matching = [];
+          for (const [snapKey, snapVal] of Object.entries(snaps)) {
+            if (!snapVal || typeof snapVal !== 'object' || snapVal.rolledBack) continue;
+            const sepIdx = snapKey.lastIndexOf('::');
+            const snapChatId = sepIdx >= 0 ? snapKey.slice(0, sepIdx) : 'default';
+            const snapFloorRaw = sepIdx >= 0 ? snapKey.slice(sepIdx + 2) : snapKey;
+            if (snapChatId !== targetChatId) continue;
+            const snapFloorNum = Number(snapFloorRaw);
+            if (Number.isFinite(snapFloorNum) && snapFloorNum >= targetFloorNum) {
+              matching.push({ key: snapKey, floorNum: snapFloorNum, snap: snapVal });
+            }
+          }
+          if (matching.length === 0) {
+            return { ...cur, scanning: false };
+          }
+          matching.sort((a, b) => a.floorNum - b.floorNum);
+          const earliest = matching[0];
+          const restoredReports =
+            earliest.snap.reports && typeof earliest.snap.reports === 'object'
+              ? JSON.parse(JSON.stringify(earliest.snap.reports))
+              : {};
+          for (const item of matching) {
+            delete snaps[item.key];
+          }
+          rolledBack = true;
+          restoredCount = matching.length;
+          return {
+            ...cur,
+            reports: restoredReports,
+            floorSnapshots: snaps,
+            scanning: false,
+            lastScanStatus: `已随楼层 #${targetFloorNum} 级联回滚 ${matching.length} 层道躯玉牒快照`,
+          };
+        }
+
+        const snap = snaps[exactKey];
         if (!snap || snap.rolledBack) {
           return { ...cur, scanning: false };
         }
         rolledBack = true;
+        restoredCount = 1;
         const restoredReports =
-          snap.reports && typeof snap.reports === 'object' ? snap.reports : {};
-        snaps[floorKey] = { ...snap, rolledBack: true };
+          snap.reports && typeof snap.reports === 'object'
+            ? JSON.parse(JSON.stringify(snap.reports))
+            : {};
+        delete snaps[exactKey];
         return {
           ...cur,
           reports: restoredReports,
           floorSnapshots: snaps,
           scanning: false,
-          lastScanStatus: `已随楼层 #${meta?.messageId ?? ''} 回滚恢复道躯玉牒快照`,
+          lastScanStatus: `已随楼层 #${rawMsgId ?? ''} 回滚恢复道躯玉牒快照`,
         };
       });
       if (rolledBack) {
-        bridge.notify('info', `道躯玉牒已无损回滚至楼层 #${meta?.messageId ?? ''} 之前状态`);
+        bridge.notify(
+          'info',
+          restoredCount > 1
+            ? `道躯玉牒已级联回滚至楼层 #${rawMsgId ?? ''} 之前状态（清理 ${restoredCount} 层快照）`
+            : `道躯玉牒已无损回滚至楼层 #${rawMsgId ?? ''} 之前状态`
+        );
       }
     },
   },
@@ -1208,14 +1260,21 @@ export default {
     try {
       const state = bridge?.getWidgetState?.() || {};
       const reports = state?.reports && typeof state.reports === 'object' ? state.reports : {};
-      if (meta?.side === 'char' && meta?.targetCharName) {
-        const rep = reports[`char::${meta.targetCharName}`];
+      const side = String(meta?.side || bridge?.side || '').trim();
+      const charName = String(
+        meta?.charName || meta?.targetCharName || bridge?.targetCharName || ''
+      ).trim();
+
+      if (side === 'char') {
+        if (!charName) return null;
+        const rep = reports[`char::${charName}`];
         if (rep && Number.isFinite(Number(rep.sensitivityScore))) {
           return `${rep.sensitivityScore}`;
         }
         return null;
       }
-      if (meta?.side === 'user') {
+
+      if (side === 'user') {
         const stat = bridge?.getStatData?.() || {};
         const unwrap = (v) =>
           Array.isArray(v) && v.length === 2 && typeof v[1] === 'string' ? v[0] : v;
@@ -1224,7 +1283,9 @@ export default {
         if (rep && Number.isFinite(Number(rep.sensitivityScore))) {
           return `${rep.sensitivityScore}`;
         }
+        return null;
       }
+
       const count = Object.keys(reports).length;
       return count > 0 ? count : null;
     } catch (err) {
@@ -1253,8 +1314,9 @@ export default {
       return /性转女|女体|化女/.test(desc);
     };
 
-    // 仅给工坊沙盒预设角色提供演示档案；实机新角色或非预设角色严格留空待扫
+    // 仅给工坊沙盒预设角色提供演示档案；真实 SillyTavern 宿主环境一律短路返回 null，实机新角色严格留空待扫
     const buildSandboxDemoReport = (target) => {
+      if (Boolean(globalThis?.SillyTavern?.getContext)) return null;
       if (!target) return null;
       const isSandboxPreset =
         (target.side === 'char' &&
@@ -1681,13 +1743,17 @@ export default {
         { title: '亲昵侍奉经验', data: exp.intimacy || {} },
         { title: '灵肉交合与绝顶计数', data: exp.union || {} },
         { title: '调教境遇与心防印记', data: exp.discipline || {} },
-        {
-          title: isFemaleUserTarget ? '女修主角孕育记录' : '孕育印记',
-          data: {
-            怀孕次数: report?.pregnancyCount ?? exp.pregnancy?.怀孕次数 ?? 0,
-            孕育历时: report?.pregnancyStatus || exp.pregnancy?.孕育历时 || '未孕',
-          },
-        },
+        ...(isFemaleUserTarget
+          ? [
+              {
+                title: '女修主角孕育记录',
+                data: {
+                  怀孕次数: report?.pregnancyCount ?? exp.pregnancy?.怀孕次数 ?? 0,
+                  孕育历时: report?.pregnancyStatus || exp.pregnancy?.孕育历时 || '未孕',
+                },
+              },
+            ]
+          : []),
       ];
       const logs = Array.isArray(report?.trainingLogs) ? report.trainingLogs : [];
       return `
@@ -1865,13 +1931,14 @@ export default {
       }
     };
 
-    const renderWideModal = () => {
+    const renderWideModal = (forceInitial = false) => {
       const bodyEl = localUi.modalBodyEl;
-      if (!bodyEl || !bodyEl.isConnected) return;
+      if (!bodyEl || (!forceInitial && !bodyEl.isConnected)) return;
       const maskEl = bodyEl.closest?.('.nyp-widget-submodal-mask');
-      const modeCls = currentCtx?.isMobileMode ? 'is-mobile-mode' : 'is-desktop-mode';
+      const isMob = Boolean(currentCtx?.isMobileMode ?? bridge?.isMobile);
+      const modeCls = isMob ? 'is-mobile-mode' : 'is-desktop-mode';
       if (maskEl) {
-        maskEl.setAttribute('data-dqyd-mode', currentCtx?.isMobileMode ? 'mobile' : 'desktop');
+        maskEl.setAttribute('data-dqyd-mode', isMob ? 'mobile' : 'desktop');
       }
       const stat = bridge.getStatData() || {};
       const state = bridge.getWidgetState() || {};
@@ -1969,7 +2036,7 @@ export default {
           };
           boundClickHandler = onModalClick;
           bodyEl.addEventListener('click', onModalClick);
-          renderWideModal();
+          renderWideModal(true);
         },
         onClose() {
           if (boundBodyEl && boundClickHandler) {
