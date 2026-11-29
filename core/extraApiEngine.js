@@ -159,6 +159,125 @@ export function sanitizeExtraApiForPublic(raw) {
   };
 }
 
+/**
+ * Returns a concise human-readable channel label for tooltips and status banners.
+ * @param {string} provider
+ */
+export function getExtraApiProviderLabel(provider) {
+  switch (String(provider || '').trim()) {
+    case 'openai':
+      return 'OpenAI 兼容 (openai)';
+    case 'gemini':
+      return 'Gemini 原生 (gemini)';
+    case 'vertex':
+      return 'Vertex AI 原生 (vertex)';
+    case 'st-native':
+    default:
+      return '酒馆原生 (st-native)';
+  }
+}
+
+/**
+ * Validates whether an `extraApi` config satisfies the minimum real dispatch requirements
+ * of its chosen provider without blocking legitimate keyless local/proxy setups:
+ *  - `st-native`: always ready
+ *  - `openai`: requires non-empty `baseUrl` and `model` (keyless local Ollama/LM Studio/proxy allowed)
+ *  - `gemini`: requires non-empty `apiKey` when using default official endpoint (custom proxy `baseUrl` allows empty key)
+ *  - `vertex`:
+ *      * `express`: requires non-empty `apiKey` unless a custom proxy `baseUrl` is configured
+ *      * `gcp`: requires `projectId` (or `project_id` embedded inside `vertexServiceAccountJson`)
+ *               plus valid auth credential (`vertexServiceAccountJson` or `vertexAccessToken`/`apiKey`)
+ *
+ * @param {any} rawCfg
+ * @returns {{ ready: boolean, provider: string, missingFields: string[], reason: string }}
+ */
+export function validateExtraApiCredentials(rawCfg) {
+  const cfg = normalizeExtraApiConfig(rawCfg);
+  const missingFields = [];
+
+  if (cfg.provider === 'st-native') {
+    return { ready: true, provider: 'st-native', missingFields: [], reason: '' };
+  }
+
+  if (cfg.provider === 'openai') {
+    if (!cfg.baseUrl) missingFields.push('接口地址 Base URL');
+    if (!cfg.model) missingFields.push('模型名称');
+    if (missingFields.length > 0) {
+      return {
+        ready: false,
+        provider: 'openai',
+        missingFields,
+        reason: `OpenAI 兼容通道缺少必填项：${missingFields.join('、')}，已保持「随 AI 直出」，请先在「⚙ 枢机」完成配置`,
+      };
+    }
+    return { ready: true, provider: 'openai', missingFields: [], reason: '' };
+  }
+
+  if (cfg.provider === 'gemini') {
+    if (!cfg.apiKey && !cfg.baseUrl) {
+      missingFields.push('Gemini API Key（或自定义反代 Base URL）');
+      return {
+        ready: false,
+        provider: 'gemini',
+        missingFields,
+        reason: 'Gemini 原生通道缺少 API Key（官方地址必填；如使用免密反代请填写 Base URL），已保持「随 AI 直出」',
+      };
+    }
+    return { ready: true, provider: 'gemini', missingFields: [], reason: '' };
+  }
+
+  if (cfg.provider === 'vertex') {
+    if (cfg.vertexAuthMode === 'express') {
+      if (!cfg.apiKey && !cfg.baseUrl) {
+        missingFields.push('Vertex Express API Key（或自定义原生反代 Base URL）');
+        return {
+          ready: false,
+          provider: 'vertex',
+          missingFields,
+          reason: 'Vertex AI Express 模式缺少 API Key（如使用免密原生反代请填写 Base URL），已保持「随 AI 直出」',
+        };
+      }
+      return { ready: true, provider: 'vertex', missingFields: [], reason: '' };
+    }
+
+    // Standard GCP Project Mode
+    let effectiveProjectId = cfg.vertexProjectId;
+    if (cfg.vertexAuthType === 'service-account') {
+      if (!cfg.vertexServiceAccountJson) {
+        missingFields.push('Service Account JSON');
+      } else {
+        try {
+          const parsedSa = parseVertexServiceAccountJson(cfg.vertexServiceAccountJson);
+          if (!effectiveProjectId && parsedSa.projectId) {
+            effectiveProjectId = parsedSa.projectId;
+          }
+        } catch (err) {
+          missingFields.push(err?.message || '合法的 Service Account JSON');
+        }
+      }
+    } else {
+      const tok = cfg.vertexAccessToken || cfg.apiKey;
+      if (!tok) {
+        missingFields.push('OAuth2 Access Token');
+      }
+    }
+    if (!effectiveProjectId) {
+      missingFields.push('GCP Project ID');
+    }
+    if (missingFields.length > 0) {
+      return {
+        ready: false,
+        provider: 'vertex',
+        missingFields,
+        reason: `Vertex AI 标准 GCP 模式缺少必填项：${missingFields.join('、')}，已保持「随 AI 直出」`,
+      };
+    }
+    return { ready: true, provider: 'vertex', missingFields: [], reason: '' };
+  }
+
+  return { ready: true, provider: cfg.provider, missingFields: [], reason: '' };
+}
+
 function normalizeVertexHostOrigin(rawBaseUrl, vertexAuthMode, vertexLocation) {
   const trimmed = String(rawBaseUrl || '').trim();
   if (trimmed) {

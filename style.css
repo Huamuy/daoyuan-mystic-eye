@@ -97,6 +97,59 @@
   letter-spacing: 0.02em;
 }
 
+#dyq-ext-settings-root .dyq-output-mode-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+#dyq-ext-settings-root .dyq-output-mode-lbl {
+  font-size: 12px;
+  color: var(--dyq-text-secondary);
+}
+
+#dyq-ext-settings-root .dyq-output-mode-seg {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  padding: 3px;
+  border-radius: 7px;
+  border: 1px solid var(--dyq-border-subtle);
+  background: rgba(7, 14, 14, 0.72);
+}
+
+#dyq-ext-settings-root .dyq-output-mode-btn {
+  cursor: pointer;
+  min-height: 34px;
+  padding: 4px 10px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dyq-text-secondary);
+  font-family: var(--dyq-font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out;
+}
+
+#dyq-ext-settings-root .dyq-output-mode-btn:hover {
+  color: var(--dyq-text-primary);
+  background: rgba(212, 179, 122, 0.1);
+}
+
+#dyq-ext-settings-root .dyq-output-mode-btn.is-active {
+  border-color: rgba(212, 179, 122, 0.56);
+  background: rgba(212, 179, 122, 0.18);
+  color: var(--dyq-gold);
+}
+
+#dyq-ext-settings-root .dyq-output-mode-btn.is-active.is-extra {
+  border-color: rgba(90, 210, 186, 0.58);
+  background: rgba(90, 210, 186, 0.16);
+  color: #5ad2ba;
+}
+
 #dyq-ext-settings-root .dyq-api-model-row {
   display: flex;
   gap: 6px;

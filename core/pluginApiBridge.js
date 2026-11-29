@@ -7,7 +7,11 @@
  * never exposing raw API keys, Vertex access tokens, or Service Account JSONs.
  */
 
-import { sanitizeExtraApiForPublic } from './extraApiEngine.js';
+import {
+  normalizeExtraApiConfig,
+  sanitizeExtraApiForPublic,
+  validateExtraApiCredentials,
+} from './extraApiEngine.js';
 import {
   normalizePromptManagerConfig,
   sanitizePromptManagerForExport,
@@ -189,11 +193,92 @@ export function createPluginApiBridge({ win, adapter, hud }) {
       const settings = adapter?.getSettings?.() || adapter?.getSnapshot?.()?.settings || {};
       return sanitizeExtraApiForPublic(settings.extraApi);
     },
+    getOutputMode: () => {
+      if (typeof adapter?.getOutputMode === 'function') {
+        return adapter.getOutputMode();
+      }
+      const settings = adapter?.getSettings?.() || adapter?.getSnapshot?.()?.settings || {};
+      return Boolean(settings.extraApi?.enabled) ? 'extra-api' : 'main-chat';
+    },
+    setOutputMode: (mode, opts = {}) => {
+      const targetMode = mode === 'extra-api' ? 'extra-api' : 'main-chat';
+      let res = null;
+      if (typeof adapter?.setOutputMode === 'function') {
+        res = adapter.setOutputMode(targetMode, opts);
+      } else {
+        const cur = normalizeExtraApiConfig(
+          adapter?.getSettings?.()?.extraApi || adapter?.getSnapshot?.()?.settings?.extraApi
+        );
+        const merged =
+          opts?.draftExtraApi && typeof opts.draftExtraApi === 'object'
+            ? normalizeExtraApiConfig({ ...cur, ...opts.draftExtraApi })
+            : cur;
+        if (targetMode === 'extra-api') {
+          const check = validateExtraApiCredentials(merged);
+          if (!check.ready) {
+            if (!opts?.silent) adapter?.notifyHost?.('warning', check.reason);
+            res = {
+              ok: false,
+              switched: false,
+              mode: api.getOutputMode(),
+              openConfigHub: true,
+              triggeredAnalysis: false,
+              missingFields: check.missingFields,
+              reason: check.reason,
+              message: check.reason,
+            };
+          } else {
+            const next = normalizeExtraApiConfig({ ...merged, enabled: true, autoParseOnMissing: true });
+            adapter?.onUpdateSettings?.({ extraApi: next });
+            res = {
+              ok: true,
+              switched: true,
+              mode: 'extra-api',
+              openConfigHub: false,
+              triggeredAnalysis: false,
+              missingFields: [],
+              extraApi: sanitizeExtraApiForPublic(next),
+            };
+          }
+        } else {
+          const next = normalizeExtraApiConfig({ ...merged, enabled: false });
+          adapter?.onUpdateSettings?.({ extraApi: next });
+          res = {
+            ok: true,
+            switched: true,
+            mode: 'main-chat',
+            openConfigHub: false,
+            triggeredAnalysis: false,
+            missingFields: [],
+            extraApi: sanitizeExtraApiForPublic(next),
+          };
+        }
+      }
+      if (res?.openConfigHub && opts?.autoOpenHub !== false) {
+        hud?.openDrawer?.();
+        hud?.openApiPopover?.('api');
+      }
+      hud?.syncTopbarControls?.();
+      emit('output-mode', {
+        mode: api.getOutputMode(),
+        switched: Boolean(res?.switched),
+        openConfigHub: Boolean(res?.openConfigHub),
+        triggeredAnalysis: Boolean(res?.triggeredAnalysis),
+      });
+      if (res?.switched) {
+        emit('settings', {
+          extraApi: api.getApiConfig(),
+          outputMode: api.getOutputMode(),
+        });
+      }
+      return res;
+    },
     updateApiConfig: (partial) => {
       if (!partial || typeof partial !== 'object') return api.getApiConfig();
       const current = adapter?.getSettings?.()?.extraApi || adapter?.getSnapshot?.()?.settings?.extraApi || {};
       const next = { ...current, ...partial };
       adapter?.onUpdateSettings?.({ extraApi: next });
+      hud?.syncTopbarControls?.();
       emit('settings', { extraApi: sanitizeExtraApiForPublic(next) });
       return api.getApiConfig();
     },

@@ -16,9 +16,12 @@
 import { loadPortraitManager } from './chunkLoader.js';
 import {
   createExtraApiEngine,
+  getExtraApiProviderLabel,
   invokeSilentStGeneration,
   normalizeExtraApiConfig,
   parseExtraModelSidecarOutput,
+  sanitizeExtraApiForPublic,
+  validateExtraApiCredentials,
 } from './extraApiEngine.js';
 import {
   DEFAULT_EXTENSION_SETTINGS,
@@ -900,6 +903,7 @@ export function createStHostAdapter(opts = {}) {
     getL2WidgetsPromptAddon,
     getWidgetHostDeps: buildWidgetHostDeps,
     getStContext,
+    getTavernHelper: () => win?.TavernHelper || null,
     onSidecarParsed: (parsed, meta = {}) => {
       const ctx = getStContext();
       const resolved = resolveLatestValidFloorSnapshot(ctx);
@@ -951,6 +955,120 @@ export function createStHostAdapter(opts = {}) {
       isExtraAnalysis: isExtraAnalysis || mvuExtraAnalysisLock || extraApiEngine.isRunning(),
       useTransientPromptManager: true,
     });
+  }
+
+  /**
+   * Returns the unified sidecar output mode derived directly from `extraApi.enabled`.
+   * @returns {'main-chat' | 'extra-api'}
+   */
+  function getOutputMode() {
+    const api = normalizeExtraApiConfig(getSettings().extraApi);
+    return api.enabled ? 'extra-api' : 'main-chat';
+  }
+
+  /**
+   * Atomically switches between `'main-chat'` (随 AI 直出) and `'extra-api'` (额外 API 输出),
+   * merging optional unsaved form drafts, validating provider readiness before switching,
+   * syncing prompt suppression/restoration immediately, and silently completing the current
+   * floor if it lacks sidecar data.
+   *
+   * @param {'main-chat' | 'extra-api'} targetMode
+   * @param {{
+   *   draftExtraApi?: Record<string, any> | null,
+   *   silent?: boolean,
+   *   triggerMissingAnalysis?: boolean,
+   * }} [opts]
+   */
+  function setOutputMode(targetMode, opts = {}) {
+    const nextMode = targetMode === 'extra-api' ? 'extra-api' : 'main-chat';
+    const curSaved = normalizeExtraApiConfig(getSettings().extraApi);
+    const mergedCfg =
+      opts?.draftExtraApi && typeof opts.draftExtraApi === 'object'
+        ? normalizeExtraApiConfig({ ...curSaved, ...opts.draftExtraApi })
+        : curSaved;
+
+    if (nextMode === 'main-chat') {
+      const nextApi = normalizeExtraApiConfig({ ...mergedCfg, enabled: false });
+      saveSettings({ extraApi: nextApi });
+      syncPrompt(false);
+      for (const cb of settingsListeners) {
+        try {
+          cb({ extraApi: nextApi, outputMode: 'main-chat' });
+        } catch {
+          // ignore
+        }
+      }
+      return {
+        ok: true,
+        switched: true,
+        mode: 'main-chat',
+        openConfigHub: false,
+        triggeredAnalysis: false,
+        missingFields: [],
+        extraApi: sanitizeExtraApiForPublic(nextApi),
+        message: '已切换为「随 AI 直出」：主对话将一并输出侧车洞察',
+      };
+    }
+
+    // Switching to 'extra-api': validate channel readiness BEFORE mutating `enabled`
+    const check = validateExtraApiCredentials(mergedCfg);
+    if (!check.ready) {
+      if (!opts?.silent) {
+        notifyHost('warning', check.reason);
+      }
+      return {
+        ok: false,
+        switched: false,
+        mode: getOutputMode(),
+        openConfigHub: true,
+        triggeredAnalysis: false,
+        missingFields: check.missingFields,
+        reason: check.reason,
+        message: check.reason,
+      };
+    }
+
+    const nextApi = normalizeExtraApiConfig({
+      ...mergedCfg,
+      enabled: true,
+      autoParseOnMissing: true,
+    });
+    saveSettings({ extraApi: nextApi });
+    syncPrompt(false);
+    for (const cb of settingsListeners) {
+      try {
+        cb({ extraApi: nextApi, outputMode: 'extra-api' });
+      } catch {
+        // ignore
+      }
+    }
+
+    let triggeredAnalysis = false;
+    const snap = getSnapshot();
+    if (
+      opts?.triggerMissingAnalysis !== false &&
+      snap.activeOnDaoyuan &&
+      !snap.hasCurrentFloorSidecar
+    ) {
+      triggeredAnalysis = true;
+      void extraApiEngine.runSidecarAnalysis({ force: false }).catch(() => {
+        // errors are already reported via extraApiEngine status listeners
+      });
+    }
+
+    const chanLabel = getExtraApiProviderLabel(nextApi.provider);
+    return {
+      ok: true,
+      switched: true,
+      mode: 'extra-api',
+      openConfigHub: false,
+      triggeredAnalysis,
+      missingFields: [],
+      extraApi: sanitizeExtraApiForPublic(nextApi),
+      message: triggeredAnalysis
+        ? `已切换为「额外 API 输出」（${chanLabel}），并已静默补全当前楼层洞察`
+        : `已切换为「额外 API 输出」（${chanLabel}），主对话核心协议已自动抑制`,
+    };
   }
 
   /**
@@ -1266,6 +1384,8 @@ export function createStHostAdapter(opts = {}) {
       }
       return flag;
     },
+    getOutputMode,
+    setOutputMode,
     fetchExtraApiModels: (overrideCfg) => extraApiEngine.fetchAvailableModels(overrideCfg),
     testExtraApiConnection: (overrideCfg) => extraApiEngine.testConnection(overrideCfg),
     runExtraSidecarAnalysis: (runOpts) => extraApiEngine.runSidecarAnalysis(runOpts),

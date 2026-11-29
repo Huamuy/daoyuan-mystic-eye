@@ -139,6 +139,17 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
 
     if (chkApiEnabled) chkApiEnabled.checked = Boolean(api.enabled);
     if (chkApiAuto) chkApiAuto.checked = Boolean(api.autoParseOnMissing);
+    const btnModeMain = panelEl.querySelector('#dyq-output-mode-main');
+    const btnModeExtra = panelEl.querySelector('#dyq-output-mode-extra');
+    if (btnModeMain) {
+      btnModeMain.classList.toggle('is-active', !api.enabled);
+      btnModeMain.setAttribute('aria-pressed', !api.enabled ? 'true' : 'false');
+    }
+    if (btnModeExtra) {
+      btnModeExtra.classList.toggle('is-active', Boolean(api.enabled));
+      btnModeExtra.classList.toggle('is-extra', Boolean(api.enabled));
+      btnModeExtra.setAttribute('aria-pressed', api.enabled ? 'true' : 'false');
+    }
     if (selProvider) selProvider.value = api.provider;
     if (inpBaseUrl && doc.activeElement !== inpBaseUrl) inpBaseUrl.value = api.baseUrl;
     if (inpApiKey && doc.activeElement !== inpApiKey) inpApiKey.value = api.apiKey;
@@ -330,9 +341,64 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
     hudInstance.refresh().then(syncFormFromSettings);
   };
 
+  const readDrawerDraftExtraApi = () => {
+    const cur = normalizeExtraApiConfig(adapter.getSnapshot()?.settings?.extraApi);
+    const prov = String(panelEl.querySelector('#dyq-api-provider')?.value || cur.provider || 'st-native');
+    const isVertex = prov === 'vertex';
+    const baseUrl = String(
+      (isVertex
+        ? panelEl.querySelector('#dyq-vertex-base-url')?.value
+        : panelEl.querySelector('#dyq-api-base-url')?.value) ?? cur.baseUrl
+    ).trim();
+    const apiKey = String(
+      (isVertex
+        ? panelEl.querySelector('#dyq-vertex-express-key')?.value
+        : panelEl.querySelector('#dyq-api-key')?.value) ?? ''
+    ).trim();
+    const model = String(panelEl.querySelector('#dyq-api-model')?.value ?? cur.model).trim();
+    const timeoutVal = Number(panelEl.querySelector('#dyq-api-timeout')?.value);
+    const vertexMode = String(panelEl.querySelector('#dyq-vertex-mode')?.value || cur.vertexMode || 'express');
+    const vertexAuthType = String(panelEl.querySelector('#dyq-vertex-auth-type')?.value || cur.vertexAuthType || 'service-account');
+    const vertexProjectId = String(panelEl.querySelector('#dyq-vertex-project-id')?.value ?? cur.vertexProjectId).trim();
+    const vertexLocation = String(panelEl.querySelector('#dyq-vertex-location')?.value || cur.vertexLocation || 'global').trim() || 'global';
+    const vertexServiceAccountJson = String(panelEl.querySelector('#dyq-vertex-sa-json')?.value ?? '').trim();
+    const vertexAccessToken = String(panelEl.querySelector('#dyq-vertex-access-token')?.value ?? '').trim();
+    return normalizeExtraApiConfig({
+      ...cur,
+      provider: prov,
+      baseUrl,
+      apiKey: apiKey || cur.apiKey,
+      model,
+      timeoutSec: Number.isFinite(timeoutVal) ? timeoutVal : cur.timeoutSec,
+      vertexMode,
+      vertexAuthType,
+      vertexProjectId,
+      vertexLocation,
+      vertexServiceAccountJson: vertexServiceAccountJson || cur.vertexServiceAccountJson,
+      vertexAccessToken: vertexAccessToken || cur.vertexAccessToken,
+    });
+  };
+
   const onClick = async (ev) => {
     const btn = ev.target.closest('button');
     if (!btn) return;
+    if (btn.hasAttribute('data-dyq-output-mode')) {
+      const targetMode = btn.getAttribute('data-dyq-output-mode') === 'extra-api' ? 'extra-api' : 'main-chat';
+      const draftExtraApi = readDrawerDraftExtraApi();
+      const res =
+        typeof adapter.setOutputMode === 'function'
+          ? adapter.setOutputMode(targetMode, { draftExtraApi })
+          : null;
+      syncFormFromSettings();
+      hudInstance.syncTopbarControls?.();
+      if (res?.switched) {
+        setApiStatusLine(res.message || (targetMode === 'extra-api' ? '已切换为额外 API 输出' : '已切换为随 AI 直出'), 'ok');
+        void hudInstance.refresh();
+      } else if (res?.reason || res?.message) {
+        setApiStatusLine(res.reason || res.message, 'error');
+      }
+      return;
+    }
     if (btn.id === 'dyq-ext-toggle-hud') {
       hudInstance.toggleMinimized();
     } else if (btn.id === 'dyq-ext-reset-coords') {
@@ -543,6 +609,14 @@ export async function bootDaoyuanMysticEyeExtension() {
       adapter.onExtraApiStatusChange((status) => {
         hud.handleExtraApiStatusChange?.(status);
         apiBridge.emit('extra-api-status', status);
+      })
+    );
+  }
+  if (typeof adapter.onSettingsChanged === 'function') {
+    unbinders.push(
+      adapter.onSettingsChanged(() => {
+        hud.syncTopbarControls?.();
+        settingsBinding?.updateStatus?.();
       })
     );
   }
