@@ -6,8 +6,8 @@
  *  - 8 项原卡标准气运全量门控（兼容 `真·` 前缀并自动排除被压制项）：
  *      淫纹刻印 / 淫纹画家 / 强制着装 / 淫纹诅咒 / 淫纹共鸣 / 血脉污染 / 精液印记 / 爱液作画
  *  - 收录图鉴全部 32 枚常规淫纹 + 第 33 枚天命专属「淫纹诅咒」，每枚配精绘内联 SVG 矢量符印
- *  - 常规达成条件后严格单枚永久不可逆；男主「强制着装」可无门槛添加/覆写单枚；
- *    「精液印记（满10枚）」与「爱液作画（连续高潮3次）」支持消耗破限叠加、替换与消除常规淫纹
+ *  - 常规达成条件后严格单枚永久不可逆；女主自身持「淫纹刻印/淫纹画家」可无门槛自铭1枚永久淫纹；
+ *    男主「强制着装」可无门槛添加/覆写单枚；「精液印记（满10枚）」与「爱液作画（连续高潮3次）」支持无上限破限叠加、替换与消除常规淫纹
  *  - 女主「淫纹共鸣」自动聚合本插件已刻与 stat_data 野生持纹女修，支持快感共享与隔空交合
  *  - 「血脉污染」保留原效果，展示并同步已受污染的作用对象名录
  *  - SillyTavern 实机零演示污染短路 + `floorNum >= Number(meta.messageId)` 级联楼层回滚
@@ -15,7 +15,7 @@
  */
 export default {
   id: 'feiyin-lingqi',
-  version: '1.0.1',
+  version: '1.0.2',
   title: '绯印灵契',
   icon: '纹',
   side: 'both',
@@ -342,7 +342,8 @@ export default {
       width: 100%;
     }
     .dyw-fylq-btn-row > .dyw-fylq-btn {
-      flex: 1 1 112px;
+      flex: 1 1 104px;
+      max-width: 100%;
     }
 
     /* 待办提示横幅（main-chat 模式） */
@@ -361,36 +362,40 @@ export default {
       line-height: 1.45;
     }
 
-    /* 已刻淫纹铭牌 */
+    /* 已刻淫纹铭牌（窄栏弹性防横向溢出） */
     .dyw-fylq-crest-row {
       display: flex;
       align-items: flex-start;
-      gap: 10px;
+      flex-wrap: wrap;
+      gap: 8px 10px;
       padding: 8px 0;
       border-top: 1px solid var(--nyp-topbar-border, rgba(198, 174, 126, 0.16));
+      width: 100%;
     }
     .dyw-fylq-crest-row:first-of-type {
       border-top: none;
       padding-top: 2px;
     }
     .dyw-fylq-sigil-box {
-      flex: 0 0 64px;
-      width: 64px;
-      height: 54px;
+      flex: 0 0 56px;
+      width: 56px;
+      height: 48px;
       display: flex;
       align-items: center;
       justify-content: center;
       border-radius: 8px;
       border: 1px solid rgba(217, 72, 107, 0.34);
       background: rgba(18, 10, 18, 0.56);
+      overflow: hidden;
     }
     .dyw-fylq-sigil-box svg {
-      width: 56px;
-      height: 46px;
+      width: 48px;
+      height: 40px;
       display: block;
     }
     .dyw-fylq-crest-info {
-      flex: 1 1 120px;
+      flex: 1 1 130px;
+      min-width: 0;
       display: flex;
       flex-direction: column;
       gap: 3px;
@@ -431,12 +436,13 @@ export default {
       background: linear-gradient(90deg, #b68a3e 0%, #ebd08f 100%);
     }
 
-    /* 输入控件 */
+    /* 输入控件（窄槽省略截断防 scrollWidth 溢出） */
     .dyw-fylq-field {
       display: flex;
       flex-direction: column;
       gap: 4px;
       width: 100%;
+      min-width: 0;
     }
     .dyw-fylq-label {
       font-size: 12px;
@@ -446,6 +452,8 @@ export default {
     .dyw-fylq-input,
     .dyw-fylq-select {
       width: 100%;
+      max-width: 100%;
+      min-width: 0;
       min-height: 40px;
       padding: 7px 10px;
       border-radius: 7px;
@@ -455,6 +463,8 @@ export default {
       font-size: 12.5px;
       line-height: 1.4;
       outline: none;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .dyw-fylq-input:focus,
     .dyw-fylq-select:focus {
@@ -467,9 +477,11 @@ export default {
       flex-wrap: wrap;
       gap: 6px;
       width: 100%;
+      max-width: 100%;
     }
     .dyw-fylq-tab {
       min-height: 36px;
+      max-width: 100%;
       padding: 5px 10px;
       border-radius: 6px;
       border: 1px solid var(--nyp-border, rgba(198, 174, 126, 0.28));
@@ -480,6 +492,8 @@ export default {
       cursor: pointer;
       white-space: normal;
       word-break: break-word;
+      overflow-wrap: anywhere;
+      text-align: left;
     }
     .dyw-fylq-tab.is-active {
       border-color: rgba(217, 72, 107, 0.65);
@@ -721,7 +735,7 @@ export default {
     scope: 'both',
     depth: 1,
     schemaHint:
-      '{"contracts":{"角色名":{"crests":[{"crestId":"qingyu","crestName":"情欲","bodyPart":"小腹丹田"}],"semenMarks":0,"semenMarksDelta":0,"consecutiveOrgasms":0,"currentPartner":"无或交合对象名","pleasurePercent":0,"pleasureState":"平静","sexCount":0,"orgasmCount":0}},"heroState":{"consecutiveOrgasms":0,"consecutiveOrgasmsDelta":0,"curseIrrigatedToday":false},"bloodlineTargets":[{"targetName":"受染男修名","realmOrRole":"境界或身份","note":"血脉烙印简述"}]}',
+      '{"contracts":{"角色名":{"crests":[{"crestId":"qingyu","crestName":"情欲","bodyPart":"小腹丹田"}],"semenMarks":0,"semenMarksDelta":0,"consecutiveOrgasms":0,"currentPartner":"无或交合对象名","pleasurePercent":0,"pleasureState":"平静","sexCount":0,"orgasmCount":0}},"heroState":{"crests":[{"crestId":"qingyu","crestName":"情欲","bodyPart":"小腹丹田"}],"consecutiveOrgasms":0,"consecutiveOrgasmsDelta":0,"curseIrrigatedToday":false,"sexCount":0,"orgasmCount":0},"bloodlineTargets":[{"targetName":"受染男修名","realmOrRole":"境界或身份","note":"血脉烙印简述"}]}',
     buildContext(bridge) {
       const unwrap = (v) =>
         Array.isArray(v) && v.length === 2 && typeof v[1] === 'string' ? v[0] : v;
@@ -733,8 +747,31 @@ export default {
         if (use && /未激活|已耗尽|失效|封印|禁用/.test(use)) return true;
         return false;
       };
+      const formatCrestList = (list, countersObj) => {
+        if (!Array.isArray(list) || list.length === 0) return '未刻纹';
+        return list
+          .map((sl) => {
+            const p = sl.customParams || {};
+            const tags = [];
+            if (p.phrase1 || p.phrase2) {
+              tags.push(`短句:好色「${p.phrase1 || '-'}」|服从「${p.phrase2 || '-'}」`);
+            }
+            if (p.task) tags.push(`24h任务:${p.task}`);
+            if (p.command) tags.push(`敕令:${p.command}`);
+            if (sl.crestId === 'shuju_tongji' || sl.crestName === '数据统计') {
+              tags.push(
+                `体表计数:交合${Number(countersObj?.sexCount || 0)}次/高潮${Number(countersObj?.orgasmCount || 0)}次`
+              );
+            }
+            const extra = tags.length > 0 ? `[${tags.join(';')}]` : '';
+            return `${sl.crestName}(${sl.bodyPart || '小腹丹田'}${extra})`;
+          })
+          .join('+');
+      };
+
       const stat = typeof bridge?.getStatData === 'function' ? bridge.getStatData() : {};
       const st = typeof bridge?.getWidgetState === 'function' ? bridge.getWidgetState() : {};
+      const heroName = String(unwrap(stat?.主角?.姓名) || '主角').trim();
       const qy = unwrap(stat?.主角?.气运) || {};
       const activeNames = Object.entries(qy)
         .filter(([k, v]) => k && !k.startsWith('$') && !isSuppressed(unwrap(v)))
@@ -760,27 +797,19 @@ export default {
             Number(c.semenMarks || 0) > 0 ||
             c.currentPartner)
       );
+      const heroCrests = Array.isArray(st?.heroState?.crests) ? st.heroState.crests : [];
+
+      if (heroCrests.length > 0) {
+        lines.push(
+          `主角自身已铭刻永久淫纹（${heroName} · 共${heroCrests.length}枚）：${formatCrestList(heroCrests, st?.heroState)}`
+        );
+      }
+
       if (activeContracts.length > 0) {
         const summary = activeContracts
           .slice(0, 10)
           .map((c) => {
-            const crestTxt =
-              Array.isArray(c.crests) && c.crests.length > 0
-                ? c.crests
-                    .map((sl) => {
-                      const p = sl.customParams || {};
-                      const extra =
-                        p.phrase1 || p.phrase2
-                          ? `[短句:${p.phrase1 || '-'}|${p.phrase2 || '-'}]`
-                          : p.task
-                            ? `[任务:${p.task}]`
-                            : p.command
-                              ? `[敕令:${p.command}]`
-                              : '';
-                      return `${sl.crestName}(${sl.bodyPart || '小腹丹田'}${extra})`;
-                    })
-                    .join('+')
-                : '未刻纹';
+            const crestTxt = formatCrestList(c.crests, c);
             const extras = [];
             if (Number(c.semenMarks || 0) > 0) extras.push(`精印${c.semenMarks}/10`);
             if (c.currentPartner) extras.push(`交合对象:${c.currentPartner}`);
@@ -789,7 +818,7 @@ export default {
           })
           .join('；');
         lines.push(`当前持纹与灵液契约：${summary}`);
-      } else {
+      } else if (heroCrests.length === 0) {
         lines.push('当前尚无已刻淫纹契约。');
       }
 
@@ -814,9 +843,9 @@ export default {
       '{{widget_context}}',
       '本轮待结算玩家指令：{{widget_pending}}',
       '核心铁律：',
-      '1. 已烙印的常规淫纹一旦刻成即永久不可常规更改或祛除，正文必须如实兑现其身心规则；仅男主「强制着装」可无门槛添纹/覆写单枚，或消耗10枚「精液印记」/连续高潮3次「爱液作画」方可叠加、替换或消除常规淫纹；「淫纹诅咒」不可手选添加。',
+      '1. 已烙印的常规淫纹（含女主对自身铭刻的永久淫纹）一旦刻成即永久不可常规更改或祛除，正文必须如实兑现其身心规则；仅男主「强制着装」可无门槛添纹/覆写单枚，或消耗10枚「精液印记」/连续高潮3次「爱液作画」方可无上限叠加、替换或消除常规淫纹；「淫纹诅咒」不可手选添加。',
       '2. 若「本轮待结算玩家指令」为空，且本轮正文未发生新刻纹、灵纹触发、精液印记/连潮爱液变动、共鸣快感/交合对象变化或血脉污染新增，严禁输出 l2Widgets["{{widget_id}}"] 字段（保持 0 输出 Token）。',
-      '3. 仅当本轮有指令或状态变动时，在侧车 l2Widgets["{{widget_id}}"] 中按精简 JSON 回传变动字段：{{widget_schema}}',
+      '3. 仅当本轮有指令或状态变动时，在侧车 l2Widgets["{{widget_id}}"] 中按精简 JSON 回传变动字段（主角自身契纹与计数请归入 heroState）：{{widget_schema}}',
     ].join('\n'),
   },
 
@@ -927,16 +956,14 @@ export default {
         }
         if (!incomingRaw) return current;
 
-        const filtered = incomingRaw
-          .filter((s) => {
-            if (!s || typeof s !== 'object') return false;
-            const rid = String(s.crestId || '').trim();
-            const rname = String(s.crestName || '').trim();
-            if (!rid && !rname) return false;
-            if (rid === 'yinwen_zuzhou' || rname === '淫纹诅咒') return false;
-            return true;
-          })
-          .slice(0, 4);
+        const filtered = incomingRaw.filter((s) => {
+          if (!s || typeof s !== 'object') return false;
+          const rid = String(s.crestId || '').trim();
+          const rname = String(s.crestName || '').trim();
+          if (!rid && !rname) return false;
+          if (rid === 'yinwen_zuzhou' || rname === '淫纹诅咒') return false;
+          return true;
+        });
 
         if (filtered.length === 0 && current.length > 0) {
           return current;
@@ -1027,10 +1054,42 @@ export default {
             CONTRACT_SIGNAL_KEYS.some((k) => obj[k] !== undefined)
         );
 
+      const heroRawName = String(unwrap(stat?.主角?.姓名) || '').trim();
+      const heroNormName = normalizeVariant(heroRawName);
+      const isHeroTargetKey = (rawKey) => {
+        const raw = String(rawKey || '').trim();
+        if (!raw) return false;
+        if (/^user::/i.test(raw)) return true;
+        const clean = raw.replace(/^char::/i, '').replace(/^user::/i, '').trim();
+        if (!clean) return false;
+        if (clean === '主角' || clean.toLowerCase() === 'hero' || clean.toLowerCase() === 'user') {
+          return true;
+        }
+        if (heroRawName && clean === heroRawName) return true;
+        if (heroNormName && normalizeVariant(clean) === heroNormName) return true;
+        return false;
+      };
+
+      const mergeIntoExtractedHero = (patch) => {
+        if (!patch || typeof patch !== 'object') return;
+        extractedHero = {
+          ...(extractedHero || {}),
+          ...patch,
+        };
+      };
+
       const ingestContractEntry = (rawName, val) => {
         if (!val || typeof val !== 'object') return;
+        if (isHeroTargetKey(rawName) || isHeroTargetKey(val.targetName)) {
+          mergeIntoExtractedHero(val);
+          return;
+        }
         const targetName = resolveCanonicalName(val.targetName || rawName);
         if (!targetName) return;
+        if (isHeroTargetKey(targetName)) {
+          mergeIntoExtractedHero(val);
+          return;
+        }
         extractedContracts[targetName] = {
           ...(extractedContracts[targetName] || {}),
           ...val,
@@ -1179,6 +1238,8 @@ export default {
           crests: [],
           consecutiveOrgasms: 0,
           curseIrrigatedToday: false,
+          sexCount: 0,
+          orgasmCount: 0,
           ...(cur.heroState || {}),
         };
         if (extractedHero) {
@@ -1195,6 +1256,12 @@ export default {
           }
           if (typeof extractedHero.curseIrrigatedToday === 'boolean') {
             nextHero.curseIrrigatedToday = extractedHero.curseIrrigatedToday;
+          }
+          if (extractedHero.sexCount != null && Number.isFinite(Number(extractedHero.sexCount))) {
+            nextHero.sexCount = Math.max(0, Math.round(Number(extractedHero.sexCount)));
+          }
+          if (extractedHero.orgasmCount != null && Number.isFinite(Number(extractedHero.orgasmCount))) {
+            nextHero.orgasmCount = Math.max(0, Math.round(Number(extractedHero.orgasmCount)));
           }
           if (Array.isArray(extractedHero.crests) || extractedHero.crestId || extractedHero.crestName) {
             nextHero.crests = mergeNormalizedCrests(nextHero.crests, extractedHero);
@@ -1275,6 +1342,8 @@ export default {
             crests: [],
             consecutiveOrgasms: 0,
             curseIrrigatedToday: false,
+            sexCount: 0,
+            orgasmCount: 0,
             ...JSON.parse(JSON.stringify(baseline.heroState || {})),
           },
           bloodlineTargets: JSON.parse(JSON.stringify(baseline.bloodlineTargets || [])),
@@ -1286,13 +1355,12 @@ export default {
   },
 
   mount(rootEl, bridge, ctx) {
-    let liveBridge = bridge;
     let liveCtx = ctx && typeof ctx === 'object' ? ctx : {};
 
-    const getSide = () => String(liveCtx?.side || liveBridge?.side || 'char');
+    const getSide = () => String(liveCtx?.side || bridge?.side || 'char');
     const getTargetCharName = () =>
-      String(liveCtx?.charName || liveCtx?.targetCharName || liveBridge?.targetCharName || '').trim();
-    const getIsMobile = () => Boolean(liveCtx?.isMobileMode ?? liveBridge?.isMobile);
+      String(liveCtx?.charName || liveCtx?.targetCharName || bridge?.targetCharName || '').trim();
+    const getIsMobile = () => Boolean(liveCtx?.isMobileMode ?? bridge?.isMobile);
     const getDebugForceUnlock = () => Boolean(liveCtx?.debugForceUnlock);
 
     // ===== 1. 32 常规淫纹 + 第 33 枚专属「淫纹诅咒」完整图鉴与精绘内联 SVG =====
@@ -1641,7 +1709,7 @@ export default {
 
     const getOutputMode = () => {
       try {
-        const m = typeof liveBridge?.getOutputMode === 'function' ? liveBridge.getOutputMode() : 'main-chat';
+        const m = typeof bridge?.getOutputMode === 'function' ? bridge.getOutputMode() : 'main-chat';
         return m === 'extra-api' ? 'extra-api' : 'main-chat';
       } catch (err) {
         console.warn('[feiyin-lingqi] getOutputMode fallback:', err);
@@ -1655,19 +1723,29 @@ export default {
     };
 
     // 仅工坊沙盒初始化预览态；酒馆实机环境强制返回纯净空态，严禁预置假淫纹
+    const normalizeHeroState = (hs) =>
+      hs && typeof hs === 'object'
+        ? {
+            crests: Array.isArray(hs.crests) ? hs.crests : [],
+            consecutiveOrgasms: Number(hs.consecutiveOrgasms || 0),
+            curseIrrigatedToday: Boolean(hs.curseIrrigatedToday),
+            sexCount: Number(hs.sexCount || 0),
+            orgasmCount: Number(hs.orgasmCount || 0),
+          }
+        : {
+            crests: [],
+            consecutiveOrgasms: 0,
+            curseIrrigatedToday: false,
+            sexCount: 0,
+            orgasmCount: 0,
+          };
+
     const ensureWidgetState = (stat) => {
-      const raw = liveBridge.getWidgetState() || {};
+      const raw = bridge.getWidgetState() || {};
       if (isRealSillyTavernHost()) {
         return {
           contracts: raw.contracts && typeof raw.contracts === 'object' ? raw.contracts : {},
-          heroState:
-            raw.heroState && typeof raw.heroState === 'object'
-              ? {
-                  crests: Array.isArray(raw.heroState.crests) ? raw.heroState.crests : [],
-                  consecutiveOrgasms: Number(raw.heroState.consecutiveOrgasms || 0),
-                  curseIrrigatedToday: Boolean(raw.heroState.curseIrrigatedToday),
-                }
-              : { crests: [], consecutiveOrgasms: 0, curseIrrigatedToday: false },
+          heroState: normalizeHeroState(raw.heroState),
           bloodlineTargets: Array.isArray(raw.bloodlineTargets) ? raw.bloodlineTargets : [],
           floorSnapshots: raw.floorSnapshots && typeof raw.floorSnapshots === 'object' ? raw.floorSnapshots : {},
           lastKnownChatId: raw.lastKnownChatId,
@@ -1678,14 +1756,7 @@ export default {
       if (raw.seededVersion === 'v1' || raw.contracts) {
         return {
           contracts: raw.contracts && typeof raw.contracts === 'object' ? raw.contracts : {},
-          heroState:
-            raw.heroState && typeof raw.heroState === 'object'
-              ? {
-                  crests: Array.isArray(raw.heroState.crests) ? raw.heroState.crests : [],
-                  consecutiveOrgasms: Number(raw.heroState.consecutiveOrgasms || 0),
-                  curseIrrigatedToday: Boolean(raw.heroState.curseIrrigatedToday),
-                }
-              : { crests: [], consecutiveOrgasms: 0, curseIrrigatedToday: false },
+          heroState: normalizeHeroState(raw.heroState),
           bloodlineTargets: Array.isArray(raw.bloodlineTargets) ? raw.bloodlineTargets : [],
           floorSnapshots: raw.floorSnapshots && typeof raw.floorSnapshots === 'object' ? raw.floorSnapshots : {},
           lastKnownChatId: raw.lastKnownChatId,
@@ -1698,7 +1769,7 @@ export default {
       if (!isWorkshopPreset) {
         return {
           contracts: {},
-          heroState: { crests: [], consecutiveOrgasms: 0, curseIrrigatedToday: false },
+          heroState: normalizeHeroState(null),
           bloodlineTargets: [],
           floorSnapshots: {},
         };
@@ -1733,6 +1804,8 @@ export default {
           crests: [],
           consecutiveOrgasms: 2,
           curseIrrigatedToday: false,
+          sexCount: 0,
+          orgasmCount: 0,
         },
         bloodlineTargets: [
           {
@@ -1744,7 +1817,7 @@ export default {
         ],
         floorSnapshots: {},
       };
-      liveBridge.setWidgetState(seeded);
+      bridge.setWidgetState(seeded);
       return seeded;
     };
 
@@ -1899,7 +1972,7 @@ export default {
     };
 
     const saveWithRollbackSnapshot = (mutator) => {
-      liveBridge.setWidgetState((prev) => {
+      bridge.setWidgetState((prev) => {
         const cur = prev && typeof prev === 'object' ? prev : {};
         const { chatId, floorNum } = resolveLiveChatAndFloor(cur);
         const snaps =
@@ -1925,7 +1998,7 @@ export default {
           contracts: JSON.parse(JSON.stringify(cur.contracts || {})),
           heroState: JSON.parse(
             JSON.stringify(
-              cur.heroState || { crests: [], consecutiveOrgasms: 0, curseIrrigatedToday: false }
+              normalizeHeroState(cur.heroState)
             )
           ),
           bloodlineTargets: JSON.parse(JSON.stringify(cur.bloodlineTargets || [])),
@@ -1947,11 +2020,11 @@ export default {
     const dispatchAction = async (record, forceImmediate = false) => {
       const mode = getOutputMode();
       const immediate = forceImmediate || mode === 'extra-api';
-      const res = await liveBridge.enqueueAction(record, { immediate });
+      const res = await bridge.enqueueAction(record, { immediate });
       if (!immediate) {
-        liveBridge.notify('info', `已挂入下轮主对话：${record.summary || record.text}`);
+        bridge.notify('info', `已挂入下轮主对话：${record.summary || record.text}`);
       } else {
-        liveBridge.notify('success', `已触发即时推演：${record.summary || record.text}`);
+        bridge.notify('success', `已触发即时推演：${record.summary || record.text}`);
       }
       render();
       return res;
@@ -1969,7 +2042,10 @@ export default {
       } = opts;
 
       const modalTitleMap = {
-        engrave: `挑选并烙印淫纹 · ${targetName}`,
+        engrave:
+          targetScope === 'user'
+            ? `挑选并永久自铭淫纹 · ${targetName}`
+            : `挑选并烙印淫纹 · ${targetName}`,
         forced_garment: `强制着装破限绘纹 · ${targetName}`,
         semen_stack: `消耗10枚精液印记 · 叠加新纹（${targetName}）`,
         semen_replace: `消耗10枚精液印记 · 替换淫纹（${targetName}）`,
@@ -1979,7 +2055,7 @@ export default {
 
       const isReplaceMode =
         mode === 'forced_garment' || mode === 'semen_replace' || mode === 'love_replace';
-      const curState = ensureWidgetState(liveBridge.getStatData() || {});
+      const curState = ensureWidgetState(bridge.getStatData() || {});
       const existingCrests =
         targetScope === 'user'
           ? Array.isArray(curState.heroState?.crests)
@@ -2010,7 +2086,7 @@ export default {
           if (typeof modalApi?.close === 'function') {
             modalApi.close();
           } else {
-            liveBridge.closeSubModal?.();
+            bridge.closeSubModal?.();
           }
         };
 
@@ -2263,7 +2339,7 @@ export default {
           if (ev.target.closest('[data-fylq-modal-confirm]')) {
             const picked = CREST_BY_ID.get(selectedCrestId);
             if (!picked || picked.exclusiveCurse) {
-              liveBridge.notify('warning', '淫纹诅咒为天命专属，不可手动选择');
+              bridge.notify('warning', '淫纹诅咒为天命专属，不可手动选择');
               return;
             }
             const customParams = {};
@@ -2293,22 +2369,21 @@ export default {
             saveWithRollbackSnapshot((draft) => {
               if (targetScope === 'user') {
                 const hs = draft.heroState;
-                if (mode === 'love_stack' || mode === 'love_replace') {
+                if (mode === 'engrave') {
+                  if (hs.crests.length >= 1) {
+                    failReason = '自身已永久铭刻常规淫纹，常规手段不可更改';
+                    return null;
+                  }
+                  hs.crests = [newSlot];
+                } else if (mode === 'love_stack' || mode === 'love_replace') {
                   if (Number(hs.consecutiveOrgasms || 0) < 3) {
                     failReason = '连续高潮爱液不足 3 次';
                     return null;
                   }
-                }
-                if (mode === 'love_stack') {
-                  if (hs.crests.length >= 4) {
-                    failReason = '单人淫纹槽位已达上限（4枚）';
-                    return null;
-                  }
                   hs.consecutiveOrgasms = Math.max(0, Number(hs.consecutiveOrgasms) - 3);
-                  hs.crests.push(newSlot);
-                } else if (mode === 'love_replace') {
-                  hs.consecutiveOrgasms = Math.max(0, Number(hs.consecutiveOrgasms) - 3);
-                  if (hs.crests.length > 0) {
+                  if (mode === 'love_stack') {
+                    hs.crests.push(newSlot);
+                  } else if (hs.crests.length > 0) {
                     const idx = Math.max(0, Math.min(selectedSlotIndex, hs.crests.length - 1));
                     replacedOldName = hs.crests[idx]?.crestName || '';
                     hs.crests[idx] = newSlot;
@@ -2354,10 +2429,6 @@ export default {
                   failReason = '该目标体内精液印记不足 10 枚';
                   return null;
                 }
-                if (mode === 'semen_stack' && rec.crests.length >= 4) {
-                  failReason = '单角色淫纹槽位已达上限（4枚）';
-                  return null;
-                }
                 rec.semenMarks = Math.max(0, Number(rec.semenMarks) - 10);
                 if (mode === 'semen_stack') {
                   rec.crests.push(newSlot);
@@ -2371,10 +2442,6 @@ export default {
               } else if (mode === 'love_stack' || mode === 'love_replace') {
                 if (Number(draft.heroState.consecutiveOrgasms || 0) < 3) {
                   failReason = '连续高潮爱液不足 3 次';
-                  return null;
-                }
-                if (mode === 'love_stack' && rec.crests.length >= 4) {
-                  failReason = '单角色淫纹槽位已达上限（4枚）';
                   return null;
                 }
                 draft.heroState.consecutiveOrgasms = Math.max(
@@ -2398,14 +2465,14 @@ export default {
             });
 
             if (!applied) {
-              liveBridge.notify('warning', failReason || '执行条件未满足');
+              bridge.notify('warning', failReason || '执行条件未满足');
               return;
             }
 
             closeModal();
 
             const verbMap = {
-              engrave: '永久烙印',
+              engrave: targetScope === 'user' ? '永久自铭' : '永久烙印',
               forced_garment: '发动强制着装添改',
               semen_stack: '消耗10枚精液印记叠加',
               semen_replace: '消耗10枚精液印记替换',
@@ -2422,15 +2489,24 @@ export default {
                     ? `（敕令：${customParams.command}）`
                     : '';
 
+            const summaryText =
+              targetScope === 'user'
+                ? `${targetName}在自身${verbMap[mode] || '自铭'}「${picked.name}」${replaceSuffix}`
+                : `对${targetName}${verbMap[mode] || '烙印'}「${picked.name}」${replaceSuffix}`;
+            const detailText =
+              targetScope === 'user'
+                ? `女主「${targetName}」催动「${sourceFortune}」，于自身${selectedBodyPart}${verbMap[mode] || '自铭'}淫纹【${picked.name}】${replaceSuffix}${extraTxt}。规则：${picked.desc}`
+                : `通过「${sourceFortune}」对「${targetName}」的${selectedBodyPart}${verbMap[mode] || '烙印'}淫纹【${picked.name}】${replaceSuffix}${extraTxt}。规则：${picked.desc}`;
+
             await dispatchAction({
-              kind: mode,
+              kind: targetScope === 'user' && mode === 'engrave' ? 'user_engrave' : mode,
               targetName,
               crestId: picked.id,
               crestName: picked.name,
               bodyPart: selectedBodyPart,
               sourceFortune,
-              summary: `对${targetName}${verbMap[mode] || '烙印'}「${picked.name}」${replaceSuffix}`,
-              text: `通过「${sourceFortune}」对「${targetName}」的${selectedBodyPart}${verbMap[mode] || '烙印'}淫纹【${picked.name}】${replaceSuffix}${extraTxt}。规则：${picked.desc}`,
+              summary: summaryText,
+              text: detailText,
             });
           }
         });
@@ -2438,7 +2514,7 @@ export default {
         renderModal();
       };
 
-      liveBridge.openSubModal({
+      bridge.openSubModal({
         title: modalTitleMap[mode] || `绯印灵契图鉴 · ${targetName}`,
         render: renderModalBody,
         mount: renderModalBody,
@@ -2457,7 +2533,7 @@ export default {
           if (typeof modalApi?.close === 'function') {
             modalApi.close();
           } else {
-            liveBridge.closeSubModal?.();
+            bridge.closeSubModal?.();
           }
         };
 
@@ -2535,7 +2611,7 @@ export default {
         renderRemoveView();
       };
 
-      liveBridge.openSubModal({
+      bridge.openSubModal({
         title: `指定消除常规淫纹 · ${targetName}`,
         render: renderRemoveBody,
         mount: renderRemoveBody,
@@ -2587,7 +2663,7 @@ export default {
       });
 
       if (failReason) {
-        liveBridge.notify('warning', failReason);
+        bridge.notify('warning', failReason);
         return false;
       }
       const costText = act === 'semen_remove' ? '消耗10枚精液印记' : '消耗连续高潮3次爱液';
@@ -2606,6 +2682,7 @@ export default {
     let bloodlineDraftName = '';
     let bloodlineDraftRole = '';
     let orderDraftBySlot = {};
+    let heroOrderDraftBySlot = {};
 
     const render = () => {
       // SillyTavern 焦点防抖保护：用户正在本组件内输入时不重绘覆盖光标
@@ -2619,7 +2696,7 @@ export default {
         return;
       }
 
-      const stat = liveBridge.getStatData() || {};
+      const stat = bridge.getStatData() || {};
       const state = ensureWidgetState(stat);
       const fortunes = getActiveFortunesMap(stat);
       const hero = unwrap(stat?.主角) || {};
@@ -2629,7 +2706,7 @@ export default {
       const side = getSide();
       const debugForce = getDebugForceUnlock();
       const outputMode = getOutputMode();
-      const pending = typeof liveBridge.getPendingActions === 'function' ? liveBridge.getPendingActions() : [];
+      const pending = typeof bridge.getPendingActions === 'function' ? bridge.getPendingActions() : [];
 
       if (!rootWrap) {
         rootWrap = document.createElement('div');
@@ -2852,11 +2929,11 @@ export default {
                 <div class="dyw-fylq-bar-fill dyw-fylq-bar-fill-gold" style="transform:scaleX(${Math.min(1, semenMarks / 10).toFixed(3)})"></div>
               </div>
               <div class="dyw-fylq-meta">
-                消耗 10 枚精液印记可破限执行 1 次叠加新纹（突破单枚上限）、替换或消除常规淫纹。
+                消耗 10 枚精液印记可破限无限叠加新纹、替换或消除常规淫纹。
               </div>
               <div class="dyw-fylq-btn-row">
                 <button type="button" class="dyw-fylq-btn" data-fylq-act="add_semen_mark">+1 凝结精印</button>
-                <button type="button" class="dyw-fylq-btn dyw-fylq-btn-primary" data-fylq-act="semen_stack" ${semenMarks >= 10 && crests.length < 4 ? '' : 'disabled'}>耗10印·叠加新纹</button>
+                <button type="button" class="dyw-fylq-btn dyw-fylq-btn-primary" data-fylq-act="semen_stack" ${semenMarks >= 10 ? '' : 'disabled'}>耗10印·叠加新纹</button>
                 <button type="button" class="dyw-fylq-btn dyw-fylq-btn-gold" data-fylq-act="semen_replace" ${semenMarks >= 10 && crests.length > 0 ? '' : 'disabled'}>耗10印·替换淫纹</button>
                 <button type="button" class="dyw-fylq-btn dyw-fylq-btn-danger" data-fylq-act="semen_remove" ${semenMarks >= 10 && crests.length > 0 ? '' : 'disabled'}>耗10印·消除淫纹</button>
               </div>
@@ -2875,11 +2952,11 @@ export default {
                 <div class="dyw-fylq-bar-fill" style="transform:scaleX(${Math.min(1, loveOrgasms / 3).toFixed(3)})"></div>
               </div>
               <div class="dyw-fylq-meta">
-                集满并消耗连续高潮 3 次的爱液，可破限叠加新纹、替换或消除该目标的常规淫纹。
+                集满并消耗连续高潮 3 次的爱液，可破限无限叠加新纹、替换或消除该目标的常规淫纹。
               </div>
               <div class="dyw-fylq-btn-row">
                 <button type="button" class="dyw-fylq-btn" data-fylq-act="add_love_orgasm">+1 采撷高潮爱液</button>
-                <button type="button" class="dyw-fylq-btn dyw-fylq-btn-primary" data-fylq-act="love_stack" ${loveOrgasms >= 3 && crests.length < 4 ? '' : 'disabled'}>耗3潮爱液·叠加</button>
+                <button type="button" class="dyw-fylq-btn dyw-fylq-btn-primary" data-fylq-act="love_stack" ${loveOrgasms >= 3 ? '' : 'disabled'}>耗3潮爱液·叠加</button>
                 <button type="button" class="dyw-fylq-btn dyw-fylq-btn-gold" data-fylq-act="love_replace" ${loveOrgasms >= 3 && crests.length > 0 ? '' : 'disabled'}>耗3潮爱液·替换</button>
                 <button type="button" class="dyw-fylq-btn dyw-fylq-btn-danger" data-fylq-act="love_remove" ${loveOrgasms >= 3 && crests.length > 0 ? '' : 'disabled'}>耗3潮爱液·消除</button>
               </div>
@@ -2940,48 +3017,124 @@ export default {
           `
             : '';
 
+        const canHeroRegularEngrave =
+          heroIsFemale &&
+          (fortunes.hasKeyin ||
+            fortunes.hasPainter ||
+            (debugForce && !fortunes.hasLoveJuice && !fortunes.hasCurse && !fortunes.hasResonance && !fortunes.hasBloodline));
+        const heroPrimaryFortuneLabel = fortunes.hasPainter
+          ? '淫纹画家'
+          : fortunes.hasKeyin
+            ? '淫纹刻印'
+            : fortunes.hasLoveJuice
+              ? '爱液作画'
+              : '自身契纹';
+
+        const heroSelfCrestHtml =
+          heroIsFemale &&
+          (canHeroRegularEngrave || fortunes.hasLoveJuice || heroCrests.length > 0)
+            ? `
+            <div class="dyw-fylq-section">
+              <div class="dyw-fylq-sec-hd">
+                <span class="dyw-fylq-sec-title">自身灵纹契约档案</span>
+                <span class="dyw-fylq-sec-sub">${esc(heroPrimaryFortuneLabel)}</span>
+              </div>
+              ${
+                heroCrests.length === 0
+                  ? `
+                  <div class="dyw-fylq-empty">
+                    ${
+                      canHeroRegularEngrave
+                        ? '当前自身尚未铭刻常规淫纹。<span class="dyw-fylq-tone-jade">女修自铭无门槛，随时可刻</span>；刻成后常规手段不可更改、不可祛除。'
+                        : '当前自身尚未铭刻常规淫纹，可通过下方「爱液作画」消耗连续高潮 3 次爱液为自身绘刻。'
+                    }
+                  </div>
+                  ${
+                    canHeroRegularEngrave
+                      ? `<button type="button" class="dyw-fylq-btn dyw-fylq-btn-primary dyw-fylq-btn-full" data-fylq-act="open_user_engrave">✦ 挑选并永久自铭淫纹（32图鉴）</button>`
+                      : ''
+                  }
+                `
+                  : `
+                  <div class="dyw-fylq-meta">
+                    自身契约：<span class="dyw-fylq-tone-crimson">已入髓固化（${heroCrests.length}枚）</span> · 常规手段不可更改或祛除
+                  </div>
+                  ${heroCrests
+                    .map((sl, idx) => {
+                      const c = CREST_BY_ID.get(sl.crestId) || CREST_BY_NAME.get(sl.crestName) || CREST_CATALOG[0];
+                      const p = sl.customParams || {};
+                      const paramSummary =
+                        c.paramType === 'triggerPhrases'
+                          ? `好色短句：${p.phrase1 || '未设'} · 服从短句：${p.phrase2 || '未设'}`
+                          : c.paramType === 'timedTask'
+                            ? `24h任务：${p.task || '未指定（触发陌生人爱抚惩罚）'}`
+                            : c.paramType === 'singleCommand'
+                              ? `当前敕令：${p.command || '待下达'}`
+                              : c.paramType === 'bodyCounters'
+                                ? `体表显化计数：交合 ${Number(state.heroState?.sexCount || 0)} 次 · 高潮 ${Number(state.heroState?.orgasmCount || 0)} 次`
+                                : '';
+
+                      const heroOrderControlHtml =
+                        c.paramType === 'timedTask' || c.paramType === 'singleCommand'
+                          ? `
+                          <div class="dyw-fylq-field">
+                            <input class="dyw-fylq-input" data-fylq-hero-order-input="${idx}" type="text" value="${esc(heroOrderDraftBySlot[idx] || '')}" placeholder="${
+                              c.paramType === 'timedTask' ? '设定自身24小时任务...' : '设定自身单一命令/改写...'
+                            }" />
+                            <button type="button" class="dyw-fylq-btn dyw-fylq-btn-gold" data-fylq-act="user_issue_order" data-slot-idx="${idx}">
+                              设定自身「${esc(c.name)}」敕令
+                            </button>
+                          </div>
+                        `
+                          : c.paramType === 'triggerPhrases'
+                            ? `
+                          <div class="dyw-fylq-btn-row">
+                            <button type="button" class="dyw-fylq-btn dyw-fylq-btn-gold" data-fylq-act="user_fire_trigger" data-slot-idx="${idx}" data-phrase-num="1">触发好色短句</button>
+                            <button type="button" class="dyw-fylq-btn dyw-fylq-btn-gold" data-fylq-act="user_fire_trigger" data-slot-idx="${idx}" data-phrase-num="2">触发服从短句</button>
+                          </div>
+                        `
+                            : '';
+
+                      return `
+                        <div class="dyw-fylq-crest-row">
+                          <div class="dyw-fylq-sigil-box">${renderSigilSvg(c, '#e35d7f')}</div>
+                          <div class="dyw-fylq-crest-info">
+                            <div class="dyw-fylq-crest-name">${esc(c.name)}</div>
+                            <div class="dyw-fylq-crest-kv">${esc(sl.bodyPart || '小腹丹田')} · ${esc(sl.sourceFortune || '淫纹刻印')}</div>
+                            <div class="dyw-fylq-crest-desc">${esc(c.desc)}</div>
+                            ${paramSummary ? `<div class="dyw-fylq-crest-kv dyw-fylq-tone-gold">${esc(paramSummary)}</div>` : ''}
+                            ${heroOrderControlHtml}
+                          </div>
+                        </div>
+                      `;
+                    })
+                    .join('')}
+                `
+              }
+            </div>
+          `
+            : '';
+
         const heroLoveJuiceHtml =
-          heroIsFemale && (fortunes.hasLoveJuice || heroCrests.length > 0)
+          heroIsFemale && fortunes.hasLoveJuice
             ? `
             <div class="dyw-fylq-section dyw-fylq-section-essence">
               <div class="dyw-fylq-sec-hd">
-                <span class="dyw-fylq-sec-title">自身契纹与爱液灵墨</span>
+                <span class="dyw-fylq-sec-title">爱液作画 · 连潮灵墨破限</span>
                 <span class="dyw-fylq-sec-sub dyw-fylq-tone-crimson">连潮高潮 ${loveOrgasms} / 3 次</span>
               </div>
               <div class="dyw-fylq-bar-track">
                 <div class="dyw-fylq-bar-fill" style="transform:scaleX(${Math.min(1, loveOrgasms / 3).toFixed(3)})"></div>
               </div>
-              ${
-                heroCrests.length > 0
-                  ? heroCrests
-                      .map((sl) => {
-                        const c = CREST_BY_ID.get(sl.crestId) || CREST_BY_NAME.get(sl.crestName) || CREST_CATALOG[0];
-                        return `
-                          <div class="dyw-fylq-crest-row">
-                            <div class="dyw-fylq-sigil-box">${renderSigilSvg(c, '#e35d7f')}</div>
-                            <div class="dyw-fylq-crest-info">
-                              <div class="dyw-fylq-crest-name">${esc(c.name)}</div>
-                              <div class="dyw-fylq-crest-kv">${esc(sl.bodyPart || '小腹丹田')} · ${esc(sl.sourceFortune || '爱液作画')}</div>
-                              <div class="dyw-fylq-crest-desc">${esc(c.desc)}</div>
-                            </div>
-                          </div>
-                        `;
-                      })
-                      .join('')
-                  : '<div class="dyw-fylq-meta">可消耗连续高潮 3 次的爱液为自己或左栏目标叠加、替换或消除常规淫纹。</div>'
-              }
-              ${
-                fortunes.hasLoveJuice
-                  ? `
-                  <div class="dyw-fylq-btn-row">
-                    <button type="button" class="dyw-fylq-btn" data-fylq-act="add_love_orgasm">+1 采撷高潮爱液</button>
-                    <button type="button" class="dyw-fylq-btn dyw-fylq-btn-primary" data-fylq-act="user_love_stack" ${loveOrgasms >= 3 && heroCrests.length < 4 ? '' : 'disabled'}>耗3潮·自绘叠加</button>
-                    <button type="button" class="dyw-fylq-btn dyw-fylq-btn-gold" data-fylq-act="user_love_replace" ${loveOrgasms >= 3 && heroCrests.length > 0 ? '' : 'disabled'}>耗3潮·自绘替换</button>
-                    <button type="button" class="dyw-fylq-btn dyw-fylq-btn-danger" data-fylq-act="user_love_remove" ${loveOrgasms >= 3 && heroCrests.length > 0 ? '' : 'disabled'}>耗3潮·自绘消除</button>
-                  </div>
-                `
-                  : ''
-              }
+              <div class="dyw-fylq-meta">
+                集满并消耗连续高潮 3 次的爱液，可破限无限叠加新纹、替换或消除自身常规淫纹。
+              </div>
+              <div class="dyw-fylq-btn-row">
+                <button type="button" class="dyw-fylq-btn" data-fylq-act="add_love_orgasm">+1 采撷高潮爱液</button>
+                <button type="button" class="dyw-fylq-btn dyw-fylq-btn-primary" data-fylq-act="user_love_stack" ${loveOrgasms >= 3 ? '' : 'disabled'}>耗3潮·自绘叠加</button>
+                <button type="button" class="dyw-fylq-btn dyw-fylq-btn-gold" data-fylq-act="user_love_replace" ${loveOrgasms >= 3 && heroCrests.length > 0 ? '' : 'disabled'}>耗3潮·自绘替换</button>
+                <button type="button" class="dyw-fylq-btn dyw-fylq-btn-danger" data-fylq-act="user_love_remove" ${loveOrgasms >= 3 && heroCrests.length > 0 ? '' : 'disabled'}>耗3潮·自绘消除</button>
+              </div>
             </div>
           `
             : '';
@@ -3070,8 +3223,8 @@ export default {
           : '';
 
         const fallbackUserHint =
-          !heroCurseHtml && !heroLoveJuiceHtml && !resonanceHtml && !bloodlineHtml
-            ? '<div class="dyw-fylq-section"><div class="dyw-fylq-empty">请在左栏选择在场角色进行灵纹烙印，或激活「淫纹诅咒 / 淫纹共鸣 / 爱液作画 / 血脉污染」以开启右栏总枢功能。</div></div>'
+          !heroCurseHtml && !heroSelfCrestHtml && !heroLoveJuiceHtml && !resonanceHtml && !bloodlineHtml
+            ? '<div class="dyw-fylq-section"><div class="dyw-fylq-empty">请在左栏选择在场角色进行灵纹烙印，或激活「淫纹刻印 / 淫纹画家 / 淫纹诅咒 / 淫纹共鸣 / 爱液作画 / 血脉污染」以开启右栏总枢功能。</div></div>'
             : '';
 
         rootWrap.innerHTML = `
@@ -3085,6 +3238,7 @@ export default {
           </div>
           ${pendingBannerHtml}
           ${heroCurseHtml}
+          ${heroSelfCrestHtml}
           ${heroLoveJuiceHtml}
           ${resonanceHtml}
           ${bloodlineHtml}
@@ -3099,6 +3253,12 @@ export default {
           orderDraftBySlot[idx] = e.target.value;
         });
       });
+      rootWrap.querySelectorAll('[data-fylq-hero-order-input]').forEach((el) => {
+        el.addEventListener('input', (e) => {
+          const idx = el.getAttribute('data-fylq-hero-order-input');
+          heroOrderDraftBySlot[idx] = e.target.value;
+        });
+      });
       const blNameEl = rootWrap.querySelector('[data-fylq-bl="name"]');
       if (blNameEl) blNameEl.addEventListener('input', (e) => { bloodlineDraftName = e.target.value; });
       const blRoleEl = rootWrap.querySelector('[data-fylq-bl="role"]');
@@ -3110,21 +3270,21 @@ export default {
       const btn = ev.target.closest('[data-fylq-act]');
       if (!btn || btn.disabled) return;
       const act = btn.getAttribute('data-fylq-act');
-      const stat = liveBridge.getStatData() || {};
+      const stat = bridge.getStatData() || {};
       const state = ensureWidgetState(stat);
       const fortunes = getActiveFortunesMap(stat);
       const charName = getTargetCharName();
       const heroName = String(unwrap(stat?.主角?.姓名) || '主角').trim();
 
       if (act === 'clear_pending') {
-        liveBridge.clearPendingActions();
-        liveBridge.notify('info', '已撤回本轮挂起的灵纹待办');
+        bridge.clearPendingActions();
+        bridge.notify('info', '已撤回本轮挂起的灵纹待办');
         render();
         return;
       }
 
       if (act === 'sync_pending_now') {
-        const list = liveBridge.getPendingActions();
+        const list = bridge.getPendingActions();
         const latest = list[list.length - 1];
         if (!latest) return;
         const combinedText = list
@@ -3133,7 +3293,7 @@ export default {
           .join('\n');
         const combinedSummary =
           list.length > 1 ? `静默即时同步 ${list.length} 项灵纹待办` : latest.summary || '静默即时同步';
-        liveBridge.clearPendingActions();
+        bridge.clearPendingActions();
         await dispatchAction(
           {
             kind: latest.kind || 'sync_now',
@@ -3152,6 +3312,22 @@ export default {
           mode: 'engrave',
           targetScope: 'char',
           targetName: charName,
+          sourceFortune: src,
+        });
+        return;
+      }
+
+      if (act === 'open_user_engrave') {
+        const hero = unwrap(stat?.主角) || {};
+        if (!isFemaleEntity(hero?.性别, hero, false)) {
+          bridge.notify('warning', '仅女修主角支持对自身铭刻常规淫纹');
+          return;
+        }
+        const src = fortunes.hasPainter ? '淫纹画家' : '淫纹刻印';
+        openCrestCodexModal({
+          mode: 'engrave',
+          targetScope: 'user',
+          targetName: heroName,
           sourceFortune: src,
         });
         return;
@@ -3187,7 +3363,7 @@ export default {
           draft.contracts[key] = rec;
           return draft;
         });
-        liveBridge.notify('success', `${charName} 体内精液印记 +1`);
+        bridge.notify('success', `${charName} 体内精液印记 +1`);
         render();
         return;
       }
@@ -3197,7 +3373,7 @@ export default {
           draft.heroState.consecutiveOrgasms = Number(draft.heroState.consecutiveOrgasms || 0) + 1;
           return draft;
         });
-        liveBridge.notify('success', '采撷连续高潮爱液 +1');
+        bridge.notify('success', '采撷连续高潮爱液 +1');
         render();
         return;
       }
@@ -3250,7 +3426,7 @@ export default {
               ? state.contracts[`char::${charName}`].crests
               : [];
         if (currentCrests.length === 0) {
-          liveBridge.notify('warning', '当前没有可消除的常规淫纹');
+          bridge.notify('warning', '当前没有可消除的常规淫纹');
           return;
         }
         const explicitIdxAttr = btn.getAttribute('data-slot-idx');
@@ -3272,7 +3448,7 @@ export default {
         const idx = Number(btn.getAttribute('data-slot-idx') || 0);
         const text = String(orderDraftBySlot[idx] || '').trim();
         if (!text) {
-          liveBridge.notify('warning', '请先输入具体任务或敕令内容');
+          bridge.notify('warning', '请先输入具体任务或敕令内容');
           return;
         }
         let crestTitle = '命令';
@@ -3314,12 +3490,57 @@ export default {
         return;
       }
 
+      if (act === 'user_issue_order') {
+        const idx = Number(btn.getAttribute('data-slot-idx') || 0);
+        const text = String(heroOrderDraftBySlot[idx] || '').trim();
+        if (!text) {
+          bridge.notify('warning', '请先输入自身任务或敕令内容');
+          return;
+        }
+        let crestTitle = '命令';
+        saveWithRollbackSnapshot((draft) => {
+          const hs = draft.heroState;
+          if (hs && Array.isArray(hs.crests) && hs.crests[idx]) {
+            crestTitle = hs.crests[idx].crestName || '命令';
+            const c = CREST_BY_ID.get(hs.crests[idx].crestId);
+            hs.crests[idx].customParams = {
+              ...(hs.crests[idx].customParams || {}),
+              ...(c?.paramType === 'timedTask' ? { task: text } : { command: text }),
+            };
+          }
+          return draft;
+        });
+        heroOrderDraftBySlot[idx] = '';
+        await dispatchAction({
+          kind: 'user_issue_order',
+          targetName: heroName,
+          summary: `${heroName}为自身设定「${crestTitle}」敕令`,
+          text: `女主「${heroName}」催动自身铭刻的【${crestTitle}】淫纹并立下敕令：「${text}」。受灵纹绝对法则反制，自身身心必须严格遵从执行。`,
+        });
+        return;
+      }
+
+      if (act === 'user_fire_trigger') {
+        const idx = Number(btn.getAttribute('data-slot-idx') || 0);
+        const num = btn.getAttribute('data-phrase-num') === '2' ? 2 : 1;
+        const sl = state.heroState?.crests?.[idx];
+        const phrase = num === 1 ? sl?.customParams?.phrase1 || '第一短句' : sl?.customParams?.phrase2 || '第二短句';
+        const effectDesc = num === 1 ? '略微变得更加好色' : '略微变得更加服从';
+        await dispatchAction({
+          kind: 'user_fire_trigger',
+          targetName: heroName,
+          summary: `触发${heroName}自身短句「${phrase}」`,
+          text: `女主「${heroName}」听闻或低念自身【触发】淫纹绑定的短句「${phrase}」，自身绯纹骤然发烫微震，心神与道躯不由自主地${effectDesc}。`,
+        });
+        return;
+      }
+
       if (act === 'toggle_curse_irrigation') {
         saveWithRollbackSnapshot((draft) => {
           draft.heroState.curseIrrigatedToday = !draft.heroState.curseIrrigatedToday;
           return draft;
         });
-        liveBridge.notify('info', '已更新淫纹诅咒今日阳精灌溉状态');
+        bridge.notify('info', '已更新淫纹诅咒今日阳精灌溉状态');
         render();
         return;
       }
@@ -3365,7 +3586,7 @@ export default {
       if (act === 'add_bloodline') {
         const name = bloodlineDraftName.trim();
         if (!name) {
-          liveBridge.notify('warning', '请填写受血脉污染的男修姓名');
+          bridge.notify('warning', '请填写受血脉污染的男修姓名');
           return;
         }
         const role = bloodlineDraftRole.trim() || '受染男修';
@@ -3383,7 +3604,7 @@ export default {
         });
         bloodlineDraftName = '';
         bloodlineDraftRole = '';
-        liveBridge.notify('success', `已登记血脉污染作用对象：${name}`);
+        bridge.notify('success', `已登记血脉污染作用对象：${name}`);
         render();
         return;
       }
@@ -3404,7 +3625,7 @@ export default {
     render();
     rootEl.__fylqRender = render;
     rootEl.__fylqUpdate = (nextBridge, nextCtx) => {
-      if (nextBridge) liveBridge = nextBridge;
+      if (nextBridge) bridge = nextBridge;
       if (nextCtx && typeof nextCtx === 'object') liveCtx = nextCtx;
       render();
     };
