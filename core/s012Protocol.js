@@ -1246,9 +1246,18 @@ export function repairLooseJsonString(raw) {
     .trim();
   if (!s) return '';
 
-  // Extract outermost JSON object if surrounded by stray prose
+  // Extract outermost JSON object `{...}` OR array `[...]` (whichever starts first) if surrounded by stray prose
   const firstBrace = s.indexOf('{');
-  if (firstBrace > 0) s = s.slice(firstBrace);
+  const firstBracket = s.indexOf('[');
+  let firstJsonStart = -1;
+  if (firstBrace >= 0 && firstBracket >= 0) {
+    firstJsonStart = Math.min(firstBrace, firstBracket);
+  } else if (firstBrace >= 0) {
+    firstJsonStart = firstBrace;
+  } else if (firstBracket >= 0) {
+    firstJsonStart = firstBracket;
+  }
+  if (firstJsonStart > 0) s = s.slice(firstJsonStart);
 
   // State-machine pass: fix structural smart quotes, fullwidth colons, and `//` comments ONLY outside strings
   s = repairJsonStructureOutsideStrings(s);
@@ -1309,8 +1318,10 @@ export function rescueMalformedMysticEyeBlock(innerText) {
   if (repaired) {
     try {
       const parsed = JSON.parse(repaired);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return parsed;
+      if (parsed && typeof parsed === 'object') {
+        if (!Array.isArray(parsed) || parsed.length > 0) {
+          return parsed;
+        }
       }
     } catch {
       // fall through to partial scoped sub-object rescue
@@ -1318,6 +1329,30 @@ export function rescueMalformedMysticEyeBlock(innerText) {
   }
 
   const raw = repairJsonStructureOutsideStrings(String(innerText || ''));
+  // If raw payload is a malformed/truncated top-level JSON array `[...]`, rescue all balanced object elements
+  const trimmedRaw = raw.replace(/^\s*```(?:json)?\s*/i, '').trim();
+  if (trimmedRaw.startsWith('[')) {
+    const rescuedItems = [];
+    let scanIdx = 1;
+    while (scanIdx < trimmedRaw.length) {
+      const objStart = trimmedRaw.indexOf('{', scanIdx);
+      if (objStart < 0) break;
+      const balancedItem = extractBalancedJsonObjectAt(trimmedRaw, objStart);
+      if (!balancedItem) break;
+      scanIdx = balancedItem.endIndex + 1;
+      try {
+        const obj = JSON.parse(repairLooseJsonString(balancedItem.text));
+        if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+          rescuedItems.push(obj);
+        }
+      } catch {
+        // skip unrecoverable array element
+      }
+    }
+    if (rescuedItems.length > 0) {
+      return rescuedItems;
+    }
+  }
   const registeredWidgetIds = new Set(
     (typeof listL2Widgets === 'function' ? listL2Widgets({ side: 'all' }) : []).map((w) =>
       String(w?.id || '').trim()
@@ -1461,6 +1496,630 @@ export function rescueMalformedMysticEyeBlock(innerText) {
   return null;
 }
 
+export const DAOQU_YUDIE_WHITELIST_KEYS = [
+  'parts',
+  'highlights',
+  'toys',
+  'tierLevel',
+  'tierTitle',
+  'sensitivityScore',
+  'arousalCurrent',
+  'arousalMax',
+  'erosionScore',
+  'chastityMark',
+  'bodyFigure',
+  'equippedSummary',
+  'cravings',
+  'servicePrefs',
+  'pregnancyCount',
+  'pregnancyStatus',
+  'experienceCounters',
+  'trainingLogs',
+  'unlockedPlays',
+  'targetKey',
+  'targetName',
+  'side',
+  'updatedAt',
+];
+
+const DAOQU_YUDIE_WHITELIST_SET = new Set(DAOQU_YUDIE_WHITELIST_KEYS);
+const DAOQU_YUDIE_CORE_TRIGGER_KEYS = new Set([
+  'trainingLogs',
+  'unlockedPlays',
+  'sensitivityScore',
+  'experienceCounters',
+  'tierLevel',
+  'arousalCurrent',
+  'erosionScore',
+  'toys',
+]);
+
+const BUILTIN_WIDGET_ALIAS_TO_ID = new Map([
+  ['daoqu-yudie', 'daoqu-yudie'],
+  ['道躯玉牒', 'daoqu-yudie'],
+  ['玄牝灵枢', 'daoqu-yudie'],
+  ['玄牝灵枢鉴', 'daoqu-yudie'],
+  ['玉牒', 'daoqu-yudie'],
+  ['xiuzhen-chat-group', 'xiuzhen-chat-group'],
+  ['诸天聊天群', 'xiuzhen-chat-group'],
+  ['真·诸天聊天群', 'xiuzhen-chat-group'],
+  ['修真聊天群', 'xiuzhen-chat-group'],
+  ['玉简群聊', 'xiuzhen-chat-group'],
+]);
+
+const UNSAFE_PATH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isPlainObject(val) {
+  return Boolean(val && typeof val === 'object' && !Array.isArray(val));
+}
+
+function isDaoquReportObject(val) {
+  if (!isPlainObject(val)) return false;
+  if (val.parts && typeof val.parts === 'object') {
+    return true;
+  }
+  for (const k of Object.keys(val)) {
+    if (DAOQU_YUDIE_CORE_TRIGGER_KEYS.has(k)) return true;
+  }
+  return false;
+}
+
+function pickDaoquWhitelistFields(val) {
+  if (!isPlainObject(val)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(val)) {
+    if (DAOQU_YUDIE_WHITELIST_SET.has(k) && v !== undefined) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function buildWidgetAliasLookupMap() {
+  const map = new Map(BUILTIN_WIDGET_ALIAS_TO_ID);
+  try {
+    const list = typeof listL2Widgets === 'function' ? listL2Widgets({ side: 'all' }) : [];
+    for (const w of Array.isArray(list) ? list : []) {
+      const id = String(w?.id || '').trim();
+      if (!id) continue;
+      map.set(id, id);
+      map.set(id.toLowerCase(), id);
+      const title = String(w?.title || '').trim();
+      if (title) map.set(title, id);
+    }
+  } catch {
+    // ignore widget registry errors
+  }
+  return map;
+}
+
+/**
+ * Resolves a raw widget ID or Chinese title/alias to its canonical registered L2 widget ID.
+ * @param {string} rawKey
+ * @param {Map<string, string> | null} [aliasMap]
+ * @returns {string}
+ */
+export function resolveCanonicalL2WidgetId(rawKey, aliasMap = null) {
+  const clean = String(rawKey || '').trim();
+  if (!clean) return '';
+  const map = aliasMap || buildWidgetAliasLookupMap();
+  if (map.has(clean)) return map.get(clean);
+  const lower = clean.toLowerCase();
+  if (map.has(lower)) return map.get(lower);
+  if (/^(?:道躯玉牒|玄牝灵枢鉴?|玉牒)$/.test(clean)) return 'daoqu-yudie';
+  if (/^(?:真·)?(?:诸天聊天群|修真聊天群|玉简群聊)$/.test(clean)) return 'xiuzhen-chat-group';
+  return '';
+}
+
+function deepMergeSidecarObjects(base, incoming) {
+  if (!isPlainObject(incoming)) return incoming;
+  if (!isPlainObject(base)) return { ...incoming };
+  const out = { ...base };
+  for (const [k, v] of Object.entries(incoming)) {
+    if (UNSAFE_PATH_KEYS.has(k)) continue;
+    if (isPlainObject(v) && isPlainObject(out[k])) {
+      out[k] = deepMergeSidecarObjects(out[k], v);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function setNestedPathMerge(rootObj, segments, value) {
+  if (!isPlainObject(rootObj)) return;
+  const cleanSegs = (Array.isArray(segments) ? segments : [])
+    .map((s) => String(s ?? '').trim())
+    .filter((s) => s.length > 0 && !UNSAFE_PATH_KEYS.has(s));
+
+  if (cleanSegs.length === 0) {
+    if (isPlainObject(value)) {
+      const merged = deepMergeSidecarObjects(rootObj, value);
+      Object.assign(rootObj, merged);
+    }
+    return;
+  }
+
+  let cur = rootObj;
+  for (let i = 0; i < cleanSegs.length - 1; i += 1) {
+    const seg = cleanSegs[i];
+    const nextSeg = cleanSegs[i + 1];
+    if (nextSeg === '-') {
+      if (!Array.isArray(cur[seg])) {
+        cur[seg] = [];
+      }
+      cur[seg].push(value);
+      return;
+    }
+    if (!isPlainObject(cur[seg])) {
+      cur[seg] = {};
+    }
+    cur = cur[seg];
+  }
+
+  const last = cleanSegs[cleanSegs.length - 1];
+  if (last === '-') return;
+  if (isPlainObject(cur[last]) && isPlainObject(value)) {
+    cur[last] = deepMergeSidecarObjects(cur[last], value);
+  } else {
+    cur[last] = value;
+  }
+}
+
+function createEmptySidecarAccumulator() {
+  return {
+    在场: {},
+    气运补全: {},
+    ext_panels: {},
+    l2Widgets: {},
+    userSystems: {},
+  };
+}
+
+function hasAnySidecarContent(obj) {
+  if (!isPlainObject(obj)) return false;
+  return (
+    Object.keys(obj.在场 || {}).length > 0 ||
+    Object.keys(obj.气运补全 || {}).length > 0 ||
+    Object.keys(obj.ext_panels || {}).length > 0 ||
+    Object.keys(obj.l2Widgets || {}).length > 0 ||
+    Object.keys(obj.userSystems || {}).length > 0
+  );
+}
+
+function mergeSidecarPayloads(base, incoming) {
+  if (!isPlainObject(base)) return incoming || null;
+  if (!isPlainObject(incoming)) return base;
+  return {
+    在场: deepMergeSidecarObjects(base.在场 || {}, incoming.在场 || {}),
+    气运补全: deepMergeSidecarObjects(base.气运补全 || {}, incoming.气运补全 || {}),
+    ext_panels: deepMergeSidecarObjects(base.ext_panels || {}, incoming.ext_panels || {}),
+    l2Widgets: deepMergeSidecarObjects(base.l2Widgets || {}, incoming.l2Widgets || {}),
+    userSystems: deepMergeSidecarObjects(base.userSystems || {}, incoming.userSystems || {}),
+  };
+}
+
+function decodeJsonPointerPath(rawPath) {
+  const str = String(rawPath || '').trim();
+  if (!str) return [];
+  const rawSegs = str.startsWith('/')
+    ? str.slice(1).split('/')
+    : str
+        .replace(/\[['"]?([^\]]+)['"]?\]/g, '.$1')
+        .split(/[./]+/);
+  const decoded = rawSegs
+    .map((s) => s.replace(/~1/g, '/').replace(/~0/g, '~').trim())
+    .filter(Boolean);
+  if (decoded[0] === 'stat_data' || decoded[0] === '$stat_data') {
+    decoded.shift();
+  }
+  return decoded;
+}
+
+function resolveHeroDaoquTargetKey(value, batchHeroName = '', contextHeroName = '') {
+  if (isPlainObject(value)) {
+    const explicitKey = String(value.targetKey || '').trim();
+    if (explicitKey) return explicitKey;
+  }
+  const fromVal = isPlainObject(value)
+    ? String(value.targetName || value.姓名 || '').trim()
+    : '';
+  const candidate = [fromVal, String(batchHeroName || '').trim(), String(contextHeroName || '').trim()].find(
+    (name) => name && name !== '未知' && name !== '无'
+  );
+  if (!candidate) return '主角';
+  return candidate.startsWith('user::') ? candidate : `user::${candidate}`;
+}
+
+function applyOutOfBoundsPathEntry(acc, segments, value, ctx = {}) {
+  if (!Array.isArray(segments) || segments.length === 0) return false;
+  const aliasMap = ctx.aliasMap || buildWidgetAliasLookupMap();
+  const root = segments[0];
+
+  // 1. Explicit `/l2Widgets/<widOrAlias>[/...]`
+  if (root === 'l2Widgets') {
+    if (segments.length === 1 && isPlainObject(value)) {
+      for (const [rawWid, wVal] of Object.entries(value)) {
+        const cid = resolveCanonicalL2WidgetId(rawWid, aliasMap) || String(rawWid || '').trim();
+        if (!cid || UNSAFE_PATH_KEYS.has(cid)) continue;
+        setNestedPathMerge(acc.l2Widgets, [cid], wVal);
+      }
+      return true;
+    }
+    if (segments.length >= 2) {
+      const cid = resolveCanonicalL2WidgetId(segments[1], aliasMap) || segments[1];
+      const rest = segments.slice(2);
+      if (rest.length >= 1 && resolveCanonicalL2WidgetId(rest[0], aliasMap) === cid) {
+        rest.shift();
+      }
+      let nextVal = value;
+      if (rest.length === 0 && isPlainObject(nextVal) && isPlainObject(nextVal[cid])) {
+        nextVal = nextVal[cid];
+      }
+      setNestedPathMerge(acc.l2Widgets, [cid, ...rest], nextVal);
+      return true;
+    }
+    return false;
+  }
+
+  // 2. Explicit `/userSystems/...` & `/ext_panels/...`
+  if (root === 'userSystems' && segments.length >= 2) {
+    setNestedPathMerge(acc.userSystems, segments.slice(1), value);
+    return true;
+  }
+  if (root === 'ext_panels' && segments.length >= 2) {
+    setNestedPathMerge(acc.ext_panels, segments.slice(1), value);
+    return true;
+  }
+
+  // 3. Explicit `/在场/<charName>[/...]`
+  if (root === '在场') {
+    if (segments.length === 1 && isPlainObject(value)) {
+      for (const [k, v] of Object.entries(value)) {
+        const wid = resolveCanonicalL2WidgetId(k, aliasMap);
+        if (wid && isPlainObject(v)) {
+          setNestedPathMerge(acc.l2Widgets, [wid], v);
+        } else if (!isReservedNonCharSidecarKey(k)) {
+          setNestedPathMerge(acc.在场, [k], v);
+        }
+      }
+      return true;
+    }
+    if (segments.length >= 2) {
+      const wid = resolveCanonicalL2WidgetId(segments[1], aliasMap);
+      if (wid) {
+        setNestedPathMerge(acc.l2Widgets, [wid, ...segments.slice(2)], value);
+        return true;
+      }
+      if (!isReservedNonCharSidecarKey(segments[1])) {
+        setNestedPathMerge(acc.在场, segments.slice(1), value);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // 4. Direct top-level widget ID or Chinese alias (e.g. `/daoqu-yudie/夏婠婠`, `/道躯玉牒/夏婠婠`, `/诸天聊天群/...`)
+  const topWid = resolveCanonicalL2WidgetId(root, aliasMap);
+  if (topWid) {
+    const rest = segments.slice(1);
+    if (rest.length >= 1 && resolveCanonicalL2WidgetId(rest[0], aliasMap) === topWid) {
+      rest.shift();
+    }
+    let nextVal = value;
+    if (rest.length === 0 && isPlainObject(nextVal) && isPlainObject(nextVal[topWid])) {
+      nextVal = nextVal[topWid];
+    }
+    setNestedPathMerge(acc.l2Widgets, [topWid, ...rest], nextVal);
+    return true;
+  }
+
+  // 5. Character buckets: `/道侣/<名>/...`, `/人物/<名>/...`, `/灵宠/<名>/...`
+  if ((root === '道侣' || root === '人物' || root === '灵宠') && segments.length >= 2) {
+    const charName = segments[1];
+    if (!charName || UNSAFE_PATH_KEYS.has(charName)) return false;
+
+    // 5a. `/道侣/夏婠婠/道躯玉牒[/...]` or `/人物/玉皇/daoqu-yudie[/...]` (consume widget segment -> ZERO `.道躯玉牒` nesting!)
+    if (segments.length >= 3) {
+      const subWid = resolveCanonicalL2WidgetId(segments[2], aliasMap);
+      if (subWid) {
+        const rest = segments.slice(3);
+        let nextVal = value;
+        if (rest.length === 0 && isPlainObject(nextVal) && isPlainObject(nextVal[subWid])) {
+          nextVal = nextVal[subWid];
+        }
+        setNestedPathMerge(acc.l2Widgets, [subWid, charName, ...rest], nextVal);
+        return true;
+      }
+      // 5b. `/道侣/夏婠婠/<daoquWhitelistKey>[/...]` (e.g. `/道侣/夏婠婠/parts`, `/道侣/夏婠婠/unlockedPlays/-`)
+      if (DAOQU_YUDIE_WHITELIST_SET.has(segments[2])) {
+        setNestedPathMerge(acc.l2Widgets, ['daoqu-yudie', charName, ...segments.slice(2)], value);
+        return true;
+      }
+      return false;
+    }
+
+    // 5c. `/道侣/夏婠婠` mixed character object containing out-of-bounds dao-body report fields -> strip ONLY 23-key whitelist!
+    if (segments.length === 2 && isDaoquReportObject(value)) {
+      const stripped = pickDaoquWhitelistFields(value);
+      if (Object.keys(stripped).length > 0) {
+        setNestedPathMerge(acc.l2Widgets, ['daoqu-yudie', charName], stripped);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // 6. Protagonist bucket: `/主角/<道躯玉牒|daoqu-yudie>[/...]`, `/主角/<whitelistKey>[/...]`, or `/主角` mixed object
+  if (root === '主角') {
+    const heroKey = resolveHeroDaoquTargetKey(value, ctx.batchHeroName, ctx.heroName);
+    if (segments.length >= 2) {
+      const subWid = resolveCanonicalL2WidgetId(segments[1], aliasMap);
+      if (subWid) {
+        if (subWid === 'daoqu-yudie') {
+          setNestedPathMerge(acc.l2Widgets, ['daoqu-yudie', heroKey, ...segments.slice(2)], value);
+        } else {
+          setNestedPathMerge(acc.l2Widgets, [subWid, ...segments.slice(2)], value);
+        }
+        return true;
+      }
+      if (DAOQU_YUDIE_WHITELIST_SET.has(segments[1])) {
+        setNestedPathMerge(acc.l2Widgets, ['daoqu-yudie', heroKey, ...segments.slice(1)], value);
+        return true;
+      }
+      return false;
+    }
+    if (segments.length === 1 && isDaoquReportObject(value)) {
+      const stripped = pickDaoquWhitelistFields(value);
+      if (Object.keys(stripped).length > 0) {
+        setNestedPathMerge(acc.l2Widgets, ['daoqu-yudie', heroKey], stripped);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // 7. Direct `char::<name>` / `user::<name>` path with dao-body payload
+  if ((root.startsWith('char::') || root.startsWith('user::')) && (segments.length >= 2 || isDaoquReportObject(value))) {
+    const wid = ctx.targetWidgetId || 'daoqu-yudie';
+    setNestedPathMerge(acc.l2Widgets, [wid, ...segments], value);
+    return true;
+  }
+
+  return false;
+}
+
+function foldJsonPatchArray(arr, acc, ctx = {}) {
+  if (!Array.isArray(arr) || arr.length === 0) return false;
+  let batchHeroName = String(ctx.batchHeroName || '').trim();
+  if (!batchHeroName) {
+    for (const item of arr) {
+      if (!isPlainObject(item) || typeof item.path !== 'string') continue;
+      const segs = decodeJsonPointerPath(item.path);
+      if (segs.length === 2 && segs[0] === '主角' && segs[1] === '姓名' && typeof item.value === 'string') {
+        const n = item.value.trim();
+        if (n && n !== '未知') {
+          batchHeroName = n;
+          break;
+        }
+      }
+      if (segs.length === 1 && segs[0] === '主角' && isPlainObject(item.value) && typeof item.value.姓名 === 'string') {
+        const n = item.value.姓名.trim();
+        if (n && n !== '未知') {
+          batchHeroName = n;
+          break;
+        }
+      }
+    }
+  }
+
+  let matchedAny = false;
+  const runCtx = { ...ctx, batchHeroName };
+  for (const item of arr) {
+    if (!isPlainObject(item)) continue;
+    const op = String(item.op || '').trim().toLowerCase();
+    if (op !== 'add' && op !== 'replace') continue;
+    if (typeof item.path !== 'string' || !item.path.trim()) continue;
+    if (!Object.prototype.hasOwnProperty.call(item, 'value')) continue;
+    const segs = decodeJsonPointerPath(item.path);
+    if (applyOutOfBoundsPathEntry(acc, segs, item.value, runCtx)) {
+      matchedAny = true;
+    }
+  }
+  return matchedAny;
+}
+
+function extractBalancedJsonValueAt(text, startIdx) {
+  let i = startIdx;
+  while (i < text.length && /\s/.test(text[i])) i += 1;
+  if (i >= text.length) return null;
+  const ch = text[i];
+
+  if (ch === '{' || ch === '[') {
+    const endIdx = findBalancedJsonEnd(text, i);
+    const slice = endIdx > i ? text.slice(i, endIdx) : text.slice(i);
+    try {
+      return { value: JSON.parse(slice), endIndex: endIdx > i ? endIdx : text.length };
+    } catch {
+      try {
+        const repaired = repairLooseJsonString(slice);
+        if (repaired) {
+          return { value: JSON.parse(repaired), endIndex: endIdx > i ? endIdx : text.length };
+        }
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  if (ch === '"' || ch === "'") {
+    const quote = ch;
+    let esc = false;
+    for (let j = i + 1; j < text.length; j += 1) {
+      const c = text[j];
+      if (esc) {
+        esc = false;
+        continue;
+      }
+      if (c === '\\') {
+        esc = true;
+        continue;
+      }
+      if (c === quote) {
+        const rawLit = text.slice(i + 1, j);
+        return { value: rawLit, endIndex: j + 1 };
+      }
+    }
+    return null;
+  }
+
+  // Primitive literal (number / boolean / null)
+  const primMatch = text.slice(i).match(/^(true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)/);
+  if (primMatch) {
+    try {
+      return { value: JSON.parse(primMatch[1]), endIndex: i + primMatch[1].length };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function tryParseJsonArrayCandidatesFromBlock(blockText, acc, ctx) {
+  const cleaned = String(blockText || '')
+    .replace(/```(?:json|js|javascript)?\s*/gi, '')
+    .replace(/```/g, '');
+  let cursor = 0;
+  let matched = false;
+  while (cursor < cleaned.length) {
+    const openIdx = cleaned.indexOf('[', cursor);
+    if (openIdx < 0) break;
+    const endIdx = findBalancedJsonEnd(cleaned, openIdx);
+    const candidate = endIdx > openIdx ? cleaned.slice(openIdx, endIdx) : cleaned.slice(openIdx);
+    cursor = endIdx > openIdx ? endIdx : cleaned.length;
+    let parsedArr = null;
+    try {
+      parsedArr = JSON.parse(candidate);
+    } catch {
+      try {
+        const repaired = repairLooseJsonString(candidate);
+        if (repaired && repaired.startsWith('[')) {
+          parsedArr = JSON.parse(repaired);
+        }
+      } catch {
+        parsedArr = rescueMalformedMysticEyeBlock(candidate);
+      }
+    }
+    if (Array.isArray(parsedArr) && parsedArr.length > 0) {
+      if (foldJsonPatchArray(parsedArr, acc, ctx)) {
+        matched = true;
+      } else {
+        const normalizedArr = normalizeParsedSidecarPayload(parsedArr, ctx);
+        if (normalizedArr && hasAnySidecarContent(normalizedArr)) {
+          const merged = mergeSidecarPayloads(acc, normalizedArr);
+          Object.assign(acc, merged);
+          matched = true;
+        }
+      }
+    }
+  }
+  return matched;
+}
+
+function salvageLodashScriptCallsFromBlock(blockText, acc, ctx) {
+  const src = String(blockText || '');
+  const callRe = /_\.(?:set|assign)\(\s*(['"])([^'"]+)\1\s*,/g;
+  let matched = false;
+  let hit;
+  while ((hit = callRe.exec(src)) !== null) {
+    const rawPath = hit[2].trim();
+    if (!rawPath) continue;
+    const argStart = hit.index + hit[0].length;
+    const extracted = extractBalancedJsonValueAt(src, argStart);
+    if (!extracted) continue;
+    const segs = decodeJsonPointerPath(rawPath);
+    if (applyOutOfBoundsPathEntry(acc, segs, extracted.value, ctx)) {
+      matched = true;
+    }
+  }
+  return matched;
+}
+
+/**
+ * Read-only salvage scanner for out-of-bounds sidecar / L2 widget data accidentally written into
+ * `<UpdateVariable>...</UpdateVariable>` (including nested `<json_patch>`, raw JSON Patch `[...]`,
+ * and `_.set` / `_.assign` script calls) OR standalone `<json_patch>...</json_patch>` blocks.
+ * NEVER mutates original text or interferes with original-card MVU execution.
+ * @param {string} rawText
+ * @param {{ heroName?: string, targetWidgetId?: string }} [opts]
+ * @returns {{ 在场: Record<string, any>, 气运补全: Record<string, any>, ext_panels: Record<string, any>, l2Widgets: Record<string, any>, userSystems: Record<string, any> } | null}
+ */
+export function salvageSidecarFromUpdateVarAndJsonPatch(rawText, opts = {}) {
+  const src = String(rawText || '').replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '');
+  if (!src) return null;
+
+  const blocks = [];
+  // 1. Collect all `<UpdateVariable>` blocks (closed + optional unclosed streaming tail)
+  const closedUvRe = /<UpdateVariable\b[^>]*>([\s\S]*?)<\/UpdateVariable>/gi;
+  let lastClosedEnd = 0;
+  let m;
+  while ((m = closedUvRe.exec(src)) !== null) {
+    blocks.push(m[1]);
+    lastClosedEnd = m.index + m[0].length;
+  }
+  const tailAfterUv = src.slice(lastClosedEnd);
+  const unclosedUvMatch = tailAfterUv.match(/<UpdateVariable\b[^>]*>([\s\S]*)$/i);
+  if (unclosedUvMatch && unclosedUvMatch[1]) {
+    blocks.push(unclosedUvMatch[1]);
+  }
+
+  // 2. Collect standalone `<json_patch>` blocks outside `<UpdateVariable>`
+  const outsideUv = src
+    .replace(/<UpdateVariable\b[^>]*>[\s\S]*?<\/UpdateVariable>/gi, '')
+    .replace(/<UpdateVariable\b[^>]*>[\s\S]*$/i, '');
+  const closedJpRe = /<json_patch\b[^>]*>([\s\S]*?)<\/json_patch>/gi;
+  let lastJpEnd = 0;
+  let jm;
+  while ((jm = closedJpRe.exec(outsideUv)) !== null) {
+    blocks.push(jm[1]);
+    lastJpEnd = jm.index + jm[0].length;
+  }
+  const tailAfterJp = outsideUv.slice(lastJpEnd);
+  const unclosedJpMatch = tailAfterJp.match(/<json_patch\b[^>]*>([\s\S]*)$/i);
+  if (unclosedJpMatch && unclosedJpMatch[1]) {
+    blocks.push(unclosedJpMatch[1]);
+  }
+
+  if (blocks.length === 0) return null;
+
+  const acc = createEmptySidecarAccumulator();
+  const aliasMap = buildWidgetAliasLookupMap();
+  const ctx = {
+    aliasMap,
+    heroName: String(opts?.heroName || '').trim(),
+    targetWidgetId: String(opts?.targetWidgetId || '').trim(),
+  };
+
+  for (const block of blocks) {
+    // Also inspect inner `<json_patch>` blocks cleanly first (if present inside `<UpdateVariable>`)
+    const innerJpMatches = Array.from(block.matchAll(/<json_patch\b[^>]*>([\s\S]*?)(?:<\/json_patch>|$)/gi));
+    if (innerJpMatches.length > 0) {
+      for (const hit of innerJpMatches) {
+        tryParseJsonArrayCandidatesFromBlock(hit[1], acc, ctx);
+      }
+      const outsideInnerJp = block.replace(/<json_patch\b[^>]*>[\s\S]*?(?:<\/json_patch>|$)/gi, '');
+      tryParseJsonArrayCandidatesFromBlock(outsideInnerJp, acc, ctx);
+      salvageLodashScriptCallsFromBlock(outsideInnerJp, acc, ctx);
+    } else {
+      tryParseJsonArrayCandidatesFromBlock(block, acc, ctx);
+      salvageLodashScriptCallsFromBlock(block, acc, ctx);
+    }
+  }
+
+  return hasAnySidecarContent(acc) ? acc : null;
+}
+
 /**
  * Fallback extractor when legacy replies embedded character notes inside `<UpdateVariable>` comments.
  * @param {string} rawText
@@ -1478,7 +2137,9 @@ export function extractLegacyInsightFromUpdateVar(rawText) {
       present[cName] = { 状态简评: voice };
     }
   }
-  return Object.keys(present).length > 0 ? { 在场: present, 气运补全: {}, ext_panels: {} } : null;
+  return Object.keys(present).length > 0
+    ? { 在场: present, 气运补全: {}, ext_panels: {}, l2Widgets: {}, userSystems: {} }
+    : null;
 }
 
 export const NON_CHAR_SIDECAR_META_KEYS = new Set([
@@ -1515,7 +2176,19 @@ function getRegisteredL2WidgetIds() {
 }
 
 function getBareSidecarRegexes() {
-  const baseKeys = ['在场', '气运补全', 'ext_panels', 'l2Widgets', 'userSystems'];
+  const baseKeys = [
+    '在场',
+    '气运补全',
+    'ext_panels',
+    'l2Widgets',
+    'userSystems',
+    'daoqu-yudie',
+    '道躯玉牒',
+    '玄牝灵枢',
+    '玄牝灵枢鉴',
+    'xiuzhen-chat-group',
+    '诸天聊天群',
+  ];
   const widgetIds = getRegisteredL2WidgetIds();
   const alt = Array.from(new Set([...baseKeys, ...widgetIds]))
     .map(escapeRegExpLiteral)
@@ -1531,57 +2204,133 @@ function getBareSidecarRegexes() {
   };
 }
 
-function normalizeParsedSidecarPayload(parsed) {
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+/**
+ * Normalizes a parsed sidecar object or top-level JSON array into the unified sidecar envelope.
+ * @param {any} parsed
+ * @param {{ aliasMap?: Map<string, string> | null, heroName?: string, targetWidgetId?: string }} [opts]
+ */
+export function normalizeParsedSidecarPayload(parsed, opts = {}) {
+  if (!parsed || typeof parsed !== 'object') return null;
+  const aliasMap = opts?.aliasMap || buildWidgetAliasLookupMap();
 
-  const registeredIdSet = new Set(getRegisteredL2WidgetIds());
-  const rawPresent =
-    parsed.在场 && typeof parsed.在场 === 'object' && !Array.isArray(parsed.在场)
-      ? parsed.在场
-      : {};
+  // Support top-level & inner JSON arrays:
+  //  - JSON Patch array `[{ "op": "replace", "path": "...", "value": ... }]`
+  //  - Object array `[{ "daoqu-yudie": {...} }]` / `[{ "道躯玉牒": {...} }]` / `[{ "在场": {...} }]`
+  //  - Prefixed target array `[{ "char::名": {...} }]` or bare dao-body report elements
+  if (Array.isArray(parsed)) {
+    if (parsed.length === 0) return null;
+    const acc = createEmptySidecarAccumulator();
+    const foldCtx = {
+      aliasMap,
+      heroName: String(opts?.heroName || '').trim(),
+      targetWidgetId: String(opts?.targetWidgetId || '').trim(),
+    };
+    foldJsonPatchArray(parsed, acc, foldCtx);
+
+    for (const el of parsed) {
+      if (!isPlainObject(el)) continue;
+      if (typeof el.op === 'string' && typeof el.path === 'string') continue;
+
+      const keys = Object.keys(el);
+      if (keys.length === 0) continue;
+
+      const hasStandardOrWidgetRoot = keys.some(
+        (k) =>
+          k === '在场' ||
+          k === '气运补全' ||
+          k === 'ext_panels' ||
+          k === 'l2Widgets' ||
+          k === 'userSystems' ||
+          Boolean(resolveCanonicalL2WidgetId(k, aliasMap))
+      );
+      if (hasStandardOrWidgetRoot) {
+        const sub = normalizeParsedSidecarPayload(el, foldCtx);
+        if (sub) {
+          const merged = mergeSidecarPayloads(acc, sub);
+          Object.assign(acc, merged);
+        }
+        continue;
+      }
+
+      const allPrefixedTargets = keys.every(
+        (k) => (k.startsWith('char::') || k.startsWith('user::')) && isPlainObject(el[k])
+      );
+      if (allPrefixedTargets) {
+        const wid = foldCtx.targetWidgetId || 'daoqu-yudie';
+        for (const [tk, tv] of Object.entries(el)) {
+          setNestedPathMerge(acc.l2Widgets, [wid, tk], tv);
+        }
+        continue;
+      }
+
+      if (isDaoquReportObject(el)) {
+        const wid = foldCtx.targetWidgetId || 'daoqu-yudie';
+        const targetKey =
+          String(el.targetKey || el.targetName || el.姓名 || '').trim() ||
+          (el.side === 'user' ? resolveHeroDaoquTargetKey(el, '', foldCtx.heroName) : '');
+        if (targetKey) {
+          setNestedPathMerge(acc.l2Widgets, [wid, targetKey], el);
+        } else if (foldCtx.targetWidgetId) {
+          setNestedPathMerge(acc.l2Widgets, [wid], el);
+        }
+      }
+    }
+
+    return hasAnySidecarContent(acc) ? acc : null;
+  }
+
+  const rawPresent = isPlainObject(parsed.在场) ? parsed.在场 : {};
   const cleanPresent = {};
-  const hoistedL2Widgets =
-    parsed.l2Widgets && typeof parsed.l2Widgets === 'object' && !Array.isArray(parsed.l2Widgets)
-      ? { ...parsed.l2Widgets }
-      : {};
-  const hoistedUserSystems =
-    parsed.userSystems && typeof parsed.userSystems === 'object' && !Array.isArray(parsed.userSystems)
-      ? { ...parsed.userSystems }
-      : {};
+  const hoistedL2Widgets = {};
+  if (isPlainObject(parsed.l2Widgets)) {
+    for (const [rawWid, wVal] of Object.entries(parsed.l2Widgets)) {
+      const cid = resolveCanonicalL2WidgetId(rawWid, aliasMap) || String(rawWid || '').trim();
+      if (!cid || UNSAFE_PATH_KEYS.has(cid)) continue;
+      let nextVal = wVal;
+      if (isPlainObject(nextVal) && isPlainObject(nextVal[cid])) {
+        nextVal = nextVal[cid];
+      }
+      hoistedL2Widgets[cid] = isPlainObject(hoistedL2Widgets[cid])
+        ? deepMergeSidecarObjects(hoistedL2Widgets[cid], nextVal)
+        : nextVal;
+    }
+  }
+  const hoistedUserSystems = isPlainObject(parsed.userSystems) ? { ...parsed.userSystems } : {};
 
-  // Auto-hoist top-level registered L2 widget IDs (e.g. `{"daoqu-yudie": {...}}`) into `l2Widgets[id]`
+  // Auto-hoist top-level registered L2 widget IDs & Chinese aliases (e.g. `{"daoqu-yudie": {...}}` / `{"道躯玉牒": {...}}`) into `l2Widgets[id]`
   for (const [rootKey, rootVal] of Object.entries(parsed)) {
     const cleanRootKey = String(rootKey || '').trim();
-    if (
-      cleanRootKey &&
-      registeredIdSet.has(cleanRootKey) &&
-      rootVal &&
-      typeof rootVal === 'object' &&
-      !Array.isArray(rootVal)
-    ) {
-      const existing = hoistedL2Widgets[cleanRootKey];
-      hoistedL2Widgets[cleanRootKey] =
-        existing && typeof existing === 'object' && !Array.isArray(existing)
-          ? { ...rootVal, ...existing }
-          : rootVal;
+    const cid = resolveCanonicalL2WidgetId(cleanRootKey, aliasMap);
+    if (cid && isPlainObject(rootVal)) {
+      const unwrapped = isPlainObject(rootVal[cid]) ? rootVal[cid] : rootVal;
+      const existing = hoistedL2Widgets[cid];
+      hoistedL2Widgets[cid] = isPlainObject(existing)
+        ? deepMergeSidecarObjects(unwrapped, existing)
+        : unwrapped;
     }
   }
 
   for (const [k, v] of Object.entries(rawPresent)) {
-    if (k === 'l2Widgets' && v && typeof v === 'object' && !Array.isArray(v)) {
-      Object.assign(hoistedL2Widgets, v);
+    if (k === 'l2Widgets' && isPlainObject(v)) {
+      for (const [rawWid, wVal] of Object.entries(v)) {
+        const cid = resolveCanonicalL2WidgetId(rawWid, aliasMap) || String(rawWid || '').trim();
+        if (!cid || UNSAFE_PATH_KEYS.has(cid)) continue;
+        hoistedL2Widgets[cid] = isPlainObject(hoistedL2Widgets[cid])
+          ? deepMergeSidecarObjects(hoistedL2Widgets[cid], wVal)
+          : wVal;
+      }
       continue;
     }
-    if (k === 'userSystems' && v && typeof v === 'object' && !Array.isArray(v)) {
+    if (k === 'userSystems' && isPlainObject(v)) {
       Object.assign(hoistedUserSystems, v);
       continue;
     }
-    if (registeredIdSet.has(k) && v && typeof v === 'object' && !Array.isArray(v)) {
-      const existing = hoistedL2Widgets[k];
-      hoistedL2Widgets[k] =
-        existing && typeof existing === 'object' && !Array.isArray(existing)
-          ? { ...v, ...existing }
-          : v;
+    const cid = resolveCanonicalL2WidgetId(k, aliasMap);
+    if (cid && isPlainObject(v)) {
+      const existing = hoistedL2Widgets[cid];
+      hoistedL2Widgets[cid] = isPlainObject(existing)
+        ? deepMergeSidecarObjects(v, existing)
+        : v;
       continue;
     }
     if (isReservedNonCharSidecarKey(k)) continue;
@@ -1590,21 +2339,17 @@ function normalizeParsedSidecarPayload(parsed) {
 
   return {
     在场: cleanPresent,
-    气运补全: parsed.气运补全 && typeof parsed.气运补全 === 'object' ? parsed.气运补全 : {},
-    ext_panels:
-      parsed.ext_panels && typeof parsed.ext_panels === 'object' && !Array.isArray(parsed.ext_panels)
-        ? parsed.ext_panels
-        : {},
+    气运补全: isPlainObject(parsed.气运补全) ? parsed.气运补全 : {},
+    ext_panels: isPlainObject(parsed.ext_panels) ? parsed.ext_panels : {},
     l2Widgets: hoistedL2Widgets,
     userSystems: hoistedUserSystems,
   };
 }
 
-function extractTrailingBareSidecarJson(strippedThink) {
+function extractTrailingBareSidecarJson(strippedThink, opts = {}) {
   const src = String(strippedThink || '');
   const { globalRe } = getBareSidecarRegexes();
   const matches = Array.from(src.matchAll(globalRe));
-  if (matches.length === 0) return null;
 
   for (let idx = matches.length - 1; idx >= 0; idx -= 1) {
     const startIdx = matches[idx].index;
@@ -1620,64 +2365,120 @@ function extractTrailingBareSidecarJson(strippedThink) {
     } catch {
       parsed = rescueMalformedMysticEyeBlock(candidate);
     }
-    const normalized = normalizeParsedSidecarPayload(parsed);
-    if (normalized) return normalized;
+    const normalized = normalizeParsedSidecarPayload(parsed, opts);
+    if (normalized && hasAnySidecarContent(normalized)) return normalized;
   }
+
+  // Also support trailing bare top-level JSON array (e.g. `[{"daoqu-yudie":{...}}]` or `[{"char::名":{...}}]`)
+  const cleanedTail = src
+    .replace(/<UpdateVariable\b[^>]*>[\s\S]*?(?:<\/UpdateVariable>|$)/gi, '')
+    .replace(/<json_patch\b[^>]*>[\s\S]*?(?:<\/json_patch>|$)/gi, '');
+  const bareArrRe = /\[\s*\{/g;
+  const arrMatches = Array.from(cleanedTail.matchAll(bareArrRe));
+  for (let idx = arrMatches.length - 1; idx >= 0; idx -= 1) {
+    const startIdx = arrMatches[idx].index;
+    if (typeof startIdx !== 'number') continue;
+    const endIdx = findBalancedJsonEnd(cleanedTail, startIdx);
+    const candidate = endIdx > startIdx ? cleanedTail.slice(startIdx, endIdx) : cleanedTail.slice(startIdx);
+    const trailingAfter = endIdx > startIdx ? cleanedTail.slice(endIdx).replace(/```/g, '').trim() : '';
+    if (endIdx > startIdx && trailingAfter.length > 0) continue;
+
+    let parsed = null;
+    try {
+      parsed = JSON.parse(candidate);
+    } catch {
+      parsed = rescueMalformedMysticEyeBlock(candidate);
+    }
+    const normalized = normalizeParsedSidecarPayload(parsed, opts);
+    if (normalized && hasAnySidecarContent(normalized)) return normalized;
+  }
+
   return null;
 }
 
-function parseMysticEyeSidecarDetailed(rawText) {
+function parseMysticEyeSidecarDetailed(rawText, opts = {}) {
   const src = String(rawText || '');
-  const strippedThink = src.replace(/<think>[\s\S]*?<\/think>/gi, '');
+  const strippedThink = src.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '');
 
-  if (!SIDE_TAG_OPEN_RE.test(strippedThink)) {
-    const bareParsed = extractTrailingBareSidecarJson(strippedThink);
-    if (bareParsed) {
-      return { parsed: bareParsed, source: 'bare-json' };
+  // Always run read-only `<UpdateVariable>` / `<json_patch>` out-of-bounds salvage in parallel
+  const salvaged = salvageSidecarFromUpdateVarAndJsonPatch(strippedThink, opts);
+
+  let primary = null;
+  let primarySource = 'none';
+
+  if (SIDE_TAG_OPEN_RE.test(strippedThink)) {
+    const closedMatches = Array.from(
+      strippedThink.matchAll(
+        /<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)\b[^>]*>([\s\S]*?)<\/(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)>/gi
+      )
+    );
+
+    let rawInner = '';
+    if (closedMatches.length > 0) {
+      rawInner = closedMatches[closedMatches.length - 1][1];
+    } else {
+      const openMatch = strippedThink.match(/<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)\b[^>]*>([\s\S]*)$/i);
+      if (openMatch) rawInner = openMatch[1];
     }
-    const legacy = extractLegacyInsightFromUpdateVar(strippedThink);
-    return legacy ? { parsed: legacy, source: 'legacy-update-var' } : { parsed: null, source: 'none' };
-  }
 
-  const closedMatches = Array.from(
-    strippedThink.matchAll(
-      /<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)\b[^>]*>([\s\S]*?)<\/(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)>/gi
-    )
-  );
+    const trimmed = String(rawInner || '')
+      .replace(/^\s*```(?:json)?\s*/i, '')
+      .replace(/\s*```\s*$/i, '')
+      .trim();
 
-  let rawInner = '';
-  if (closedMatches.length > 0) {
-    rawInner = closedMatches[closedMatches.length - 1][1];
+    if (trimmed) {
+      let parsed = null;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        parsed = rescueMalformedMysticEyeBlock(trimmed);
+      }
+      const normalized = normalizeParsedSidecarPayload(parsed, opts);
+      if (normalized) {
+        primary = normalized;
+        primarySource = 'tag';
+      }
+    }
   } else {
-    const openMatch = strippedThink.match(/<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)\b[^>]*>([\s\S]*)$/i);
-    if (openMatch) rawInner = openMatch[1];
+    const bareParsed = extractTrailingBareSidecarJson(strippedThink, opts);
+    if (bareParsed) {
+      primary = bareParsed;
+      primarySource = 'bare-json';
+    }
   }
 
-  const trimmed = String(rawInner || '')
-    .replace(/^\s*```(?:json)?\s*/i, '')
-    .replace(/\s*```\s*$/i, '')
-    .trim();
-  if (!trimmed) return { parsed: null, source: 'none' };
-
-  let parsed = null;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    parsed = rescueMalformedMysticEyeBlock(trimmed);
+  if (primary && salvaged) {
+    // Explicit `<MysticEyeData>` / bare sidecar takes precedence over salvaged `<UpdateVariable>` fields
+    return {
+      parsed: mergeSidecarPayloads(salvaged, primary),
+      source: primarySource,
+    };
+  }
+  if (primary) {
+    return { parsed: primary, source: primarySource };
+  }
+  if (salvaged) {
+    const legacy = extractLegacyInsightFromUpdateVar(strippedThink);
+    return {
+      parsed: legacy ? mergeSidecarPayloads(legacy, salvaged) : salvaged,
+      source: 'update-var-salvage',
+    };
   }
 
-  const normalized = normalizeParsedSidecarPayload(parsed);
-  return normalized ? { parsed: normalized, source: 'tag' } : { parsed: null, source: 'none' };
+  const legacy = extractLegacyInsightFromUpdateVar(strippedThink);
+  return legacy ? { parsed: legacy, source: 'legacy-update-var' } : { parsed: null, source: 'none' };
 }
 
 /**
- * Parses `<MysticEyeData>{...}</MysticEyeData>` (alias tags `<mystic_eye_data>` / `<daoyuan_qiyun>`,
- * unclosed streaming tails, and trailing stripped-tag bare sidecar JSON) with loose JSON repair & rescue.
+ * Parses `<MysticEyeData>{...}|[...]</MysticEyeData>` (alias tags `<mystic_eye_data>` / `<daoyuan_qiyun>`,
+ * unclosed streaming tails, trailing bare sidecar JSON/array, AND read-only `<UpdateVariable>` / `<json_patch>`
+ * out-of-bounds salvage) with loose JSON repair & rescue.
  * @param {string} rawText
+ * @param {{ heroName?: string, targetWidgetId?: string }} [opts]
  * @returns {{ 在场: Record<string, any>, 气运补全: Record<string, string>, ext_panels: Record<string, any>, l2Widgets: Record<string, any>, userSystems: Record<string, any> } | null}
  */
-export function parseMysticEyeSidecarFromText(rawText) {
-  return parseMysticEyeSidecarDetailed(rawText).parsed;
+export function parseMysticEyeSidecarFromText(rawText, opts = {}) {
+  return parseMysticEyeSidecarDetailed(rawText, opts).parsed;
 }
 
 /**
@@ -1689,6 +2490,7 @@ export function parseMysticEyeSidecarFromText(rawText) {
  * @param {any[]} chatArr
  * @param {number} maxIdx
  * @param {number} [lookbackDepth]
+ * @returns {{ 在场: Record<string, any>, 气运补全: Record<string, any>, ext_panels: Record<string, any>, l2Widgets: Record<string, any>, userSystems: Record<string, any>, latestFloorL2Widgets: Record<string, any>, latestFloorUserSystems: Record<string, any>, latestFloorNames: string[], latestFloorHasSidecar: boolean }}
  */
 export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 60) {
   if (!Array.isArray(chatArr) || chatArr.length === 0) {
@@ -1724,6 +2526,7 @@ export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 
   let latestFloorUserSystems = {};
   let latestFloorNames = [];
   let latestFloorHasSidecar = false;
+  let lastKnownHeroName = '';
 
   for (let i = minScan; i <= safeMax; i += 1) {
     const msg = chatArr[i];
@@ -1731,11 +2534,27 @@ export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 
     const swipeId = Number.isFinite(Number(msg.swipe_id)) ? Number(msg.swipe_id) : 0;
     const mesText = String(msg.mes || '');
 
-    const detailed = parseMysticEyeSidecarDetailed(mesText);
+    const heroNameFromFloor = String(
+      safeVal(msg?.variables?.[swipeId]?.stat_data?.主角?.姓名) ||
+        safeVal(msg?.variables?.[0]?.stat_data?.主角?.姓名) ||
+        ''
+    ).trim();
+    if (heroNameFromFloor && heroNameFromFloor !== '未知' && heroNameFromFloor !== '无') {
+      lastKnownHeroName = heroNameFromFloor;
+    }
+    const effectiveHeroName = heroNameFromFloor || lastKnownHeroName;
+    const detailed = parseMysticEyeSidecarDetailed(mesText, { heroName: effectiveHeroName });
     let parsed = detailed.parsed;
     if (parsed) {
-      if (i === latestNonUserIdx && (detailed.source === 'tag' || detailed.source === 'bare-json')) {
-        latestFloorHasSidecar = true;
+      if (i === latestNonUserIdx) {
+        if (detailed.source === 'tag' || detailed.source === 'bare-json') {
+          latestFloorHasSidecar = true;
+        } else if (
+          detailed.source === 'update-var-salvage' &&
+          Object.keys(parsed.在场 || {}).filter((k) => !isReservedNonCharSidecarKey(k)).length > 0
+        ) {
+          latestFloorHasSidecar = true;
+        }
       }
       // Cache per-swipe inside `msg.extra.nyp_mystic_eye` (non-invasive metadata cache)
       try {
@@ -2016,7 +2835,8 @@ export function buildS012MysticEyePrompt(statData, opts = {}) {
       : '';
 
   return `<Daoyuan_MysticEye_Rule>
-【严格输出顺序】你必须先完整输出并闭合原卡的 \`<UpdateVariable>...</UpdateVariable>\` 变量更新块（严禁省略、截断或替代原卡变量更新），再在整条回复的最末尾紧随追加单块紧凑 JSON \`<MysticEyeData>...</MysticEyeData>\`（切勿加代码块围栏）：
+【严格输出顺序与边界红线】你必须先完整输出并闭合原卡的 \`<UpdateVariable>...</UpdateVariable>\` 变量更新块（严禁省略、截断或替代原卡变量更新），再在整条回复的最末尾紧随追加单块紧凑 JSON 块 \`<MysticEyeData>...</MysticEyeData>\`（内部必须是单个 JSON 对象 \`{...}\`，切勿加代码块围栏，也勿以顶层数组 \`[...]\` 包裹）。
+- 【严禁越界混写】严禁将 \`l2Widgets\`、\`daoqu-yudie\`（道躯玉牒）、\`xiuzhen-chat-group\` 或 \`在场\` 等任何魔眼侧车字段写入 \`<UpdateVariable>\` 或 \`<json_patch>\` 的 JSON Patch 数组内，所有魔眼与二级扩展数据必须统一写在 \`</UpdateVariable>\` 闭合之后的 \`<MysticEyeData>{...}</MysticEyeData>\` 根对象中。
 - 底层 JSON 键名必须严格锁定为：${s1FieldHints.length > 0 ? `"在场": { "<角色名>": { ${s1FieldHints.join(', ')} } }` : '"在场": {}'}（灵宠目标严禁输出任何情欲/印记词汇；男主视直男走道心攻心博弈文案；女主视男修走阳元破绽/乾阳品鉴文案；严禁为单项气运编造个体 ±DC 或免死锁血规则）。${s2Clause}${backfillClause}
 </Daoyuan_MysticEye_Rule>`;
 }
@@ -2156,6 +2976,9 @@ function countJsonBraceDelta(text) {
  * Finds the end index (exclusive) of a balanced JSON object starting at `startIdx`, or -1 if unclosed.
  */
 function findBalancedJsonEnd(text, startIdx) {
+  const opener = text[startIdx];
+  const closer = opener === '[' ? ']' : '}';
+  if (opener !== '{' && opener !== '[') return -1;
   let depth = 0;
   let inStr = false;
   let escaped = false;
@@ -2173,9 +2996,9 @@ function findBalancedJsonEnd(text, startIdx) {
     }
     if (ch === '"') {
       inStr = true;
-    } else if (ch === '{') {
+    } else if (ch === opener) {
       depth += 1;
-    } else if (ch === '}') {
+    } else if (ch === closer) {
       depth -= 1;
       if (depth === 0) return i + 1;
     }

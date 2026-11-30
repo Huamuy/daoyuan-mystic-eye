@@ -32,7 +32,12 @@ import {
   normalizeMessagesForGeminiOrVertex,
   normalizePromptManagerConfig,
 } from './promptManager.js';
-import { parseMysticEyeSidecarFromText, repairLooseJsonString, safeVal } from './s012Protocol.js';
+import {
+  normalizeParsedSidecarPayload,
+  parseMysticEyeSidecarFromText,
+  repairLooseJsonString,
+  safeVal,
+} from './s012Protocol.js';
 
 export const DEFAULT_EXTRA_API_TIMEOUT_SEC = 180;
 export const DEFAULT_GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
@@ -573,7 +578,7 @@ function hasValidSidecarPayload(parsed) {
   );
 }
 
-function tryParseBareWidgetObject(text) {
+function tryParseBareWidgetJson(text) {
   if (!text || typeof text !== 'string') return null;
   const candidates = [text];
   const repaired = repairLooseJsonString(text);
@@ -581,8 +586,10 @@ function tryParseBareWidgetObject(text) {
   for (const cand of candidates) {
     try {
       const parsed = JSON.parse(cand);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length > 0) {
-        return parsed;
+      if (parsed && typeof parsed === 'object') {
+        if (Array.isArray(parsed) ? parsed.length > 0 : Object.keys(parsed).length > 0) {
+          return parsed;
+        }
       }
     } catch {
       // try next candidate
@@ -593,11 +600,12 @@ function tryParseBareWidgetObject(text) {
 
 /**
  * Strips `<think>...</think>`, `<thought>...</thought>`, and markdown code fences,
- * then parses and validates `<MysticEyeData>` OR bare JSON sidecar payloads safely
- * (supporting `在场`, `气运补全`, `ext_panels`, `l2Widgets`, and `userSystems`).
+ * then parses and validates `<MysticEyeData>` OR bare JSON object/array sidecar payloads safely
+ * (supporting `在场`, `气运补全`, `ext_panels`, `l2Widgets`, `userSystems`, and JSON Patch arrays).
  * When `opts.targetWidgetId` is provided (single-widget `{ immediate: true }` call) and the model
- * omitted the outer `l2Widgets` wrapper to return a bare business JSON object (e.g. `{"replies":[...]}`
- * or `{"daoqu-yudie":{...}}`), unwraps/normalizes cleanly WITHOUT ever double-wrapping `l2Widgets[id][id]`.
+ * omitted the outer `l2Widgets` wrapper to return a bare business JSON object or array
+ * (e.g. `{"replies":[...]}`, `{"daoqu-yudie":{...}}`, or `[{"char::苏晚晴":{...}}]`),
+ * unwraps/normalizes cleanly WITHOUT ever double-wrapping `l2Widgets[id][id]`.
  * @param {string} rawText
  * @param {{ targetWidgetId?: string }} [opts]
  */
@@ -613,45 +621,83 @@ export function parseExtraModelSidecarOutput(rawText, opts = {}) {
 
   if (!cleaned) return null;
 
-  const wrapped = cleaned.includes('<MysticEyeData')
-    ? cleaned
-    : `<MysticEyeData>${cleaned}</MysticEyeData>`;
-  const parsed = parseMysticEyeSidecarFromText(wrapped);
+  const targetWidgetId = String(opts?.targetWidgetId || '').trim();
+  const parseOpts = targetWidgetId ? { targetWidgetId } : {};
+
+  const wrapped =
+    cleaned.includes('<MysticEyeData') ||
+    cleaned.includes('<UpdateVariable') ||
+    cleaned.includes('<json_patch')
+      ? cleaned
+      : `<MysticEyeData>${cleaned}</MysticEyeData>`;
+  const parsed = parseMysticEyeSidecarFromText(wrapped, parseOpts);
   if (hasValidSidecarPayload(parsed)) {
     return parsed;
   }
 
-  const startIdx = cleaned.indexOf('{');
-  const endIdx = cleaned.lastIndexOf('}');
-  const slice = startIdx >= 0 && endIdx > startIdx ? cleaned.slice(startIdx, endIdx + 1) : '';
+  const startBrace = cleaned.indexOf('{');
+  const endBrace = cleaned.lastIndexOf('}');
+  const startBracket = cleaned.indexOf('[');
+  const endBracket = cleaned.lastIndexOf(']');
+  let slice = '';
+  if (startBracket >= 0 && endBracket > startBracket && (startBrace < 0 || startBracket < startBrace)) {
+    slice = cleaned.slice(startBracket, endBracket + 1);
+  } else if (startBrace >= 0 && endBrace > startBrace) {
+    slice = cleaned.slice(startBrace, endBrace + 1);
+  }
   if (slice) {
-    const secondTry = parseMysticEyeSidecarFromText(`<MysticEyeData>${slice}</MysticEyeData>`);
+    const secondTry = parseMysticEyeSidecarFromText(`<MysticEyeData>${slice}</MysticEyeData>`, parseOpts);
     if (hasValidSidecarPayload(secondTry)) {
       return secondTry;
     }
   }
 
-  // Single-widget immediate fallback: bare business JSON without outer `l2Widgets` envelope
-  // Strictly prevents `l2Widgets[id][id]` double-wrapping if `bareObj.l2Widgets` or `bareObj[targetWidgetId]` already exists.
-  const targetWidgetId = String(opts?.targetWidgetId || '').trim();
+  // Single-widget immediate fallback: bare business JSON object or array without outer `l2Widgets` envelope
+  // Strictly prevents `l2Widgets[id][id]` double-wrapping if `bareJson.l2Widgets` or `bareJson[targetWidgetId]` already exists.
   if (targetWidgetId) {
-    const bareObj = tryParseBareWidgetObject(cleaned) || (slice ? tryParseBareWidgetObject(slice) : null);
-    if (bareObj) {
-      if (bareObj.l2Widgets && typeof bareObj.l2Widgets === 'object' && !Array.isArray(bareObj.l2Widgets)) {
+    const bareJson = tryParseBareWidgetJson(cleaned) || (slice ? tryParseBareWidgetJson(slice) : null);
+    if (bareJson) {
+      if (Array.isArray(bareJson)) {
+        const normalizedArr = normalizeParsedSidecarPayload(bareJson, { targetWidgetId });
+        if (hasValidSidecarPayload(normalizedArr)) {
+          return normalizedArr;
+        }
+        const merged = {};
+        for (const item of bareJson) {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+          if (item[targetWidgetId] && typeof item[targetWidgetId] === 'object' && !Array.isArray(item[targetWidgetId])) {
+            Object.assign(merged, item[targetWidgetId]);
+          } else {
+            Object.assign(merged, item);
+          }
+        }
+        if (Object.keys(merged).length > 0) {
+          return {
+            在场: {},
+            气运补全: {},
+            ext_panels: {},
+            l2Widgets: { [targetWidgetId]: merged },
+            userSystems: {},
+          };
+        }
+        return null;
+      }
+
+      if (bareJson.l2Widgets && typeof bareJson.l2Widgets === 'object' && !Array.isArray(bareJson.l2Widgets)) {
         return {
-          在场: bareObj.在场 && typeof bareObj.在场 === 'object' && !Array.isArray(bareObj.在场) ? bareObj.在场 : {},
-          气运补全: bareObj.气运补全 && typeof bareObj.气运补全 === 'object' ? bareObj.气运补全 : {},
-          ext_panels: bareObj.ext_panels && typeof bareObj.ext_panels === 'object' ? bareObj.ext_panels : {},
-          l2Widgets: bareObj.l2Widgets,
-          userSystems: bareObj.userSystems && typeof bareObj.userSystems === 'object' ? bareObj.userSystems : {},
+          在场: bareJson.在场 && typeof bareJson.在场 === 'object' && !Array.isArray(bareJson.在场) ? bareJson.在场 : {},
+          气运补全: bareJson.气运补全 && typeof bareJson.气运补全 === 'object' ? bareJson.气运补全 : {},
+          ext_panels: bareJson.ext_panels && typeof bareJson.ext_panels === 'object' ? bareJson.ext_panels : {},
+          l2Widgets: bareJson.l2Widgets,
+          userSystems: bareJson.userSystems && typeof bareJson.userSystems === 'object' ? bareJson.userSystems : {},
         };
       }
       const unwrappedTargetPayload =
-        bareObj[targetWidgetId] &&
-        typeof bareObj[targetWidgetId] === 'object' &&
-        !Array.isArray(bareObj[targetWidgetId])
-          ? bareObj[targetWidgetId]
-          : bareObj;
+        bareJson[targetWidgetId] &&
+        typeof bareJson[targetWidgetId] === 'object' &&
+        !Array.isArray(bareJson[targetWidgetId])
+          ? bareJson[targetWidgetId]
+          : bareJson;
       return {
         在场: {},
         气运补全: {},

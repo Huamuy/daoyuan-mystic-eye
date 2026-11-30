@@ -1416,7 +1416,7 @@ export function buildActiveL2WidgetsPromptAddon(params = {}) {
 
   return [
     '【魔眼二级扩展组件单通道协议（l2Widgets）】',
-    '若本轮剧情涉及以下已激活子系统或待结算动作，请在同一个 `<MysticEyeData>` JSON 根对象下追加 `"l2Widgets": { "<组件id>": { ... } }` 字段回传结算数据（严禁将组件 ID 写入 `"在场"` 人物表）：',
+    '若本轮剧情涉及以下已激活子系统或待结算动作，请在 `</UpdateVariable>` 闭合之后的同一个 `<MysticEyeData>{...}</MysticEyeData>` JSON 根对象下追加 `"l2Widgets": { "<组件id>": { ... } }` 字段回传结算数据（严禁将 `l2Widgets`、`daoqu-yudie`（道躯玉牒）或 `在场` 写入 `<UpdateVariable>` / `<json_patch>` 的 JSON Patch 数组中，也严禁将组件 ID 写入 `"在场"` 人物表或用顶层数组 `[...]` 包裹）：',
     ...hintBlocks,
   ].join('\n');
 }
