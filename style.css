@@ -208,4 +208,10 @@
   overflow-wrap: anywhere;
 }
 
-
+/* Pure CSS 0ms native hiding for Mystic Eye custom sidecar tags during streaming (zero JS DOM mutation) */
+#chat .mes_text mysticeyedata,
+#chat .mes_text mystic_eye_data,
+#chat .mes_text daoyuan_qiyun,
+#chat .mes_text daoyuan_mysticeye_rule {
+  display: none !important;
+}

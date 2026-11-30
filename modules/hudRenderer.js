@@ -1418,14 +1418,67 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     }
   }
 
-  function refreshMountedL2WidgetsOnOutputModeChange() {
+  function refreshAllMountedL2WidgetsPassive(opts = {}) {
     if (!shadowRoot || destroyed) return;
+    const includeBadges = opts?.includeBadges !== false;
+    const hostDeps = buildWidgetHostDeps();
+    if (includeBadges) {
+      const seenBadgeIds = new Set();
+      for (const widgetId of mountedUserWidgets.keys()) seenBadgeIds.add(widgetId);
+      for (const [mapKey, entry] of mountedCharWidgets.entries()) {
+        const sepIdx = mapKey.lastIndexOf('::');
+        const wid = sepIdx > 0 ? mapKey.slice(sepIdx + 2) : entry?.widget?.id || '';
+        if (wid) seenBadgeIds.add(wid);
+      }
+      shadowRoot.querySelectorAll('.nyp-user-l2-tab[data-user-l2-tab]').forEach((btn) => {
+        const wid = String(btn.getAttribute('data-user-l2-tab') || '').trim();
+        if (wid) seenBadgeIds.add(wid);
+      });
+      shadowRoot.querySelectorAll('.nyp-vision-tab[data-l2-widget-id]').forEach((btn) => {
+        const wid = String(btn.getAttribute('data-l2-widget-id') || '').trim();
+        if (wid) seenBadgeIds.add(wid);
+      });
+      for (const wid of seenBadgeIds) {
+        const widget = getL2Widget(wid);
+        if (!widget || typeof widget.getBadge !== 'function') continue;
+        const escWid = cssAttrEscape(wid);
+        let userBadgeVal = null;
+        try {
+          userBadgeVal = widget.getBadge(
+            createL2WidgetBridge(widget, { ...hostDeps, side: 'user', targetCharName: '' }),
+            { side: 'user', charName: '', targetCharName: '' }
+          );
+        } catch {}
+        const userBadgeHtml = renderWidgetBadgeHtml(userBadgeVal);
+        shadowRoot
+          .querySelectorAll(`.nyp-user-l2-tab[data-user-l2-tab="${escWid}"]`)
+          .forEach((btn) => {
+            btn.querySelectorAll('.nyp-l2-badge-dot, .nyp-l2-badge-count').forEach((n) => n.remove());
+            if (userBadgeHtml) btn.insertAdjacentHTML('beforeend', userBadgeHtml);
+          });
+        shadowRoot
+          .querySelectorAll(`.nyp-vision-tab[data-l2-widget-id="${escWid}"]`)
+          .forEach((btn) => {
+            const charView = btn.closest?.('.nyp-char-detail-view');
+            const cName = String(charView?.getAttribute?.('data-char-name') || '').trim();
+            let charBadgeVal = null;
+            try {
+              charBadgeVal = widget.getBadge(
+                createL2WidgetBridge(widget, { ...hostDeps, side: 'char', targetCharName: cName }),
+                { side: 'char', charName: cName, targetCharName: cName }
+              );
+            } catch {}
+            const charBadgeHtml = renderWidgetBadgeHtml(charBadgeVal);
+            btn.querySelectorAll('.nyp-l2-badge-dot, .nyp-l2-badge-count').forEach((n) => n.remove());
+            if (charBadgeHtml) btn.insertAdjacentHTML('beforeend', charBadgeHtml);
+          });
+      }
+    }
     // Notify all mounted User-side L2 widgets with focus-protection (`reason: 'passive'`)
     for (const widgetId of Array.from(mountedUserWidgets.keys())) {
       mountOrUpdateUserWidget(widgetId, { reason: 'passive' });
     }
     // Notify all mounted Char-side L2 widgets with focus-protection (`reason: 'passive'`)
-    const hostDeps = buildWidgetHostDeps();
     for (const [mapKey, entry] of Array.from(mountedCharWidgets.entries())) {
       const sepIdx = mapKey.lastIndexOf('::');
       const charName = sepIdx > 0 ? mapKey.slice(0, sepIdx) : '';
@@ -1452,6 +1505,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         }
       }
     }
+  }
+
+  function refreshMountedL2WidgetsOnOutputModeChange() {
+    refreshAllMountedL2WidgetsPassive({ includeBadges: true });
   }
 
   function buildOutputModeBtnState(settings, liveStatus, isMobileMode) {
@@ -4676,6 +4733,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         }
       }
     },
+    refreshAllMountedL2Widgets: (opts) => refreshAllMountedL2WidgetsPassive(opts),
     syncTopbarControls: syncApiHeaderBtnVisual,
     openApiPopover,
     closeApiPopover,

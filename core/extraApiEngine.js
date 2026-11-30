@@ -32,7 +32,7 @@ import {
   normalizeMessagesForGeminiOrVertex,
   normalizePromptManagerConfig,
 } from './promptManager.js';
-import { parseMysticEyeSidecarFromText, safeVal } from './s012Protocol.js';
+import { parseMysticEyeSidecarFromText, repairLooseJsonString, safeVal } from './s012Protocol.js';
 
 export const DEFAULT_EXTRA_API_TIMEOUT_SEC = 180;
 export const DEFAULT_GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
@@ -48,6 +48,7 @@ export const CURATED_VERTEX_MODELS = [
 ];
 
 const VERTEX_OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';
+let extraAnalysisReqSeq = 0;
 const VERTEX_OAUTH_SCOPE = 'https://www.googleapis.com/auth/cloud-platform';
 
 const VALID_PROVIDERS = ['st-native', 'openai', 'gemini', 'vertex'];
@@ -574,13 +575,18 @@ function hasValidSidecarPayload(parsed) {
 
 function tryParseBareWidgetObject(text) {
   if (!text || typeof text !== 'string') return null;
-  try {
-    const parsed = JSON.parse(text);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length > 0) {
-      return parsed;
+  const candidates = [text];
+  const repaired = repairLooseJsonString(text);
+  if (repaired && repaired !== text) candidates.push(repaired);
+  for (const cand of candidates) {
+    try {
+      const parsed = JSON.parse(cand);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length > 0) {
+        return parsed;
+      }
+    } catch {
+      // try next candidate
     }
-  } catch {
-    // ignore malformed json
   }
   return null;
 }
@@ -590,8 +596,8 @@ function tryParseBareWidgetObject(text) {
  * then parses and validates `<MysticEyeData>` OR bare JSON sidecar payloads safely
  * (supporting `在场`, `气运补全`, `ext_panels`, `l2Widgets`, and `userSystems`).
  * When `opts.targetWidgetId` is provided (single-widget `{ immediate: true }` call) and the model
- * omitted the outer `l2Widgets` wrapper to return a bare business JSON object (e.g. `{"replies":[...]}`),
- * automatically wraps it into `l2Widgets[targetWidgetId]` so ingestion & pendingBuffer cleanup succeed.
+ * omitted the outer `l2Widgets` wrapper to return a bare business JSON object (e.g. `{"replies":[...]}`
+ * or `{"daoqu-yudie":{...}}`), unwraps/normalizes cleanly WITHOUT ever double-wrapping `l2Widgets[id][id]`.
  * @param {string} rawText
  * @param {{ targetWidgetId?: string }} [opts]
  */
@@ -626,15 +632,31 @@ export function parseExtraModelSidecarOutput(rawText, opts = {}) {
   }
 
   // Single-widget immediate fallback: bare business JSON without outer `l2Widgets` envelope
+  // Strictly prevents `l2Widgets[id][id]` double-wrapping if `bareObj.l2Widgets` or `bareObj[targetWidgetId]` already exists.
   const targetWidgetId = String(opts?.targetWidgetId || '').trim();
   if (targetWidgetId) {
     const bareObj = tryParseBareWidgetObject(cleaned) || (slice ? tryParseBareWidgetObject(slice) : null);
     if (bareObj) {
+      if (bareObj.l2Widgets && typeof bareObj.l2Widgets === 'object' && !Array.isArray(bareObj.l2Widgets)) {
+        return {
+          在场: bareObj.在场 && typeof bareObj.在场 === 'object' && !Array.isArray(bareObj.在场) ? bareObj.在场 : {},
+          气运补全: bareObj.气运补全 && typeof bareObj.气运补全 === 'object' ? bareObj.气运补全 : {},
+          ext_panels: bareObj.ext_panels && typeof bareObj.ext_panels === 'object' ? bareObj.ext_panels : {},
+          l2Widgets: bareObj.l2Widgets,
+          userSystems: bareObj.userSystems && typeof bareObj.userSystems === 'object' ? bareObj.userSystems : {},
+        };
+      }
+      const unwrappedTargetPayload =
+        bareObj[targetWidgetId] &&
+        typeof bareObj[targetWidgetId] === 'object' &&
+        !Array.isArray(bareObj[targetWidgetId])
+          ? bareObj[targetWidgetId]
+          : bareObj;
       return {
         在场: {},
         气运补全: {},
         ext_panels: {},
-        l2Widgets: { [targetWidgetId]: bareObj },
+        l2Widgets: { [targetWidgetId]: unwrappedTargetPayload },
         userSystems: {},
       };
     }
@@ -1750,11 +1772,14 @@ export function createExtraApiEngine(opts) {
         cfg.provider === 'st-native'
           ? 'st-native'
           : cfg.model || (cfg.provider === 'vertex' ? DEFAULT_VERTEX_MODEL : cfg.provider);
+      const analysisRequestId =
+        String(runOpts.requestId || '').trim() ||
+        `extra_${force ? 'force' : 'auto'}_${Date.now()}_${++extraAnalysisReqSeq}`;
       onSidecarParsed?.(parsed, {
         floorId: snap.floorId ?? 'latest',
         model: modelLabel,
         provider: cfg.provider,
-        requestId: runOpts.requestId || (force ? `extra_force_${Date.now()}` : ''),
+        requestId: analysisRequestId,
       });
 
       const count = Object.keys(parsed.在场 || {}).length;

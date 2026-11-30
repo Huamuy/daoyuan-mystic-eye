@@ -1901,11 +1901,126 @@ function collectImmediateJailbreakPrefixMessages(cfg, ctx = {}, expandCtx = {}) 
   return prefixMessages;
 }
 
+function stripImmediateNarrativeNoise(raw) {
+  return String(raw || '')
+    .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '')
+    .replace(/<thought\b[^>]*>[\s\S]*?<\/thought>/gi, '')
+    .replace(/<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun|Daoyuan_MysticEye_Rule)\b[^>]*>[\s\S]*?<\/(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun|Daoyuan_MysticEye_Rule)>/gi, '')
+    .replace(/<UpdateVariable\b[^>]*>[\s\S]*?<\/UpdateVariable>/gi, '')
+    .replace(/<StatusPlaceHolderImpl\b[^>]*\/?>/gi, '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function buildImmediateRecentNarrativeContext(ctx = {}, fallbackLatestMes = '') {
+  const maxChars = 2200;
+  const rawList = Array.isArray(ctx.recentMessages)
+    ? ctx.recentMessages
+    : Array.isArray(ctx.recentChat)
+      ? ctx.recentChat
+      : Array.isArray(ctx.stContext?.chat)
+        ? ctx.stContext.chat
+        : null;
+
+  if (rawList && rawList.length > 0) {
+    const picked = [];
+    for (let i = rawList.length - 1; i >= 0 && picked.length < 2; i -= 1) {
+      const m = rawList[i];
+      if (!m) continue;
+      const rawText =
+        typeof m === 'string'
+          ? m
+          : (Array.isArray(m.swipes) && Number.isInteger(m.swipe_id) && m.swipes[m.swipe_id]) ||
+            m.mes ||
+            m.content ||
+            '';
+      const cleaned = stripImmediateNarrativeNoise(rawText);
+      if (!cleaned) continue;
+      const roleTag = typeof m === 'object' && m.is_user ? '【用户】' : '【剧情】';
+      picked.unshift(`${roleTag}${cleaned}`);
+    }
+    if (picked.length > 0) {
+      const joined = picked.join('\n\n');
+      return joined.length > maxChars ? joined.slice(-maxChars) : joined;
+    }
+  }
+
+  const single = stripImmediateNarrativeNoise(
+    ctx.latestNarrativeText || ctx.latestNarrative || fallbackLatestMes || ''
+  );
+  return single.length > maxChars ? single.slice(-maxChars) : single;
+}
+
+function cleanPlainStatEntry(rawObj) {
+  if (!rawObj || typeof rawObj !== 'object' || Array.isArray(rawObj)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(rawObj)) {
+    if (!k || k.startsWith('$')) continue;
+    const unwrapped = safeVal(v);
+    if (unwrapped === undefined || unwrapped === null || unwrapped === '') continue;
+    if (typeof unwrapped === 'object' && !Array.isArray(unwrapped)) {
+      const nested = cleanPlainStatEntry(unwrapped);
+      if (Object.keys(nested).length > 0) out[k] = nested;
+    } else {
+      out[k] = unwrapped;
+    }
+  }
+  return out;
+}
+
+function buildImmediateInSceneCharsSnapshot(statData, sidecarData, recentText = '', targetCharName = '') {
+  if (!statData || typeof statData !== 'object') return '';
+  const buckets = [
+    ['道侣', statData.道侣],
+    ['人物', statData.人物],
+    ['灵宠', statData.灵宠],
+  ];
+  const allEntries = [];
+  const seen = new Set();
+  for (const [category, mapObj] of buckets) {
+    if (!mapObj || typeof mapObj !== 'object') continue;
+    for (const [name, rawVal] of Object.entries(mapObj)) {
+      const cleanName = String(name || '').trim();
+      if (!cleanName || cleanName.startsWith('$') || seen.has(cleanName)) continue;
+      const val = safeVal(rawVal);
+      if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
+      seen.add(cleanName);
+      allEntries.push({ name: cleanName, category, data: cleanPlainStatEntry(val) });
+    }
+  }
+  if (allEntries.length === 0) return '';
+
+  const sidecarNames = new Set(
+    Object.keys(sidecarData?.在场 || {}).filter((n) => n && !n.startsWith('$'))
+  );
+  const cleanTarget = String(targetCharName || '').trim();
+  const narrative = String(recentText || '');
+
+  const inScene = allEntries.filter(
+    (item) =>
+      (cleanTarget && item.name === cleanTarget) ||
+      sidecarNames.has(item.name) ||
+      (narrative && narrative.includes(item.name))
+  );
+  const selected = (inScene.length > 0 ? inScene : allEntries).slice(0, 8);
+  const snapshotObj = {};
+  for (const item of selected) {
+    snapshotObj[item.name] = { 分类: item.category, ...item.data };
+  }
+  try {
+    return JSON.stringify(snapshotObj);
+  } catch {
+    return '';
+  }
+}
+
 /**
  * Builds ultra-lightweight messages specifically for floorless `enqueueAction(rec, { immediate: true })`
  * live L2 widget settlement. Compiles ONLY the target `widgetId`'s standalone prompt from `promptManager`
  * (strictly isolating other idle/active plugins) with fixed host routing shell `l2Widgets["<id>"]`,
- * while automatically inheriting active jailbreak/NSFW prefix rules so immediate scans do not trigger safety refusals.
+ * while automatically inheriting active jailbreak/NSFW prefix rules, latest 2 narrative messages (<=2200 chars),
+ * and full current-floor `stat_data` snapshots of in-scene characters.
  */
 export function buildImmediateL2ActionMessages(ctx = {}) {
   const cfg = normalizePromptManagerConfig(ctx.promptManager || ctx.promptConfig || null);
@@ -1936,8 +2051,14 @@ export function buildImmediateL2ActionMessages(ctx = {}) {
 
   const explicitAddon = String(ctx.l2WidgetsPromptAddon || '').trim();
   const effectiveAddon = compiled.protocolMergeAddon || explicitAddon;
-  const recentText = String(macroMap['{{latest_mes}}'] || '').slice(-900);
+  const recentText = buildImmediateRecentNarrativeContext(ctx, macroMap['{{latest_mes}}'] || '');
   const statSnap = String(macroMap['{{stat_snapshot}}'] || '');
+  const inSceneFullSnap = buildImmediateInSceneCharsSnapshot(
+    ctx.statData,
+    ctx.sidecarData,
+    recentText,
+    ctx.targetCharName || ''
+  );
 
   const systemContent = [
     '你是《道渊 5.5》魔眼二级扩展组件即时推演引擎（仅结算扩展交互，绝不续写主线剧情）。',
@@ -1952,7 +2073,8 @@ export function buildImmediateL2ActionMessages(ctx = {}) {
 
   const userContent = [
     statSnap ? `【主角与世界简况】\n${statSnap}` : '',
-    recentText ? `【最近剧情语境参考】\n${recentText}` : '',
+    inSceneFullSnap ? `【当层在场人物最新完整变量快照】\n${inSceneFullSnap}` : '',
+    recentText ? `【最近剧情语境参考（近2条）】\n${recentText}` : '',
     targetWidgetId
       ? `请立即完成组件 "${targetWidgetId}" 的实时结算回包，仅输出 \`<MysticEyeData>{"l2Widgets":{"${targetWidgetId}":{...}}}</MysticEyeData>\`：`
       : '请立即依据待结算动作缓冲完成本次扩展组件实时回包，仅输出 `<MysticEyeData>{"l2Widgets":{...}}</MysticEyeData>`：',

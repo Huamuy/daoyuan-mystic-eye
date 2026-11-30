@@ -15,7 +15,7 @@
  */
 export default {
   id: 'daoqu-yudie',
-  version: '1.0.3',
+  version: '1.0.4',
   title: '道躯玉牒',
   icon: '玉',
   side: 'both',
@@ -935,6 +935,80 @@ export default {
       flex-wrap: wrap;
     }
 
+    /* MVU 实时动态态势条（与原秘戏法器穿戴独立并存） */
+    .dyw-dqyd-live-strip {
+      width: 100%;
+      min-width: 0;
+      max-width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 6px 9px;
+      border-radius: 7px;
+      border: 1px solid rgba(120, 210, 173, 0.3);
+      background: rgba(94, 194, 152, 0.08);
+      overflow-x: hidden;
+    }
+    .dyw-dqyd-live-row {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px 6px;
+      font-size: 12px;
+      line-height: 1.45;
+      color: var(--nyp-muted, #9eb5b0);
+      font-variant-numeric: tabular-nums;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+    }
+    .dyw-dqyd-live-row strong {
+      color: var(--nyp-ivory, #eef2ec);
+      font-weight: 600;
+    }
+    .dyw-dqyd-live-kicker {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--nyp-jade, #78d2ad);
+    }
+
+    /* 分批微队列实时进度条与停止按钮 */
+    .dyw-dqyd-batch-bar {
+      width: 100%;
+      min-width: 0;
+      max-width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 7px 10px;
+      border-radius: 7px;
+      border: 1px solid rgba(230, 203, 148, 0.5);
+      background: rgba(212, 176, 106, 0.14);
+      overflow-x: hidden;
+    }
+    .dyw-dqyd-batch-text {
+      flex: 1 1 180px;
+      min-width: 0;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--nyp-gold, #e6cb94);
+      font-variant-numeric: tabular-nums;
+      line-height: 1.45;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+    }
+    .dyw-dqyd-btn.is-danger {
+      border-color: rgba(235, 110, 110, 0.58);
+      background: rgba(208, 72, 72, 0.22);
+      color: #ffd0d0;
+    }
+    .dyw-dqyd-btn.is-danger:hover:not(:disabled) {
+      border-color: rgba(245, 130, 130, 0.85);
+      background: rgba(208, 72, 72, 0.34);
+    }
+
     /* 底部提示条 */
     .dyw-dqyd-foot-note {
       width: 100%;
@@ -956,51 +1030,99 @@ export default {
     scope: 'both',
     depth: 1,
     template: [
-      '【道躯玉牒 · 玄牝灵枢系统解析法则（省流增量随出规范）】',
+      '【道躯玉牒 · 玄牝灵枢系统解析法则（省流增量随出与防截断规范）】',
       '你当前正在为《道渊 5.5》维护「{{widget_title}}（{{widget_id}}）」系统玉牒。',
-      '请严格遵守以下触发与省流铁律（0 废话、绝不挤占主对话字数）：',
-      '1. 【点名扫描必出全卷】若下方「本轮待结算扫描指令」非空（存在点名扫描或全员解析指令），必须完整输出目标角色的 9 大细分部位（throat/chest/armpit/navel/limbs/clitoris/vagina/womb/anus）、秘戏法器（toys）、调教经历（trainingLogs）、分类经验计数（experienceCounters）与已解锁玩法（unlockedPlays）。',
+      '请严格遵守以下触发、省流与防截断铁律（0 废话、绝不挤占主对话字数）：',
+      '1. 【点名扫描必出全卷】若下方「本轮待结算扫描指令」非空，仅输出本轮被点名角色（单次最多 2 人）的完整 9 部位（throat/chest/armpit/navel/clitoris/vagina/womb/limbs/anus）、秘戏法器（toys）、经验计数（experienceCounters）、经历（trainingLogs）与玩法（unlockedPlays），严禁越界输出未点名角色。',
       '2. 【无点名时仅亲密变动增量输出】若本轮无点名扫描指令，**仅当本轮最新剧情实际发生了亲密接触、双修、调教、秘戏法器穿戴或孕育状态变化时**，才增量输出所涉女修的 `reports` 更新。',
       '3. 【日常剧情严格 0 输出省流】若本轮仅为日常跑图、宗门议事、炼丹战斗、清谈等无亲密变动剧情，且无点名扫描指令，**严禁输出 `daoqu-yudie` 字段（保持 0 输出 Token 消耗，绝不挤占主对话字数）**！',
-      '4. 【如实记录严禁臆造】若目标尚未发生过对应亲密或调教剧情，严禁凭空编造高开发度或虚假经历，应如实标注未启/微澜与零次经验；当解析对象为「女性主角本人（side === user）」时，必须如实填报 pregnancyCount（怀孕次数，整数 >= 0）与 pregnancyStatus。',
-      '5. 当前宿主输出通道与可解析目标摘要：{{widget_context}}',
+      '4. 【精炼防截断与如实记录】严格依据最新 MVU 动态变量（境界/好感/状态/衣着/外观/心声/印记）推演；每条部位 `comment` 严控 <= 35 字，`trainingLogs / unlockedPlays` 仅填剧情实际已发生项（无则填 `[]`），严禁编造虚假经历；当解析对象为女修主角本人（side === user）时，须如实填报 `pregnancyCount` 与 `pregnancyStatus`。',
+      '5. 当前宿主输出通道与最新 MVU 动态变量快照：{{widget_context}}',
       '6. 本轮待结算扫描指令：{{widget_pending}}',
-      '7. 回传 JSON 规范：{{widget_schema}}',
+      '7. 回传精简 JSON 规范：{{widget_schema}}',
     ].join('\n'),
     schemaHint:
-      '{"reports":{"<targetKey 如 char::白薇 或 user::沈清川，亦可直接填姓名>":{"targetName":"白薇","side":"char","tierLevel":3,"tierTitle":"三阶·熟稔承欢","sensitivityScore":82,"arousalCurrent":640,"arousalMax":1000,"erosionScore":74,"chastityMark":"初承雨露","bodyFigure":"身段匀停 · 盈盈一握","equippedSummary":"玉露跳灵珠","cravings":["轻唤道号","温热灵息包裹"],"servicePrefs":["唇舌轻侍"],"pregnancyCount":0,"pregnancyStatus":"未孕","highlights":[{"zone":"upper","badgeTitle":"凝脂酥峰·微澜","caption":"..."},{"zone":"core","badgeTitle":"幽谷春水·敏锐","caption":"..."},{"zone":"limbs","badgeTitle":"玲珑玉足·微蜷","caption":"..."}],"parts":[{"key":"throat","label":"咽喉 / 唇舌","group":"upper","devPercent":72,"level":3,"stateTag":"已开发","comment":"..."}],"toys":{"equipped":[{"name":"...","part":"...","effect":"...","reaction":"..."}],"history":[{"name":"...","part":"...","uses":3,"note":"..."}]},"experienceCounters":{"intimacy":{"接吻经验":12,"爱抚经验":18,"自渎经验":2,"唇舌侍奉":6,"足尖素股":3},"union":{"前穴交合":9,"后庭交合":1,"元阳内灌":7,"檀口吞精":4,"琼浆沐浴":2,"巅峰高潮":14,"连续绝顶峰值":3,"单次最高快感":860},"discipline":{"神识催眠":0,"合欢秘药":1,"人前显露":2,"束缚禁锢":1,"战败屈从":0,"灵触异种":0},"pregnancy":{"怀孕次数":0,"孕育历时":"0日"}},"trainingLogs":[{"when":"玄天历372年·霜降","title":"...","detail":"..."}],"unlockedPlays":[{"name":"...","stage":"顺从","desc":"..."}]}}}',
+      '{"reports":{"char::名或user::名":{"targetName":"名","side":"char","tierLevel":2,"tierTitle":"二阶·初融","sensitivityScore":55,"arousalCurrent":360,"arousalMax":1000,"erosionScore":42,"chastityMark":"完好","bodyFigure":"纤柔","equippedSummary":"无","cravings":[],"servicePrefs":[],"pregnancyCount":0,"pregnancyStatus":"未孕","highlights":[{"zone":"upper|core|limbs","badgeTitle":"标题","caption":"<=20字"}],"parts":[{"key":"throat|chest|armpit|navel|clitoris|vagina|womb|limbs|anus(全9项)","label":"部位","devPercent":45,"level":2,"stateTag":"已开","comment":"<=35字"}],"toys":{"equipped":[],"history":[]},"experienceCounters":{"intimacy":{},"union":{},"discipline":{},"pregnancy":{}},"trainingLogs":[],"unlockedPlays":[]}}}',
     buildContext(bridge) {
       const stat = bridge?.getStatData?.() || {};
       const state = bridge?.getWidgetState?.() || {};
       const outputMode = bridge?.getOutputMode?.() === 'extra-api' ? 'extra-api' : 'main-chat';
       const channelLabel =
         outputMode === 'extra-api'
-          ? '⚡ 额外API（独立侧车自动解析）'
-          : '✦ 随AI直出（主对话正文破限随出）';
+          ? '⚡ 额外API（独立侧车分批自动解析）'
+          : '✦ 随AI直出（主对话正文破限随出 · 每轮最多1人）';
       const unwrap = (v) =>
         Array.isArray(v) && v.length === 2 && typeof v[1] === 'string' ? v[0] : v;
+      const cleanStr = (v, maxLen = 48) => {
+        const s = String(unwrap(v) ?? '').trim();
+        if (!s || s === '未知' || s === '无') return '';
+        return s.length > maxLen ? `${s.slice(0, maxLen)}…` : s;
+      };
       const isFemale = (g, obj) => {
         const s = String(unwrap(g) || unwrap(obj?.性别) || '').trim();
         if (s.includes('女') || s.includes('雌') || s.includes('坤')) return true;
         if (s.includes('男') || s.includes('雄') || s.includes('乾')) return false;
-        return /性转女|女体|化女/.test(`${String(unwrap(obj?.状态) || '')} ${String(unwrap(obj?.外观) || '')}`);
+        return /性转女|女体|化女/.test(
+          `${String(unwrap(obj?.状态) || '')} ${String(unwrap(obj?.外观) || '')} ${String(unwrap(obj?.描述) || '')}`
+        );
       };
+      const summarizeRecordKeys = (rawMap, limit = 6, withQty = false) => {
+        const obj = unwrap(rawMap);
+        if (!obj || typeof obj !== 'object') return '';
+        const items = [];
+        for (const [k, v] of Object.entries(obj)) {
+          if (!k || k.startsWith('$') || !v || typeof v !== 'object') continue;
+          const entry = unwrap(v);
+          if (withQty) {
+            const qty = unwrap(entry?.数量);
+            items.push(qty !== undefined ? `${k}×${qty}` : k);
+          } else {
+            const st = cleanStr(entry?.状态, 12);
+            items.push(st && st !== '正常' ? `${k}(${st})` : k);
+          }
+          if (items.length >= limit) break;
+        }
+        return items.join('、');
+      };
+
       const hero = unwrap(stat?.主角) || {};
       const heroName = String(unwrap(hero?.姓名) || '主角').trim();
       const heroGender = String(unwrap(hero?.性别) || '未知').trim();
       const heroRealm = String(unwrap(hero?.境界) || '未知').trim();
       const reports = state?.reports && typeof state.reports === 'object' ? state.reports : {};
+      const queuedList = Array.isArray(state?.queuedMainTargets) ? state.queuedMainTargets : [];
 
       const targets = [];
       if (isFemale(heroGender, hero)) {
         const tKey = `user::${heroName}`;
         const rep = reports[tKey];
-        targets.push(
-          `[女修主角 ${tKey}] 境界:${heroRealm} 衣着:${String(unwrap(hero?.衣着) || '未知')} 已有档案:${
-            rep ? `LV${rep.tierLevel ?? 0} 敏感${rep.sensitivityScore ?? 0}/100 怀孕${rep.pregnancyCount ?? 0}次` : '未扫描'
+        const heroParts = [
+          `境界:${heroRealm}`,
+          `状态:${String(unwrap(hero?.状态) || '无异常').trim()}`,
+          `衣着:${String(unwrap(hero?.衣着) || '未知').trim()}`,
+        ];
+        const appear = [cleanStr(hero?.容貌, 24), cleanStr(hero?.身形, 24)].filter(Boolean).join('/');
+        if (appear) heroParts.push(`容貌身形:${appear}`);
+        const vital = unwrap(hero?.精血);
+        const sense = unwrap(hero?.神识);
+        const heart = unwrap(hero?.道心);
+        if (vital !== undefined) heroParts.push(`精血:${vital}`);
+        if (sense !== undefined) heroParts.push(`神识:${sense}`);
+        if (heart !== undefined) heroParts.push(`道心:${heart}`);
+        const artifacts = summarizeRecordKeys(hero?.器物, 5, false);
+        if (artifacts) heroParts.push(`器物:${artifacts}`);
+        const bag = summarizeRecordKeys(hero?.储物袋, 6, true);
+        if (bag) heroParts.push(`储物袋:${bag}`);
+        heroParts.push(
+          `已有档案:${
+            rep
+              ? `LV${rep.tierLevel ?? 0} 敏感${rep.sensitivityScore ?? 0}/100 怀孕${rep.pregnancyCount ?? 0}次`
+              : '未扫描'
           }`
         );
+        targets.push(`[女修主角 ${tKey}] ${heroParts.join(' | ')}`);
       }
+
       for (const bucketKey of ['道侣', '人物']) {
         const bucket = unwrap(stat?.[bucketKey]);
         if (!bucket || typeof bucket !== 'object') continue;
@@ -1009,21 +1131,45 @@ export default {
           const obj = unwrap(raw);
           if (!isFemale(obj?.性别, obj)) continue;
           const tKey = `char::${name}`;
+          const bondLabel = bucketKey === '道侣' ? '亲密' : '好感';
           const bond = bucketKey === '道侣' ? unwrap(obj?.亲密) : unwrap(obj?.好感);
           const rep = reports[tKey];
-          targets.push(
-            `[${bucketKey} ${tKey}] 境界:${String(unwrap(obj?.境界) || '未知')} ${
-              bucketKey === '道侣' ? '亲密' : '好感'
-            }:${bond ?? '—'} 状态:${String(unwrap(obj?.状态) || unwrap(obj?.关系阶段) || '正常')} 已有档案:${
-              rep ? `LV${rep.tierLevel ?? 0} 敏感${rep.sensitivityScore ?? 0}/100` : '未扫描'
-            }`
+          const fields = [
+            `境界:${String(unwrap(obj?.境界) || '未知').trim()}`,
+            `${bondLabel}:${bond ?? '—'}`,
+          ];
+          const relStage = cleanStr(obj?.关系阶段, 18);
+          if (relStage) fields.push(`关系阶段:${relStage}`);
+          fields.push(`状态:${String(unwrap(obj?.状态) || '正常').trim()}`);
+          const attire = cleanStr(obj?.衣着, 36);
+          if (attire) fields.push(`衣着:${attire}`);
+          const appearance = cleanStr(obj?.外观 || obj?.容貌 || obj?.描述, 48);
+          if (appearance) fields.push(`外观描述:${appearance}`);
+          const height = cleanStr(obj?.身高, 14);
+          if (height) fields.push(`身高:${height}`);
+          const personality = cleanStr(obj?.性格, 28);
+          if (personality) fields.push(`性格:${personality}`);
+          const innerVoice = cleanStr(obj?.心声, 44);
+          if (innerVoice) fields.push(`心声:${innerVoice}`);
+          const imprint = cleanStr(obj?.印记, 36);
+          if (imprint) fields.push(`印记:${imprint}`);
+          const ability = cleanStr(obj?.神通, 28);
+          if (ability) fields.push(`神通:${ability}`);
+          fields.push(
+            `已有档案:${rep ? `LV${rep.tierLevel ?? 0} 敏感${rep.sensitivityScore ?? 0}/100` : '未扫描'}`
           );
+          targets.push(`[${bucketKey} ${tKey}] ${fields.join(' | ')}`);
         }
       }
+
+      const queueLine =
+        outputMode !== 'extra-api' && queuedList.length > 0
+          ? `\n随正文队列：剩余 ${queuedList.length} 人（本轮仅解析队首「${queuedList[0]?.name || ''}」，其余顺延下轮）`
+          : '';
       if (targets.length === 0) {
         return `当前通道：${channelLabel}\n主角：${heroName}（${heroGender} · ${heroRealm}）；当前在场暂无可解析女性目标。`;
       }
-      return `当前通道：${channelLabel}\n主角：${heroName}（${heroGender} · ${heroRealm}）\n可解析目标（${targets.length}人）：\n- ${targets.join('\n- ')}`;
+      return `当前通道：${channelLabel}${queueLine}\n主角：${heroName}（${heroGender} · ${heroRealm}）\n可解析目标最新 MVU 快照（${targets.length}人）：\n- ${targets.join('\n- ')}`;
     },
   },
 
@@ -1032,28 +1178,130 @@ export default {
       const pending = bridge?.getPendingActions?.() || [];
       if (!pending.length) return '';
       const last = pending[pending.length - 1];
-      return `【道躯玉牒】请针对「${last?.targetName || '在场众女'}」输出 9 大细分部位开发度、情趣法器、调教经历与解锁玩法报告。`;
+      return `【道躯玉牒】请针对「${last?.targetName || '本批目标'}」输出精简 9 大细分部位开发度、情趣法器、调教经历与解锁玩法报告。`;
     },
 
     onIngestSidecar(payload, meta, bridge) {
       if (!payload || typeof payload !== 'object') return;
       const floorKey = `${meta?.chatId || 'default'}::${meta?.messageId ?? 'latest'}`;
       const stat = bridge.getStatData() || {};
+      const curSnapshot = bridge.getWidgetState?.() || {};
+      const pendingSnapshot = bridge.getPendingActions?.() || [];
       const unwrap = (v) =>
         Array.isArray(v) && v.length === 2 && typeof v[1] === 'string' ? v[0] : v;
       const heroName = String(unwrap(stat?.主角?.姓名) || '主角').trim();
 
+      const looksLikeReportObj = (v) =>
+        Boolean(
+          v &&
+            typeof v === 'object' &&
+            !Array.isArray(v) &&
+            (v.parts !== undefined ||
+              v.sensitivityScore !== undefined ||
+              v.tierLevel !== undefined ||
+              v.arousalCurrent !== undefined ||
+              v.chastityMark !== undefined ||
+              v.bodyFigure !== undefined ||
+              v.toys !== undefined ||
+              v.highlights !== undefined ||
+              v.experienceCounters !== undefined ||
+              v.experienceCounts !== undefined ||
+              v.unlockedPlays !== undefined ||
+              v.trainingLogs !== undefined)
+        );
+
+      const inferFallbackTargetKey = () => {
+        const lastReq = curSnapshot?.lastRequestedTarget;
+        if (lastReq?.key || lastReq?.targetKey) {
+          return String(lastReq.key || lastReq.targetKey).trim();
+        }
+        if (lastReq?.name || lastReq?.targetName) {
+          const s = lastReq.side === 'user' || lastReq.targetSide === 'user' ? 'user' : 'char';
+          return `${s}::${String(lastReq.name || lastReq.targetName).trim()}`;
+        }
+        for (let idx = pendingSnapshot.length - 1; idx >= 0; idx -= 1) {
+          const act = pendingSnapshot[idx];
+          if (act?.targetKey) return String(act.targetKey).trim();
+          if (act?.targetName) {
+            const s = act?.targetSide === 'user' || act?.side === 'user' ? 'user' : 'char';
+            return `${s}::${String(act.targetName).trim()}`;
+          }
+          if (Array.isArray(act?.targets) && act.targets.length === 1 && act.targets[0]?.key) {
+            return String(act.targets[0].key).trim();
+          }
+        }
+        if (curSnapshot?.activeTargetKey) {
+          return String(curSnapshot.activeTargetKey).trim();
+        }
+        // Unambiguous single female target fallback
+        const candidates = [];
+        for (const bucketKey of ['道侣', '人物']) {
+          const bucket = unwrap(stat?.[bucketKey]);
+          if (!bucket || typeof bucket !== 'object') continue;
+          for (const [name, raw] of Object.entries(bucket)) {
+            if (!name || name.startsWith('$') || !raw || typeof raw !== 'object') continue;
+            const g = String(unwrap(unwrap(raw)?.性别) || '').trim();
+            if (g.includes('女') || g.includes('雌') || g.includes('坤')) {
+              candidates.push(`char::${name}`);
+            }
+          }
+        }
+        if (candidates.length === 1) return candidates[0];
+        return '';
+      };
+
       const incomingMap = {};
-      if (payload.reports && typeof payload.reports === 'object' && !Array.isArray(payload.reports)) {
+      const pushIncomingRecord = (rawKey, rec) => {
+        if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return;
+        const explicitKey = String(rawKey || rec.targetKey || rec.key || rec.targetName || rec.name || '').trim();
+        const resolvedKey = explicitKey || inferFallbackTargetKey();
+        if (!resolvedKey) return;
+        incomingMap[resolvedKey] = rec;
+      };
+
+      const META_SKIP_KEYS = new Set([
+        'reports',
+        'report',
+        'status',
+        'updatedAt',
+        'message',
+        'note',
+        '$meta',
+        'l2Widgets',
+        '在场',
+      ]);
+
+      // Variant 2a: top-level array `[{ targetName, parts, ... }]`
+      if (Array.isArray(payload)) {
+        for (const item of payload) {
+          pushIncomingRecord('', item);
+        }
+      } else if (Array.isArray(payload.reports)) {
+        // Variant 2b: `reports` as array `{"reports": [{"targetName":"白薇",...}]}`
+        for (const item of payload.reports) {
+          pushIncomingRecord('', item);
+        }
+      } else if (payload.reports && typeof payload.reports === 'object') {
+        // Variant 1: standard `{"reports": {"char::白薇": {...}}}`
         for (const [k, v] of Object.entries(payload.reports)) {
-          if (v && typeof v === 'object') incomingMap[k] = v;
+          pushIncomingRecord(k, v);
         }
       } else if (payload.report && typeof payload.report === 'object') {
-        const k = String(payload.targetKey || payload.report.targetKey || payload.report.targetName || '').trim();
-        if (k) incomingMap[k] = payload.report;
-      } else if (payload.parts || payload.targetName || payload.sensitivityScore !== undefined) {
+        // Variant 4a: wrapped single `{"report": {...}}`
+        const k = String(payload.targetKey || payload.targetName || payload.report.targetKey || payload.report.targetName || '').trim();
+        pushIncomingRecord(k, payload.report);
+      } else if (looksLikeReportObj(payload)) {
+        // Variant 4b: single-character flat object `{"tierLevel": 2, "parts": [...]}` (infer target if key/name omitted!)
         const k = String(payload.targetKey || payload.targetName || '').trim();
-        if (k) incomingMap[k] = payload;
+        pushIncomingRecord(k, payload);
+      } else {
+        // Variant 3: omitted `reports` wrapper, top-level character map `{"白薇": {"parts": [...]}}` or `{"char::白薇": {...}}`
+        for (const [k, v] of Object.entries(payload)) {
+          if (!k || META_SKIP_KEYS.has(k) || k.startsWith('$')) continue;
+          if (looksLikeReportObj(v)) {
+            pushIncomingRecord(k, v);
+          }
+        }
       }
 
       const entries = Object.entries(incomingMap);
@@ -1102,14 +1350,36 @@ export default {
         { key: 'anus', label: '后庭 / 雪臀', group: 'limbs' },
       ];
 
+      const normalizeExpGroup = (rawGroup) => {
+        if (!rawGroup || typeof rawGroup !== 'object') return {};
+        if (Array.isArray(rawGroup)) {
+          const out = {};
+          for (const item of rawGroup) {
+            if (item && typeof item === 'object' && item.label) {
+              out[String(item.label).trim()] = item.count ?? item.value ?? 0;
+            }
+          }
+          return out;
+        }
+        return rawGroup;
+      };
+
       const normalizeReport = (key, raw, prev) => {
         const side = key.startsWith('user::') ? 'user' : 'char';
         const targetName = String(raw?.targetName || key.replace(/^(?:char|user)::/, '')).trim();
-        const rawParts = Array.isArray(raw?.parts) ? raw.parts : [];
         const rawPartsByKey = new Map();
-        for (const p of rawParts) {
-          if (p && typeof p === 'object' && p.key) {
-            rawPartsByKey.set(String(p.key).trim(), p);
+        if (Array.isArray(raw?.parts)) {
+          for (const p of raw.parts) {
+            if (p && typeof p === 'object' && p.key) {
+              rawPartsByKey.set(String(p.key).trim(), p);
+            }
+          }
+        } else if (raw?.parts && typeof raw.parts === 'object') {
+          // Support object-map `parts: { throat: { devPercent: 60, ... } }`
+          for (const [pk, pv] of Object.entries(raw.parts)) {
+            if (pk && pv && typeof pv === 'object') {
+              rawPartsByKey.set(String(pk).trim(), { key: pk, ...pv });
+            }
           }
         }
         const prevPartsByKey = new Map();
@@ -1165,26 +1435,34 @@ export default {
                   { zone: 'limbs', badgeTitle: `${parts[7].label}·${parts[7].stateTag}`, caption: parts[7].comment.slice(0, 28) },
                 ];
         const prevExp = prev?.experienceCounters || {};
-        const rawExp = raw?.experienceCounters || {};
+        const rawExp = raw?.experienceCounters || raw?.experienceCounts || {};
         const experienceCounters = {
-          intimacy: { ...(prevExp.intimacy || {}), ...(rawExp.intimacy || {}) },
-          union: { ...(prevExp.union || {}), ...(rawExp.union || {}) },
-          discipline: { ...(prevExp.discipline || {}), ...(rawExp.discipline || {}) },
-          pregnancy: { ...(prevExp.pregnancy || {}), ...(rawExp.pregnancy || {}) },
+          intimacy: { ...(prevExp.intimacy || {}), ...normalizeExpGroup(rawExp.intimacy) },
+          union: { ...(prevExp.union || {}), ...normalizeExpGroup(rawExp.union) },
+          discipline: { ...(prevExp.discipline || {}), ...normalizeExpGroup(rawExp.discipline) },
+          pregnancy: { ...(prevExp.pregnancy || {}), ...normalizeExpGroup(rawExp.pregnancy) },
         };
         const pregCountNum = Number(
           raw?.pregnancyCount ??
-            rawExp?.pregnancy?.怀孕次数 ??
+            experienceCounters?.pregnancy?.怀孕次数 ??
             prev?.pregnancyCount ??
             0
         );
         const pregnancyCount = Number.isFinite(pregCountNum) ? Math.max(0, Math.round(pregCountNum)) : 0;
         const pregnancyStatus = String(
           raw?.pregnancyStatus ||
-            rawExp?.pregnancy?.孕育历时 ||
+            experienceCounters?.pregnancy?.孕育历时 ||
             prev?.pregnancyStatus ||
             (pregnancyCount > 0 ? `累计孕育 ${pregnancyCount} 次` : '未孕 · 丹田澄明')
         );
+
+        const normLogs = Array.isArray(raw?.trainingLogs)
+          ? raw.trainingLogs.slice(0, 20).map((lg) => ({
+              when: String(lg?.when || lg?.date || '近日'),
+              title: String(lg?.title || '经历记录'),
+              detail: String(lg?.detail || lg?.summary || ''),
+            }))
+          : prev?.trainingLogs || [];
 
         return {
           targetKey: key,
@@ -1214,9 +1492,7 @@ export default {
           parts,
           toys: { equipped, history },
           experienceCounters,
-          trainingLogs: Array.isArray(raw?.trainingLogs)
-            ? raw.trainingLogs.slice(0, 20)
-            : prev?.trainingLogs || [],
+          trainingLogs: normLogs,
           unlockedPlays: Array.isArray(raw?.unlockedPlays)
             ? raw.unlockedPlays.slice(0, 24)
             : prev?.unlockedPlays || [],
@@ -1226,6 +1502,9 @@ export default {
       };
 
       const updatedNames = [];
+      const updatedKeys = new Set();
+      let nextHeadQueuedTarget = null;
+
       bridge.setWidgetState((prev) => {
         const cur = prev && typeof prev === 'object' ? prev : {};
         const prevReports = cur.reports && typeof cur.reports === 'object' ? { ...cur.reports } : {};
@@ -1245,21 +1524,65 @@ export default {
         }
 
         const nextReports = { ...prevReports };
+        const nextCleared = cur.clearedKeys && typeof cur.clearedKeys === 'object' ? { ...cur.clearedKeys } : {};
         for (const [rawKey, rawRec] of entries) {
           const canonicalKey = resolveCanonicalKey(rawKey, rawRec);
           nextReports[canonicalKey] = normalizeReport(canonicalKey, rawRec, prevReports[canonicalKey]);
+          delete nextCleared[canonicalKey];
+          updatedKeys.add(canonicalKey);
           updatedNames.push(nextReports[canonicalKey].targetName);
         }
+
+        const prevQueue = Array.isArray(cur.queuedMainTargets) ? cur.queuedMainTargets : [];
+        const remainingQueue = prevQueue.filter((q) => q && q.key && !updatedKeys.has(q.key));
+        if (remainingQueue.length > 0) {
+          nextHeadQueuedTarget = remainingQueue[0];
+        }
+
         return {
           ...cur,
           reports: nextReports,
+          clearedKeys: nextCleared,
           floorSnapshots: prevSnapshots,
+          queuedMainTargets: remainingQueue,
+          lastRequestedTarget: nextHeadQueuedTarget
+            ? {
+                key: nextHeadQueuedTarget.key,
+                name: nextHeadQueuedTarget.name,
+                side: nextHeadQueuedTarget.side || 'char',
+              }
+            : cur.lastRequestedTarget,
           scanning: false,
           lastScanStatus: `已更新 ${updatedNames.join('、')} 的道躯玉牒档案`,
         };
       });
 
       bridge.notify('success', `道躯玉牒已拓印更新：${updatedNames.join('、')}`);
+
+      // 若随正文队列仍有剩余角色，自动将新队首 1 人递补进下轮待办缓冲区，避免单轮全清空
+      if (nextHeadQueuedTarget) {
+        try {
+          bridge.clearPendingActions?.();
+          const focusSuffix = nextHeadQueuedTarget.focusNote
+            ? ` · 侧重：${nextHeadQueuedTarget.focusNote}`
+            : '';
+          void bridge.enqueueAction?.(
+            {
+              kind: 'scan_single',
+              text: `扫描解析「${nextHeadQueuedTarget.name}」道躯全维度报告${focusSuffix}`,
+              targetKey: nextHeadQueuedTarget.key,
+              targetName: nextHeadQueuedTarget.name,
+              targetSide: nextHeadQueuedTarget.side || 'char',
+              focusNote: nextHeadQueuedTarget.focusNote || '',
+            },
+            { immediate: false }
+          );
+          return { keepPending: true };
+        } catch (err) {
+          console.warn('[daoqu-yudie] Failed to stage next main-chat queue head:', err);
+        }
+      }
+      return undefined;
     },
 
     onRollbackFloor(meta, bridge) {
@@ -1660,6 +1983,29 @@ export default {
 
     const collectEligibleTargets = (statData) => {
       const list = [];
+      const cleanLive = (v, maxLen = 40) => {
+        const s = String(unwrap(v) ?? '').trim();
+        if (!s || s === '未知' || s === '无') return '';
+        return s.length > maxLen ? `${s.slice(0, maxLen)}…` : s;
+      };
+      const summarizeMap = (rawMap, limit = 4, withQty = false) => {
+        const obj = unwrap(rawMap);
+        if (!obj || typeof obj !== 'object') return '';
+        const arr = [];
+        for (const [k, v] of Object.entries(obj)) {
+          if (!k || k.startsWith('$') || !v || typeof v !== 'object') continue;
+          const entry = unwrap(v);
+          if (withQty) {
+            const q = unwrap(entry?.数量);
+            arr.push(q !== undefined ? `${k}×${q}` : k);
+          } else {
+            arr.push(k);
+          }
+          if (arr.length >= limit) break;
+        }
+        return arr.join('、');
+      };
+
       const hero = unwrap(statData?.主角) || {};
       const heroName = String(unwrap(hero?.姓名) || '主角').trim();
       const heroGender = String(unwrap(hero?.性别) || '').trim();
@@ -1688,11 +2034,23 @@ export default {
             bgOrRole: role,
             bondLabel: bucketKey === '道侣' ? '亲密' : '好感',
             bondVal: bond ?? '—',
+            relationStage: cleanLive(obj?.关系阶段, 18),
+            liveStatus: String(unwrap(obj?.状态) || '正常').trim(),
+            liveAttire: cleanLive(obj?.衣着, 36),
+            liveAppearance: cleanLive(obj?.外观 || obj?.容貌 || obj?.描述, 46),
+            height: cleanLive(obj?.身高, 14),
+            personality: cleanLive(obj?.性格, 28),
+            innerVoice: cleanLive(obj?.心声, 44),
+            imprint: cleanLive(obj?.印记, 32),
+            abilities: cleanLive(obj?.神通, 28),
           });
         }
       }
 
       if (isFemale(heroGender, hero)) {
+        const heroAppear = [cleanLive(hero?.容貌, 22), cleanLive(hero?.身形, 22)]
+          .filter(Boolean)
+          .join(' · ');
         list.push({
           key: `user::${heroName}`,
           side: 'user',
@@ -1702,6 +2060,20 @@ export default {
           bgOrRole: heroSect || '女修主角',
           bondLabel: '自察',
           bondVal: '本尊',
+          relationStage: '',
+          liveStatus: String(unwrap(hero?.状态) || '无异常').trim(),
+          liveAttire: cleanLive(hero?.衣着, 36),
+          liveAppearance: heroAppear,
+          height: '',
+          personality: '',
+          innerVoice: '',
+          imprint: '',
+          abilities: '',
+          vitalEssence: unwrap(hero?.精血),
+          divineSense: unwrap(hero?.神识),
+          daoHeart: unwrap(hero?.道心),
+          artifactsSummary: summarizeMap(hero?.器物, 4, false),
+          bagSummary: summarizeMap(hero?.储物袋, 4, true),
         });
       }
       return list;
@@ -1738,6 +2110,15 @@ export default {
       partGroup: 'all', // 'all' | 'upper' | 'core' | 'limbs'
       scanFocusNote: '',
       scanning: false,
+      batch: {
+        running: false,
+        stopRequested: false,
+        completed: 0,
+        total: 0,
+        batchIndex: 0,
+        totalBatches: 0,
+        currentNames: [],
+      },
       modalBodyEl: null,
       modalActiveKey: defaultTargetKey,
     };
@@ -1752,8 +2133,9 @@ export default {
     };
 
     const renderPartRowsHtml = (parts, groupFilter) => {
+      const partArr = Array.isArray(parts) ? parts : [];
       const filtered =
-        groupFilter === 'all' ? parts : parts.filter((p) => p.group === groupFilter);
+        groupFilter === 'all' ? partArr : partArr.filter((p) => p && p.group === groupFilter);
       return `<div class="dyw-dqyd-part-list">${filtered
         .map((p) => {
           const pct = Math.max(0, Math.min(100, Number(p.devPercent) || 0));
@@ -1916,6 +2298,53 @@ export default {
         </div>`;
     };
 
+    const renderLiveMvuStripHtml = (target, isFemaleUserTarget) => {
+      if (!target) return '';
+      const row1Parts = [
+        `<span class="dyw-dqyd-live-kicker">MVU实时</span>`,
+        `<span>境界：<strong>${esc(target.realm || '未知')}</strong></span>`,
+      ];
+      if (isFemaleUserTarget) {
+        if (target.vitalEssence !== undefined) {
+          row1Parts.push(`<span>精血：<strong>${esc(target.vitalEssence)}</strong></span>`);
+        }
+        if (target.divineSense !== undefined) {
+          row1Parts.push(`<span>神识：<strong>${esc(target.divineSense)}</strong></span>`);
+        }
+      } else {
+        const relSuffix = target.relationStage ? `（${esc(target.relationStage)}）` : '';
+        row1Parts.push(
+          `<span>${esc(target.bondLabel)}：<strong>${esc(target.bondVal)}</strong>${relSuffix}</span>`
+        );
+      }
+      row1Parts.push(`<span>状态：<strong>${esc(target.liveStatus || '正常')}</strong></span>`);
+      if (target.liveAttire) {
+        row1Parts.push(`<span>外衣：<strong>${esc(target.liveAttire)}</strong></span>`);
+      }
+
+      const row2Parts = [];
+      if (target.imprint) {
+        row2Parts.push(`<span>印记：<strong>${esc(target.imprint)}</strong></span>`);
+      }
+      if (target.innerVoice) {
+        row2Parts.push(`<span>心声：「${esc(target.innerVoice)}」</span>`);
+      } else if (target.liveAppearance) {
+        row2Parts.push(`<span>外貌：${esc(target.liveAppearance)}</span>`);
+      }
+      if (isFemaleUserTarget && target.artifactsSummary) {
+        row2Parts.push(`<span>器物：${esc(target.artifactsSummary)}</span>`);
+      }
+
+      return `<div class="dyw-dqyd-live-strip" data-dqyd-live-mvu="1">
+        <div class="dyw-dqyd-live-row">${row1Parts.join('<span class="dyw-dqyd-sep">·</span>')}</div>
+        ${
+          row2Parts.length > 0
+            ? `<div class="dyw-dqyd-live-row">${row2Parts.join('<span class="dyw-dqyd-sep">·</span>')}</div>`
+            : ''
+        }
+      </div>`;
+    };
+
     const renderPlaqueHtml = (target, report, isFemaleUserTarget) => {
       const cravingsText =
         Array.isArray(report.cravings) && report.cravings.length > 0
@@ -1926,9 +2355,8 @@ export default {
           <span class="dyw-dqyd-target-name">${esc(target.name)} · ${esc(target.bgOrRole)}</span>
           <span class="dyw-dqyd-tier-text">LV.${esc(report.tierLevel ?? 0)} ${esc(report.tierTitle || '未启')}</span>
         </div>
+        ${renderLiveMvuStripHtml(target, isFemaleUserTarget)}
         <div class="dyw-dqyd-meta-line">
-          <span>境界：<strong>${esc(target.realm)}</strong></span>
-          <span class="dyw-dqyd-sep">·</span>
           <span>元阴：<strong>${esc(report.chastityMark || '元阴澄明')}</strong></span>
           <span class="dyw-dqyd-sep">·</span>
           <span>当前穿戴：<strong>${esc(report.equippedSummary || '未穿戴')}</strong></span>
@@ -1983,49 +2411,100 @@ export default {
         .join('')}</div>`;
     };
 
-    let activeBridge = bridge;
-
     const getOutputMode = () => {
-      const m = activeBridge?.getOutputMode?.() || currentCtx?.outputMode || 'main-chat';
+      const m = bridge?.getOutputMode?.() || currentCtx?.outputMode || 'main-chat';
       return m === 'extra-api' ? 'extra-api' : 'main-chat';
     };
 
     const getPendingScanList = () => {
-      const list = activeBridge?.getPendingActions?.() || [];
+      const list = bridge?.getPendingActions?.() || [];
       return Array.isArray(list) ? list : [];
     };
 
-    const buildScanActionPayload = (mode, target, allTargets) => {
+    const orderTargetsUnscannedFirst = (allTargets, state) => {
+      const reports = state?.reports && typeof state.reports === 'object' ? state.reports : {};
+      const unscanned = [];
+      const scanned = [];
+      for (const t of allTargets || []) {
+        if (!reports[t.key]) unscanned.push(t);
+        else scanned.push(t);
+      }
+      return [...unscanned, ...scanned];
+    };
+
+    const buildSingleTargetPayload = (target, focusNoteOverride) => {
+      const focusNote = String(
+        focusNoteOverride !== undefined ? focusNoteOverride : localUi.scanFocusNote || ''
+      ).trim();
+      return {
+        kind: 'scan_single',
+        text: `扫描解析「${target?.name || '目标'}」道躯全维度报告${focusNote ? ` · 侧重：${focusNote}` : ''}`,
+        targetKey: target?.key || '',
+        targetName: target?.name || '',
+        targetSide: target?.side || 'char',
+        focusNote,
+      };
+    };
+
+    const buildChunkBatchPayload = (chunkTargets, batchIdx, totalBatches) => {
       const focusNote = String(localUi.scanFocusNote || '').trim();
-      return mode === 'batch'
-        ? {
-            kind: 'scan_batch',
-            text: `全员解析在场众女（${allTargets.map((t) => t.name).join('、')}）${focusNote ? ` · 侧重：${focusNote}` : ''}`,
-            targets: allTargets.map((t) => ({ key: t.key, name: t.name, side: t.side })),
-            focusNote,
-          }
-        : {
-            kind: 'scan_single',
-            text: `扫描解析「${target?.name || '目标'}」道躯全维度报告${focusNote ? ` · 侧重：${focusNote}` : ''}`,
-            targetKey: target?.key || '',
-            targetName: target?.name || '',
-            targetSide: target?.side || 'char',
-            focusNote,
-          };
+      if (chunkTargets.length === 1) {
+        return buildSingleTargetPayload(chunkTargets[0], focusNote);
+      }
+      const names = chunkTargets.map((t) => t.name).join('、');
+      return {
+        kind: 'scan_batch',
+        text: `分批解析第 ${batchIdx}/${totalBatches} 批（仅限本批 ${chunkTargets.length} 人：${names}）${focusNote ? ` · 侧重：${focusNote}` : ''}`,
+        targets: chunkTargets.map((t) => ({ key: t.key, name: t.name, side: t.side })),
+        batchIndex: batchIdx,
+        totalBatches,
+        maxTargets: 2,
+        focusNote,
+      };
     };
 
     const queueScan = async (mode, target, allTargets) => {
-      const actionPayload = buildScanActionPayload(mode, target, allTargets);
+      const state = bridge.getWidgetState?.() || {};
+      const focusNote = String(localUi.scanFocusNote || '').trim();
+      let orderedQueue = [];
+
+      if (mode === 'batch') {
+        orderedQueue = orderTargetsUnscannedFirst(allTargets, state).map((t) => ({
+          key: t.key,
+          name: t.name,
+          side: t.side,
+          focusNote,
+        }));
+      } else if (target) {
+        const prevQueue = Array.isArray(state?.queuedMainTargets) ? state.queuedMainTargets : [];
+        orderedQueue = [
+          { key: target.key, name: target.name, side: target.side, focusNote },
+          ...prevQueue.filter((item) => item && item.key && item.key !== target.key),
+        ];
+      }
+      if (orderedQueue.length === 0) return;
+
+      const head = orderedQueue[0];
+      const headPayload = buildSingleTargetPayload(head, head.focusNote);
+
       try {
-        await activeBridge.enqueueAction(actionPayload, { immediate: false });
-        activeBridge.notify?.(
+        bridge.setWidgetState?.((prev) => ({
+          ...(prev && typeof prev === 'object' ? prev : {}),
+          queuedMainTargets: orderedQueue,
+          lastRequestedTarget: { key: head.key, name: head.name, side: head.side },
+          activeTargetKey: head.key,
+        }));
+        // 严格单轮仅向宿主待办缓冲区注入队首 1 人，防止主对话超 Token 截断
+        bridge.clearPendingActions?.();
+        await bridge.enqueueAction(headPayload, { immediate: false });
+        bridge.notify?.(
           'success',
-          mode === 'batch'
-            ? `已将全员（${allTargets.length} 人）挂入下轮待办，发送消息即随正文破限直出`
-            : `已将「${target?.name || '目标'}」挂入下轮待办，发送消息即随正文破限直出`
+          mode === 'batch' && orderedQueue.length > 1
+            ? `已按未扫优先排入 ${orderedQueue.length} 人队列，下轮先随正文解析「${head.name}」（每轮 1 人防截断）`
+            : `已将「${head.name}」挂入下轮待办，发送消息即随正文破限直出`
         );
       } catch (err) {
-        activeBridge.notify?.('error', `道躯玉牒挂入待办失败：${err?.message || '未知错误'}`);
+        bridge.notify?.('error', `道躯玉牒挂入待办失败：${err?.message || '未知错误'}`);
       } finally {
         renderNarrow();
         renderWideModal();
@@ -2034,52 +2513,195 @@ export default {
 
     const cancelPendingScans = () => {
       try {
-        activeBridge.clearPendingActions?.();
-        activeBridge.notify?.('info', '已取消挂入下轮的道躯玉牒待办');
+        bridge.clearPendingActions?.();
+        bridge.setWidgetState?.((prev) => ({
+          ...(prev && typeof prev === 'object' ? prev : {}),
+          queuedMainTargets: [],
+        }));
+        bridge.notify?.('info', '已取消挂入下轮的道躯玉牒待办队列');
       } catch (err) {
-        activeBridge.notify?.('error', `取消待办失败：${err?.message || '未知错误'}`);
+        bridge.notify?.('error', `取消待办失败：${err?.message || '未知错误'}`);
       }
+      renderNarrow();
+      renderWideModal();
+    };
+
+    const stopBatchScan = () => {
+      if (!localUi.batch.running) return;
+      localUi.batch.stopRequested = true;
+      try {
+        bridge.abortExtraApiRequest?.('用户手动停止道躯玉牒批量拓印');
+      } catch (err) {
+        console.warn('[daoqu-yudie] abortExtraApiRequest error:', err);
+      }
+      bridge.notify?.(
+        'info',
+        `已请求停止批量拓印，已完成的前 ${localUi.batch.completed}/${localUi.batch.total} 人档案将完整保留`
+      );
       renderNarrow();
       renderWideModal();
     };
 
     const triggerScan = async (mode, target, allTargets) => {
-      if (localUi.scanning) return;
+      if (localUi.scanning || localUi.batch.running) return;
+
+      if (mode !== 'batch') {
+        if (!target) return;
+        localUi.scanning = true;
+        bridge.setWidgetState?.((prev) => ({
+          ...(prev && typeof prev === 'object' ? prev : {}),
+          lastRequestedTarget: { key: target.key, name: target.name, side: target.side },
+          activeTargetKey: target.key,
+        }));
+        renderNarrow();
+        renderWideModal();
+
+        const actionPayload = buildSingleTargetPayload(target);
+        try {
+          bridge.clearPendingActions?.();
+          await bridge.enqueueAction(actionPayload, { immediate: true });
+        } catch (err) {
+          bridge.notify?.('error', `道躯玉牒扫描触发异常：${err?.message || '未知错误'}`);
+        } finally {
+          localUi.scanning = false;
+          renderNarrow();
+          renderWideModal();
+        }
+        return;
+      }
+
+      // 严禁单次打包超过 2 人！全员解析自动切分为每批最多 2 人的顺序微队列
+      const state = bridge.getWidgetState?.() || {};
+      const ordered = orderTargetsUnscannedFirst(allTargets || [], state);
+      if (ordered.length === 0) return;
+
+      const MAX_BATCH_SIZE = 2;
+      const chunks = [];
+      for (let idx = 0; idx < ordered.length; idx += MAX_BATCH_SIZE) {
+        chunks.push(ordered.slice(idx, idx + MAX_BATCH_SIZE));
+      }
+
       localUi.scanning = true;
+      localUi.batch = {
+        running: true,
+        stopRequested: false,
+        completed: 0,
+        total: ordered.length,
+        batchIndex: 0,
+        totalBatches: chunks.length,
+        currentNames: [],
+      };
       renderNarrow();
       renderWideModal();
 
-      const actionPayload = buildScanActionPayload(mode, target, allTargets);
+      let failedBatches = 0;
+      let stoppedEarly = false;
+
       try {
-        await activeBridge.enqueueAction(actionPayload, { immediate: true });
+        for (let bIdx = 0; bIdx < chunks.length; bIdx += 1) {
+          if (localUi.batch.stopRequested) {
+            stoppedEarly = true;
+            break;
+          }
+          const chunk = chunks[bIdx];
+          localUi.batch.batchIndex = bIdx + 1;
+          localUi.batch.currentNames = chunk.map((t) => t.name);
+          bridge.setWidgetState?.((prev) => ({
+            ...(prev && typeof prev === 'object' ? prev : {}),
+            lastRequestedTarget: { key: chunk[0].key, name: chunk[0].name, side: chunk[0].side },
+          }));
+          renderNarrow();
+          renderWideModal();
+
+          const chunkPayload = buildChunkBatchPayload(chunk, bIdx + 1, chunks.length);
+          bridge.clearPendingActions?.();
+          const res = await bridge.enqueueAction(chunkPayload, { immediate: true });
+          const triggerRes = res?.triggerRes;
+
+          if (localUi.batch.stopRequested || triggerRes?.aborted || res?.aborted) {
+            stoppedEarly = true;
+            break;
+          }
+          if (res?.ok === false || (triggerRes && triggerRes.ok === false)) {
+            failedBatches += 1;
+            bridge.notify?.(
+              'warning',
+              `第 ${bIdx + 1}/${chunks.length} 批（${chunk.map((t) => t.name).join('、')}）解析未完成，已保留前序 ${localUi.batch.completed} 人档案`
+            );
+            if (failedBatches >= 2) {
+              stoppedEarly = true;
+              break;
+            }
+          } else {
+            localUi.batch.completed = Math.min(ordered.length, localUi.batch.completed + chunk.length);
+          }
+          renderNarrow();
+          renderWideModal();
+        }
       } catch (err) {
-        activeBridge.notify?.('error', `道躯玉牒扫描触发异常：${err?.message || '未知错误'}`);
+        bridge.notify?.(
+          'error',
+          `分批拓印异常中断（已保留 ${localUi.batch.completed}/${ordered.length} 人档案）：${err?.message || '未知错误'}`
+        );
       } finally {
+        const doneCount = localUi.batch.completed;
+        const totalCount = ordered.length;
         localUi.scanning = false;
+        localUi.batch = {
+          running: false,
+          stopRequested: false,
+          completed: 0,
+          total: 0,
+          batchIndex: 0,
+          totalBatches: 0,
+          currentNames: [],
+        };
+        if (stoppedEarly) {
+          bridge.notify?.('info', `批量拓印已停止，已安全保留 ${doneCount}/${totalCount} 人道躯玉牒`);
+        } else if (doneCount > 0 && chunks.length > 1) {
+          bridge.notify?.('success', `全员分批拓印完成（共 ${doneCount}/${totalCount} 人，分 ${chunks.length} 批）`);
+        }
         renderNarrow();
         renderWideModal();
       }
     };
 
-    const renderChannelStatusHtml = (outputMode, pendingList, isModal) => {
+    const renderChannelStatusHtml = (outputMode, pendingList, state, isModal) => {
       const isExtra = outputMode === 'extra-api';
       const badgeText = isExtra ? '⚡ 当前跟随：额外API' : '✦ 当前跟随：随AI直出';
       const noteText = isExtra
-        ? '亲密变动由独立API随轮接管，无变动 0 消耗'
-        : '亲密变动随正文增量出卷，日常剧情 0 输出省流';
+        ? '每批最多 2 人分批拓印，无变动 0 消耗'
+        : '随正文每轮最多 1 人防截断，日常剧情 0 输出';
       const cancelAct = isModal ? 'cancel-pending-modal' : 'cancel-pending';
-      const pendingHtml =
-        !isExtra && pendingList.length > 0
-          ? `<div class="dyw-dqyd-pending-bar" data-dqyd-pending-banner="1">
-              <span class="dyw-dqyd-pending-text">✦ 已挂入下轮待办（${pendingList.length} 项）· 发消息随正文破限直出</span>
-              <button type="button" class="dyw-dqyd-btn" data-dqyd-act="${cancelAct}">取消待办</button>
-            </div>`
-          : '';
+      const stopAct = isModal ? 'stop-batch-modal' : 'stop-batch';
+      const queuedList = Array.isArray(state?.queuedMainTargets) ? state.queuedMainTargets : [];
+
+      const batchProgressHtml = localUi.batch.running
+        ? `<div class="dyw-dqyd-batch-bar" data-dqyd-batch-progress="1">
+            <span class="dyw-dqyd-batch-text">正在分批拓印 (${localUi.batch.completed}/${localUi.batch.total} · 第 ${localUi.batch.batchIndex}/${localUi.batch.totalBatches} 批：${esc(localUi.batch.currentNames.join('、'))})…</span>
+            <button type="button" class="dyw-dqyd-btn is-danger" data-dqyd-act="${stopAct}"${localUi.batch.stopRequested ? ' disabled' : ''}>${localUi.batch.stopRequested ? '正在停止…' : '⏹ 停止批量'}</button>
+          </div>`
+        : '';
+
+      const hasMainPending = !isExtra && (pendingList.length > 0 || queuedList.length > 0);
+      const pendingBannerText =
+        queuedList.length > 1
+          ? `✦ 已挂入下轮待办队列（余 ${queuedList.length} 人 · 下轮优先：${esc(queuedList[0]?.name || '')} · 每轮 1 人防截断）`
+          : `✦ 已挂入下轮待办（${queuedList[0]?.name ? `目标：${esc(queuedList[0].name)}` : `${pendingList.length} 项`}）· 发消息随正文破限直出`;
+
+      const pendingHtml = hasMainPending
+        ? `<div class="dyw-dqyd-pending-bar" data-dqyd-pending-banner="1">
+            <span class="dyw-dqyd-pending-text">${pendingBannerText}</span>
+            <button type="button" class="dyw-dqyd-btn" data-dqyd-act="${cancelAct}">取消待办</button>
+          </div>`
+        : '';
+
       return `
         <div class="dyw-dqyd-mode-bar" data-dqyd-output-mode="${outputMode}">
           <span class="dyw-dqyd-mode-badge ${isExtra ? 'is-extra' : 'is-main'}">${badgeText}</span>
           <span class="dyw-dqyd-mode-note">${noteText}</span>
         </div>
+        ${batchProgressHtml}
         ${pendingHtml}
       `;
     };
@@ -2088,13 +2710,13 @@ export default {
       const bodyEl = localUi.modalBodyEl;
       if (!bodyEl || (!forceInitial && !bodyEl.isConnected)) return;
       const maskEl = bodyEl.closest?.('.nyp-widget-submodal-mask');
-      const isMob = Boolean(currentCtx?.isMobileMode ?? activeBridge?.isMobile);
+      const isMob = Boolean(currentCtx?.isMobileMode ?? bridge?.isMobile);
       const modeCls = isMob ? 'is-mobile-mode' : 'is-desktop-mode';
       if (maskEl) {
         maskEl.setAttribute('data-dqyd-mode', isMob ? 'mobile' : 'desktop');
       }
-      const stat = activeBridge.getStatData() || {};
-      const state = activeBridge.getWidgetState() || {};
+      const stat = bridge.getStatData() || {};
+      const state = bridge.getWidgetState() || {};
       const outputMode = getOutputMode();
       const isExtraMode = outputMode === 'extra-api';
       const pendingList = getPendingScanList();
@@ -2110,6 +2732,7 @@ export default {
       localUi.modalActiveKey = activeTarget.key;
       const report = getEffectiveReport(activeTarget, state);
       const isFemaleUserTarget = activeTarget.side === 'user';
+      const busy = localUi.scanning || localUi.batch.running;
 
       const rosterHtml = `<div class="dyw-dqyd-roster" role="tablist" aria-label="在场可解析众女切换">${targets
         .map(
@@ -2119,20 +2742,20 @@ export default {
         .join('')}</div>`;
 
       const modalHeadOpsHtml = isExtraMode
-        ? `<button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="scan-single-modal"${localUi.scanning ? ' disabled' : ''}>${localUi.scanning ? '灵枢扫描中…' : '⚡ 额外API即时扫'}</button>
-           <button type="button" class="dyw-dqyd-btn is-jade" data-dqyd-act="scan-batch-modal"${localUi.scanning ? ' disabled' : ''}>⚡ 全员额外API解析 (${targets.length})</button>`
+        ? `<button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="scan-single-modal"${busy ? ' disabled' : ''}>${busy ? '灵枢扫描中…' : '⚡ 额外API即时扫'}</button>
+           <button type="button" class="dyw-dqyd-btn is-jade" data-dqyd-act="scan-batch-modal"${busy ? ' disabled' : ''}>${localUi.batch.running ? `分批中 (${localUi.batch.completed}/${localUi.batch.total})` : `⚡ 全员额外API解析 (${targets.length})`}</button>`
         : `<button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="queue-single-modal">✦ 纳入下轮随正文</button>
-           <button type="button" class="dyw-dqyd-btn is-jade" data-dqyd-act="scan-single-modal"${localUi.scanning ? ' disabled' : ''}>${localUi.scanning ? '静默扫描中…' : '⚡ 当场静默扫'}</button>
+           <button type="button" class="dyw-dqyd-btn is-jade" data-dqyd-act="scan-single-modal"${busy ? ' disabled' : ''}>${busy ? '静默扫描中…' : '⚡ 当场静默扫'}</button>
            <button type="button" class="dyw-dqyd-btn" data-dqyd-act="queue-batch-modal">✦ 众女纳入下轮 (${targets.length})</button>
-           <button type="button" class="dyw-dqyd-btn" data-dqyd-act="scan-batch-modal"${localUi.scanning ? ' disabled' : ''}>⚡ 众女静默扫</button>`;
+           <button type="button" class="dyw-dqyd-btn" data-dqyd-act="scan-batch-modal"${busy ? ' disabled' : ''}>${localUi.batch.running ? `分批中 (${localUi.batch.completed}/${localUi.batch.total})` : '⚡ 众女静默扫'}</button>`;
 
       const modalEmptyOpsHtml = isExtraMode
         ? `<div class="dyw-dqyd-btn-row">
-            <button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="scan-single-modal"${localUi.scanning ? ' disabled' : ''}>${localUi.scanning ? '灵枢扫描中…' : '⚡ 额外API即时扫'}</button>
+            <button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="scan-single-modal"${busy ? ' disabled' : ''}>${busy ? '灵枢扫描中…' : '⚡ 额外API即时扫'}</button>
            </div>`
         : `<div class="dyw-dqyd-btn-row">
             <button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="queue-single-modal">✦ 纳入下轮随正文</button>
-            <button type="button" class="dyw-dqyd-btn is-jade" data-dqyd-act="scan-single-modal"${localUi.scanning ? ' disabled' : ''}>${localUi.scanning ? '静默扫描中…' : '⚡ 当场静默扫'}</button>
+            <button type="button" class="dyw-dqyd-btn is-jade" data-dqyd-act="scan-single-modal"${busy ? ' disabled' : ''}>${busy ? '静默扫描中…' : '⚡ 当场静默扫'}</button>
            </div>`;
 
       bodyEl.innerHTML = `<div class="dyw-dqyd dyw-dqyd-modal is-modal-host ${modeCls}" data-dqyd-modal-active="${esc(activeTarget.key)}" data-dqyd-output-mode="${outputMode}">
@@ -2145,16 +2768,17 @@ export default {
             ${modalHeadOpsHtml}
           </div>
         </div>
-        ${renderChannelStatusHtml(outputMode, pendingList, true)}
+        ${renderChannelStatusHtml(outputMode, pendingList, state, true)}
         ${rosterHtml}
         ${
           !report
-            ? `<div class="dyw-dqyd-empty">
+            ? `${renderLiveMvuStripHtml(activeTarget, isFemaleUserTarget)}
+               <div class="dyw-dqyd-empty">
                 <span class="dyw-dqyd-empty-title">尚未拓印「${esc(activeTarget.name)}」的道躯灵脉</span>
                 <span class="dyw-dqyd-empty-desc">${
                   isExtraMode
-                    ? '新角色初始档案默认留空待扫，点击下方按钮即可走额外 API 立即解析 9 大部位开发度、秘戏法器、调教经历与玩法报告。'
-                    : '新角色初始档案默认留空待扫。可点击「✦ 纳入下轮随正文」在下次发消息时随主对话破限直出，或点击「⚡ 当场静默扫」立即解析。'
+                    ? '上方已同步最新 MVU 态势，9 大部位默认留空待扫。点击下方按钮即可走额外 API 立即解析 9 大部位开发度、秘戏法器、调教经历与玩法报告。'
+                    : '上方已同步最新 MVU 态势，9 大部位默认留空待扫。可点击「✦ 纳入下轮随正文」在下次发消息时随主对话破限直出，或点击「⚡ 当场静默扫」立即解析。'
                 }</span>
                 ${modalEmptyOpsHtml}
               </div>`
@@ -2182,7 +2806,7 @@ export default {
       localUi.modalActiveKey = localUi.activeTargetKey;
       let boundBodyEl = null;
       let boundClickHandler = null;
-      activeBridge.openSubModal({
+      bridge.openSubModal({
         title: '道躯玉牒 · 玄牝灵枢鉴',
         render(bodyEl) {
           localUi.modalBodyEl = bodyEl;
@@ -2193,8 +2817,13 @@ export default {
             if (!hit) return;
             const targetBtn = hit.closest?.('[data-dqyd-modal-target]');
             if (targetBtn) {
-              localUi.modalActiveKey = targetBtn.getAttribute('data-dqyd-modal-target') || '';
-              localUi.activeTargetKey = localUi.modalActiveKey;
+              const nextKey = targetBtn.getAttribute('data-dqyd-modal-target') || '';
+              localUi.modalActiveKey = nextKey;
+              localUi.activeTargetKey = nextKey;
+              bridge.setWidgetState?.((prev) => ({
+                ...(prev && typeof prev === 'object' ? prev : {}),
+                activeTargetKey: nextKey,
+              }));
               renderWideModal();
               renderNarrow();
               return;
@@ -2202,13 +2831,15 @@ export default {
             const actBtn = hit.closest?.('[data-dqyd-act]');
             if (!actBtn) return;
             const act = actBtn.getAttribute('data-dqyd-act');
-            const stat = activeBridge.getStatData() || {};
+            const stat = bridge.getStatData() || {};
             const targets = collectEligibleTargets(stat);
             const curT = targets.find((t) => t.key === localUi.modalActiveKey) || targets[0];
             if (act === 'scan-single-modal' && curT) {
               void triggerScan('single', curT, targets);
             } else if (act === 'scan-batch-modal' && targets.length > 0) {
               void triggerScan('batch', curT, targets);
+            } else if (act === 'stop-batch-modal') {
+              stopBatchScan();
             } else if (act === 'queue-single-modal' && curT) {
               void queueScan('single', curT, targets);
             } else if (act === 'queue-batch-modal' && targets.length > 0) {
@@ -2235,8 +2866,8 @@ export default {
     };
 
     const renderNarrow = () => {
-      const stat = activeBridge.getStatData() || {};
-      const state = activeBridge.getWidgetState() || {};
+      const stat = bridge.getStatData() || {};
+      const state = bridge.getWidgetState() || {};
       const outputMode = getOutputMode();
       const isExtraMode = outputMode === 'extra-api';
       const pendingList = getPendingScanList();
@@ -2252,6 +2883,7 @@ export default {
       localUi.activeTargetKey = activeTarget.key;
       const report = getEffectiveReport(activeTarget, state);
       const isFemaleUserTarget = activeTarget.side === 'user';
+      const busy = localUi.scanning || localUi.batch.running;
 
       const rosterHtml =
         targets.length > 1
@@ -2264,33 +2896,35 @@ export default {
           : '';
 
       const narrowScanBtnsHtml = isExtraMode
-        ? `<button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="scan-single"${localUi.scanning ? ' disabled' : ''}>${localUi.scanning ? '扫描中…' : '⚡ 额外API即时扫'}</button>
-           <button type="button" class="dyw-dqyd-btn is-jade" data-dqyd-act="scan-batch"${localUi.scanning ? ' disabled' : ''}>⚡ 全员额外API解析</button>`
+        ? `<button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="scan-single"${busy ? ' disabled' : ''}>${busy ? '扫描中…' : '⚡ 额外API即时扫'}</button>
+           <button type="button" class="dyw-dqyd-btn is-jade" data-dqyd-act="scan-batch"${busy ? ' disabled' : ''}>${localUi.batch.running ? `分批中 (${localUi.batch.completed}/${localUi.batch.total})` : '⚡ 全员额外API解析'}</button>`
         : `<button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="queue-single">✦ 纳入下轮随正文</button>
-           <button type="button" class="dyw-dqyd-btn is-jade" data-dqyd-act="scan-single"${localUi.scanning ? ' disabled' : ''}>${localUi.scanning ? '静默扫描中…' : '⚡ 当场静默扫'}</button>
+           <button type="button" class="dyw-dqyd-btn is-jade" data-dqyd-act="scan-single"${busy ? ' disabled' : ''}>${busy ? '静默扫描中…' : '⚡ 当场静默扫'}</button>
            <button type="button" class="dyw-dqyd-btn" data-dqyd-act="queue-batch">✦ 众女纳入下轮</button>
-           <button type="button" class="dyw-dqyd-btn" data-dqyd-act="scan-batch"${localUi.scanning ? ' disabled' : ''}>⚡ 众女静默扫</button>`;
+           <button type="button" class="dyw-dqyd-btn" data-dqyd-act="scan-batch"${busy ? ' disabled' : ''}>${localUi.batch.running ? `分批中 (${localUi.batch.completed}/${localUi.batch.total})` : '⚡ 众女静默扫'}</button>`;
 
       const emptyActionBtnsHtml = isExtraMode
         ? `<div class="dyw-dqyd-btn-row">
-            <button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="scan-single"${localUi.scanning ? ' disabled' : ''}>${localUi.scanning ? '灵枢扫描中…' : '⚡ 额外API即时扫'}</button>
+            <button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="scan-single"${busy ? ' disabled' : ''}>${busy ? '灵枢扫描中…' : '⚡ 额外API即时扫'}</button>
           </div>`
         : `<div class="dyw-dqyd-btn-row">
             <button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="queue-single">✦ 纳入下轮随正文</button>
-            <button type="button" class="dyw-dqyd-btn is-jade" data-dqyd-act="scan-single"${localUi.scanning ? ' disabled' : ''}>${localUi.scanning ? '静默扫描中…' : '⚡ 当场静默扫'}</button>
+            <button type="button" class="dyw-dqyd-btn is-jade" data-dqyd-act="scan-single"${busy ? ' disabled' : ''}>${busy ? '静默扫描中…' : '⚡ 当场静默扫'}</button>
           </div>`;
 
       let subViewHtml = '';
       if (!report) {
-        subViewHtml = `<div class="dyw-dqyd-empty" data-dqyd-empty="1">
-          <span class="dyw-dqyd-empty-title">尚未拓印「${esc(activeTarget.name)}」的道躯灵脉</span>
-          <span class="dyw-dqyd-empty-desc">${
-            isExtraMode
-              ? '新角色初始档案保持纯净留空。点击下方「⚡ 额外API即时扫」即可由独立 API 静默解析 9 大细分部位开发度、秘戏法器、调教经历与已解锁玩法。'
-              : '新角色初始档案保持纯净留空。可点击「✦ 纳入下轮随正文」随下轮主对话破限直出，或点击「⚡ 当场静默扫」立即解析。'
-          }</span>
-          ${emptyActionBtnsHtml}
-        </div>`;
+        subViewHtml = `
+          ${renderLiveMvuStripHtml(activeTarget, isFemaleUserTarget)}
+          <div class="dyw-dqyd-empty" data-dqyd-empty="1">
+            <span class="dyw-dqyd-empty-title">尚未拓印「${esc(activeTarget.name)}」的道躯灵脉</span>
+            <span class="dyw-dqyd-empty-desc">${
+              isExtraMode
+                ? '上方已同步最新 MVU 态势，9 大部位初始留空。点击下方「⚡ 额外API即时扫」即可由独立 API 静默解析全维度报告。'
+                : '上方已同步最新 MVU 态势，9 大部位初始留空。可点击「✦ 纳入下轮随正文」随下轮主对话破限直出，或点击「⚡ 当场静默扫」立即解析。'
+            }</span>
+            ${emptyActionBtnsHtml}
+          </div>`;
       } else {
         let tabBody = '';
         if (localUi.activeTab === 'parts') {
@@ -2342,7 +2976,7 @@ export default {
             <button type="button" class="dyw-dqyd-btn" data-dqyd-act="open-wide" title="在大屏双栏玉牒中纵览全部指标">⤢ 展开详尽玉牒</button>
           </div>
         </div>
-        ${renderChannelStatusHtml(outputMode, pendingList, false)}
+        ${renderChannelStatusHtml(outputMode, pendingList, state, false)}
         ${rosterHtml}
         <div class="dyw-dqyd-scanbar">
           <input type="text" class="dyw-dqyd-focus-inp" data-dqyd-focus-input="1" value="${esc(localUi.scanFocusNote)}" placeholder="选填扫描侧重（如：核查新穿戴法器/神魂沉沦）…" aria-label="补充扫描解析侧重" />
@@ -2367,7 +3001,12 @@ export default {
 
       const targetBtn = hit.closest?.('[data-dqyd-target]');
       if (targetBtn) {
-        localUi.activeTargetKey = targetBtn.getAttribute('data-dqyd-target') || '';
+        const nextKey = targetBtn.getAttribute('data-dqyd-target') || '';
+        localUi.activeTargetKey = nextKey;
+        bridge.setWidgetState?.((prev) => ({
+          ...(prev && typeof prev === 'object' ? prev : {}),
+          activeTargetKey: nextKey,
+        }));
         renderNarrow();
         return;
       }
@@ -2389,7 +3028,7 @@ export default {
       const actBtn = hit.closest?.('[data-dqyd-act]');
       if (!actBtn) return;
       const act = actBtn.getAttribute('data-dqyd-act');
-      const stat = activeBridge.getStatData() || {};
+      const stat = bridge.getStatData() || {};
       const targets = collectEligibleTargets(stat);
       const curT = targets.find((t) => t.key === localUi.activeTargetKey) || targets[0];
 
@@ -2401,12 +3040,14 @@ export default {
         void queueScan('batch', curT, targets);
       } else if (act === 'cancel-pending') {
         cancelPendingScans();
+      } else if (act === 'stop-batch') {
+        stopBatchScan();
       } else if (act === 'scan-single' && curT) {
         void triggerScan('single', curT, targets);
       } else if (act === 'scan-batch' && targets.length > 0) {
         void triggerScan('batch', curT, targets);
       } else if (act === 'clear-current' && curT) {
-        activeBridge.setWidgetState((prev) => {
+        bridge.setWidgetState((prev) => {
           const cur = prev && typeof prev === 'object' ? prev : {};
           const nextReports = { ...(cur.reports || {}) };
           delete nextReports[curT.key];
@@ -2435,7 +3076,7 @@ export default {
         if (ev.key === 'Enter' && origin?.getAttribute?.('data-dqyd-focus-input') === '1') {
           if (ev.isComposing || ev.keyCode === 229) return;
           ev.preventDefault();
-          const stat = activeBridge.getStatData() || {};
+          const stat = bridge.getStatData() || {};
           const targets = collectEligibleTargets(stat);
           const curT = targets.find((t) => t.key === localUi.activeTargetKey) || targets[0];
           if (curT) {
@@ -2464,7 +3105,7 @@ export default {
 
     rootEl.__dqydRender = (nextCtx, nextBridge) => {
       if (nextBridge && typeof nextBridge === 'object') {
-        activeBridge = nextBridge;
+        bridge = nextBridge;
       }
       if (nextCtx && typeof nextCtx === 'object') {
         currentCtx = nextCtx;
@@ -2480,7 +3121,7 @@ export default {
         return;
       }
       if (currentCtx?.side === 'user') {
-        const s = activeBridge.getStatData() || {};
+        const s = bridge.getStatData() || {};
         const hName = String(unwrap(s?.主角?.姓名) || '主角').trim();
         if (!localUi.activeTargetKey || localUi.activeTargetKey.startsWith('user::')) {
           localUi.activeTargetKey = `user::${hName}`;

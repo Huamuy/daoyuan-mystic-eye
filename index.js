@@ -6,8 +6,8 @@
  *    and `data/<user>/extensions/`, plus TauriTavern & AIS environments).
  *  - ZERO `DOMContentLoaded` reliance; boots cleanly via jQuery `$(...)` or immediate async microtask.
  *  - Fetches `settings.html` strictly via `new URL('./settings.html', import.meta.url)` and mounts into `#extensions_settings2`.
- *  - Subscribes to `Mvu.events.*` constants (incl. zod & typo fallback), SillyTavern `event_types.*`,
- *    and a debounced `#chat` MutationObserver for streaming `<MysticEyeData>` purification with clean teardown.
+ *  - Subscribes to cross-frame `Mvu.events.*` constants (incl. zod & typo fallback) and SillyTavern `event_types.*`;
+ *    replaces `#chat` MutationObserver with pure CSS 0ms sidecar hiding + streaming-gated single idle purification.
  */
 
 import { getLoadedChunkNames } from './core/chunkLoader.js';
@@ -19,7 +19,11 @@ import {
   isExtraModelAnalysisCall,
   sanitizeTransientPromptChat,
 } from './core/s012Protocol.js';
-import { createStHostAdapter, waitMvuReadySafe } from './core/stHostAdapter.js';
+import {
+  createStHostAdapter,
+  resolveCrossFrameMvuAndTavernHelper,
+  waitMvuReadySafe,
+} from './core/stHostAdapter.js';
 import { createDaoyuanExtensionHud } from './modules/hudRenderer.js';
 import { clearWidgetPendingBuffer, subscribeL2Widgets } from './modules/l2WidgetRegistry.js';
 import { bootBundledL2Widgets } from './modules/l2Widgets/index.js';
@@ -563,25 +567,26 @@ export async function bootDaoyuanMysticEyeExtension() {
   // Mount standardized global frontend JS API (`window.DaoyuanMysticEye`)
   const apiBridge = createPluginApiBridge({ win, adapter, hud });
 
+  let isHostStreaming = false;
+  const setStreamingState = (flag) => {
+    isHostStreaming = Boolean(flag);
+    adapter.setHostStreaming?.(isHostStreaming);
+  };
+
   const refreshAll = debounce(async () => {
     activateNativeTakeoverAndSweepLegacy({
       win,
       stContext: adapter.getStContext(),
-      tavernHelper: win.TavernHelper,
+      tavernHelper: resolveCrossFrameMvuAndTavernHelper(win).primaryTavernHelper || win.TavernHelper,
     });
     adapter.syncPrompt(false);
-    adapter.runDomPurifierIfEnabled();
+    if (!isHostStreaming) {
+      adapter.runDomPurifierIfEnabled();
+    }
     await hud.refresh();
     settingsBinding?.updateStatus?.();
     apiBridge.emit('snapshot', apiBridge.api.getSnapshot());
   }, 80);
-
-  const debouncedPurify = debounce(() => {
-    const snap = adapter.getSnapshot();
-    if (snap.activeOnDaoyuan && snap.settings?.enableDomPurifier !== false) {
-      adapter.runDomPurifierIfEnabled();
-    }
-  }, 60);
 
   const maybeTriggerAutoExtraAnalysis = debounce(() => {
     const snap = adapter.getSnapshot();
@@ -634,39 +639,9 @@ export async function bootDaoyuanMysticEyeExtension() {
     })
   );
 
-  // Streaming MutationObserver on `#chat` for zero-flicker `<MysticEyeData>` hiding (re-attachable if `#chat` mounts late)
-  let observedChatEl = null;
-  let chatObserver = null;
-  const ensureChatObserverBound = () => {
-    const nextChatEl = win?.document?.querySelector?.('#chat');
-    if (!nextChatEl || typeof MutationObserver === 'undefined') return false;
-    if (observedChatEl === nextChatEl && chatObserver) return true;
-    try {
-      chatObserver?.disconnect?.();
-    } catch {
-      // ignore
-    }
-    observedChatEl = nextChatEl;
-    chatObserver = new MutationObserver(() => {
-      debouncedPurify();
-    });
-    chatObserver.observe(nextChatEl, { childList: true, subtree: true, characterData: true });
-    return true;
-  };
-  ensureChatObserverBound();
-  unbinders.push(() => {
-    debouncedPurify.cancel();
-    try {
-      chatObserver?.disconnect?.();
-    } catch {
-      // ignore
-    }
-    chatObserver = null;
-    observedChatEl = null;
-  });
-
   const evSource = stContext.eventSource;
   const evTypes = stContext.event_types || {};
+  const boundStEventPairs = new Set();
 
   const onStEvent = (evName, handler) => {
     if (!evSource || !evName || typeof evSource.on !== 'function') return;
@@ -680,44 +655,100 @@ export async function bootDaoyuanMysticEyeExtension() {
     });
   };
 
-  // Idempotent MVU event binder (supports late MVU initialization after cold start)
-  const boundMvuEventKeys = new Set();
-  const bindMvu = (evKey, fn) => {
-    if (!evKey || boundMvuEventKeys.has(evKey)) return;
-    const thEventOn = win?.TavernHelper?.eventOn;
-    if (typeof thEventOn === 'function') {
-      boundMvuEventKeys.add(evKey);
-      const stopHandle = thEventOn(evKey, fn);
-      if (typeof stopHandle?.stop === 'function') {
-        unbinders.push(() => stopHandle.stop());
-      } else if (typeof stopHandle === 'function') {
-        unbinders.push(stopHandle);
+  const onStEventUnique = (names, handler) => {
+    for (const rawName of Array.isArray(names) ? names : [names]) {
+      const evName = String(rawName || '').trim();
+      if (!evName) continue;
+      const dedupKey = `${evName}::${handler.name || 'fn'}`;
+      if (boundStEventPairs.has(dedupKey)) continue;
+      boundStEventPairs.add(dedupKey);
+      onStEvent(evName, handler);
+    }
+  };
+
+  // Cross-iframe idempotent MVU event binder (supports host window + same-origin TauriTavern child iframes)
+  const boundFrameMvuEvents = new WeakMap();
+  const boundFallbackMvuEventKeys = new Set();
+
+  const bindMvuOnTarget = (targetWin, thEventOn, evKey, fn) => {
+    if (!evKey) return;
+    if (typeof thEventOn === 'function' && targetWin && typeof targetWin === 'object') {
+      let keySet = boundFrameMvuEvents.get(targetWin);
+      if (!keySet) {
+        keySet = new Set();
+        boundFrameMvuEvents.set(targetWin, keySet);
       }
-    } else if (evSource) {
-      boundMvuEventKeys.add(evKey);
+      if (keySet.has(evKey)) return;
+      keySet.add(evKey);
+      try {
+        const stopHandle = thEventOn(evKey, fn);
+        if (typeof stopHandle?.stop === 'function') {
+          unbinders.push(() => stopHandle.stop());
+        } else if (typeof stopHandle === 'function') {
+          unbinders.push(stopHandle);
+        }
+      } catch {
+        keySet.delete(evKey);
+      }
+      return;
+    }
+    if (evSource && !boundFallbackMvuEventKeys.has(evKey)) {
+      boundFallbackMvuEventKeys.add(evKey);
       onStEvent(evKey, fn);
     }
   };
 
+  const onMvuUpdateStarted = () => {
+    adapter.setExtraAnalysisLock(true);
+  };
+
   const onMvuEnded = () => {
     adapter.setExtraAnalysisLock(false);
+    // Refresh latest cross-frame stat_data snapshot, ingest latest floor sidecars,
+    // and notify all mounted User/Char L2 widgets (under focus-protection) to update immediately.
+    adapter.getSnapshot();
+    adapter.ingestLatestL2WidgetSidecars?.(null, { source: 'mvu-ended' });
+    hud.refreshAllMountedL2Widgets?.();
     refreshAll();
     maybeTriggerAutoExtraAnalysis();
   };
 
   const ensureMvuEventsBound = () => {
-    const mvuEvents = win?.Mvu?.events;
-    if (!mvuEvents) return false;
-    bindMvu(mvuEvents.VARIABLE_INITIALIZED, refreshAll);
-    if (mvuEvents.VARIABLE_INITIALIZED !== 'mag_variable_initiailized') {
-      bindMvu('mag_variable_initiailized', refreshAll);
+    const probe = resolveCrossFrameMvuAndTavernHelper(win);
+    if (probe.mvuList.length === 0 && probe.tavernHelperList.length === 0) return false;
+
+    const initKeys = new Set(['mag_variable_initialized', 'mag_variable_initiailized']);
+    const startKeys = new Set(['mag_variable_update_started']);
+    const endKeys = new Set(['mag_variable_update_ended', 'mag_variable_update_ended_for_zod']);
+
+    for (const { mvu } of probe.mvuList) {
+      const evs = mvu?.events;
+      if (!evs || typeof evs !== 'object') continue;
+      if (evs.VARIABLE_INITIALIZED) initKeys.add(evs.VARIABLE_INITIALIZED);
+      if (evs.VARIABLE_UPDATE_STARTED) startKeys.add(evs.VARIABLE_UPDATE_STARTED);
+      if (evs.VARIABLE_UPDATE_ENDED) endKeys.add(evs.VARIABLE_UPDATE_ENDED);
     }
-    bindMvu(mvuEvents.VARIABLE_UPDATE_STARTED, () => {
-      adapter.setExtraAnalysisLock(true);
-    });
-    bindMvu(mvuEvents.VARIABLE_UPDATE_ENDED, onMvuEnded);
-    bindMvu('mag_variable_update_ended_for_zod', onMvuEnded);
-    return true;
+
+    const thTargets = probe.tavernHelperList.filter(
+      (item) => typeof item?.tavernHelper?.eventOn === 'function'
+    );
+    if (thTargets.length > 0) {
+      for (const { win: frameWin, tavernHelper: th } of thTargets) {
+        const thEventOn = th.eventOn.bind(th);
+        for (const k of initKeys) bindMvuOnTarget(frameWin, thEventOn, k, refreshAll);
+        for (const k of startKeys) bindMvuOnTarget(frameWin, thEventOn, k, onMvuUpdateStarted);
+        for (const k of endKeys) bindMvuOnTarget(frameWin, thEventOn, k, onMvuEnded);
+      }
+      return true;
+    }
+
+    if (probe.mvuList.length > 0 && evSource) {
+      for (const k of initKeys) bindMvuOnTarget(null, null, k, refreshAll);
+      for (const k of startKeys) bindMvuOnTarget(null, null, k, onMvuUpdateStarted);
+      for (const k of endKeys) bindMvuOnTarget(null, null, k, onMvuEnded);
+      return true;
+    }
+    return false;
   };
   ensureMvuEventsBound();
 
@@ -727,9 +758,22 @@ export async function bootDaoyuanMysticEyeExtension() {
     void adapter.triggerPortraitRescan?.(allowRemote);
   }, 320);
 
+  // Streaming gate: zero JS DOM purification while tokens are streaming (pure CSS hides custom sidecar tags at 0ms)
+  const onHostStreamingStart = () => {
+    setStreamingState(true);
+  };
+  const onHostStreamingEnd = () => {
+    setStreamingState(false);
+    adapter.runDomPurifierIfEnabled();
+  };
+  onStEventUnique([evTypes.GENERATION_STARTED, 'generation_started'], onHostStreamingStart);
+  onStEventUnique([evTypes.STREAM_TOKEN_RECEIVED, 'stream_token_received'], onHostStreamingStart);
+  onStEventUnique([evTypes.GENERATION_ENDED, 'generation_ended'], onHostStreamingEnd);
+  onStEventUnique([evTypes.GENERATION_STOPPED, 'generation_stopped'], onHostStreamingEnd);
+
   onStEvent(evTypes.CHAT_CHANGED || 'chatLoaded', () => {
+    setStreamingState(false);
     ensureMvuEventsBound();
-    ensureChatObserverBound();
     clearWidgetPendingBuffer();
     adapter.resetFloorToLatest();
     refreshAll();
@@ -737,7 +781,6 @@ export async function bootDaoyuanMysticEyeExtension() {
   });
   onStEvent(evTypes.MESSAGE_RECEIVED || 'message_received', () => {
     ensureMvuEventsBound();
-    ensureChatObserverBound();
     adapter.ingestLatestL2WidgetSidecars?.(null, { source: 'message-received' });
     refreshAll();
     maybeTriggerAutoExtraAnalysis();
@@ -781,8 +824,8 @@ export async function bootDaoyuanMysticEyeExtension() {
     refreshAll();
   });
   onStEvent(evTypes.CHARACTER_MESSAGE_RENDERED || 'character_message_rendered', () => {
+    setStreamingState(false);
     ensureMvuEventsBound();
-    ensureChatObserverBound();
     adapter.runDomPurifierIfEnabled();
     adapter.ingestLatestL2WidgetSidecars?.(null, { source: 'character-rendered' });
     refreshAll();
@@ -793,7 +836,8 @@ export async function bootDaoyuanMysticEyeExtension() {
   const beforeGenEvent =
     evTypes.CHAT_COMPLETION_PROMPT_READY || 'chat_completion_prompt_ready';
   onStEvent(beforeGenEvent, (evData) => {
-    const isExtra = isExtraModelAnalysisCall(evData, win.Mvu, adapter.getExtraAnalysisLock());
+    const primaryMvu = resolveCrossFrameMvuAndTavernHelper(win).primaryMvu || win.Mvu;
+    const isExtra = isExtraModelAnalysisCall(evData, primaryMvu, adapter.getExtraAnalysisLock());
     const snap = adapter.getSnapshot();
     const activeDaoyuan = isDaoyuanCardActive(adapter.getStContext(), snap.statData);
     sanitizeTransientPromptChat(
@@ -827,8 +871,8 @@ export async function bootDaoyuanMysticEyeExtension() {
   settingsBinding?.updateStatus?.();
 
   activeBootCleanup = () => {
+    setStreamingState(false);
     refreshAll.cancel();
-    debouncedPurify.cancel();
     debouncedPortraitRescan.cancel();
     maybeTriggerAutoExtraAnalysis.cancel();
     apiBridge.destroy();

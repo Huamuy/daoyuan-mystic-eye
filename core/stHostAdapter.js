@@ -74,17 +74,157 @@ function hasValidDaoyuanProtagonistStat(rawStat) {
   );
 }
 
-function readFloorStatRawAt(stContext, mvu, floorIdx) {
-  if (mvu && typeof mvu.getMvuData === 'function') {
+/**
+ * Safely enumerates the host window plus all accessible same-origin child iframe windows
+ * (catching cross-origin SecurityError cleanly for TauriTavern / mobile WebView isolation).
+ * @param {any} [rootWin]
+ * @returns {any[]}
+ */
+export function collectSameOriginWindows(rootWin) {
+  const baseWin = rootWin || (typeof window !== 'undefined' ? window : globalThis);
+  if (!baseWin) return [];
+  const out = [];
+  const visited = new Set();
+  const queue = [baseWin];
+
+  while (queue.length > 0 && out.length < 32) {
+    const w = queue.shift();
+    if (!w || visited.has(w)) continue;
+    visited.add(w);
+    out.push(w);
+
+    // 1. Probe same-origin DOM <iframe> elements
     try {
-      const msgData = mvu.getMvuData({ type: 'message', message_id: floorIdx });
-      if (hasValidDaoyuanProtagonistStat(msgData?.stat_data)) {
-        return msgData.stat_data;
+      const iframes = w.document?.querySelectorAll?.('iframe');
+      if (iframes && typeof iframes.length === 'number') {
+        for (let i = 0; i < iframes.length; i += 1) {
+          try {
+            const cw = iframes[i]?.contentWindow;
+            if (cw && !visited.has(cw)) {
+              // Access a safe property to trigger SecurityError early on cross-origin frames
+              void cw.Mvu;
+              void cw.TavernHelper;
+              queue.push(cw);
+            }
+          } catch {
+            // cross-origin iframe: skip safely
+          }
+        }
       }
     } catch {
-      // fallback to message object variables
+      // ignore document access error
+    }
+
+    // 2. Probe window.frames array-like fallback (covers TauriTavern / lightweight frame hosts)
+    try {
+      const frames = w.frames;
+      const len = Number(frames?.length) || 0;
+      for (let i = 0; i < len && i < 24; i += 1) {
+        try {
+          const fw = frames[i];
+          if (fw && !visited.has(fw)) {
+            void fw.Mvu;
+            void fw.TavernHelper;
+            queue.push(fw);
+          }
+        } catch {
+          // cross-origin frame: skip safely
+        }
+      }
+    } catch {
+      // ignore frames access error
     }
   }
+  return out;
+}
+
+/**
+ * Discovers all accessible `Mvu` and `TavernHelper` runtime instances across the host window
+ * and all same-origin child iframes (TauriTavern floor/script iframe compatibility).
+ * @param {any} [rootWin]
+ */
+export function resolveCrossFrameMvuAndTavernHelper(rootWin) {
+  const wins = collectSameOriginWindows(rootWin);
+  const mvuList = [];
+  const tavernHelperList = [];
+  const seenMvu = new Set();
+  const seenTh = new Set();
+
+  for (const w of wins) {
+    try {
+      if (w?.Mvu && typeof w.Mvu === 'object' && !seenMvu.has(w.Mvu)) {
+        seenMvu.add(w.Mvu);
+        mvuList.push({ win: w, mvu: w.Mvu });
+      }
+    } catch {
+      // ignore cross-origin access error
+    }
+    try {
+      if (w?.TavernHelper && typeof w.TavernHelper === 'object' && !seenTh.has(w.TavernHelper)) {
+        seenTh.add(w.TavernHelper);
+        tavernHelperList.push({ win: w, tavernHelper: w.TavernHelper });
+      }
+    } catch {
+      // ignore cross-origin access error
+    }
+  }
+
+  return {
+    windows: wins,
+    mvuList,
+    tavernHelperList,
+    primaryMvu: mvuList[0]?.mvu || null,
+    primaryTavernHelper: tavernHelperList[0]?.tavernHelper || null,
+  };
+}
+
+function extractStatDataFromVariablesPayload(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  if (hasValidDaoyuanProtagonistStat(payload.stat_data)) return payload.stat_data;
+  if (hasValidDaoyuanProtagonistStat(payload.variables?.stat_data)) return payload.variables.stat_data;
+  return null;
+}
+
+function readFloorStatRawAt(stContext, mvu, floorIdx, rootWin = null) {
+  const probe = resolveCrossFrameMvuAndTavernHelper(rootWin);
+  const candidateMvus = [];
+  const seenMvu = new Set();
+  if (mvu && typeof mvu.getMvuData === 'function') {
+    seenMvu.add(mvu);
+    candidateMvus.push(mvu);
+  }
+  for (const item of probe.mvuList) {
+    if (item?.mvu && typeof item.mvu.getMvuData === 'function' && !seenMvu.has(item.mvu)) {
+      seenMvu.add(item.mvu);
+      candidateMvus.push(item.mvu);
+    }
+  }
+
+  // 1 & 2. Probe host Mvu -> same-origin child-iframe Mvu
+  for (const curMvu of candidateMvus) {
+    try {
+      const msgData = curMvu.getMvuData({ type: 'message', message_id: floorIdx });
+      const stat = extractStatDataFromVariablesPayload(msgData);
+      if (stat) return stat;
+    } catch {
+      // try next Mvu instance
+    }
+  }
+
+  // 3. Probe host & same-origin child-iframe TavernHelper.getVariables({ type: 'message', message_id: floorIdx })
+  for (const item of probe.tavernHelperList) {
+    const th = item?.tavernHelper;
+    if (!th || typeof th.getVariables !== 'function') continue;
+    try {
+      const vars = th.getVariables({ type: 'message', message_id: floorIdx });
+      const stat = extractStatDataFromVariablesPayload(vars);
+      if (stat) return stat;
+    } catch {
+      // try next TavernHelper instance
+    }
+  }
+
+  // 4. Fallback to chat[floorIdx].variables[swipeId].stat_data
   const msg = Array.isArray(stContext?.chat) ? stContext.chat[floorIdx] : null;
   if (!msg || typeof msg !== 'object') return null;
   const swipeId = Number.isInteger(msg.swipe_id) ? msg.swipe_id : 0;
@@ -97,36 +237,53 @@ function readFloorStatRawAt(stContext, mvu, floorIdx) {
 }
 
 /**
- * Waits safely for `Mvu` global initialization with timeout protection.
+ * Waits safely for `Mvu` global initialization (across host window & same-origin child iframes) with timeout protection.
  * @param {number} [timeoutMs]
+ * @param {any} [rootWin]
  */
-export async function waitMvuReadySafe(timeoutMs = 3500) {
-  const win = typeof window !== 'undefined' ? window : globalThis;
-  if (win?.Mvu && typeof win.Mvu.getMvuData === 'function') {
-    return win.Mvu;
+export async function waitMvuReadySafe(timeoutMs = 3500, rootWin = null) {
+  const probeBefore = resolveCrossFrameMvuAndTavernHelper(rootWin);
+  if (probeBefore.primaryMvu && typeof probeBefore.primaryMvu.getMvuData === 'function') {
+    return probeBefore.primaryMvu;
   }
-  const th = win?.TavernHelper;
-  if (th && typeof th.waitGlobalInitialized === 'function') {
+  const waiters = probeBefore.tavernHelperList
+    .map((item) => item?.tavernHelper)
+    .filter((th) => th && typeof th.waitGlobalInitialized === 'function')
+    .map((th) => {
+      try {
+        return th.waitGlobalInitialized('Mvu');
+      } catch {
+        return null;
+      }
+    })
+    .filter(Boolean);
+
+  if (waiters.length > 0) {
     try {
       await Promise.race([
-        th.waitGlobalInitialized('Mvu'),
+        Promise.any(waiters).catch(() => null),
         new Promise((resolve) => setTimeout(resolve, timeoutMs)),
       ]);
     } catch {
       // ignore timeout
     }
   }
-  return win?.Mvu || null;
+  return resolveCrossFrameMvuAndTavernHelper(rootWin).primaryMvu || null;
 }
 
 /**
- * Reverse-scans chat messages from the end to find the latest floor containing valid `stat_data.主角`
- * (preventing mid-send / streaming blank flashes), plus the previous valid floor for delta badges.
+ * Reverse-scans chat messages from the end to resolve BOTH:
+ *  - `latestValidIdx` / `statData` (anti-blank anchor on the latest floor containing valid `stat_data.主角`), AND
+ *  - `latestAssistantIdx` / `sidecarFloorIdx` (actual latest non-user reply floor in `stContext.chat`, decoupled
+ *    from MVU async calculation lag so `<MysticEyeData>` reading, extra-API caching, and `getLatestFloorMeta`
+ *    never mis-anchor to an older floor while MVU is still computing `<UpdateVariable>`).
  * @param {any} stContext
+ * @param {any} [rootWin]
  */
-export function resolveLatestValidFloorSnapshot(stContext) {
-  const win = typeof window !== 'undefined' ? window : globalThis;
-  const mvu = win?.Mvu;
+export function resolveLatestValidFloorSnapshot(stContext, rootWin = null) {
+  const win = rootWin || (typeof window !== 'undefined' ? window : globalThis);
+  const probe = resolveCrossFrameMvuAndTavernHelper(win);
+  const mvu = probe.primaryMvu;
   const chat = Array.isArray(stContext?.chat) ? stContext.chat : [];
 
   let latestValidIdx = -1;
@@ -135,7 +292,7 @@ export function resolveLatestValidFloorSnapshot(stContext) {
   let prevRawStat = null;
 
   for (let i = chat.length - 1; i >= 0; i -= 1) {
-    const raw = readFloorStatRawAt(stContext, mvu, i);
+    const raw = readFloorStatRawAt(stContext, mvu, i, win);
     if (!raw) continue;
     if (latestValidIdx < 0) {
       latestValidIdx = i;
@@ -147,78 +304,87 @@ export function resolveLatestValidFloorSnapshot(stContext) {
     }
   }
 
-  // Fallback to MVU latest / chat-level state when opening floor 0 hasn't stamped message variables yet
-  if (!latestRawStat && mvu && typeof mvu.getMvuData === 'function') {
-    try {
-      const msgLatest = mvu.getMvuData({ type: 'message', message_id: 'latest' });
-      if (hasValidDaoyuanProtagonistStat(msgLatest?.stat_data)) {
-        latestRawStat = msgLatest.stat_data;
-      }
-    } catch {
-      // ignore
-    }
-    if (!latestRawStat) {
-      try {
-        const chatData = mvu.getMvuData({ type: 'chat' });
-        if (hasValidDaoyuanProtagonistStat(chatData?.stat_data)) {
-          latestRawStat = chatData.stat_data;
+  // Fallback to cross-frame MVU latest / chat-level state when opening floor 0 hasn't stamped message variables yet
+  if (!latestRawStat) {
+    for (const { mvu: curMvu } of probe.mvuList) {
+      if (!curMvu || typeof curMvu.getMvuData !== 'function') continue;
+      for (const scope of [{ type: 'message', message_id: 'latest' }, { type: 'chat' }]) {
+        try {
+          const stat = extractStatDataFromVariablesPayload(curMvu.getMvuData(scope));
+          if (stat) {
+            latestRawStat = stat;
+            break;
+          }
+        } catch {
+          // ignore
         }
-      } catch {
-        // ignore
       }
+      if (latestRawStat) break;
     }
   }
 
-  if (!latestRawStat && typeof win?.TavernHelper?.getVariables === 'function') {
-    try {
-      const vars = win.TavernHelper.getVariables({ type: 'chat' });
-      if (hasValidDaoyuanProtagonistStat(vars?.stat_data)) {
-        latestRawStat = vars.stat_data;
+  if (!latestRawStat) {
+    for (const { tavernHelper: th } of probe.tavernHelperList) {
+      if (!th || typeof th.getVariables !== 'function') continue;
+      for (const scope of [{ type: 'message', message_id: 'latest' }, { type: 'chat' }]) {
+        try {
+          const stat = extractStatDataFromVariablesPayload(th.getVariables(scope));
+          if (stat) {
+            latestRawStat = stat;
+            break;
+          }
+        } catch {
+          // ignore
+        }
       }
-    } catch {
-      // ignore
+      if (latestRawStat) break;
     }
   }
 
-  // Fallback display floor number: prefer latestValidIdx, else last assistant message index
-  let displayFloorIdx = latestValidIdx;
-  if (displayFloorIdx < 0 && chat.length > 0) {
-    for (let i = chat.length - 1; i >= 0; i -= 1) {
-      if (chat[i] && !chat[i].is_user) {
-        displayFloorIdx = i;
-        break;
-      }
+  let latestAssistantIdx = -1;
+  for (let i = chat.length - 1; i >= 0; i -= 1) {
+    if (chat[i] && !chat[i].is_user) {
+      latestAssistantIdx = i;
+      break;
     }
   }
+
+  // Anti-blank stat display floor preserves `latestValidIdx` (backward-compatible),
+  // while `sidecarFloorIdx` strictly anchors to the actual latest non-user reply floor (`latestAssistantIdx`).
+  const displayFloorIdx = latestValidIdx >= 0 ? latestValidIdx : latestAssistantIdx;
+  const sidecarFloorIdx = latestAssistantIdx >= 0 ? latestAssistantIdx : displayFloorIdx;
 
   return {
     latestValidIdx,
     prevValidIdx,
     displayFloorIdx,
+    latestAssistantIdx,
+    sidecarFloorIdx,
     statData: latestRawStat ? normalizeStatDataTree(latestRawStat) : null,
     prevStatData: prevRawStat ? normalizeStatDataTree(prevRawStat) : null,
   };
 }
 
 /**
- * Safely reads `stat_data` from MVU or chat message variables, stripped of Proxies, VWD tuples, and `$meta` keys.
+ * Safely reads `stat_data` from cross-frame MVU, TavernHelper, or chat message variables, stripped of Proxies, VWD tuples, and `$meta` keys.
  * When `floorTarget === 'latest'`, automatically reverse-anchors on the most recent floor with valid `stat_data.主角`
  * so newly sent User messages or in-flight AI streams never flash the HUD empty.
  * @param {any} stContext
  * @param {string | number} [floorTarget]
+ * @param {any} [rootWin]
  */
-export function readSafeDaoyuanStatData(stContext, floorTarget = 'latest') {
+export function readSafeDaoyuanStatData(stContext, floorTarget = 'latest', rootWin = null) {
   if (floorTarget === 'latest' || floorTarget === undefined || floorTarget === null) {
-    return resolveLatestValidFloorSnapshot(stContext).statData;
+    return resolveLatestValidFloorSnapshot(stContext, rootWin).statData;
   }
-  const win = typeof window !== 'undefined' ? window : globalThis;
-  const mvu = win?.Mvu;
+  const win = rootWin || (typeof window !== 'undefined' ? window : globalThis);
+  const mvu = resolveCrossFrameMvuAndTavernHelper(win).primaryMvu;
   const idx = Number(floorTarget);
   if (Number.isInteger(idx) && idx >= 0) {
-    const exact = readFloorStatRawAt(stContext, mvu, idx);
+    const exact = readFloorStatRawAt(stContext, mvu, idx, win);
     if (exact) return normalizeStatDataTree(exact);
   }
-  return resolveLatestValidFloorSnapshot(stContext).statData;
+  return resolveLatestValidFloorSnapshot(stContext, rootWin).statData;
 }
 
 /**
@@ -233,6 +399,8 @@ export function readAggregatedSidecarFromChat(stContext, maxFloorIdx = -1) {
       ext_panels: {},
       l2Widgets: {},
       userSystems: {},
+      latestFloorL2Widgets: {},
+      latestFloorUserSystems: {},
       latestFloorNames: [],
       latestFloorHasSidecar: false,
     };
@@ -272,6 +440,14 @@ function mergeSidecarWithExtraOverride(baseSidecar, extraOverride) {
     ext_panels: { ...(baseSidecar?.ext_panels || {}), ...(extraOverride.ext_panels || {}) },
     l2Widgets: { ...(baseSidecar?.l2Widgets || {}), ...(extraOverride.l2Widgets || {}) },
     userSystems: { ...(baseSidecar?.userSystems || {}), ...(extraOverride.userSystems || {}) },
+    latestFloorL2Widgets: {
+      ...(baseSidecar?.latestFloorL2Widgets || {}),
+      ...(extraOverride.l2Widgets || {}),
+    },
+    latestFloorUserSystems: {
+      ...(baseSidecar?.latestFloorUserSystems || {}),
+      ...(extraOverride.userSystems || {}),
+    },
     latestFloorNames: mergedLatestNames,
     latestFloorHasSidecar: Boolean(baseSidecar?.latestFloorHasSidecar || extraHasAny),
   };
@@ -284,6 +460,7 @@ export function createStHostAdapter(opts = {}) {
   const win = opts?.win || (typeof window !== 'undefined' ? window : globalThis);
   let focusedSystemFortune = '';
   let mvuExtraAnalysisLock = false;
+  let hostStreaming = false;
   let extraLockTimer = null;
   let portraitManager = null;
   let portraitInitPromise = null;
@@ -447,26 +624,30 @@ export function createStHostAdapter(opts = {}) {
   function getSnapshot() {
     const ctx = getStContext();
     const settings = getSettings();
-    const resolved = resolveLatestValidFloorSnapshot(ctx);
+    const resolved = resolveLatestValidFloorSnapshot(ctx, win);
     const statData = resolved.statData;
     const prevStatData = resolved.prevStatData;
     const activeOnDaoyuan = isDaoyuanCardActive(ctx, statData);
+    // Decouple anti-blank `statData` floor (`resolved.latestValidIdx`) from actual latest AI reply floor (`resolved.sidecarFloorIdx`)
+    const sidecarFloorIdx = resolved.sidecarFloorIdx;
 
     let sidecarData = activeOnDaoyuan
-      ? readAggregatedSidecarFromChat(ctx, resolved.displayFloorIdx)
+      ? readAggregatedSidecarFromChat(ctx, sidecarFloorIdx)
       : {
           在场: {},
           气运补全: {},
           ext_panels: {},
           l2Widgets: {},
           userSystems: {},
+          latestFloorL2Widgets: {},
+          latestFloorUserSystems: {},
           latestFloorNames: [],
           latestFloorHasSidecar: false,
         };
 
     let hasExtraCacheForFloor = false;
     if (activeOnDaoyuan) {
-      const cacheKey = getChatFloorCacheKey(ctx, resolved.displayFloorIdx);
+      const cacheKey = getChatFloorCacheKey(ctx, sidecarFloorIdx);
       const cachedExtra = extraSidecarCache.get(cacheKey);
       if (cachedExtra) {
         hasExtraCacheForFloor = true;
@@ -479,8 +660,8 @@ export function createStHostAdapter(opts = {}) {
       : false;
 
     const floorLabel =
-      resolved.displayFloorIdx >= 0
-        ? `#${resolved.displayFloorIdx} · 最新楼层`
+      sidecarFloorIdx >= 0
+        ? `#${sidecarFloorIdx} · 最新楼层`
         : '开局初层 · 最新楼层';
 
     return {
@@ -492,7 +673,9 @@ export function createStHostAdapter(opts = {}) {
       activeOnDaoyuan,
       portraits: settings.customPortraits || {},
       portraitRev: portraitManager ? portraitManager.getPortraitRevision() : 0,
-      floorId: resolved.displayFloorIdx >= 0 ? resolved.displayFloorIdx : 'latest',
+      floorId: sidecarFloorIdx >= 0 ? sidecarFloorIdx : 'latest',
+      statFloorId: resolved.latestValidIdx >= 0 ? resolved.latestValidIdx : 'latest',
+      sidecarFloorId: sidecarFloorIdx >= 0 ? sidecarFloorIdx : 'latest',
       floorLabel,
       isLatestFloor: true,
       canPrevFloor: false,
@@ -596,51 +779,78 @@ export function createStHostAdapter(opts = {}) {
   }
 
   async function mutateStatDataSafeViaMvu(mutatorFn) {
-    const mvu = win?.Mvu;
+    const probe = resolveCrossFrameMvuAndTavernHelper(win);
     const isDuringExtra =
       Boolean(mvuExtraAnalysisLock) ||
-      Boolean(typeof mvu?.isDuringExtraAnalysis === 'function' && mvu.isDuringExtraAnalysis());
+      probe.mvuList.some(
+        ({ mvu }) => typeof mvu?.isDuringExtraAnalysis === 'function' && mvu.isDuringExtraAnalysis()
+      );
     if (isDuringExtra) {
       const reason = 'MVU 正在进行额外模型解析，已安全拦截本次变量写入以防状态覆盖';
       notifyHost('warning', reason);
       return { ok: false, blocked: true, reason };
     }
-    if (!mvu || typeof mvu.getMvuData !== 'function' || typeof mvu.replaceMvuData !== 'function') {
-      const reason = '未检测到 Mvu 接口，无法写入 stat_data';
-      notifyHost('warning', reason);
-      return { ok: false, reason };
-    }
-    const resolved = resolveLatestValidFloorSnapshot(getStContext());
+
+    const ctx = getStContext();
+    const resolved = resolveLatestValidFloorSnapshot(ctx, win);
     const candidateScopes = [];
     if (resolved.latestValidIdx >= 0) {
       candidateScopes.push({ type: 'message', message_id: resolved.latestValidIdx });
     }
+    if (resolved.sidecarFloorIdx >= 0 && resolved.sidecarFloorIdx !== resolved.latestValidIdx) {
+      candidateScopes.push({ type: 'message', message_id: resolved.sidecarFloorIdx });
+    }
     candidateScopes.push({ type: 'message', message_id: 'latest' });
     candidateScopes.push({ type: 'chat' });
 
-    let scope = candidateScopes[0];
-    let currentMvu = null;
-    for (const cand of candidateScopes) {
-      try {
-        const fetched = mvu.getMvuData(cand);
-        if (fetched && typeof fetched === 'object' && fetched.stat_data) {
-          scope = cand;
-          currentMvu = fetched;
-          break;
+    // 1. Prefer cross-frame Mvu.getMvuData + Mvu.replaceMvuData
+    for (const { mvu } of probe.mvuList) {
+      if (!mvu || typeof mvu.getMvuData !== 'function' || typeof mvu.replaceMvuData !== 'function') {
+        continue;
+      }
+      for (const cand of candidateScopes) {
+        try {
+          const fetched = mvu.getMvuData(cand);
+          if (fetched && typeof fetched === 'object' && fetched.stat_data) {
+            const nextMvu = JSON.parse(JSON.stringify(fetched));
+            nextMvu.stat_data = mutateStatDataSafe(nextMvu.stat_data || {}, mutatorFn);
+            await mvu.replaceMvuData(nextMvu, cand);
+            return { ok: true, statData: normalizeStatDataTree(nextMvu.stat_data) };
+          }
+        } catch {
+          // try next scope or frame
         }
-      } catch {
-        // try next fallback scope
       }
     }
-    if (!currentMvu || typeof currentMvu !== 'object') {
-      const reason = '当前楼层尚无有效 MVU stat_data 快照';
-      notifyHost('warning', reason);
-      return { ok: false, reason };
+
+    // 2. Fallback to cross-frame TavernHelper.getVariables + replaceVariables
+    for (const { tavernHelper: th } of probe.tavernHelperList) {
+      if (!th || typeof th.getVariables !== 'function' || typeof th.replaceVariables !== 'function') {
+        continue;
+      }
+      for (const cand of candidateScopes) {
+        try {
+          const fetched = th.getVariables(cand);
+          if (fetched && typeof fetched === 'object' && fetched.stat_data) {
+            const nextVars = JSON.parse(JSON.stringify(fetched));
+            nextVars.stat_data = mutateStatDataSafe(nextVars.stat_data || {}, mutatorFn);
+            await th.replaceVariables(nextVars, cand);
+            return { ok: true, statData: normalizeStatDataTree(nextVars.stat_data) };
+          }
+        } catch {
+          // try next scope or frame
+        }
+      }
     }
-    const nextMvu = JSON.parse(JSON.stringify(currentMvu));
-    nextMvu.stat_data = mutateStatDataSafe(nextMvu.stat_data || {}, mutatorFn);
-    await mvu.replaceMvuData(nextMvu, scope);
-    return { ok: true, statData: normalizeStatDataTree(nextMvu.stat_data) };
+
+    const hasAnyBridge =
+      probe.mvuList.some(({ mvu }) => typeof mvu?.replaceMvuData === 'function') ||
+      probe.tavernHelperList.some(({ tavernHelper }) => typeof tavernHelper?.replaceVariables === 'function');
+    const reason = hasAnyBridge
+      ? '当前楼层尚无有效 MVU stat_data 快照'
+      : '未检测到 Mvu 接口，无法写入 stat_data';
+    notifyHost('warning', reason);
+    return { ok: false, reason };
   }
 
   async function triggerImmediateL2Action(widgetId, record) {
@@ -689,6 +899,7 @@ export function createStHostAdapter(opts = {}) {
 
       // Channel 2: SillyTavern silent native generation (`TavernHelper.generateRaw` -> `stContext.generateQuietPrompt`)
       // STRICT REDLINE: Never touch the main chat composer DOM, never invoke `/trigger` or `generate('normal')`!
+      const crossFrameTh = resolveCrossFrameMvuAndTavernHelper(win).primaryTavernHelper;
       const messages = buildImmediateL2ActionMessages({
         promptManager: pmCfg,
         statData: snap.statData || {},
@@ -696,8 +907,15 @@ export function createStHostAdapter(opts = {}) {
         latestNarrativeText: getLatestNarrativeText(),
         hostDeps: buildWidgetHostDeps(),
         widgetId: cleanWidgetId,
+        targetCharName: String(
+          record?.targetCharName ||
+            record?.target ||
+            record?.payload?.targetCharName ||
+            record?.payload?.target ||
+            ''
+        ).trim(),
         win,
-        tavernHelper: win?.TavernHelper || null,
+        tavernHelper: crossFrameTh || win?.TavernHelper || null,
         stContext: getStContext(),
       });
       const timeoutMs = Math.min(180_000, Math.max(15_000, (Number(extraCfg.timeoutSec) || 120) * 1000));
@@ -728,8 +946,8 @@ export function createStHostAdapter(opts = {}) {
       }
 
       const ctx = getStContext();
-      const resolved = resolveLatestValidFloorSnapshot(ctx);
-      const cacheKey = getChatFloorCacheKey(ctx, resolved.displayFloorIdx);
+      const resolved = resolveLatestValidFloorSnapshot(ctx, win);
+      const cacheKey = getChatFloorCacheKey(ctx, resolved.sidecarFloorIdx);
       const prevCached = extraSidecarCache.get(cacheKey);
       extraSidecarCache.set(
         cacheKey,
@@ -770,8 +988,8 @@ export function createStHostAdapter(opts = {}) {
   function getLatestFloorMeta() {
     const ctx = getStContext();
     const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
-    const resolved = resolveLatestValidFloorSnapshot(ctx);
-    const idx = resolved.displayFloorIdx >= 0 ? resolved.displayFloorIdx : chat.length - 1;
+    const resolved = resolveLatestValidFloorSnapshot(ctx, win);
+    const idx = resolved.sidecarFloorIdx >= 0 ? resolved.sidecarFloorIdx : chat.length - 1;
     const msg = idx >= 0 && chat[idx] ? chat[idx] : null;
     const swipeId = Number.isInteger(msg?.swipe_id) ? msg.swipe_id : 0;
     return {
@@ -812,10 +1030,12 @@ export function createStHostAdapter(opts = {}) {
   function getL2WidgetsPromptAddon(addonOpts = {}) {
     const snap = getSnapshot();
     const ignoreExtraLock = Boolean(addonOpts && typeof addonOpts === 'object' && addonOpts.ignoreExtraLock);
-    const mvu = win?.Mvu;
+    const probe = resolveCrossFrameMvuAndTavernHelper(win);
     const isDuringExtra =
       Boolean(mvuExtraAnalysisLock) ||
-      Boolean(typeof mvu?.isDuringExtraAnalysis === 'function' && mvu.isDuringExtraAnalysis());
+      probe.mvuList.some(
+        ({ mvu }) => typeof mvu?.isDuringExtraAnalysis === 'function' && mvu.isDuringExtraAnalysis()
+      );
     if (!snap.activeOnDaoyuan || (!ignoreExtraLock && isDuringExtra)) return '';
     const onlyPending = Boolean(addonOpts && typeof addonOpts === 'object' && addonOpts.onlyPending);
     const targetWidgetId = String(addonOpts && typeof addonOpts === 'object' ? addonOpts.targetWidgetId || '' : '');
@@ -845,12 +1065,34 @@ export function createStHostAdapter(opts = {}) {
     return compiled.protocolMergeAddon || '';
   }
 
+  /**
+   * @param {any} [overrideParsed]
+   * @param {any} [overrideMeta]
+   */
   function ingestLatestL2WidgetSidecars(overrideParsed = null, overrideMeta = null) {
     const snap = getSnapshot();
     if (!snap.activeOnDaoyuan) return { dispatchedIds: [] };
     const meta = { ...getLatestFloorMeta(), ...(overrideMeta || {}) };
+    // Passive floor ingest (`overrideParsed === null`) MUST ONLY dispatch the latest non-user floor's own
+    // `latestFloorL2Widgets` / `latestFloorUserSystems` (plus current-floor `extraSidecarCache`), NEVER replaying
+    // 60-floor historic widget payloads from older floors!
+    const effectiveSidecar = overrideParsed
+      ? overrideParsed
+      : {
+          ...(snap.sidecarData || {}),
+          l2Widgets:
+            snap.sidecarData?.latestFloorL2Widgets &&
+            typeof snap.sidecarData.latestFloorL2Widgets === 'object'
+              ? snap.sidecarData.latestFloorL2Widgets
+              : {},
+          userSystems:
+            snap.sidecarData?.latestFloorUserSystems &&
+            typeof snap.sidecarData.latestFloorUserSystems === 'object'
+              ? snap.sidecarData.latestFloorUserSystems
+              : {},
+        };
     const res = dispatchL2WidgetsSidecarIngest({
-      parsedSidecar: overrideParsed || snap.sidecarData,
+      parsedSidecar: effectiveSidecar,
       meta,
       statData: snap.statData,
       hostDeps: buildWidgetHostDeps(),
@@ -907,12 +1149,12 @@ export function createStHostAdapter(opts = {}) {
     getL2WidgetsPromptAddon,
     getWidgetHostDeps: buildWidgetHostDeps,
     getStContext,
-    getTavernHelper: () => win?.TavernHelper || null,
+    getTavernHelper: () => resolveCrossFrameMvuAndTavernHelper(win).primaryTavernHelper || win?.TavernHelper || null,
     getWindow: () => win,
     onSidecarParsed: (parsed, meta = {}) => {
       const ctx = getStContext();
-      const resolved = resolveLatestValidFloorSnapshot(ctx);
-      const cacheKey = getChatFloorCacheKey(ctx, resolved.displayFloorIdx);
+      const resolved = resolveLatestValidFloorSnapshot(ctx, win);
+      const cacheKey = getChatFloorCacheKey(ctx, resolved.sidecarFloorIdx);
       const prevCached = extraSidecarCache.get(cacheKey);
       extraSidecarCache.set(
         cacheKey,
@@ -950,10 +1192,10 @@ export function createStHostAdapter(opts = {}) {
   function syncPrompt(isExtraAnalysis = false) {
     const ctx = getStContext();
     const settings = getSettings();
-    const statData = readSafeDaoyuanStatData(ctx, 'latest');
+    const statData = readSafeDaoyuanStatData(ctx, 'latest', win);
     return syncExtensionPromptWithHost({
       stContext: ctx,
-      tavernHelper: win?.TavernHelper,
+      tavernHelper: resolveCrossFrameMvuAndTavernHelper(win).primaryTavernHelper || win?.TavernHelper,
       statData,
       settings,
       focusedSystemFortune,
@@ -1234,10 +1476,21 @@ export function createStHostAdapter(opts = {}) {
   }
 
   function runDomPurifierIfEnabled() {
+    if (hostStreaming) return 0;
     const settings = getSettings();
     if (settings.enableDomPurifier !== false && win?.document) {
-      purifyMysticEyeDomNodes(win.document);
+      return purifyMysticEyeDomNodes(win.document);
     }
+    return 0;
+  }
+
+  function setHostStreaming(streaming) {
+    hostStreaming = Boolean(streaming);
+    return hostStreaming;
+  }
+
+  function isHostStreaming() {
+    return hostStreaming;
   }
 
   function setExtraAnalysisLock(locked) {
@@ -1419,6 +1672,8 @@ export function createStHostAdapter(opts = {}) {
     },
     setExtraAnalysisLock,
     getExtraAnalysisLock: () => mvuExtraAnalysisLock,
+    setHostStreaming,
+    isHostStreaming,
     getL2WidgetState,
     setL2WidgetState,
     getL2WidgetUiSettings,
@@ -1431,6 +1686,7 @@ export function createStHostAdapter(opts = {}) {
     notifyHost,
     syncPrompt,
     runDomPurifierIfEnabled,
+    getLatestFloorMeta,
     destroy,
   };
 }

@@ -90,6 +90,12 @@ export function hexToRgbTriplet(rawColor, fallback = '14, 28, 26') {
 export function buildHostFloatingShellCss(themeKey) {
   const palette = resolveNypThemePalette(themeKey);
   return `
+    #chat .mes_text mysticeyedata,
+    #chat .mes_text mystic_eye_data,
+    #chat .mes_text daoyuan_qiyun,
+    #chat .mes_text daoyuan_mysticeye_rule {
+      display: none !important;
+    }
     #nyp-mvu-floating-backdrop {
       position: fixed;
       inset: 0;

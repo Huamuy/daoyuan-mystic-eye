@@ -1092,10 +1092,149 @@ function extractBalancedJsonObjectAt(text, openBraceIdx) {
   return null;
 }
 
+const COMPLETE_JSON_LITERAL_RE =
+  /^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)$/;
+
 /**
- * Loose JSON repairer matching v0.28 + string-aware state machine:
+ * Finds the end index (inclusive) of a JSON string starting at `startIdx` (`"`), respecting `\` escapes.
+ */
+function findJsonStringEndIndex(str, startIdx) {
+  if (!str || str[startIdx] !== '"') return -1;
+  let esc = false;
+  for (let i = startIdx + 1; i < str.length; i += 1) {
+    const ch = str[i];
+    if (esc) {
+      esc = false;
+      continue;
+    }
+    if (ch === '\\') {
+      esc = true;
+      continue;
+    }
+    if (ch === '"') return i;
+  }
+  return -1;
+}
+
+/**
+ * Scans open `{` / `[` containers in `str` (outside double-quoted strings), tracking each open container's
+ * `openIdx` and its latest top-level comma separator `lastSepIdx`.
+ */
+function scanOpenJsonContainers(str) {
+  const containers = [];
+  let inStr = false;
+  let esc = false;
+  for (let i = 0; i < str.length; i += 1) {
+    const ch = str[i];
+    if (inStr) {
+      if (esc) {
+        esc = false;
+      } else if (ch === '\\') {
+        esc = true;
+      } else if (ch === '"') {
+        inStr = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      continue;
+    }
+    if (ch === '{' || ch === '[') {
+      containers.push({ type: ch, openIdx: i, lastSepIdx: i });
+    } else if (ch === ',' && containers.length > 0) {
+      containers[containers.length - 1].lastSepIdx = i;
+    } else if (
+      (ch === '}' && containers.length > 0 && containers[containers.length - 1].type === '{') ||
+      (ch === ']' && containers.length > 0 && containers[containers.length - 1].type === '[')
+    ) {
+      containers.pop();
+    }
+  }
+  return containers;
+}
+
+/**
+ * Iteratively prunes incomplete trailing object/array entries left behind by `max_tokens` truncation
+ * (e.g. `, "partialKey"` without colon, `, "key":` or `{"key":` without value, or partial literals like `tr` / `12.`),
+ * so preceding completed entries (e.g. person #1 in a 2-person micro-batch) parse cleanly via `JSON.parse`.
+ */
+function pruneTruncatedJsonTrailingFragments(input) {
+  let s = String(input || '').trimEnd();
+  for (let pass = 0; pass < 32; pass += 1) {
+    s = s.replace(/,\s*$/, '').trimEnd();
+    const containers = scanOpenJsonContainers(s);
+    if (containers.length === 0) break;
+    const top = containers[containers.length - 1];
+    const segStart = top.lastSepIdx;
+    const isAfterComma = s[segStart] === ',';
+    const cutIdx = isAfterComma ? segStart : segStart + 1;
+    const tail = s.slice(segStart + 1).trim();
+
+    if (!tail) {
+      if (isAfterComma) {
+        s = s.slice(0, segStart).trimEnd();
+        continue;
+      }
+      break;
+    }
+
+    if (top.type === '{') {
+      if (tail[0] !== '"') {
+        s = s.slice(0, cutIdx).trimEnd();
+        continue;
+      }
+      const keyEnd = findJsonStringEndIndex(tail, 0);
+      if (keyEnd < 0) break;
+      const afterKey = tail.slice(keyEnd + 1).trim();
+      // Case 1: Dangling key with no colon (e.g. `, "partialKey"` or `{"partialKey"`)
+      if (!afterKey) {
+        s = s.slice(0, cutIdx).trimEnd();
+        continue;
+      }
+      if (afterKey[0] !== ':') {
+        s = s.slice(0, cutIdx).trimEnd();
+        continue;
+      }
+      const afterColon = afterKey.slice(1).trim();
+      // Case 2: Dangling colon with no value (e.g. `, "key":` or `{"key":`)
+      if (!afterColon) {
+        s = s.slice(0, cutIdx).trimEnd();
+        continue;
+      }
+      // Case 3: Partial unquoted literal after colon (e.g. `, "ok": tr` or `, "n": 12.` or `, "n": -`)
+      if (
+        afterColon[0] !== '"' &&
+        afterColon[0] !== '{' &&
+        afterColon[0] !== '[' &&
+        !COMPLETE_JSON_LITERAL_RE.test(afterColon)
+      ) {
+        s = s.slice(0, cutIdx).trimEnd();
+        continue;
+      }
+      break;
+    }
+
+    // top.type === '['
+    if (
+      tail[0] !== '"' &&
+      tail[0] !== '{' &&
+      tail[0] !== '[' &&
+      !COMPLETE_JSON_LITERAL_RE.test(tail)
+    ) {
+      s = s.slice(0, cutIdx).trimEnd();
+      continue;
+    }
+    break;
+  }
+  return s.replace(/,\s*$/, '').trimEnd();
+}
+
+/**
+ * Loose JSON repairer matching v0.28 + string-aware state machine + truncated tail pruner:
  * fixes structural Chinese quotes & fullwidth colons ONLY outside string literals,
- * strips `//` comments outside strings, fixes unquoted `35%`, trailing commas, and unclosed braces/brackets.
+ * strips `//` comments outside strings, fixes unquoted `35%`, trailing commas,
+ * prunes truncated dangling keys/colons/partial literals, and auto-closes braces/brackets.
  * @param {string} raw
  * @returns {string}
  */
@@ -1119,35 +1258,38 @@ export function repairLooseJsonString(raw) {
   // Remove trailing commas before `}` or `]`
   s = s.replace(/,\s*([}\]])/g, '$1');
 
-  // Auto-balance truncated JSON braces/brackets
+  // Step 1: Close any unclosed double-quoted string literal (stripping dangling trailing backslash)
   let inStr = false;
   let escaped = false;
-  const stack = [];
   for (let i = 0; i < s.length; i += 1) {
     const ch = s[i];
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (ch === '\\') {
-      escaped = true;
-      continue;
-    }
-    if (ch === '"') {
-      inStr = !inStr;
-      continue;
-    }
-    if (inStr) continue;
-    if (ch === '{') stack.push('}');
-    else if (ch === '[') stack.push(']');
-    else if ((ch === '}' || ch === ']') && stack.length > 0 && stack[stack.length - 1] === ch) {
-      stack.pop();
+    if (inStr) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inStr = false;
+      }
+    } else if (ch === '"') {
+      inStr = true;
     }
   }
-  if (inStr) s += '"';
-  s = s.replace(/,\s*$/, '');
-  while (stack.length > 0) {
-    s += stack.pop();
+  if (inStr) {
+    if (escaped && s.endsWith('\\')) {
+      s = s.slice(0, -1);
+    }
+    s += '"';
+  }
+
+  // Step 2: Iteratively prune truncated trailing dangling keys / colons / partial literals BEFORE closing brackets
+  s = pruneTruncatedJsonTrailingFragments(s);
+
+  // Step 3: Recompute open container stack cleanly and close remaining `{` / `[`
+  const openContainers = scanOpenJsonContainers(s);
+  while (openContainers.length > 0) {
+    const open = openContainers.pop();
+    s += open.type === '{' ? '}' : ']';
   }
   s = s.replace(/,\s*([}\]])/g, '$1');
   return s;
@@ -1290,6 +1432,25 @@ export function rescueMalformedMysticEyeBlock(innerText) {
     }
   }
 
+  // 3. Rescue top-level registered L2 widget IDs directly at root (e.g. `{"daoqu-yudie":{...}}`)
+  for (const wid of registeredWidgetIds) {
+    if (!wid || rescuedWidgets[wid]) continue;
+    const topWidRe = new RegExp(`"${escapeRegExpLiteral(wid)}"\\s*:\\s*\\{`);
+    const hit = raw.match(topWidRe);
+    if (!hit || typeof hit.index !== 'number') continue;
+    const openIdx = hit.index + hit[0].length - 1;
+    const balanced = extractBalancedJsonObjectAt(raw, openIdx);
+    const candidate = balanced ? balanced.text : raw.slice(openIdx);
+    try {
+      const obj = JSON.parse(repairLooseJsonString(candidate));
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        rescuedWidgets[wid] = obj;
+      }
+    } catch {
+      // ignore unrecoverable widget entry
+    }
+  }
+
   if (Object.keys(rescuedPresent).length > 0 || Object.keys(rescuedWidgets).length > 0) {
     const out = { 在场: rescuedPresent, 气运补全: {}, ext_panels: {} };
     if (Object.keys(rescuedWidgets).length > 0) {
@@ -1334,9 +1495,46 @@ function isReservedNonCharSidecarKey(key) {
   return NON_CHAR_SIDECAR_META_KEYS.has(clean);
 }
 
+function escapeRegExpLiteral(str) {
+  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function getRegisteredL2WidgetIds() {
+  try {
+    const list = typeof listL2Widgets === 'function' ? listL2Widgets({ side: 'all' }) : [];
+    return Array.from(
+      new Set(
+        (Array.isArray(list) ? list : [])
+          .map((w) => String(w?.id || '').trim())
+          .filter(Boolean)
+      )
+    );
+  } catch {
+    return [];
+  }
+}
+
+function getBareSidecarRegexes() {
+  const baseKeys = ['在场', '气运补全', 'ext_panels', 'l2Widgets', 'userSystems'];
+  const widgetIds = getRegisteredL2WidgetIds();
+  const alt = Array.from(new Set([...baseKeys, ...widgetIds]))
+    .map(escapeRegExpLiteral)
+    .join('|');
+  return {
+    startRe: new RegExp(`^\\{\\s*"(?:${alt})"\\s*:`),
+    inlineRe: new RegExp(`\\{\\s*"(?:${alt})"\\s*:`),
+    globalRe: new RegExp(`\\{\\s*"(?:${alt})"\\s*:`, 'g'),
+    htmlTailRe: new RegExp(
+      `(?:<br\\s*\\/?>|\\r?\\n|\\s)*(?:<code\\b[^>]*>\\s*)?(\\{\\s*(?:&quot;|")?(?:${alt})(?:&quot;|")?\\s*:[\\s\\S]*)$`,
+      'i'
+    ),
+  };
+}
+
 function normalizeParsedSidecarPayload(parsed) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
 
+  const registeredIdSet = new Set(getRegisteredL2WidgetIds());
   const rawPresent =
     parsed.在场 && typeof parsed.在场 === 'object' && !Array.isArray(parsed.在场)
       ? parsed.在场
@@ -1351,6 +1549,24 @@ function normalizeParsedSidecarPayload(parsed) {
       ? { ...parsed.userSystems }
       : {};
 
+  // Auto-hoist top-level registered L2 widget IDs (e.g. `{"daoqu-yudie": {...}}`) into `l2Widgets[id]`
+  for (const [rootKey, rootVal] of Object.entries(parsed)) {
+    const cleanRootKey = String(rootKey || '').trim();
+    if (
+      cleanRootKey &&
+      registeredIdSet.has(cleanRootKey) &&
+      rootVal &&
+      typeof rootVal === 'object' &&
+      !Array.isArray(rootVal)
+    ) {
+      const existing = hoistedL2Widgets[cleanRootKey];
+      hoistedL2Widgets[cleanRootKey] =
+        existing && typeof existing === 'object' && !Array.isArray(existing)
+          ? { ...rootVal, ...existing }
+          : rootVal;
+    }
+  }
+
   for (const [k, v] of Object.entries(rawPresent)) {
     if (k === 'l2Widgets' && v && typeof v === 'object' && !Array.isArray(v)) {
       Object.assign(hoistedL2Widgets, v);
@@ -1358,6 +1574,14 @@ function normalizeParsedSidecarPayload(parsed) {
     }
     if (k === 'userSystems' && v && typeof v === 'object' && !Array.isArray(v)) {
       Object.assign(hoistedUserSystems, v);
+      continue;
+    }
+    if (registeredIdSet.has(k) && v && typeof v === 'object' && !Array.isArray(v)) {
+      const existing = hoistedL2Widgets[k];
+      hoistedL2Widgets[k] =
+        existing && typeof existing === 'object' && !Array.isArray(existing)
+          ? { ...v, ...existing }
+          : v;
       continue;
     }
     if (isReservedNonCharSidecarKey(k)) continue;
@@ -1378,7 +1602,8 @@ function normalizeParsedSidecarPayload(parsed) {
 
 function extractTrailingBareSidecarJson(strippedThink) {
   const src = String(strippedThink || '');
-  const matches = Array.from(src.matchAll(/\{\s*"(?:在场|气运补全|ext_panels|l2Widgets|userSystems)"\s*:/g));
+  const { globalRe } = getBareSidecarRegexes();
+  const matches = Array.from(src.matchAll(globalRe));
   if (matches.length === 0) return null;
 
   for (let idx = matches.length - 1; idx >= 0; idx -= 1) {
@@ -1473,6 +1698,8 @@ export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 
       ext_panels: {},
       l2Widgets: {},
       userSystems: {},
+      latestFloorL2Widgets: {},
+      latestFloorUserSystems: {},
       latestFloorNames: [],
       latestFloorHasSidecar: false,
     };
@@ -1493,6 +1720,8 @@ export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 
   const mergedExtPanels = {};
   const mergedL2Widgets = {};
   const mergedUserSystems = {};
+  let latestFloorL2Widgets = {};
+  let latestFloorUserSystems = {};
   let latestFloorNames = [];
   let latestFloorHasSidecar = false;
 
@@ -1538,9 +1767,15 @@ export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 
     Object.assign(mergedExtPanels, parsed.ext_panels || {});
     if (parsed.l2Widgets && typeof parsed.l2Widgets === 'object') {
       Object.assign(mergedL2Widgets, parsed.l2Widgets);
+      if (i === latestNonUserIdx) {
+        latestFloorL2Widgets = { ...parsed.l2Widgets };
+      }
     }
     if (parsed.userSystems && typeof parsed.userSystems === 'object') {
       Object.assign(mergedUserSystems, parsed.userSystems);
+      if (i === latestNonUserIdx) {
+        latestFloorUserSystems = { ...parsed.userSystems };
+      }
     }
   }
 
@@ -1550,6 +1785,8 @@ export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 
     ext_panels: mergedExtPanels,
     l2Widgets: mergedL2Widgets,
     userSystems: mergedUserSystems,
+    latestFloorL2Widgets,
+    latestFloorUserSystems,
     latestFloorNames,
     latestFloorHasSidecar,
   };
@@ -1557,8 +1794,8 @@ export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 
 
 /**
  * Strips `<MysticEyeData>` / `<mystic_eye_data>` / `<daoyuan_qiyun>` blocks AND trailing bare sidecar JSON
- * (`{"在场":...}`, `{"气运补全":...}`, `{"ext_panels":...}`, `{"l2Widgets":...}`, `{"userSystems":...}`)
- * from transient prompt strings without ever touching story prose.
+ * (`{"在场":...}`, `{"气运补全":...}`, `{"ext_panels":...}`, `{"l2Widgets":...}`, `{"userSystems":...}`,
+ * plus any registered top-level L2 widget ID) from transient prompt strings without ever touching story prose.
  * @param {string} text
  */
 export function stripMysticEyeBlocksFromText(text) {
@@ -1566,9 +1803,8 @@ export function stripMysticEyeBlocksFromText(text) {
   if (SIDE_TAG_OPEN_RE.test(out)) {
     out = out.replace(SIDE_TAG_BLOCK_RE, '').replace(SIDE_TAG_UNCLOSED_RE, '').trim();
   }
-  const bareMatches = Array.from(
-    out.matchAll(/\{\s*"(?:在场|气运补全|ext_panels|l2Widgets|userSystems)"\s*:/g)
-  );
+  const { globalRe } = getBareSidecarRegexes();
+  const bareMatches = Array.from(out.matchAll(globalRe));
   if (bareMatches.length > 0) {
     for (let idx = bareMatches.length - 1; idx >= 0; idx -= 1) {
       const startIdx = bareMatches[idx].index;
@@ -1607,6 +1843,7 @@ export function sanitizeTransientPromptChat(
 ) {
   if (!evData || !Array.isArray(evData.chat)) return false;
   let changed = false;
+  const { inlineRe } = getBareSidecarRegexes();
 
   for (let i = evData.chat.length - 1; i >= 0; i -= 1) {
     const msg = evData.chat[i];
@@ -1622,7 +1859,7 @@ export function sanitizeTransientPromptChat(
       }
       if (
         isDaoyuanActive &&
-        (SIDE_TAG_OPEN_RE.test(msg.content) || BARE_SIDECAR_INLINE_RE.test(msg.content))
+        (SIDE_TAG_OPEN_RE.test(msg.content) || inlineRe.test(msg.content))
       ) {
         const nextText = stripMysticEyeBlocksFromText(msg.content);
         if (nextText !== msg.content) {
@@ -1646,7 +1883,7 @@ export function sanitizeTransientPromptChat(
           if (
             part &&
             typeof part.text === 'string' &&
-            (SIDE_TAG_OPEN_RE.test(part.text) || BARE_SIDECAR_INLINE_RE.test(part.text))
+            (SIDE_TAG_OPEN_RE.test(part.text) || inlineRe.test(part.text))
           ) {
             const nextPart = stripMysticEyeBlocksFromText(part.text);
             if (nextPart !== part.text) {
@@ -1779,7 +2016,7 @@ export function buildS012MysticEyePrompt(statData, opts = {}) {
       : '';
 
   return `<Daoyuan_MysticEye_Rule>
-回复末尾在照常完整输出原卡 \`<UpdateVariable>\` 之外（严禁省略或替代原卡变量更新），紧随追加单块紧凑 JSON \`<MysticEyeData>...</MysticEyeData>\`（切勿加代码块围栏）：
+【严格输出顺序】你必须先完整输出并闭合原卡的 \`<UpdateVariable>...</UpdateVariable>\` 变量更新块（严禁省略、截断或替代原卡变量更新），再在整条回复的最末尾紧随追加单块紧凑 JSON \`<MysticEyeData>...</MysticEyeData>\`（切勿加代码块围栏）：
 - 底层 JSON 键名必须严格锁定为：${s1FieldHints.length > 0 ? `"在场": { "<角色名>": { ${s1FieldHints.join(', ')} } }` : '"在场": {}'}（灵宠目标严禁输出任何情欲/印记词汇；男主视直男走道心攻心博弈文案；女主视男修走阳元破绽/乾阳品鉴文案；严禁为单项气运编造个体 ±DC 或免死锁血规则）。${s2Clause}${backfillClause}
 </Daoyuan_MysticEye_Rule>`;
 }
@@ -1885,9 +2122,6 @@ export function syncExtensionPromptWithHost(params) {
   return { activeOnDaoyuan, promptText };
 }
 
-const BARE_SIDECAR_START_RE = /^\{\s*"(?:在场|气运补全|ext_panels|l2Widgets|userSystems)"\s*:/;
-const BARE_SIDECAR_INLINE_RE = /\{\s*"(?:在场|气运补全|ext_panels|l2Widgets|userSystems)"\s*:/;
-
 /**
  * Counts net `{` / `}` brace balance of a text fragment while respecting JSON string literals and escapes.
  */
@@ -1949,13 +2183,77 @@ function findBalancedJsonEnd(text, startIdx) {
   return -1;
 }
 
-function isProtectedStatusElement(el, txt) {
+const PROTECTED_STATUS_ELEMENT_RE =
+  /变量更新|mvu|UpdateVariable|StatusPlaceHolder|status-bar|daoyuan-status|nyp-/i;
+
+/**
+ * Hardened exemption guard for original-card MVU / status-bar / collapsible `<details><summary>` nodes.
+ * Any node whose tag, attributes, text, or descendants match protected MVU/status patterns is 100% exempt
+ * from hiding or truncation.
+ */
+export function isProtectedStatusElement(el, txt = '') {
   if (!el) return true;
-  if (txt.includes('<UpdateVariable') || txt.includes('<StatusPlaceHolderImpl')) return true;
+  const tagUpper = String(el.tagName || '').toUpperCase();
+  if (
+    tagUpper === 'DETAILS' ||
+    tagUpper === 'SUMMARY' ||
+    tagUpper === 'IMG' ||
+    tagUpper === 'IFRAME' ||
+    tagUpper === 'STATUSPLACEHOLDERIMPL' ||
+    tagUpper === 'UPDATEVARIABLE'
+  ) {
+    return true;
+  }
+  const plainTxt = String(txt || el.textContent || '');
+  if (
+    plainTxt.includes('<UpdateVariable') ||
+    plainTxt.includes('<StatusPlaceHolderImpl') ||
+    PROTECTED_STATUS_ELEMENT_RE.test(plainTxt)
+  ) {
+    return true;
+  }
+  const metaBlob = [
+    tagUpper,
+    String(el.id || ''),
+    typeof el.className === 'string' ? el.className : '',
+    typeof el.getAttribute === 'function' ? String(el.getAttribute('class') || '') : '',
+    typeof el.getAttribute === 'function' ? String(el.getAttribute('data-name') || '') : '',
+    typeof el.getAttribute === 'function' ? String(el.getAttribute('data-type') || '') : '',
+    typeof el.getAttribute === 'function' ? String(el.getAttribute('role') || '') : '',
+  ].join(' ');
+  if (PROTECTED_STATUS_ELEMENT_RE.test(metaBlob)) return true;
+
+  if (el.attributes && typeof el.attributes.length === 'number') {
+    for (let i = 0; i < el.attributes.length; i += 1) {
+      const attr = el.attributes[i];
+      if (!attr) continue;
+      if (
+        PROTECTED_STATUS_ELEMENT_RE.test(String(attr.name || '')) ||
+        PROTECTED_STATUS_ELEMENT_RE.test(String(attr.value || ''))
+      ) {
+        return true;
+      }
+    }
+  }
   if (typeof el.querySelector === 'function') {
-    if (el.querySelector('img, details, iframe, [class*="nyp-"], StatusPlaceHolderImpl, UpdateVariable')) {
+    if (
+      el.querySelector(
+        'summary, details, img, iframe, [class*="nyp-"], [class*="mvu"], [class*="status-bar"], [class*="daoyuan-status"], StatusPlaceHolderImpl, UpdateVariable'
+      )
+    ) {
       return true;
     }
+  }
+  if (typeof el.closest === 'function') {
+    try {
+      if (
+        el.closest(
+          'details, summary, [class*="nyp-"], [class*="mvu"], [class*="status-bar"], [class*="daoyuan-status"], StatusPlaceHolderImpl, UpdateVariable'
+        )
+      ) {
+        return true;
+      }
+    } catch {}
   }
   return false;
 }
@@ -1965,14 +2263,11 @@ function isProtectedStatusElement(el, txt) {
  * like `<p>她轻叹一声，拂袖转身。<br>{"在场":{"林若悠":{"唤醒":12}}}</p>` while preserving 100% of preceding prose.
  * Returns `{ stripped: boolean, stillOpenDepth: number }`.
  */
-function truncateInlineTailBareJson(el) {
+function truncateInlineTailBareJson(el, bareRegexes = getBareSidecarRegexes()) {
   if (!el) return { stripped: false, stillOpenDepth: 0 };
   const rawHtml = typeof el.innerHTML === 'string' ? el.innerHTML : '';
   if (rawHtml) {
-    // Match trailing bare JSON object (optionally preceded by `<br>`, whitespace, or `<code>` wrapper)
-    const match = rawHtml.match(
-      /(?:<br\s*\/?>|\r?\n|\s)*(?:<code\b[^>]*>\s*)?(\{\s*(?:&quot;|")?(?:在场|气运补全|ext_panels|l2Widgets|userSystems)(?:&quot;|")?\s*:[\s\S]*)$/i
-    );
+    const match = rawHtml.match(bareRegexes.htmlTailRe);
     if (match && typeof match.index === 'number') {
       const prefix = rawHtml.slice(0, match.index).replace(/(?:<br\s*\/?>|\s)+$/i, '');
       const tailPlain = match[1]
@@ -1994,7 +2289,7 @@ function truncateInlineTailBareJson(el) {
 
   // Fallback for lightweight text-only DOM mocks without `innerHTML`
   const txt = String(el.textContent || '');
-  const m = BARE_SIDECAR_INLINE_RE.exec(txt);
+  const m = bareRegexes.inlineRe.exec(txt);
   if (m && typeof m.index === 'number' && m.index > 0) {
     const prefix = txt.slice(0, m.index).trimEnd();
     const tail = txt.slice(m.index).trim();
@@ -2010,16 +2305,32 @@ function truncateInlineTailBareJson(el) {
   return { stripped: false, stillOpenDepth: 0 };
 }
 
+function computeMesPurifyFingerprint(mesEl) {
+  if (!mesEl) return '';
+  if (typeof mesEl.innerHTML === 'string' && mesEl.innerHTML.length > 0) {
+    const html = mesEl.innerHTML;
+    return `h:${html.length}:${html.slice(0, 48)}:${html.slice(-48)}`;
+  }
+  const kids = Array.from(mesEl.children || []);
+  const summary = kids
+    .map((c) => `${String(c?.tagName || '')}:${String(c?.textContent || '').length}:${String(c?.style?.display || '')}`)
+    .join('|');
+  const txt = String(mesEl.textContent || '');
+  return `t:${txt.length}:${kids.length}:${summary.slice(0, 96)}:${txt.slice(-48)}`;
+}
+
 /**
- * Non-destructive three-state streaming-safe DOM purifier:
+ * Non-destructive idle-state DOM purifier scoped strictly to the tail-2 `.mes_text` nodes with
+ * `data-dyq-purified` fingerprint idempotency (NEVER traverses full history or rewrites unchanged nodes):
  *  1. Standalone tags (`<MysticEyeData>`, `<mystic_eye_data>`, `<daoyuan_qiyun>`, `<Daoyuan_MysticEye_Rule>`, `<htmlcontent>`)
- *     and standalone stripped-tag bare JSON (`{"在场":...}` / `{"气运补全":...}` / `{"ext_panels":...}`)
+ *     and standalone stripped-tag bare JSON (including top-level registered L2 widget IDs)
  *  2. Inline mixed-paragraph tail truncation (`<p>剧情正文<br>{"在场":{...}}</p>` -> preserves story prose 100%)
  *  3. Multi-paragraph brace-balanced bare JSON spans split by blank lines across consecutive sibling `<p>` blocks
- * NEVER touches `<StatusPlaceHolderImpl/>` or `<UpdateVariable>`.
+ * NEVER touches `<StatusPlaceHolderImpl/>`, `<UpdateVariable>`, `<details><summary>`, or any MVU/status element.
  * @param {ParentNode | null | undefined} rootDoc
+ * @param {{ maxRecentMessages?: number }} [opts]
  */
-export function purifyMysticEyeDomNodes(rootDoc) {
+export function purifyMysticEyeDomNodes(rootDoc, opts = {}) {
   if (!rootDoc || typeof rootDoc.querySelectorAll !== 'function') return 0;
   const SAFE_HIDE_TAGS = new Set([
     'MYSTICEYEDATA',
@@ -2029,16 +2340,34 @@ export function purifyMysticEyeDomNodes(rootDoc) {
     'HTMLCONTENT',
   ]);
 
+  const bareRegexes = getBareSidecarRegexes();
+  const allMesEls = Array.from(rootDoc.querySelectorAll('.mes_text') || []);
+  const maxRecent =
+    Number.isInteger(opts?.maxRecentMessages) && opts.maxRecentMessages > 0
+      ? opts.maxRecentMessages
+      : 2;
+  const targetMesEls = allMesEls.slice(-maxRecent);
+
   let purifiedCount = 0;
 
-  rootDoc.querySelectorAll('.mes_text').forEach((mesEl) => {
+  targetMesEls.forEach((mesEl) => {
+    if (!mesEl) return;
+    const preSig = computeMesPurifyFingerprint(mesEl);
+    const prevSig =
+      typeof mesEl.getAttribute === 'function' ? mesEl.getAttribute('data-dyq-purified') : null;
+    if (prevSig && prevSig === preSig) {
+      return;
+    }
+
     let insideOpenSidecar = false;
     let openBareJsonDepth = 0;
 
     Array.from(mesEl.children || []).forEach((child) => {
       const tagUpper = String(child.tagName || '').toUpperCase();
       if (SAFE_HIDE_TAGS.has(tagUpper)) {
-        child.style.display = 'none';
+        if (child.style?.display !== 'none') {
+          child.style.display = 'none';
+        }
         purifiedCount += 1;
         return;
       }
@@ -2052,7 +2381,9 @@ export function purifyMysticEyeDomNodes(rootDoc) {
 
       // Continuation of unclosed <MysticEyeData> tag
       if (insideOpenSidecar) {
-        child.style.display = 'none';
+        if (child.style?.display !== 'none') {
+          child.style.display = 'none';
+        }
         purifiedCount += 1;
         if (/<\/(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)>/i.test(txt)) {
           insideOpenSidecar = false;
@@ -2068,7 +2399,9 @@ export function purifyMysticEyeDomNodes(rootDoc) {
           /^[{\s]*"[^"]+"\s*:/.test(txt) ||
           /^[}\]\s,;]+$/.test(txt);
         if (looksLikeJsonFragment) {
-          child.style.display = 'none';
+          if (child.style?.display !== 'none') {
+            child.style.display = 'none';
+          }
           purifiedCount += 1;
           openBareJsonDepth += countJsonBraceDelta(txt);
           if (openBareJsonDepth <= 0) openBareJsonDepth = 0;
@@ -2081,7 +2414,9 @@ export function purifyMysticEyeDomNodes(rootDoc) {
       if (tagUpper === 'P' || tagUpper === 'PRE' || tagUpper === 'CODE' || tagUpper === 'DIV') {
         // State 1A: Explicit <MysticEyeData> tag inside text block
         if (/^<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)(?:[\s>]|$)/i.test(txt)) {
-          child.style.display = 'none';
+          if (child.style?.display !== 'none') {
+            child.style.display = 'none';
+          }
           purifiedCount += 1;
           if (!/<\/(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)>/i.test(txt)) {
             insideOpenSidecar = true;
@@ -2089,9 +2424,11 @@ export function purifyMysticEyeDomNodes(rootDoc) {
           return;
         }
 
-        // State 1B: Stripped-tag standalone bare JSON block (`{"在场":...}`, `{"气运补全":...}`, `{"ext_panels":...}`)
-        if (BARE_SIDECAR_START_RE.test(txt)) {
-          child.style.display = 'none';
+        // State 1B: Stripped-tag standalone bare JSON block (standard sidecar keys OR top-level registered L2 widget ID)
+        if (bareRegexes.startRe.test(txt)) {
+          if (child.style?.display !== 'none') {
+            child.style.display = 'none';
+          }
           purifiedCount += 1;
           const endPos = findBalancedJsonEnd(txt, 0);
           if (endPos < 0) {
@@ -2101,8 +2438,8 @@ export function purifyMysticEyeDomNodes(rootDoc) {
         }
 
         // State 2: Mixed paragraph (`<p>剧情正文<br>{"在场":{...}}</p>`) -> truncate ONLY trailing sidecar JSON
-        if (BARE_SIDECAR_INLINE_RE.test(txt)) {
-          const res = truncateInlineTailBareJson(child);
+        if (bareRegexes.inlineRe.test(txt)) {
+          const res = truncateInlineTailBareJson(child, bareRegexes);
           if (res.stripped) {
             purifiedCount += 1;
             if (res.stillOpenDepth > 0) {
@@ -2112,6 +2449,10 @@ export function purifyMysticEyeDomNodes(rootDoc) {
         }
       }
     });
+
+    if (typeof mesEl.setAttribute === 'function') {
+      mesEl.setAttribute('data-dyq-purified', computeMesPurifyFingerprint(mesEl));
+    }
   });
 
   return purifiedCount;
