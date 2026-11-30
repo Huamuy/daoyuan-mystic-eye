@@ -1165,6 +1165,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         }
         return { ok: false, reason: '当前宿主未挂载即时触发通道' };
       },
+      abortExtraApiRequest: (reason) => hostAdapter.abortExtraApiRequest?.(reason),
       openSubModal,
       closeSubModal,
       navigateToPeer,

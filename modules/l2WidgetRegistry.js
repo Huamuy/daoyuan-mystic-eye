@@ -1034,6 +1034,7 @@ function resolveBridgeOutputMode(hostDeps) {
  *   getUiSettings?: (widgetId: string) => any,
  *   setUiSettings?: (widgetId: string, patch: any) => any,
  *   triggerImmediateAction?: (widgetId: string, record: any) => Promise<any>,
+ *   abortExtraApiRequest?: (reason?: string) => any,
  *   openSubModal?: (opts: any) => void,
  *   closeSubModal?: (closeOpts?: any) => void,
  *   navigateToPeer?: (opts: { side?: 'user' | 'char', charName?: string, widgetId?: string }) => void,
@@ -1229,6 +1230,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
         sourceLabel: '国风灵印兜底',
       };
     },
+    abortExtraApiRequest: (reason) => hostDeps.abortExtraApiRequest?.(reason),
     notify: safeNotify,
   };
 }
@@ -1268,6 +1270,7 @@ export function createHeadlessL2WidgetBridge(widget, hostDeps = {}) {
     openSubModal: () => {},
     closeSubModal: () => {},
     navigateToPeer: () => {},
+    abortExtraApiRequest: (_reason) => ({ ok: false, aborted: false, readonly: true }),
     notify: () => {},
   };
 }
@@ -1483,13 +1486,20 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
 
     const bridge = createL2WidgetBridge(w, hostDeps);
     try {
-      w.sidecarSpec.onIngestSidecar(clonePlain(payload), { chatId, messageId, swipeId, ...meta }, bridge);
+      const ingestResult = w.sidecarSpec.onIngestSidecar(
+        clonePlain(payload),
+        { chatId, messageId, swipeId, ...meta },
+        bridge
+      );
       ingestedSidecarKeys.add(idemKey);
       if (ingestedSidecarKeys.size > 400) {
         const first = ingestedSidecarKeys.values().next().value;
         if (first) ingestedSidecarKeys.delete(first);
       }
-      if (hasPending) {
+      const shouldKeepPending = Boolean(
+        ingestResult && typeof ingestResult === 'object' && ingestResult.keepPending === true
+      );
+      if (hasPending && !shouldKeepPending) {
         clearWidgetPendingBuffer(w.id);
       }
       dispatchedIds.push(w.id);

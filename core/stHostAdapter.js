@@ -925,7 +925,7 @@ export function createStHostAdapter(opts = {}) {
       try {
         silentRes = await invokeSilentStGeneration({
           messages,
-          tavernHelper: win?.TavernHelper || null,
+          tavernHelper: crossFrameTh || win?.TavernHelper || null,
           stContext: getStContext(),
           timeoutMs,
           signal: ch2Ctrl?.signal || null,
@@ -999,6 +999,30 @@ export function createStHostAdapter(opts = {}) {
     };
   }
 
+  function abortExtraApiRequest(reason) {
+    const res = extraApiEngine.abortCurrentRequest(reason);
+    let abortedSilent = false;
+    if (silentImmediateController) {
+      abortedSilent = true;
+      const ctrl = silentImmediateController;
+      silentImmediateController = null;
+      try {
+        ctrl.abort(reason || '已手动中止当前请求');
+      } catch {
+        // ignore
+      }
+    }
+    inFlightImmediateWidgets.clear();
+    return {
+      ok: Boolean(res?.ok || abortedSilent),
+      aborted: Boolean(res?.aborted || abortedSilent),
+      message:
+        res?.aborted || abortedSilent
+          ? reason || '已手动中止当前请求'
+          : res?.message || '当前无进行中的请求',
+    };
+  }
+
   function buildWidgetHostDeps() {
     return {
       getOutputMode: () => (normalizeExtraApiConfig(getSettings().extraApi).enabled ? 'extra-api' : 'main-chat'),
@@ -1009,6 +1033,7 @@ export function createStHostAdapter(opts = {}) {
       getUiSettings: getL2WidgetUiSettings,
       setUiSettings: setL2WidgetUiSettings,
       triggerImmediateAction: triggerImmediateL2Action,
+      abortExtraApiRequest: (reason) => abortExtraApiRequest(reason),
       onWidgetStateChanged: emitWidgetStateChanged,
       isMobile: typeof win?.innerWidth === 'number' ? win.innerWidth <= 640 : false,
       resolvePortrait: (name, opts = {}) => {
@@ -1398,7 +1423,7 @@ export function createStHostAdapter(opts = {}) {
       : null;
     return inspectAvailableTavernPresets({
       win,
-      tavernHelper: win?.TavernHelper,
+      tavernHelper: resolveCrossFrameMvuAndTavernHelper(win).primaryTavernHelper || win?.TavernHelper || null,
       stContext: getStContext(),
       uploadedPreset,
     });
@@ -1411,7 +1436,7 @@ export function createStHostAdapter(opts = {}) {
       : null;
     return readTavernPresetByName(presetName, {
       win,
-      tavernHelper: win?.TavernHelper,
+      tavernHelper: resolveCrossFrameMvuAndTavernHelper(win).primaryTavernHelper || win?.TavernHelper || null,
       stContext: getStContext(),
       uploadedPreset,
     });
@@ -1470,7 +1495,7 @@ export function createStHostAdapter(opts = {}) {
       focusedSystemFortune,
       hostDeps: buildWidgetHostDeps(),
       extraApiEnabled: Boolean(settings.extraApi?.enabled),
-      tavernHelper: win?.TavernHelper,
+      tavernHelper: resolveCrossFrameMvuAndTavernHelper(win).primaryTavernHelper || win?.TavernHelper || null,
       stContext: getStContext(),
     });
   }
@@ -1604,29 +1629,7 @@ export function createStHostAdapter(opts = {}) {
       return () => widgetStateListeners.delete(cb);
     },
     getExtraApiStatus: () => extraApiEngine.getStatus(),
-    abortExtraApiRequest: (reason) => {
-      const res = extraApiEngine.abortCurrentRequest(reason);
-      let abortedSilent = false;
-      if (silentImmediateController) {
-        abortedSilent = true;
-        const ctrl = silentImmediateController;
-        silentImmediateController = null;
-        try {
-          ctrl.abort(reason || '已手动中止当前请求');
-        } catch {
-          // ignore
-        }
-      }
-      inFlightImmediateWidgets.clear();
-      return {
-        ok: Boolean(res?.ok || abortedSilent),
-        aborted: Boolean(res?.aborted || abortedSilent),
-        message:
-          res?.aborted || abortedSilent
-            ? reason || '已手动中止当前请求'
-            : res?.message || '当前无进行中的请求',
-      };
-    },
+    abortExtraApiRequest,
     getDebugForceUnlock: () => Boolean(getSettings().debugForceUnlock || getL2WidgetDebugForceUnlock()),
     setDebugForceUnlock: (enabled) => {
       const flag = Boolean(enabled);
