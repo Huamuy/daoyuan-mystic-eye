@@ -3131,7 +3131,9 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     const themeKey = snap.settings?.theme || 'pine-gold';
     ensureHostStyles(themeKey);
     const pm = getPortraitManagerSafe(snap.portraits);
-    const charKey = payload.isUser ? (payload.charName || '主角') : (payload.charName || payload.title || '');
+    const isUserTarget = Boolean(payload.isUser);
+    const charKey = isUserTarget ? (payload.charName || '主角') : (payload.charName || payload.title || '');
+    const persistCharKey = isUserTarget ? '__user__' : charKey;
     const heroGender = String(safeVal(snap.statData?.主角?.性别) || '').trim();
     const inSceneNames = [
       ...Object.keys(snap.sidecarData?.在场 || {}),
@@ -3339,7 +3341,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             setStatus('该立绘条目标记已失效，请换选其他立绘');
             return;
           }
-          await pm.bindCustomPortraitUrl(charKey, url);
+          await pm.bindCustomPortraitUrl(persistCharKey, url);
           refreshPreviewImg({ url, sourceLabel: '本地库选配' });
           setStatus(`已为「${charKey}」绑定立绘：${item.labelHint || item.key}`);
           handlePortraitUpdate();
@@ -3405,7 +3407,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       } else if (act === 'apply-url') {
         const rawUrl = String(urlInp?.value || '').trim();
         try {
-          const bound = await pm.bindCustomPortraitUrl(charKey, rawUrl);
+          const bound = await pm.bindCustomPortraitUrl(persistCharKey, rawUrl);
           refreshPreviewImg({ url: bound, sourceLabel: '自定义 URL' });
           setStatus(`已为「${charKey}」绑定自定义立绘链接`);
           handlePortraitUpdate();
@@ -3456,9 +3458,12 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         if (pickerBox?.getAttribute('data-open') === '1') void renderPickerPage();
         handlePortraitUpdate();
       } else if (act === 'reset') {
-        await pm.deleteCustomPortrait(charKey);
+        await pm.deleteCustomPortrait(persistCharKey);
+        if (isUserTarget && charKey && charKey !== persistCharKey) {
+          await pm.deleteCustomPortrait(charKey);
+        }
         const resolved = pm.resolvePortraitForTarget(
-          { name: charKey, isUser: Boolean(payload.isUser), gender: payload.isUser ? heroGender : undefined },
+          { name: charKey, isUser: isUserTarget, gender: isUserTarget ? heroGender : undefined },
           { heroName: charKey, heroGender }
         );
         refreshPreviewImg(resolved);
@@ -3480,7 +3485,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       fileInput.value = '';
       if (!file) return;
       try {
-        const encoded = await pm.saveCustomPortraitFile(charKey, file);
+        const encoded = await pm.saveCustomPortraitFile(persistCharKey, file);
         refreshPreviewImg({
           url: encoded.dataUrl,
           sourceLabel: encoded.preservedLosslessWebp ? '本地 WebP 无损直存' : '本地自定义',
@@ -3955,6 +3960,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         <div class="nyp-char-row-top">
           <div class="nyp-char-id-line">
             <span class="nyp-seal" title="${escapeHtml(c.name)} · ${escapeHtml(c.rolePlain)}">${escapeHtml(sealChar)}</span>
+            <span class="nyp-char-row-name" title="${escapeHtml(c.name)}">${escapeHtml(c.name)}</span>
             <span class="nyp-char-role" title="${escapeHtml(c.name)} · ${escapeHtml(c.rolePlain)}">${escapeHtml(c.rolePlain)}</span>
           </div>
           <div class="nyp-c-quote">${escapeHtml(quotePlain)}</div>
@@ -4255,8 +4261,12 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
     const heroRealmShort = heroRealm.replace(/[（(][^）)]*[）)]/g, '').trim() || heroRealm;
     const heroHeadRow2Parts = [`<span class="nyp-char-l2-realm">${escapeHtml(heroRealmShort)}</span>`];
-    if (userRings.outer) heroHeadRow2Parts.push(`<span><i class="nyp-ring-dot is-gold"></i>${escapeHtml(userRings.outer.label)}${userRings.outer.pct}%</span>`);
-    if (userRings.inner) heroHeadRow2Parts.push(`<span><i class="nyp-ring-dot is-jade"></i>${escapeHtml(userRings.inner.label)}${userRings.inner.pct}%</span>`);
+    if (userRings.outer) {
+      heroHeadRow2Parts.push(`<span class="nyp-user-l2-ring-item"><i class="nyp-ring-dot is-gold"></i>${escapeHtml(userRings.outer.label)}${userRings.outer.pct}%</span>`);
+    }
+    if (userRings.inner) {
+      heroHeadRow2Parts.push(`<span class="nyp-user-l2-ring-item"><i class="nyp-ring-dot is-jade"></i>${escapeHtml(userRings.inner.label)}${userRings.inner.pct}%</span>`);
+    }
 
     const userHeadArt = userHasRealArt
       ? `<div class="nyp-head-art-layer is-right" aria-hidden="true"><img class="nyp-head-art-img" src="${escapeHtml(userPortrait.url)}" data-char-name="${escapeHtml(heroName)}" data-is-user="1" alt="" decoding="async" referrerpolicy="no-referrer"><div class="nyp-head-art-scrim"></div></div>`
@@ -4266,6 +4276,20 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       : '';
     const presentCharCount = chars.filter((c) => c.inSidecar).length;
     const awayCharCount = chars.length - presentCharCount;
+    const initialVisibleCharCount = chars.filter((c) => {
+      const pk = c.inSidecar ? 'present' : 'away';
+      if (uiMem.leftL1PresenceFilter === 'present') return pk === 'present';
+      if (uiMem.leftL1PresenceFilter === 'away') return pk === 'away';
+      return true;
+    }).length;
+    const initialVisibleCharsAttr =
+      initialVisibleCharCount <= 0
+        ? '0'
+        : initialVisibleCharCount === 1
+          ? '1'
+          : initialVisibleCharCount === 2
+            ? '2'
+            : 'many';
     const showPresenceBar = chars.length >= 4 || (presentCharCount > 0 && awayCharCount > 0);
     const presenceFilterBarHtml = showPresenceBar
       ? `<div class="nyp-l1-filter-bar" role="group" aria-label="人物在场筛选">
@@ -4372,7 +4396,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                       <div class="nyp-vrail-track"><div class="nyp-vrail-thumb"></div></div>
                       <button type="button" class="nyp-vrail-btn" data-rail-dir="down" title="向下滚动">▼</button>
                     </div>
-                    <div class="nyp-left-l1-wrap">${leftEmptyHtml}</div>
+                    <div class="nyp-left-l1-wrap" data-visible-chars="${initialVisibleCharsAttr}">${leftEmptyHtml}</div>
                   </div>
                   <div class="nyp-layer-l2 is-left-l2" data-nyp-hydrated="0">
                     <template class="nyp-l2-tpl" data-nyp-tpl="left">
@@ -4423,7 +4447,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                         </div>
                         <div class="nyp-user-l2-meta">
                           <div class="nyp-user-l2-row1"><span class="nyp-name">${escapeHtml(heroName)}</span></div>
-                          <div class="nyp-user-l2-row2">${heroHeadRow2Parts.join('<span class="nyp-l2-head-sep">·</span>')}</div>
+                          <div class="nyp-user-l2-row2">${heroHeadRow2Parts.join('')}</div>
                         </div>
                         <button type="button" class="nyp-l2-back-btn" data-nyp-right-back title="返回道躯全像">返回 →</button>
                       </div>

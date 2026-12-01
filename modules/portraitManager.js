@@ -347,6 +347,26 @@ export function normalizePortraitAssetKey(raw) {
 const GENERIC_BANNER_OR_COVER_RE =
   /(?:道渊(?:5\.5(?:\.\d+)?)?|状态栏|封面|横幅|标题图|背景图|logo|banner|cover|header_bg|title_bg|status_bg|watermark|bg_banner|sect_map|宗门地图)/i;
 
+const MANUAL_CUSTOM_SOURCE_TYPES = new Set([
+  'custom',
+  'custom-file',
+  'custom-webp-lossless',
+  'pack-file',
+  'pack-webp-lossless',
+  'pack-json',
+]);
+
+/**
+ * Returns true when `url` is an opaque raster Base64 DataURL (never an SVG or remote URL path).
+ * Multi-megabyte Base64 payloads randomly contain short English tokens like `logo`/`cover`,
+ * so they MUST bypass filename/banner regex matching!
+ */
+export function isOpaqueRasterDataUrl(url) {
+  const u = String(url || '').trim();
+  if (!u || /^data:image\/svg\+xml/i.test(u)) return false;
+  return /^data:image\/(?!svg\+xml)/i.test(u) || /^data:[^,]*;base64,/i.test(u);
+}
+
 /**
  * Checks whether a portrait URL or label looks like a generic world-card cover, status-bar banner,
  * sect map, or decorative background rather than an individual character portrait.
@@ -355,6 +375,7 @@ export function isGenericBannerOrCoverPortrait(url, nameHint = '') {
   const u = String(url || '').trim();
   const hint = String(nameHint || '').trim();
   if (!u) return true;
+  if (isOpaqueRasterDataUrl(u)) return false;
   let decodedUrl = u;
   try {
     decodedUrl = decodeURIComponent(u);
@@ -387,6 +408,9 @@ export function isGenericBannerOrCoverPortrait(url, nameHint = '') {
 export function detectConflictingCharacterInAsset(urlOrData, targetCharName, extraKnownNames = []) {
   const u = String(urlOrData || '').trim();
   if (!u) return { conflict: true, reason: 'empty-url' };
+  if (isOpaqueRasterDataUrl(u)) {
+    return { conflict: false, reason: 'ok' };
+  }
 
   const targetRaw = String(targetCharName || '').trim();
   const targetNorm = normalizePortraitAssetKey(targetRaw);
@@ -403,9 +427,6 @@ export function detectConflictingCharacterInAsset(urlOrData, targetCharName, ext
     } catch {
       inspectText = u;
     }
-  } else if (/^data:image\//i.test(u)) {
-    // Opaque raster data URL has no filename metadata to conflict on
-    return { conflict: false, reason: 'ok' };
   } else {
     try {
       inspectText = decodeURIComponent(u);
@@ -652,14 +673,100 @@ export function pickBestVariantPortrait(variants, charMeta = {}, userPrefs = {})
   return (defaultItem || items[0]).url;
 }
 
+/**
+ * Sniffs true raster image MIME type from the first 16 magic bytes of a Blob/File.
+ * Fixes Android TauriTavern WebView content:// pickers that yield `file.type === ""` or `"application/octet-stream"`.
+ */
+export async function detectImageMimeFromBlob(blob, nameHint = '') {
+  try {
+    if (blob && typeof blob.slice === 'function') {
+      const headBuf = await blob.slice(0, 16).arrayBuffer();
+      const b = new Uint8Array(headBuf);
+      // WebP: RIFF....WEBP
+      if (
+        b.length >= 12 &&
+        b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
+        b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50
+      ) {
+        return 'image/webp';
+      }
+      // PNG: 89 50 4E 47 0D 0A 1A 0A
+      if (
+        b.length >= 8 &&
+        b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 &&
+        b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a
+      ) {
+        return 'image/png';
+      }
+      // JPEG: FF D8 FF
+      if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) {
+        return 'image/jpeg';
+      }
+      // GIF: GIF87a / GIF89a
+      if (
+        b.length >= 6 &&
+        b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38 &&
+        (b[4] === 0x37 || b[4] === 0x39) && b[5] === 0x61
+      ) {
+        return 'image/gif';
+      }
+      // AVIF / HEIF ISO BMFF: ....ftyp(avif|avis|mif1)
+      if (
+        b.length >= 12 &&
+        b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70
+      ) {
+        const brand = String.fromCharCode(b[8], b[9], b[10], b[11]).toLowerCase();
+        if (brand === 'avif' || brand === 'avis' || brand === 'mif1') {
+          return 'image/avif';
+        }
+      }
+    }
+  } catch {
+    // fall through to declared MIME / extension
+  }
+  const declared = String(blob?.type || '').trim().toLowerCase();
+  if (/^image\/[a-z0-9.+-]+$/i.test(declared)) {
+    return declared;
+  }
+  const hint = String(nameHint || blob?.name || '').trim().toLowerCase();
+  if (/\.webp(?:[?#].*)?$/.test(hint)) return 'image/webp';
+  if (/\.jpe?g(?:[?#].*)?$/.test(hint)) return 'image/jpeg';
+  if (/\.gif(?:[?#].*)?$/.test(hint)) return 'image/gif';
+  if (/\.avif(?:[?#].*)?$/.test(hint)) return 'image/avif';
+  return 'image/png';
+}
+
+function repairDataUrlImageMime(rawUrl, fallbackMime = 'image/png') {
+  const s = String(rawUrl || '').trim();
+  if (!s.startsWith('data:')) return s;
+  const commaIdx = s.indexOf(',');
+  if (commaIdx < 0) return s;
+  const head = s.slice(0, commaIdx);
+  const safeMime = /^image\/[a-z0-9.+-]+$/i.test(fallbackMime) ? fallbackMime : 'image/png';
+  if (/^data:image\/[a-z0-9.+-]+;base64$/i.test(head)) {
+    return s;
+  }
+  if (/^data:(?:application\/octet-stream|);base64$/i.test(head) || !/^data:image\//i.test(head)) {
+    return `data:${safeMime};base64${s.slice(commaIdx)}`;
+  }
+  return s;
+}
+
 async function blobToDataUrl(blob, forcedMime = '') {
+  const resolvedMime =
+    /^image\/[a-z0-9.+-]+$/i.test(forcedMime)
+      ? forcedMime
+      : await detectImageMimeFromBlob(blob);
   const normalizeMime = (rawUrl) => {
-    if (!forcedMime || !rawUrl.startsWith('data:')) return rawUrl;
+    if (!rawUrl.startsWith('data:')) return rawUrl;
     const commaIdx = rawUrl.indexOf(',');
     if (commaIdx < 0) return rawUrl;
     const head = rawUrl.slice(0, commaIdx);
-    if (!head.includes(forcedMime)) {
-      return `data:${forcedMime};base64${rawUrl.slice(commaIdx)}`;
+    const needOverride =
+      (forcedMime && !head.toLowerCase().includes(forcedMime.toLowerCase())) ||
+      !/^data:image\//i.test(head);
+    if (needOverride) {
+      return `data:${resolvedMime};base64${rawUrl.slice(commaIdx)}`;
     }
     return rawUrl;
   };
@@ -679,8 +786,7 @@ async function blobToDataUrl(blob, forcedMime = '') {
     binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   }
   const b64 = typeof btoa === 'function' ? btoa(binary) : '';
-  const mime = forcedMime || blob.type || 'application/octet-stream';
-  return `data:${mime};base64,${b64}`;
+  return `data:${resolvedMime};base64,${b64}`;
 }
 
 /**
@@ -690,13 +796,14 @@ async function blobToDataUrl(blob, forcedMime = '') {
  */
 export async function encodePortraitBlobLosslessAware(fileOrBlob, opts = {}) {
   const nameHint = String(opts.nameHint || fileOrBlob?.name || '').trim();
-  const isWebp = (await detectWebpMagic(fileOrBlob)) || isWebpSource(fileOrBlob, nameHint);
+  const sniffedMime = await detectImageMimeFromBlob(fileOrBlob, nameHint);
+  const isWebp = sniffedMime === 'image/webp' || (await detectWebpMagic(fileOrBlob)) || isWebpSource(fileOrBlob, nameHint);
   if (isWebp) {
     const dataUrl = await blobToDataUrl(fileOrBlob, 'image/webp');
     return { dataUrl, preservedLosslessWebp: true, mime: 'image/webp' };
   }
 
-  const rawDataUrl = await blobToDataUrl(fileOrBlob);
+  const rawDataUrl = await blobToDataUrl(fileOrBlob, sniffedMime);
   if (
     opts.skipCanvasResize ||
     typeof document === 'undefined' ||
@@ -706,7 +813,7 @@ export async function encodePortraitBlobLosslessAware(fileOrBlob, opts = {}) {
     return {
       dataUrl: rawDataUrl,
       preservedLosslessWebp: false,
-      mime: fileOrBlob.type || 'image/png',
+      mime: sniffedMime,
     };
   }
 
@@ -720,20 +827,20 @@ export async function encodePortraitBlobLosslessAware(fileOrBlob, opts = {}) {
     const w = img.naturalWidth || img.width;
     const h = img.naturalHeight || img.height;
     if (w <= MAX_NON_WEBP_DIM && h <= MAX_NON_WEBP_DIM) {
-      return { dataUrl: rawDataUrl, preservedLosslessWebp: false, mime: fileOrBlob.type || 'image/png' };
+      return { dataUrl: rawDataUrl, preservedLosslessWebp: false, mime: sniffedMime };
     }
     const scale = MAX_NON_WEBP_DIM / Math.max(w, h);
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(w * scale));
     canvas.height = Math.max(1, Math.round(h * scale));
     const ctx = canvas.getContext('2d');
-    if (!ctx) return { dataUrl: rawDataUrl, preservedLosslessWebp: false, mime: fileOrBlob.type || 'image/png' };
+    if (!ctx) return { dataUrl: rawDataUrl, preservedLosslessWebp: false, mime: sniffedMime };
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    const targetMime = /png/i.test(fileOrBlob.type || '') ? 'image/png' : 'image/jpeg';
+    const targetMime = /png/i.test(sniffedMime) ? 'image/png' : 'image/jpeg';
     const resized = canvas.toDataURL(targetMime, 0.9);
     return { dataUrl: resized || rawDataUrl, preservedLosslessWebp: false, mime: targetMime };
   } catch {
-    return { dataUrl: rawDataUrl, preservedLosslessWebp: false, mime: fileOrBlob.type || 'image/png' };
+    return { dataUrl: rawDataUrl, preservedLosslessWebp: false, mime: sniffedMime };
   }
 }
 
@@ -874,6 +981,8 @@ export function createPortraitManager(opts = {}) {
 
   /** @type {Map<string, { url: string, sourceType: string, label: string, updatedAt: number }>} */
   const customMap = new Map();
+  /** @type {Map<string, any>} */
+  const statusBarCustomMap = new Map();
   /** @type {Map<string, any>} */
   const statusBarDbMap = new Map();
   /** @type {Map<string, any>} */
@@ -1189,9 +1298,17 @@ export function createPortraitManager(opts = {}) {
     let evicted = 0;
 
     // 1. Check `customMap` for conflicting character names/IDs or world-card covers
+    // Automatic floor rescans (`!optsClean.evictSharedDuplicates`) strictly exempt explicit manual custom/pack uploads!
     const urlOwnersCustom = new Map();
     for (const [k, rec] of Array.from(customMap.entries())) {
       if (!rec?.url) continue;
+      const srcType = String(rec.sourceType || '').trim();
+      const isProtagonistKey = k === '__user__' || HERO_ALIAS_KEYS.includes(k);
+      const isManualLocalUpload =
+        MANUAL_CUSTOM_SOURCE_TYPES.has(srcType) || isOpaqueRasterDataUrl(rec.url);
+      if ((isManualLocalUpload || isProtagonistKey) && !optsClean.evictSharedDuplicates) {
+        continue;
+      }
       const check = detectConflictingCharacterInAsset(rec.url, k, knownNames);
       if (check.conflict) {
         customMap.delete(k);
@@ -1270,7 +1387,8 @@ export function createPortraitManager(opts = {}) {
           }
           const k = String(cur.key || '').trim();
           const val = cur.value;
-          const url = typeof val === 'string' ? val : val?.url || val?.dataUrl || '';
+          const rawUrl = typeof val === 'string' ? val : val?.url || val?.dataUrl || '';
+          const url = repairDataUrlImageMime(rawUrl, 'image/png');
           if (k && isValidPortraitSrc(url)) {
             const entry = {
               url,
@@ -1279,8 +1397,13 @@ export function createPortraitManager(opts = {}) {
               updatedAt: typeof val === 'object' && val?.updatedAt ? val.updatedAt : Date.now(),
             };
             customMap.set(k, entry);
-            const nk = normalizePortraitAssetKey(k);
-            if (nk && !customMap.has(nk)) customMap.set(nk, entry);
+            const isUserKey = k === '__user__' || HERO_ALIAS_KEYS.includes(k);
+            if (!isUserKey) {
+              const nk = normalizePortraitAssetKey(k);
+              if (nk && !customMap.has(nk)) customMap.set(nk, entry);
+            } else {
+              customMap.set('__user__', entry);
+            }
           }
           cur.continue();
         };
@@ -1295,16 +1418,26 @@ export function createPortraitManager(opts = {}) {
   async function persistCustomRecord(charKey, record) {
     const cleanKey = String(charKey || '').trim();
     if (!cleanKey) return;
-    customMap.set(cleanKey, record);
-    const nk = normalizePortraitAssetKey(cleanKey);
-    if (nk) customMap.set(nk, record);
-    deadUrlSet.delete(record.url);
+    const isUserKey = cleanKey === '__user__' || HERO_ALIAS_KEYS.includes(cleanKey);
+    const storageKey = isUserKey ? '__user__' : cleanKey;
+    const healedRecord = {
+      ...record,
+      url: repairDataUrlImageMime(record?.url || '', 'image/png'),
+    };
+    customMap.set(storageKey, healedRecord);
+    if (isUserKey) {
+      if (cleanKey !== '__user__') customMap.set(cleanKey, healedRecord);
+    } else {
+      const nk = normalizePortraitAssetKey(cleanKey);
+      if (nk) customMap.set(nk, healedRecord);
+    }
+    deadUrlSet.delete(healedRecord.url);
 
     try {
       const db = await openCustomIdb(dbName, CUSTOM_PORTRAIT_STORE, idbApi);
       await new Promise((resolve, reject) => {
         const tx = db.transaction(CUSTOM_PORTRAIT_STORE, 'readwrite');
-        tx.objectStore(CUSTOM_PORTRAIT_STORE).put(record, cleanKey);
+        tx.objectStore(CUSTOM_PORTRAIT_STORE).put(healedRecord, storageKey);
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
       });
@@ -1319,14 +1452,25 @@ export function createPortraitManager(opts = {}) {
   async function deleteCustomPortrait(charKey) {
     const cleanKey = String(charKey || '').trim();
     if (!cleanKey) return;
-    const nk = normalizePortraitAssetKey(cleanKey);
+    const isUserKey = cleanKey === '__user__' || HERO_ALIAS_KEYS.includes(cleanKey);
+    const keysToDelete = new Set([cleanKey]);
     customMap.delete(cleanKey);
-    if (nk) customMap.delete(nk);
-    if (HERO_ALIAS_KEYS.includes(cleanKey)) {
-      for (const alias of HERO_ALIAS_KEYS) customMap.delete(alias);
+    if (isUserKey) {
+      keysToDelete.add('__user__');
+      customMap.delete('__user__');
+      for (const alias of HERO_ALIAS_KEYS) {
+        keysToDelete.add(alias);
+        customMap.delete(alias);
+      }
+    } else {
+      const nk = normalizePortraitAssetKey(cleanKey);
+      if (nk) {
+        keysToDelete.add(nk);
+        customMap.delete(nk);
+      }
     }
 
-    await deleteIdbCustomKeys(nk && nk !== cleanKey ? [cleanKey, nk] : [cleanKey]);
+    await deleteIdbCustomKeys(Array.from(keysToDelete));
     rebuildLocalLibraryIndex();
     bumpRevision('custom-reset');
   }
@@ -1345,6 +1489,8 @@ export function createPortraitManager(opts = {}) {
     const inspectCatalogDb = async (targetDbName) => {
       const db = await openExistingIdbReadonly(targetDbName, idbApi);
       if (!db) return;
+      const isStatusCustomDb = targetDbName === DAOYUAN_STATUSBAR_CUSTOM_DB;
+      const targetMap = isStatusCustomDb ? statusBarCustomMap : statusBarDbMap;
       try {
         const storeNames = Array.from(db.objectStoreNames || []);
         for (const sName of storeNames) {
@@ -1365,7 +1511,7 @@ export function createPortraitManager(opts = {}) {
                   }
                   const val = cur.value;
                   if (val && typeof val === 'object') {
-                    added += ingestPortraitCatalogPayload(statusBarDbMap, val);
+                    added += ingestPortraitCatalogPayload(targetMap, val);
                   }
                   cur.continue();
                 };
@@ -1390,14 +1536,17 @@ export function createPortraitManager(opts = {}) {
                   const val = cur.value;
                   const normKey = normalizePortraitAssetKey(rawKey);
                   if (rawKey) {
-                    if (typeof val === 'string' && isValidPortraitSrc(val)) {
-                      added += mergeCharacterVariantIntoMap(statusBarDbMap, normKey || rawKey, val);
+                    if (typeof val === 'string') {
+                      const healedStr = repairDataUrlImageMime(val, 'image/png');
+                      if (isValidPortraitSrc(healedStr)) {
+                        added += mergeCharacterVariantIntoMap(targetMap, normKey || rawKey, healedStr);
+                      }
                     } else if (val && typeof val === 'object' && !(val instanceof Blob)) {
-                      const directUrl = val.url || val.dataUrl || val.src || '';
+                      const directUrl = repairDataUrlImageMime(val.url || val.dataUrl || val.src || '', 'image/png');
                       if (isValidPortraitSrc(directUrl)) {
-                        added += mergeCharacterVariantIntoMap(statusBarDbMap, normKey || rawKey, directUrl);
+                        added += mergeCharacterVariantIntoMap(targetMap, normKey || rawKey, directUrl);
                       } else if (val.catalog || val.characters || val.entities || val.images) {
-                        added += ingestPortraitCatalogPayload(statusBarDbMap, val);
+                        added += ingestPortraitCatalogPayload(targetMap, val);
                       } else {
                         const entryId = `idb:${targetDbName}:${sName}:${rawKey}`;
                         if (!seenLazyIds.has(entryId)) {
@@ -1516,6 +1665,7 @@ export function createPortraitManager(opts = {}) {
 
   async function scanDaoyuanNativePortraitApis() {
     syncUserPortraitPrefsFromStorage();
+    const prevStatusCustomSize = statusBarCustomMap.size;
     const prevStatusSize = statusBarDbMap.size;
     const prevNativeSize = nativeApiMap.size;
 
@@ -1529,11 +1679,11 @@ export function createPortraitManager(opts = {}) {
     }
     const statusBarLsCustom = readStorageJsonSafe(DAOYUAN_CUSTOM_PORTRAITS_KEY);
     if (statusBarLsCustom) {
-      ingestPortraitCatalogPayload(nativeApiMap, statusBarLsCustom);
+      ingestPortraitCatalogPayload(statusBarCustomMap, statusBarLsCustom);
     }
     const prefsV2 = readStorageJsonSafe(DAOYUAN_PORTRAIT_PREFS_KEY);
     if (prefsV2 && typeof prefsV2 === 'object') {
-      if (prefsV2.customImages) ingestPortraitCatalogPayload(nativeApiMap, prefsV2.customImages);
+      if (prefsV2.customImages) ingestPortraitCatalogPayload(statusBarCustomMap, prefsV2.customImages);
       if (prefsV2.activeThemes) ingestPortraitCatalogPayload(nativeApiMap, prefsV2.activeThemes);
     }
     const imagesCacheV2 = readStorageJsonSafe(DAOYUAN_IMAGES_CACHE_KEY);
@@ -1601,7 +1751,11 @@ export function createPortraitManager(opts = {}) {
       }
     } catch {}
 
-    return statusBarDbMap.size !== prevStatusSize || nativeApiMap.size !== prevNativeSize;
+    return (
+      statusBarCustomMap.size !== prevStatusCustomSize ||
+      statusBarDbMap.size !== prevStatusSize ||
+      nativeApiMap.size !== prevNativeSize
+    );
   }
 
   function scanSiblingStatusBarMemoryPortraits() {
@@ -2014,6 +2168,7 @@ export function createPortraitManager(opts = {}) {
       });
     }
 
+    pushMapWithThemes(statusBarCustomMap, 'statusbar-custom', 'statusbar-custom');
     pushMapWithThemes(statusBarDbMap, 'statusbar-db', 'statusbar-db');
     pushMapWithThemes(nativeApiMap, 'native', 'native-api');
 
@@ -2136,12 +2291,15 @@ export function createPortraitManager(opts = {}) {
     const addKey = (k) => {
       if (k && !candidateKeys.includes(k)) candidateKeys.push(k);
     };
-    addKey(rawName);
-    addKey(normName);
-    if (canonicalId) addKey(canonicalId);
     if (isUser) {
+      addKey('__user__');
       for (const alias of HERO_ALIAS_KEYS) addKey(alias);
       if (heroContext?.heroName) addKey(heroContext.heroName);
+    }
+    addKey(rawName);
+    if (!isUser) {
+      addKey(normName);
+      if (canonicalId) addKey(canonicalId);
     }
 
     const fallbackUrl = buildXianxiaCrestSvgDataUri(rawName || (isUser ? '道' : '灵'), {
@@ -2202,6 +2360,9 @@ export function createPortraitManager(opts = {}) {
         };
       }
 
+      const p2CustomUser = pickFromMap(statusBarCustomMap, 'statusbar-custom', '原卡状态栏自定义');
+      if (p2CustomUser && !isStDefaultPlaceholderAvatar(p2CustomUser.url)) return p2CustomUser;
+
       const p2User = pickFromMap(statusBarDbMap, 'statusbar-db', '原卡状态栏库');
       if (p2User && !isStDefaultPlaceholderAvatar(p2User.url)) return p2User;
 
@@ -2248,6 +2409,10 @@ export function createPortraitManager(opts = {}) {
         matchedKey: rawName || '主角',
       };
     }
+
+    // Priority 1B: Original Card StatusBar Custom Portraits (Elevated above default StatusBar DB)
+    const p1b = pickFromMap(statusBarCustomMap, 'statusbar-custom', '原卡状态栏自定义');
+    if (p1b) return p1b;
 
     // Priority 2: Original Card StatusBar IndexedDB & Local Cache
     const p2 = pickFromMap(statusBarDbMap, 'statusbar-db', '原卡状态栏库');
@@ -2547,7 +2712,10 @@ export function createPortraitManager(opts = {}) {
     bumpRevision('rescan');
 
     lastScanReport = {
-      statusBarDbCount: countDistinctCanonicalKeys(statusBarDbMap) + lazyIdbEntries.length,
+      statusBarDbCount:
+        countDistinctCanonicalKeys(statusBarCustomMap) +
+        countDistinctCanonicalKeys(statusBarDbMap) +
+        lazyIdbEntries.length,
       officialCatalogCount: countDistinctCanonicalKeys(officialCacheMap),
       siblingPoolCount: countDistinctCanonicalKeys(siblingPoolMap),
       domSniffCount: domSniffMap.size,

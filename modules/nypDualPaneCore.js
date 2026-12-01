@@ -371,7 +371,7 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
     `燃40精血+3（与燃血拼命互斥${canBloodBurn ? ' · 可燃' : ''}）`,
     hasCrossRealmArtifact
       ? `越阶外物：守D100+20 / 燃80血60精血攻+15免反震${canCrossRealmDesperate ? '（达标）' : '（血/精血未达）'}`
-      : '越阶外物：无（凡界未持帝兵至宝）',
+      : '越阶外物：未持',
   ];
   if (isMortal) {
     burstNotes.unshift('凡人锁：境界DC:0 时功法与灵根加成为 0');
@@ -389,9 +389,6 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
             <span class="nyp-astro-track-lbl">催动满配上限</span>
             <strong class="nyp-astro-track-num">${maxCapEffectiveDc}</strong>
           </div>
-        </div>
-        <div class="nyp-astro-formula-line" title="天道有效 DC 五段拆解：境界 + 功法(最高非未入门) + 灵根(品阶优先) + 同阶外物(上限+3) + 主动气运槽(+15封顶)">
-          ${formulaParts}
         </div>
       </div>
       <div class="nyp-astrolabe-svg-wrap" title="四维天道星盘：${esc(powerStr)} · ${esc(slotStr)} · ${esc(cultStr)} · ${esc(antiLabel)}">
@@ -412,6 +409,9 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
           <text x="70" y="69" text-anchor="end" fill="#5AD2BA" font-size="12" font-weight="600">${esc(antiLabel)}</text>
         </svg>
       </div>
+    </div>
+    <div class="nyp-astro-formula-line" title="天道有效 DC 五段拆解：境界 + 功法(最高非未入门) + 灵根(品阶优先) + 同阶外物(上限+3) + 主动气运槽(+15封顶)">
+      ${formulaParts}
     </div>
     <div class="nyp-astro-rule-bar">
       <div class="nyp-astro-rule-ladder">Δ0~3 双向交锋 · Δ4~14 同阶压制 · Δ15~29 大境界压制 · Δ≥30 绝对湮灭</div>
@@ -813,19 +813,36 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     return 'center top';
   };
 
+  const isLeftRowFullPoster = (rowEl) => {
+    if (!rowEl) return false;
+    const wrapEl = rowEl.closest?.('.nyp-left-l1-wrap');
+    if (wrapEl?.getAttribute('data-visible-chars') === '1') return true;
+    try {
+      const artBox = rowEl.querySelector?.('.nyp-char-art-box');
+      if (artBox && rowEl.offsetWidth > 0 && artBox.offsetWidth >= rowEl.offsetWidth * 0.9) return true;
+    } catch {}
+    return false;
+  };
+
   const resolveLeftRowRightRadius = (rowEl) => {
+    const fullPoster = isLeftRowFullPoster(rowEl);
     if (!rowEl || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
-      return '0px 9px 9px 0px';
+      return fullPoster ? '9px 9px 9px 9px' : '0px 9px 9px 0px';
     }
     try {
       const cs = window.getComputedStyle(rowEl);
       const bTop = parseFloat(cs.borderTopWidth) || 1;
       const bBot = parseFloat(cs.borderBottomWidth) || 1;
+      const tl = Math.max(0, (parseFloat(cs.borderTopLeftRadius) || 10) - bTop);
       const tr = Math.max(0, (parseFloat(cs.borderTopRightRadius) || 10) - bTop);
       const br = Math.max(0, (parseFloat(cs.borderBottomRightRadius) || 10) - bBot);
+      const bl = Math.max(0, (parseFloat(cs.borderBottomLeftRadius) || 10) - bBot);
+      if (fullPoster) {
+        return `${Number(tl.toFixed(2))}px ${Number(tr.toFixed(2))}px ${Number(br.toFixed(2))}px ${Number(bl.toFixed(2))}px`;
+      }
       return `0px ${Number(tr.toFixed(2))}px ${Number(br.toFixed(2))}px 0px`;
     } catch {
-      return '0px 9px 9px 0px';
+      return fullPoster ? '9px 9px 9px 9px' : '0px 9px 9px 0px';
     }
   };
 
@@ -839,6 +856,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     mediaSource,
     l1Radius = 0,
     l1BorderRadius = '',
+    l1FullPoster = false,
     l1ObjectPosition = '',
     l2ObjectPosition = '',
     clipViewportRect = null,
@@ -893,6 +911,9 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     proxy.setAttribute('aria-hidden', 'true');
     proxy.setAttribute('data-flip-side', side);
     proxy.setAttribute('data-flip-dir', direction);
+    if (l1FullPoster) {
+      proxy.setAttribute('data-flip-full', '1');
+    }
     proxy.style.width = `${geom.fromWidth}px`;
     proxy.style.height = `${geom.fromHeight}px`;
     proxy.style.borderRadius = geom.fromBorderRadius;
@@ -1141,12 +1162,18 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     if (!railEl || !scrollEl) return () => {};
     const track = railEl.querySelector('.nyp-vrail-track');
     const thumb = railEl.querySelector('.nyp-vrail-thumb');
+    const isLeftRail = railEl.classList.contains('nyp-vrail-left');
     const syncThumb = () => {
       if (!track || !thumb) return;
       const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
       const trackH = track.clientHeight || 120;
       const isIdle = maxScroll <= 2;
       railEl.classList.toggle('is-idle', isIdle);
+      if (isLeftRail) {
+        railEl.classList.toggle('is-rail-hidden', isIdle);
+        scrollEl.classList.toggle('is-rail-hidden', isIdle);
+        leftL1?.classList.toggle('is-rail-hidden', isIdle);
+      }
       if (isIdle) {
         thumb.style.height = `${Math.max(28, Math.round(trackH * 0.45))}px`;
         thumb.style.transform = 'translate3d(0,0,0)';
@@ -1204,8 +1231,22 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     return syncThumb;
   };
 
+  const syncLeftVisibleCharsMode = () => {
+    const leftScroll = leftPane?.querySelector('.nyp-left-l1-wrap');
+    if (!leftScroll) return 0;
+    let visibleCount = 0;
+    leftScroll.querySelectorAll('.nyp-char-row').forEach((row) => {
+      if (!row.classList.contains('is-presence-hidden')) visibleCount += 1;
+    });
+    const modeTag =
+      visibleCount <= 0 ? '0' : visibleCount === 1 ? '1' : visibleCount === 2 ? '2' : 'many';
+    leftScroll.setAttribute('data-visible-chars', modeTag);
+    return visibleCount;
+  };
+
+  syncLeftVisibleCharsMode();
   const syncLeftRail = bindVerticalRail(stage.querySelector('.nyp-vrail-left'), stage.querySelector('.nyp-left-l1-wrap'));
-  const syncAllRails = () => { syncLeftRail(); syncRightRailFn(); };
+  const syncAllRails = () => { syncLeftVisibleCharsMode(); syncLeftRail(); syncRightRailFn(); };
 
   observeWithRafCoalescing(stage, syncAllRails);
 
@@ -1816,6 +1857,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       imgEl: artImg,
       mediaSource: { kind: 'image', src },
       l1BorderRadius: resolveLeftRowRightRadius(rowEl),
+      l1FullPoster: isLeftRowFullPoster(rowEl),
       objectPosition: readComputedObjectPosition(artImg),
     };
   };
@@ -1937,6 +1979,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
           l2ImgEl: l2Anchor.imgEl,
           mediaSource: l1Anchor.mediaSource,
           l1BorderRadius: l1Anchor.l1BorderRadius,
+          l1FullPoster: Boolean(l1Anchor.l1FullPoster),
           l1ObjectPosition: l1Anchor.objectPosition,
           l2ObjectPosition: l2Anchor.objectPosition,
           clipViewportRect,
@@ -1976,6 +2019,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
             l2ImgEl: l2Anchor.imgEl,
             mediaSource: l1Anchor.mediaSource,
             l1BorderRadius: l1Anchor.l1BorderRadius,
+            l1FullPoster: Boolean(l1Anchor.l1FullPoster),
             l1ObjectPosition: l1Anchor.objectPosition,
             l2ObjectPosition: l2Anchor.objectPosition,
             clipViewportRect,
@@ -2103,6 +2147,8 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     if (emptyEl) emptyEl.style.display = visibleCount === 0 ? '' : 'none';
     const leftScroll = leftPane?.querySelector('.nyp-left-l1-wrap');
     if (leftScroll) leftScroll.scrollTop = 0;
+    syncLeftVisibleCharsMode();
+    syncLeftRail();
     callbacks.onPresenceFilterChange?.(nextMode);
     setTimeout(syncAllRails, 20);
   };
@@ -2155,6 +2201,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       return true;
     };
     wrap.__nypSyncRails = syncAllRails;
+    wrap.__nypSyncLeftVisibleMode = syncLeftVisibleCharsMode;
     wrap.__nypCancelFlip = (side) => {
       if (side === 'left' || side === 'right') clearFlip(side);
       else { clearFlip('left'); clearFlip('right'); }
