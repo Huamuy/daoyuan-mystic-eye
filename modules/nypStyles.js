@@ -648,11 +648,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     from { opacity: 0; transform: translateY(6px) scale(0.985); }
     to { opacity: 1; transform: translateY(0) scale(1); }
   }
-  @keyframes nypFlipGlideFocus {
-    0% { filter: blur(0px); }
-    18% { filter: blur(1.8px); }
-    45%, 100% { filter: blur(0px); }
-  }
+  /* v1.9: FLIP 飞行态坚持纯 GPU 零动态高斯模糊（侧轨切人保留独立柔焦定焦） */
   @keyframes nypRailAvatarFocus {
     0% { opacity: 0.38; filter: blur(3.5px) brightness(1.03); transform: scale(1.03); }
     100% { opacity: 1; filter: blur(0px) brightness(1); transform: scale(1); }
@@ -683,14 +679,15 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-hud-title { font-family: "Noto Serif SC", "Songti SC", serif; font-weight: 700; letter-spacing: 0.04em; white-space: nowrap; overflow: hidden; min-width: 0; flex: 1 1 auto; display: flex; align-items: center; }
   .nyp-hud-title-brand { flex-shrink: 0; white-space: nowrap; }
   .nyp-hud-meta { font-family: "PingFang SC", sans-serif; color: #cfe0db; font-weight: 400; margin-left: 8px; font-size: 11.5px; letter-spacing: 0; min-width: 0; flex: 1 1 auto; display: inline-flex; align-items: center; gap: 4px; overflow: hidden; }
-  .nyp-meta-loc { flex: 0 2 auto; min-width: 4.2em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nyp-meta-loc { flex: 0 2 auto; min-width: 3.6em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .nyp-meta-sep { flex-shrink: 0; opacity: 0.56; }
   .nyp-meta-time { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #d8e6e2; }
-  .nyp-meta-crisis { flex: 0 1 auto; min-width: 3.5em; max-width: 11.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #E2C285; }
+  .nyp-meta-crisis { flex: 0 0 auto; flex-shrink: 0; max-width: 14em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #E2C285; }
   .nyp-meta-crisis.is-alert { color: #E88378; font-weight: 600; }
-  .nyp-hud-bar.is-mobile-bar .nyp-meta-loc { flex: 0 2 auto; min-width: 3.6em; max-width: 36%; }
-  .nyp-hud-bar.is-mobile-bar .nyp-meta-time { flex: 1 1 auto; min-width: 4.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .nyp-hud-bar.is-mobile-bar .nyp-meta-crisis { flex: 0 1 auto; min-width: 3.2em; max-width: 30%; }
+  .nyp-hud-bar.is-mobile-bar .nyp-meta-loc { flex: 0 1 auto; min-width: 2.5em; max-width: 34%; }
+  .nyp-hud-bar.is-mobile-bar .nyp-meta-time { flex: 1 1 auto; min-width: 3.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nyp-hud-bar.is-mobile-mode .nyp-meta-crisis,
+  .nyp-hud-bar.is-mobile-bar .nyp-meta-crisis { flex: 0 0 auto; flex-shrink: 0; max-width: none; white-space: nowrap; }
   .nyp-hud-ops { display: inline-flex; gap: 5px; align-items: center; flex-shrink: 0; }
   .nyp-hud-btn { position: relative; cursor: pointer; min-height: 26px; min-width: 26px; padding: 2px 8px; border-radius: 5px; border: 1px solid rgba(230,203,148,0.28); background: rgba(10,20,18,0.52); color: #ebe6dd; font-size: 11.5px; line-height: 1.3; white-space: nowrap; flex-shrink: 0; touch-action: manipulation; transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease, transform 0.12s ease; }
   .nyp-hud-btn::after { content: ""; position: absolute; inset: -6px -3px; }
@@ -1355,20 +1352,46 @@ export function buildNypShadowCss(themeKey, opts = {}) {
 
   /* 电脑端专属物理隔离样式 (.nyp-wrap.is-desktop-mode) */
   .nyp-wrap.is-desktop-mode .nyp-layer-l1 { transform: none; transition: opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1); }
-  .nyp-wrap.is-desktop-mode .nyp-layer-l2 { transform: none; transition: opacity 0.15s cubic-bezier(0.22, 1, 0.36, 1); }
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-leaving { transition: opacity 0.14s ease-out 0.05s; }
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2 { transform: none; transition: opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1); }
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving { transition: opacity 0.17s cubic-bezier(0.22, 1, 0.36, 1); }
   .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-active,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-active { transform: none; }
-  /* L2 正文错峰显隐：L1->L2 延后 55ms 淡入避开立绘飞行初段；L2->L1 先行 95ms 淡出消贴纸感 */
+  /* L2 顶栏氛围横幅延后绽放（150ms 后柔和浮现，彻底消除双立绘分身；退场 80ms 速隐） */
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2 .nyp-head-art-layer { opacity: 1; transition: opacity 0.16s ease-out 0.15s; }
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-head-art-layer { opacity: 0; transition: none !important; }
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-head-art-layer { opacity: 0; transition: opacity 0.08s ease-out 0s; }
+  /* L1/L2 非共享文字错峰显隐：退场层 0~85ms 速隐；进场层下半区与返回文字 95ms 后微升 5px 柔和浮现 */
   .nyp-wrap.is-desktop-mode .nyp-left-l2-lower,
   .nyp-wrap.is-desktop-mode .nyp-user-l2-tabs,
-  .nyp-wrap.is-desktop-mode .nyp-user-l2-body-wrap { opacity: 1; transition: opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1) 0.055s; }
+  .nyp-wrap.is-desktop-mode .nyp-user-l2-body-wrap,
+  .nyp-wrap.is-desktop-mode .nyp-char-l2-meta,
+  .nyp-wrap.is-desktop-mode .nyp-user-l2-meta { opacity: 1; transform: translate3d(0, 0, 0); transition: opacity 0.17s cubic-bezier(0.22, 1, 0.36, 1) 0.095s, transform 0.19s cubic-bezier(0.16, 1, 0.3, 1) 0.095s; }
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-left-l2-lower,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-user-l2-tabs,
-  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-user-l2-body-wrap { opacity: 0; transition: none !important; }
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-user-l2-body-wrap,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-char-l2-meta,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-user-l2-meta { opacity: 0; transform: translate3d(0, 5px, 0); transition: none !important; }
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-left-l2-lower,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-user-l2-tabs,
-  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-user-l2-body-wrap { opacity: 0; transition: opacity 0.095s ease-out 0s; }
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-user-l2-body-wrap,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-char-l2-meta,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-user-l2-meta { opacity: 0; transform: translate3d(0, 0, 0); transition: opacity 0.085s ease-out 0s; }
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1 .nyp-char-row-top,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1 .nyp-char-row-foot,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1 .nyp-l1-filter-bar,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1 .nyp-user-l1-summary,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1 .nyp-user-l1-badge-top { opacity: 1; transform: translate3d(0, 0, 0); transition: opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1) 0.095s, transform 0.18s cubic-bezier(0.16, 1, 0.3, 1) 0.095s; }
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-entering .nyp-char-row-top,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-entering .nyp-char-row-foot,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-entering .nyp-l1-filter-bar,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-entering .nyp-user-l1-summary,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-entering .nyp-user-l1-badge-top { opacity: 0; transform: translate3d(0, 5px, 0); transition: none !important; }
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-leaving .nyp-char-row-top,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-leaving .nyp-char-row-foot,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-leaving .nyp-l1-filter-bar,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-leaving .nyp-user-l1-summary,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-leaving .nyp-user-l1-badge-top { opacity: 0; transform: translate3d(0, 0, 0); transition: opacity 0.085s ease-out 0s; }
   /* 桌面端 L1 纯 Alpha 方向性羽化（与 FLIP 代理底层 100% 像素级同构，280ms 交接零二次变暗） */
   .nyp-wrap.is-desktop-mode .nyp-char-row::after { display: none; }
   .nyp-wrap.is-desktop-mode .nyp-char-art-box { width: 64%; background: none; -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.06) 12%, rgba(0,0,0,0.34) 28%, rgba(0,0,0,0.78) 54%, rgba(0,0,0,0.96) 78%, #000 100%); mask-image: linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.06) 12%, rgba(0,0,0,0.34) 28%, rgba(0,0,0,0.78) 54%, rgba(0,0,0,0.96) 78%, #000 100%); }
@@ -1376,23 +1399,32 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-desktop-mode .nyp-char-row.is-no-art .nyp-char-art-box,
   .nyp-wrap.is-desktop-mode .nyp-char-row.is-no-art .nyp-char-art-img { -webkit-mask-image: none; mask-image: none; }
   .nyp-wrap.is-desktop-mode .nyp-char-art-mask { display: none; }
-  /* 桌面端左栏 L1 自适应三阶构图（严守主舞台 1fr 1px 1fr 左右 1/2 对称）：1人全幅海报对称（含无立绘中上部居中徽记）/ 2人1/2均分加厚左遮罩防心声压脸 / 多人触底112px锁高转滚动 */
+  /* 桌面端左栏 L1 自适应三阶构图（严守主舞台 1fr 1px 1fr 左右 1/2 对称）：1人全幅海报对称（底部羽化与右栏对齐）/ 2~3人左下聚拢+右侧清透高光立绘 / 多人触底112px锁高转滚动 */
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row { flex: 1 1 0%; min-height: 220px; justify-content: flex-end; padding: 14px 14px 12px; }
-  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-art-box { inset: 0; left: 0; right: 0; top: 0; bottom: 0; width: 100%; height: 100%; -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 54%, rgba(0,0,0,0.84) 70%, rgba(0,0,0,0.34) 88%, rgba(0,0,0,0.08) 100%); mask-image: linear-gradient(180deg, #000 0%, #000 54%, rgba(0,0,0,0.84) 70%, rgba(0,0,0,0.34) 88%, rgba(0,0,0,0.08) 100%); }
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-art-box { inset: 0; left: 0; right: 0; top: 0; bottom: 0; width: 100%; height: 100%; -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 50%, rgba(0,0,0,0.82) 64%, rgba(0,0,0,0.50) 76%, rgba(0,0,0,0.12) 90%, transparent 100%); mask-image: linear-gradient(180deg, #000 0%, #000 50%, rgba(0,0,0,0.82) 64%, rgba(0,0,0,0.50) 76%, rgba(0,0,0,0.12) 90%, transparent 100%); }
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-art-img { object-position: var(--nyp-art-focus, center top); -webkit-mask-image: none; mask-image: none; }
-  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-art-mask { display: block; background: linear-gradient(180deg, transparent 0%, transparent 46%, rgba(var(--nyp-head-scrim-rgb), 0.56) 68%, rgba(var(--nyp-head-scrim-rgb), 0.90) 86%, rgba(var(--nyp-head-scrim-rgb), 0.97) 100%); }
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-art-mask { display: block; background: linear-gradient(180deg, transparent 0%, transparent 48%, rgba(var(--nyp-head-scrim-rgb), 0.54) 70%, rgba(var(--nyp-head-scrim-rgb), 0.88) 88%, rgba(var(--nyp-head-scrim-rgb), 0.96) 100%); }
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row-top { max-width: 100%; gap: 5px; }
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row-name { font-size: 16.5px; }
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-c-quote { -webkit-line-clamp: 2; }
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row.is-no-art .nyp-char-art-box { inset: 0 0 32% 0; width: 100%; height: auto; display: flex; align-items: center; justify-content: center; padding-right: 0; background: radial-gradient(circle at 50% 48%, rgba(198,174,126,0.16) 0%, rgba(90,210,186,0.06) 38%, transparent 72%); -webkit-mask-image: none; mask-image: none; }
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row.is-no-art .nyp-no-art-ornament { width: 78px; height: 78px; border-color: rgba(226,194,133,0.34); box-shadow: inset 0 0 0 9px rgba(198,174,126,0.06), 0 0 28px rgba(90,210,186,0.10); }
-  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-row { flex: 1 0 auto; min-height: 112px; padding: 12px 13px 10px; }
-  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-art-box { width: 72%; -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.04) 16%, rgba(0,0,0,0.22) 34%, rgba(0,0,0,0.68) 58%, rgba(0,0,0,0.94) 80%, #000 100%); mask-image: linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.04) 16%, rgba(0,0,0,0.22) 34%, rgba(0,0,0,0.68) 58%, rgba(0,0,0,0.94) 80%, #000 100%); }
-  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-art-img { object-position: var(--nyp-art-focus, 62% top); }
-  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-art-mask { display: block; background: linear-gradient(90deg, rgba(var(--nyp-head-scrim-rgb), 0.96) 0%, rgba(var(--nyp-head-scrim-rgb), 0.80) 32%, rgba(var(--nyp-head-scrim-rgb), 0.34) 56%, transparent 78%), linear-gradient(180deg, transparent 0%, transparent 68%, rgba(var(--nyp-head-scrim-rgb), 0.52) 100%); }
-  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-row-top { max-width: 58%; gap: 7px; }
-  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-c-quote { -webkit-line-clamp: 3; line-height: 1.48; }
-  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-row.is-no-art .nyp-char-art-box { width: 44%; }
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-row,
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="3"] .nyp-char-row { flex: 1 0 auto; min-height: 112px; justify-content: flex-end; gap: 5px; padding: 10px 13px 9px; }
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-art-box,
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="3"] .nyp-char-art-box { width: 72%; -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.06) 10%, rgba(0,0,0,0.42) 24%, rgba(0,0,0,0.92) 42%, #000 54%, #000 100%); mask-image: linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.06) 10%, rgba(0,0,0,0.42) 24%, rgba(0,0,0,0.92) 42%, #000 54%, #000 100%); }
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-art-img,
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="3"] .nyp-char-art-img { object-position: var(--nyp-art-focus, 62% top); -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 76%, rgba(0,0,0,0.88) 88%, rgba(0,0,0,0.56) 100%); mask-image: linear-gradient(180deg, #000 0%, #000 76%, rgba(0,0,0,0.88) 88%, rgba(0,0,0,0.56) 100%); }
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-art-mask,
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="3"] .nyp-char-art-mask { display: block; background: radial-gradient(ellipse 68% 66% at 0% 100%, rgba(var(--nyp-head-scrim-rgb), 0.90) 0%, rgba(var(--nyp-head-scrim-rgb), 0.62) 48%, transparent 82%), linear-gradient(90deg, rgba(var(--nyp-head-scrim-rgb), 0.88) 0%, rgba(var(--nyp-head-scrim-rgb), 0.42) 22%, transparent 44%); }
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-row-top,
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="3"] .nyp-char-row-top { max-width: 56%; gap: 5px; }
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-row-foot,
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="3"] .nyp-char-row-foot { margin-top: 2px; padding-top: 4px; }
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-c-quote { -webkit-line-clamp: 3; line-height: 1.44; }
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="3"] .nyp-c-quote { -webkit-line-clamp: 2; line-height: 1.38; }
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-row.is-no-art .nyp-char-art-box,
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="3"] .nyp-char-row.is-no-art .nyp-char-art-box { width: 44%; }
   .nyp-wrap.is-desktop-mode .nyp-user-l1-art-wrap { -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 50%, rgba(0,0,0,0.82) 64%, rgba(0,0,0,0.50) 76%, rgba(0,0,0,0.12) 90%, transparent 100%); mask-image: linear-gradient(180deg, #000 0%, #000 50%, rgba(0,0,0,0.82) 64%, rgba(0,0,0,0.50) 76%, rgba(0,0,0,0.12) 90%, transparent 100%); }
   .nyp-wrap.is-desktop-mode .nyp-user-l1-img { -webkit-mask-image: linear-gradient(90deg, rgba(0,0,0,0.40) 0%, #000 14%, #000 100%); mask-image: linear-gradient(90deg, rgba(0,0,0,0.40) 0%, #000 14%, #000 100%); }
   .nyp-wrap.is-desktop-mode .nyp-user-l1-fade { display: none; }
@@ -1402,25 +1434,26 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-desktop-mode .nyp-head-art-img { -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 62%, rgba(0,0,0,0.72) 82%, rgba(0,0,0,0.18) 100%); mask-image: linear-gradient(180deg, #000 0%, #000 62%, rgba(0,0,0,0.72) 82%, rgba(0,0,0,0.18) 100%); }
   .nyp-wrap.is-desktop-mode .nyp-head-art-layer.is-left .nyp-head-art-scrim { background: linear-gradient(90deg, rgba(var(--nyp-head-scrim-rgb), 0.12) 0%, rgba(var(--nyp-head-scrim-rgb), 0.24) 42%, rgba(var(--nyp-head-scrim-rgb), 0.64) 84%, transparent 100%), linear-gradient(180deg, transparent 0%, rgba(var(--nyp-head-scrim-rgb), 0.28) 100%); }
   .nyp-wrap.is-desktop-mode .nyp-head-art-layer.is-right .nyp-head-art-scrim { background: linear-gradient(270deg, rgba(var(--nyp-head-scrim-rgb), 0.12) 0%, rgba(var(--nyp-head-scrim-rgb), 0.24) 42%, rgba(var(--nyp-head-scrim-rgb), 0.64) 84%, transparent 100%), linear-gradient(180deg, transparent 0%, rgba(var(--nyp-head-scrim-rgb), 0.28) 100%); }
-  /* v1.8 桌面端双向共享元素立绘 FLIP 24fps 零跳差管线（真实完整外框插值 + 纯 Alpha 双层羽化 + 1.8px@18% 前置微柔焦） */
+  /* v1.9 桌面端双向共享元素立绘 FLIP 满帧零闪烁管线（先行圆角收敛 + 后半程收口凝实 + 零延迟展开羽化 + 零动态模糊） */
   .nyp-flip-hidden { opacity: 0 !important; transition: none !important; }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph { position: absolute; left: 0; top: 0; z-index: 26; pointer-events: none; overflow: hidden; contain: strict; border: none; box-shadow: none; background: transparent; transform-origin: 0 0; will-change: transform, width, height, border-radius, opacity; backface-visibility: hidden; -webkit-backface-visibility: hidden; transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), width 0.28s cubic-bezier(0.22, 1, 0.36, 1), height 0.28s cubic-bezier(0.22, 1, 0.36, 1), border-radius 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.05s ease-out; }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-dir="l1-to-l2"] { transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), width 0.28s cubic-bezier(0.22, 1, 0.36, 1), height 0.28s cubic-bezier(0.22, 1, 0.36, 1), border-radius 0.21s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.05s ease-out; }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph.is-no-transition,
   .nyp-wrap.is-desktop-mode .nyp-flip-morph.is-no-transition * { transition: none !important; }
-  .nyp-wrap.is-desktop-mode .nyp-flip-morph.is-settling { opacity: 0; transition: opacity 0.048s ease-out !important; }
-  .nyp-wrap.is-desktop-mode .nyp-flip-morph-stage { position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden; }
-  .nyp-wrap.is-desktop-mode .nyp-flip-morph.is-gliding .nyp-flip-morph-stage { animation: nypFlipGlideFocus 0.28s linear forwards; will-change: filter; }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph.is-settling { opacity: 0; transition: none !important; }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph-stage { position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden; filter: none; }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph.is-gliding .nyp-flip-morph-stage { animation: none; filter: none; }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph.is-settling .nyp-flip-morph-stage { animation: none; filter: none; }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph-feathered { position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden; }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="left"] .nyp-flip-morph-feathered { -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.06) 12%, rgba(0,0,0,0.34) 28%, rgba(0,0,0,0.78) 54%, rgba(0,0,0,0.96) 78%, #000 100%); mask-image: linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.06) 12%, rgba(0,0,0,0.34) 28%, rgba(0,0,0,0.78) 54%, rgba(0,0,0,0.96) 78%, #000 100%); }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="left"] .nyp-flip-morph-img-feathered { -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 68%, rgba(0,0,0,0.82) 82%, rgba(0,0,0,0.44) 93%, rgba(0,0,0,0.16) 100%); mask-image: linear-gradient(180deg, #000 0%, #000 68%, rgba(0,0,0,0.82) 82%, rgba(0,0,0,0.44) 93%, rgba(0,0,0,0.16) 100%); }
-  .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="left"][data-flip-full="1"] .nyp-flip-morph-feathered { -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 54%, rgba(0,0,0,0.84) 70%, rgba(0,0,0,0.34) 88%, rgba(0,0,0,0.08) 100%); mask-image: linear-gradient(180deg, #000 0%, #000 54%, rgba(0,0,0,0.84) 70%, rgba(0,0,0,0.34) 88%, rgba(0,0,0,0.08) 100%); }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="left"][data-flip-full="1"] .nyp-flip-morph-feathered { -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 50%, rgba(0,0,0,0.82) 64%, rgba(0,0,0,0.50) 76%, rgba(0,0,0,0.12) 90%, transparent 100%); mask-image: linear-gradient(180deg, #000 0%, #000 50%, rgba(0,0,0,0.82) 64%, rgba(0,0,0,0.50) 76%, rgba(0,0,0,0.12) 90%, transparent 100%); }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="left"][data-flip-full="1"] .nyp-flip-morph-img-feathered { -webkit-mask-image: none; mask-image: none; }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="right"] .nyp-flip-morph-feathered { -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 50%, rgba(0,0,0,0.82) 64%, rgba(0,0,0,0.50) 76%, rgba(0,0,0,0.12) 90%, transparent 100%); mask-image: linear-gradient(180deg, #000 0%, #000 50%, rgba(0,0,0,0.82) 64%, rgba(0,0,0,0.50) 76%, rgba(0,0,0,0.12) 90%, transparent 100%); }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="right"] .nyp-flip-morph-img-feathered { -webkit-mask-image: linear-gradient(90deg, rgba(0,0,0,0.40) 0%, #000 14%, #000 100%); mask-image: linear-gradient(90deg, rgba(0,0,0,0.40) 0%, #000 14%, #000 100%); }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; user-select: none; transition: object-position 0.28s cubic-bezier(0.22, 1, 0.36, 1); }
-  .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-dir="l1-to-l2"] .nyp-flip-morph-unmasked { transition: opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.02s, object-position 0.28s cubic-bezier(0.22, 1, 0.36, 1); }
-  .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-dir="l2-to-l1"] .nyp-flip-morph-unmasked { transition: opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1) 0.08s, object-position 0.28s cubic-bezier(0.22, 1, 0.36, 1); }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-dir="l1-to-l2"] .nyp-flip-morph-unmasked { transition: opacity 0.14s ease-in 0.12s, object-position 0.28s cubic-bezier(0.22, 1, 0.36, 1); }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-dir="l2-to-l1"] .nyp-flip-morph-unmasked { transition: opacity 0.10s ease-out 0s, object-position 0.28s cubic-bezier(0.22, 1, 0.36, 1); }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph-ring { position: absolute; left: 0; top: 0; z-index: 27; pointer-events: none; border-radius: 50%; border: 1.5px solid rgba(226,194,133,0.78); box-shadow: 0 0 0 3.5px #0b1614, 0 4px 14px rgba(0,0,0,0.52); opacity: 0; transform: scale(1.06); will-change: opacity, transform; transition: opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1) 0.12s, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.06s; }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph-ring.is-visible { opacity: 1; transform: scale(1); }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph-ring.is-leaving { opacity: 0; transform: scale(1.06); transition: opacity 0.08s ease-out, transform 0.08s ease-out; }
@@ -1507,10 +1540,14 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-art-mask { background: linear-gradient(180deg, transparent 0%, transparent 50%, rgba(var(--nyp-head-scrim-rgb), 0.56) 72%, rgba(var(--nyp-head-scrim-rgb), 0.92) 89%, rgba(var(--nyp-head-scrim-rgb), 0.98) 100%); }
   .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row-top { max-width: 100%; margin-bottom: 3px; }
   .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row-foot { margin-top: 2px; padding-top: 4px; }
+  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-foot-left { justify-content: space-between; width: 100%; }
+  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-foot-meta { display: inline-block; flex: 1 1 auto; min-width: 0; font-size: 11.5px; color: #c4d7d2; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row.is-no-art .nyp-char-art-box { inset: 0 0 30% 0; left: 0; width: 100%; height: auto; display: flex; align-items: center; justify-content: center; padding-right: 0; background: radial-gradient(circle at 50% 48%, rgba(198,174,126,0.16) 0%, rgba(90,210,186,0.06) 38%, transparent 72%); }
   .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row.is-no-art .nyp-no-art-ornament { width: 68px; height: 68px; border-color: rgba(226,194,133,0.34); }
-  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-row { flex: 1 0 auto; min-height: 86px; padding: 9px; }
-  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-art-box { -webkit-mask-image: linear-gradient(90deg, rgba(0,0,0,0.12) 0%, rgba(0,0,0,0.42) 34%, rgba(0,0,0,0.88) 64%, #000 84%, #000 100%); mask-image: linear-gradient(90deg, rgba(0,0,0,0.12) 0%, rgba(0,0,0,0.42) 34%, rgba(0,0,0,0.88) 64%, #000 84%, #000 100%); }
+  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-row,
+  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="3"] .nyp-char-row { flex: 1 0 auto; min-height: 86px; padding: 9px; }
+  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-art-box,
+  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="3"] .nyp-char-art-box { -webkit-mask-image: linear-gradient(90deg, rgba(0,0,0,0.12) 0%, rgba(0,0,0,0.42) 34%, rgba(0,0,0,0.88) 64%, #000 84%, #000 100%); mask-image: linear-gradient(90deg, rgba(0,0,0,0.12) 0%, rgba(0,0,0,0.42) 34%, rgba(0,0,0,0.88) 64%, #000 84%, #000 100%); }
   .nyp-wrap.is-mobile-mode .nyp-user-l1:active,
   .nyp-wrap.is-mobile-mode .nyp-pane-right.is-right-open .nyp-user-l1 { box-shadow: inset 0 0 0 1.5px rgba(226,194,133,0.68); }
 
@@ -1596,13 +1633,15 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-mobile-mode .nyp-qy-sum { flex-wrap: nowrap; padding: 5px 6px 5px 9px; }
   .nyp-wrap.is-mobile-mode .nyp-qy-chips .nyp-qy-chip:nth-child(n+2) { display: none; }
 
-  .nyp-wrap.is-mobile-mode .nyp-user-l1-badge-top { top: 6px; left: auto; right: 6px; width: auto; max-width: calc(100% - 12px); justify-content: center; padding: 2px 8px; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .nyp-wrap.is-mobile-mode .nyp-user-l1-summary { padding: 7px 8px 9px; min-height: 86px; height: auto; max-height: none; flex-shrink: 0; gap: 4px; }
+  .nyp-wrap.is-mobile-mode .nyp-user-l1-art-wrap,
+  .nyp-wrap.is-mobile-mode .nyp-user-l1-fade { height: 86%; }
+  .nyp-wrap.is-mobile-mode .nyp-user-l1-badge-top { top: 6px; left: 6px; right: auto; width: auto; max-width: calc(100% - 12px); justify-content: center; padding: 2px 8px; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .nyp-wrap.is-mobile-mode .nyp-user-l1-summary { padding: 6px 6px 7px; min-height: 80px; height: auto; max-height: none; flex-shrink: 0; gap: 3px; }
   .nyp-wrap.is-mobile-mode .nyp-user-sum-head { flex-direction: column; align-items: flex-start; gap: 2px; }
   .nyp-wrap.is-mobile-mode .nyp-user-sum-title { font-size: 12.5px; }
-  .nyp-wrap.is-mobile-mode .nyp-user-sum-dc { display: flex; flex-wrap: wrap; gap: 1px 5px; font-size: 11.5px; white-space: normal; line-height: 1.32; }
-  .nyp-wrap.is-mobile-mode .nyp-user-sum-metrics { font-size: 11.5px; gap: 4px 5px; line-height: 1.25; }
-  .nyp-wrap.is-mobile-mode .nyp-metric-item { padding: 1px 6px; border-radius: 999px; border: 1px solid rgba(226,194,133,0.24); background: rgba(14,28,25,0.78); color: #d6e6e1; font-size: 11.5px; }
+  .nyp-wrap.is-mobile-mode .nyp-user-sum-dc { display: flex; flex-wrap: wrap; gap: 1px 5px; font-size: 11.5px; white-space: normal; line-height: 1.28; }
+  .nyp-wrap.is-mobile-mode .nyp-user-sum-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; font-size: 11.5px; line-height: 1.22; }
+  .nyp-wrap.is-mobile-mode .nyp-metric-item { justify-content: center; text-align: center; padding: 1px 2px; border-radius: 6px; border: 1px solid rgba(226,194,133,0.22); background: rgba(14,28,25,0.78); color: #d6e6e1; font-size: 11.5px; letter-spacing: -0.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .nyp-wrap.is-mobile-mode .nyp-metric-item + .nyp-metric-item::before { content: none; margin-right: 0; }
 
   /* ==================== L2Widget Dynamic Slot Bar, Keep-Alive Stage & Sub-Modal ==================== */
@@ -1856,7 +1895,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     .nyp-wrap.is-mobile-mode .nyp-rail-item { width: 40px; height: 60px; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .nyp-char-row, .nyp-layer-l1, .nyp-layer-l2, .nyp-left-l2-lower, .nyp-user-l2-tabs, .nyp-user-l2-body-wrap, .nyp-drawer-backdrop, .nyp-char-art-img, .nyp-user-l1-img, .nyp-head-art-img, .nyp-circle-avatar-btn, .nyp-circle-avatar-img, .nyp-char-detail-view, .nyp-char-l2-head, .nyp-vision-panel, .nyp-sys-panel, .nyp-flip-morph-stage, .nyp-flip-morph-img, .nyp-flip-morph-unmasked, .nyp-flip-morph, .nyp-flip-morph-ring, .nyp-widget-submodal-card { transition: none !important; animation: none !important; }
+    .nyp-char-row, .nyp-char-row-top, .nyp-char-row-foot, .nyp-l1-filter-bar, .nyp-user-l1-summary, .nyp-user-l1-badge-top, .nyp-layer-l1, .nyp-layer-l2, .nyp-left-l2-lower, .nyp-user-l2-tabs, .nyp-user-l2-body-wrap, .nyp-char-l2-meta, .nyp-user-l2-meta, .nyp-head-art-layer, .nyp-drawer-backdrop, .nyp-char-art-img, .nyp-user-l1-img, .nyp-head-art-img, .nyp-circle-avatar-btn, .nyp-circle-avatar-img, .nyp-char-detail-view, .nyp-char-l2-head, .nyp-vision-panel, .nyp-sys-panel, .nyp-flip-morph-stage, .nyp-flip-morph-img, .nyp-flip-morph-unmasked, .nyp-flip-morph, .nyp-flip-morph-ring, .nyp-widget-submodal-card { transition: none !important; animation: none !important; }
     .nyp-char-art-img, .nyp-user-l1-img, .nyp-circle-avatar-img, .nyp-flip-morph-stage, .nyp-flip-morph-img { filter: none !important; }
   }
   `;

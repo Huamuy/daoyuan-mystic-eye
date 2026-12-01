@@ -97,6 +97,60 @@ function cssAttrEscape(val) {
   return s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\A ');
 }
 
+/**
+ * Smart compact display formatter for dual-endpoint HUD topbar meta (location / time / crisis).
+ * Always preserves full raw values for `title` tooltips while preventing triple-ellipsis truncation.
+ */
+export function formatCompactHudMeta(rawLoc, rawTime, rawCrisis, isMobile = false) {
+  const fullLoc = String(rawLoc || '玄天界').trim() || '玄天界';
+  const fullTime = String(rawTime || '').trim();
+  const hasRealTime = Boolean(fullTime && fullTime !== '未知');
+  const fullCrisis = String(rawCrisis || '无').trim() || '无';
+
+  const locParts = fullLoc
+    .split(/\s*[·•・/／>→]\s*/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  let displayLoc = fullLoc;
+  if (locParts.length >= 2) {
+    const tail2 = locParts.slice(-2).join('·');
+    if (isMobile) {
+      displayLoc = tail2.length <= 9 ? tail2 : locParts[locParts.length - 1];
+    } else if (locParts.length > 2) {
+      displayLoc = tail2;
+    }
+  }
+
+  let displayTime = hasRealTime ? fullTime : '';
+  if (hasRealTime) {
+    const stripEra = (t) =>
+      t
+        .replace(/^[^·•・\d]{2,12}[历纪元代朝]\s*[·•・\s]+/, '')
+        .replace(/(\d+)\s*年\s*[·•・]\s*(\d+)\s*月/g, '$1年$2月')
+        .replace(/(\d+)\s*日\s*[·•・]\s*(\d{1,2})\s*[点时:]\s*(\d{1,2})\s*分?/g, (_, d, h, m) => `${d}日 ${h.padStart(2, '0')}:${m.padStart(2, '0')}`)
+        .replace(/(\d{1,2})\s*[点时]\s*(\d{1,2})\s*分?/g, (_, h, m) => `${h.padStart(2, '0')}:${m.padStart(2, '0')}`)
+        .replace(/\s*[·•・]\s*/g, ' ')
+        .trim();
+    if (isMobile) {
+      displayTime = stripEra(fullTime) || fullTime;
+    } else if (fullTime.length > 20) {
+      displayTime = stripEra(fullTime) || fullTime;
+    }
+  }
+
+  const metaTitlePlain = `${fullLoc}${hasRealTime ? ` · ${fullTime}` : ''} · 危机：${fullCrisis}`;
+  return {
+    fullLoc,
+    fullTime,
+    fullCrisis,
+    hasRealTime,
+    displayLoc,
+    displayTime,
+    displayCrisis: fullCrisis,
+    metaTitlePlain,
+  };
+}
+
 function highlightMetricsHtml(rawText) {
   const safe = escapeHtml(rawText || '');
   return safe.replace(
@@ -4248,14 +4302,25 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       normalEffectiveDc: bonuses.normalEffectiveDc ?? bonuses.effectiveDc,
       maxCapEffectiveDc: bonuses.maxCapEffectiveDc ?? bonuses.effectiveDc,
     };
-    const summaryMetrics = [
-      `功法+${hd.manualBonus}`,
-      `灵根+${hd.spiritRootBonus}`,
-      `同阶外物 ${hd.normalExternalBonus}/3`,
-      hd.fortuneSlotBonus > 0 ? '气运槽 +15' : '气运槽 +0',
-    ];
-    if ((bonuses.maxMultiplier || 1) > 1) summaryMetrics.push(`倍率 ×${bonuses.maxMultiplier}`);
-    if ((bonuses.cultivationPct || 0) > 0) summaryMetrics.push(`修炼 +${bonuses.cultivationPct}%`);
+    const summaryMetrics = isMobile
+      ? [
+          `功法+${hd.manualBonus}`,
+          `灵根+${hd.spiritRootBonus}`,
+          `外物${hd.normalExternalBonus}/3`,
+          hd.fortuneSlotBonus > 0 ? '气运+15' : '气运+0',
+        ]
+      : [
+          `功法+${hd.manualBonus}`,
+          `灵根+${hd.spiritRootBonus}`,
+          `同阶外物 ${hd.normalExternalBonus}/3`,
+          hd.fortuneSlotBonus > 0 ? '气运槽 +15' : '气运槽 +0',
+        ];
+    if ((bonuses.maxMultiplier || 1) > 1) {
+      summaryMetrics.push(isMobile ? `倍率×${bonuses.maxMultiplier}` : `倍率 ×${bonuses.maxMultiplier}`);
+    }
+    if ((bonuses.cultivationPct || 0) > 0) {
+      summaryMetrics.push(isMobile ? `修炼+${bonuses.cultivationPct}%` : `修炼 +${bonuses.cultivationPct}%`);
+    }
 
     const dcChunksHtml = `<span class="nyp-dc-chunk is-normal">常态 DC ${hd.normalEffectiveDc}</span><span class="nyp-dc-chunk is-sep">·</span><span class="nyp-dc-chunk is-max">催动上限 ${hd.maxCapEffectiveDc}</span>`;
 
@@ -4289,7 +4354,9 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           ? '1'
           : initialVisibleCharCount === 2
             ? '2'
-            : 'many';
+            : initialVisibleCharCount === 3
+              ? '3'
+              : 'many';
     const showPresenceBar = chars.length >= 4 || (presentCharCount > 0 && awayCharCount > 0);
     const presenceFilterBarHtml = showPresenceBar
       ? `<div class="nyp-l1-filter-bar" role="group" aria-label="人物在场筛选">
@@ -4302,14 +4369,19 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       ? '<div class="nyp-empty-pane">当前暂无在场或名录人物，待剧情推进后自动收纳入卷</div>'
       : `${presenceFilterBarHtml}${l1CharRowsHtml.join('\n')}<div class="nyp-empty-pane nyp-l1-filter-empty" style="display:none;">当前筛选条件下暂无匹配人物</div>`;
 
-    const worldLoc = String(safeVal(world.当前地点) || '玄天界').trim();
-    const worldTime = String(safeVal(world.当前时间) || '').trim();
-    const hasRealTime = Boolean(worldTime && worldTime !== '未知');
+    const compactMeta = formatCompactHudMeta(
+      safeVal(world.当前地点) || '玄天界',
+      safeVal(world.当前时间) || '',
+      crisis,
+      isMobile
+    );
     const isCrisisAlert = Boolean(crisis && crisis !== '无' && crisis !== '平稳' && crisis !== '安全');
-    const metaTitlePlain = `${worldLoc}${hasRealTime ? ` · ${worldTime}` : ''} · 危机：${crisis}`;
-    const metaSegmentsHtml = `<span class="nyp-meta-loc" title="${escapeHtml(worldLoc)}">${escapeHtml(worldLoc)}</span>${
-      hasRealTime ? `<span class="nyp-meta-sep">·</span><span class="nyp-meta-time">${escapeHtml(worldTime)}</span>` : ''
-    }<span class="nyp-meta-sep">·</span><span class="nyp-meta-crisis${isCrisisAlert ? ' is-alert' : ''}">危机：${escapeHtml(crisis)}</span>`;
+    const metaTitlePlain = compactMeta.metaTitlePlain;
+    const metaSegmentsHtml = `<span class="nyp-meta-loc" title="${escapeHtml(compactMeta.fullLoc)}">${escapeHtml(compactMeta.displayLoc)}</span>${
+      compactMeta.hasRealTime
+        ? `<span class="nyp-meta-sep">·</span><span class="nyp-meta-time" title="${escapeHtml(compactMeta.fullTime)}">${escapeHtml(compactMeta.displayTime)}</span>`
+        : ''
+    }<span class="nyp-meta-sep">·</span><span class="nyp-meta-crisis${isCrisisAlert ? ' is-alert' : ''}" title="危机：${escapeHtml(compactMeta.fullCrisis)}">危机：${escapeHtml(compactMeta.displayCrisis)}</span>`;
     const floorTag = String(floorLabel || '最新楼层');
     const compactMobileFloor = (floorTag.match(/#\d+/)?.[0] || floorTag).trim();
     const liveExtraStatus = hostAdapter.getExtraApiStatus?.() || apiPopoverStatus;

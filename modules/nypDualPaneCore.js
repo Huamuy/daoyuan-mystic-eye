@@ -716,8 +716,8 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
 
   const animSeq = { left: 0, right: 0 };
   const flipState = {
-    left: { token: 0, proxy: null, ringEl: null, timer: null, fadeTimer: null, raf1: 0, raf2: 0, onEnd: null, fromEl: null, toEl: null },
-    right: { token: 0, proxy: null, ringEl: null, timer: null, fadeTimer: null, raf1: 0, raf2: 0, onEnd: null, fromEl: null, toEl: null },
+    left: { token: 0, proxy: null, ringEl: null, timer: null, fadeTimer: null, fadeRaf: 0, raf1: 0, raf2: 0, onEnd: null, fromEl: null, toEl: null },
+    right: { token: 0, proxy: null, ringEl: null, timer: null, fadeTimer: null, fadeRaf: 0, raf1: 0, raf2: 0, onEnd: null, fromEl: null, toEl: null },
   };
   let syncRightRailFn = () => {};
 
@@ -734,6 +734,10 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     if (st.raf2 && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(st.raf2);
       st.raf2 = 0;
+    }
+    if (st.fadeRaf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(st.fadeRaf);
+      st.fadeRaf = 0;
     }
     if (st.timer) { clearTimeout(st.timer); st.timer = null; }
     if (st.fadeTimer) { clearTimeout(st.fadeTimer); st.fadeTimer = null; }
@@ -981,13 +985,19 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       st.ringEl = null;
       if (st.proxy) {
         st.proxy.classList.remove('is-gliding');
-        st.proxy.classList.add('is-settling');
-        st.fadeTimer = setTimeout(() => {
+        const detachProxy = () => {
           if (st.token !== token) return;
+          st.fadeRaf = 0;
+          st.fadeTimer = null;
           if (st.proxy?.parentNode) st.proxy.parentNode.removeChild(st.proxy);
           st.proxy = null;
-          st.fadeTimer = null;
-        }, 52);
+        };
+        // Wait 1 paint frame so the revealed real target anchor commits before detaching proxy (zero double-alpha flash)
+        if (typeof requestAnimationFrame === 'function') {
+          st.fadeRaf = requestAnimationFrame(detachProxy);
+        } else {
+          st.fadeTimer = setTimeout(detachProxy, 16);
+        }
       }
     };
 
@@ -1019,15 +1029,16 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
           }
         }
         st.onEnd = (ev) => {
+          // Only finalize on full 280ms transform/width completion (border-radius finishes earlier at 210ms on l1-to-l2)
           if (
             ev.target === st.proxy &&
-            (ev.propertyName === 'transform' || ev.propertyName === 'width' || ev.propertyName === 'border-radius')
+            (ev.propertyName === 'transform' || ev.propertyName === 'width')
           ) {
             finalizeMorph();
           }
         };
         st.proxy.addEventListener('transitionend', st.onEnd);
-        st.timer = setTimeout(finalizeMorph, 340);
+        st.timer = setTimeout(finalizeMorph, 320);
       });
     });
 
@@ -1239,7 +1250,15 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       if (!row.classList.contains('is-presence-hidden')) visibleCount += 1;
     });
     const modeTag =
-      visibleCount <= 0 ? '0' : visibleCount === 1 ? '1' : visibleCount === 2 ? '2' : 'many';
+      visibleCount <= 0
+        ? '0'
+        : visibleCount === 1
+          ? '1'
+          : visibleCount === 2
+            ? '2'
+            : visibleCount === 3
+              ? '3'
+              : 'many';
     leftScroll.setAttribute('data-visible-chars', modeTag);
     return visibleCount;
   };
