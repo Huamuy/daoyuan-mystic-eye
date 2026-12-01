@@ -168,6 +168,9 @@ const registryListeners = new Set();
 const pendingActionBuffers = new Map();
 /** @type {Set<string>} */
 const ingestedSidecarKeys = new Set();
+/** @type {Map<string, string>} */
+const ingestedSidecarPayloads = new Map();
+const APPEND_ONLY_SIDECAR_WIDGET_IDS = new Set(['xiuzhen-chat-group']);
 let actionSeq = 0;
 
 let globalDebugForceUnlock = false;
@@ -176,9 +179,22 @@ function clonePlain(val) {
   if (val === null || val === undefined) return val;
   try {
     return JSON.parse(JSON.stringify(val));
-  } catch {
+  } catch (err) {
+    console.warn('[L2WidgetRegistry] clonePlain fallback:', err);
     return val;
   }
+}
+
+function stableSerializeSidecarPayload(val) {
+  if (val === null || val === undefined) return String(val);
+  if (typeof val !== 'object') return JSON.stringify(val);
+  if (Array.isArray(val)) {
+    return `[${val.map((item) => stableSerializeSidecarPayload(item)).join(',')}]`;
+  }
+  const keys = Object.keys(val).sort();
+  return `{${keys
+    .map((k) => `${JSON.stringify(k)}:${stableSerializeSidecarPayload(val[k])}`)
+    .join(',')}}`;
 }
 
 function notifyRegistryChanged(type, id) {
@@ -510,6 +526,7 @@ export function clearL2Widgets() {
   widgetRegistry.clear();
   pendingActionBuffers.clear();
   ingestedSidecarKeys.clear();
+  ingestedSidecarPayloads.clear();
   notifyRegistryChanged('clear', '');
 }
 
@@ -1429,7 +1446,15 @@ export function buildActiveL2WidgetsPromptAddon(params = {}) {
  * `(chatId, messageId, swipeId, widgetId)` (or `...::requestId` for immediate/manual runs)
  * so repeated passive refreshes never double-ingest while multiple immediate actions on the
  * same floor each settle cleanly.
- * @param {{ parsedSidecar?: any, meta?: any, statData?: any, hostDeps?: any, debugForceUnlock?: boolean }} [params]
+ *
+ * When `isReprocess` is `true` (triggered by "重新处理本层变量"):
+ *  - Overwrite-style widgets are allowed to re-ingest with `meta.isReprocess = true` so their
+ *    state stays aligned with the reprocessed floor.
+ *  - Append-only widgets (such as `xiuzhen-chat-group` or `sidecarSpec.appendOnly === true`)
+ *    whose `(chatId, messageId, swipeId)` was already ingested with the same payload fingerprint
+ *    are blocked at the registry layer so re-processing NEVER duplicates chat bubbles or red packets.
+ *
+ * @param {{ parsedSidecar?: any, meta?: any, statData?: any, hostDeps?: any, debugForceUnlock?: boolean, isReprocess?: boolean }} [params]
  */
 export function dispatchL2WidgetsSidecarIngest(params = {}) {
   const {
@@ -1440,8 +1465,9 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
     debugForceUnlock = false,
   } = params || {};
   if (!parsedSidecar || typeof parsedSidecar !== 'object') {
-    return { dispatchedIds: [] };
+    return { dispatchedIds: [], skippedDuplicateIds: [] };
   }
+  const isReprocess = Boolean(params?.isReprocess || meta?.isReprocess);
   const chatId = String(meta.chatId ?? 'default');
   const messageId = meta.messageId !== undefined && meta.messageId !== null ? String(meta.messageId) : 'latest';
   const swipeId = meta.swipeId !== undefined && meta.swipeId !== null ? String(meta.swipeId) : '0';
@@ -1464,6 +1490,7 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
       : {};
 
   const dispatchedIds = [];
+  const skippedDuplicateIds = [];
   for (const w of listL2Widgets({ side: 'all' })) {
     if (w.enabled === false) continue;
     if (typeof w.sidecarSpec?.onIngestSidecar !== 'function') continue;
@@ -1478,7 +1505,28 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
     if (payload === undefined) continue;
 
     const idemKey = JSON.stringify([chatId, messageId, swipeId, w.id, reqId || '']);
-    if (ingestedSidecarKeys.has(idemKey)) continue;
+    const floorKey = JSON.stringify([chatId, messageId, swipeId, w.id]);
+    const payloadFingerprint = stableSerializeSidecarPayload(payload);
+    const prevFingerprint = ingestedSidecarPayloads.get(floorKey);
+    const isAppendOnly = Boolean(
+      APPEND_ONLY_SIDECAR_WIDGET_IDS.has(w.id) ||
+        w.sidecarSpec?.appendOnly === true ||
+        w.sidecarSpec?.dedupeOnReprocess === true
+    );
+
+    if (!isReprocess) {
+      if (ingestedSidecarKeys.has(idemKey)) {
+        skippedDuplicateIds.push(w.id);
+        continue;
+      }
+    } else if (
+      isAppendOnly &&
+      (ingestedSidecarKeys.has(idemKey) ||
+        (prevFingerprint !== undefined && prevFingerprint === payloadFingerprint))
+    ) {
+      skippedDuplicateIds.push(w.id);
+      continue;
+    }
 
     const unlocked = isL2WidgetUnlocked(w, statData, { debugForceUnlock, side: 'prompt' });
     const hasPending = getWidgetPendingBuffer(w.id).length > 0;
@@ -1486,15 +1534,23 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
 
     const bridge = createL2WidgetBridge(w, hostDeps);
     try {
+      const ingestMeta = isReprocess
+        ? { chatId, messageId, swipeId, ...meta, isReprocess: true }
+        : { chatId, messageId, swipeId, ...meta };
       const ingestResult = w.sidecarSpec.onIngestSidecar(
         clonePlain(payload),
-        { chatId, messageId, swipeId, ...meta },
+        ingestMeta,
         bridge
       );
       ingestedSidecarKeys.add(idemKey);
       if (ingestedSidecarKeys.size > 400) {
         const first = ingestedSidecarKeys.values().next().value;
         if (first) ingestedSidecarKeys.delete(first);
+      }
+      ingestedSidecarPayloads.set(floorKey, payloadFingerprint);
+      if (ingestedSidecarPayloads.size > 400) {
+        const firstFloor = ingestedSidecarPayloads.keys().next().value;
+        if (firstFloor) ingestedSidecarPayloads.delete(firstFloor);
       }
       const shouldKeepPending = Boolean(
         ingestResult && typeof ingestResult === 'object' && ingestResult.keepPending === true
@@ -1507,12 +1563,12 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
       bridge.notify('error', `组件「${w.title}」回填侧车数据异常：${err?.message || '未知错误'}`);
     }
   }
-  return { dispatchedIds };
+  return { dispatchedIds, skippedDuplicateIds };
 }
 
 /**
  * Triggers `sidecarSpec.onRollbackFloor(meta, bridge)` on MESSAGE_SWIPED / MESSAGE_DELETED
- * and invalidates matching idempotency keys so re-rolled floors can be cleanly re-ingested.
+ * and invalidates matching idempotency keys & payload fingerprints so re-rolled floors can be cleanly re-ingested.
  * @param {{ meta?: any, statData?: any, hostDeps?: any, debugForceUnlock?: boolean }} [params]
  */
 export function dispatchL2WidgetsRollbackFloor(params = {}) {
@@ -1526,24 +1582,34 @@ export function dispatchL2WidgetsRollbackFloor(params = {}) {
   const targetMsgNum = Number(meta.messageId);
   const hasNum = Number.isFinite(targetMsgNum);
 
-  for (const key of Array.from(ingestedSidecarKeys)) {
+  const matchesRollbackFloor = (rawKey) => {
     let keyChatId = '';
     let keyMsgRaw = '';
     try {
-      const parsedKey = JSON.parse(key);
+      const parsedKey = JSON.parse(rawKey);
       if (Array.isArray(parsedKey)) {
         keyChatId = String(parsedKey[0] ?? '');
         keyMsgRaw = String(parsedKey[1] ?? '');
       }
-    } catch {
-      const parts = key.split('::');
+    } catch (err) {
+      console.warn('[L2WidgetRegistry] Legacy rollback key fallback:', err);
+      const parts = String(rawKey).split('::');
       keyChatId = parts[0] || '';
       keyMsgRaw = parts[1] || '';
     }
-    if (keyChatId !== chatId) continue;
+    if (keyChatId !== chatId) return false;
     const keyMsgNum = Number(keyMsgRaw);
-    if (!hasNum || !Number.isFinite(keyMsgNum) || keyMsgNum >= targetMsgNum) {
+    return !hasNum || !Number.isFinite(keyMsgNum) || keyMsgNum >= targetMsgNum;
+  };
+
+  for (const key of Array.from(ingestedSidecarKeys)) {
+    if (matchesRollbackFloor(key)) {
       ingestedSidecarKeys.delete(key);
+    }
+  }
+  for (const key of Array.from(ingestedSidecarPayloads.keys())) {
+    if (matchesRollbackFloor(key)) {
+      ingestedSidecarPayloads.delete(key);
     }
   }
 

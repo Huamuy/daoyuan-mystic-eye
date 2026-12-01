@@ -708,6 +708,13 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-api-pop-top { flex-shrink: 0; padding: 10px 12px 8px; display: flex; flex-direction: column; gap: 8px; border-bottom: 1px solid rgba(226,194,133,0.18); background: rgba(9, 18, 16, 0.92); }
   .nyp-api-pop-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .nyp-api-pop-title { font-family: "Noto Serif SC", serif; font-size: 13.5px; font-weight: 700; color: ${palette.goldText}; }
+  .nyp-api-maint-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px; border-radius: 8px; border: 1px solid rgba(90,210,186,0.28); background: rgba(7, 16, 15, 0.84); }
+  .nyp-api-maint-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
+  .nyp-api-maint-title { font-family: "Noto Serif SC", serif; font-size: 12px; font-weight: 700; color: #d8ece7; line-height: 1.3; font-variant-numeric: tabular-nums; }
+  .nyp-api-maint-sub { font-size: 12px; color: #9EB5B0; line-height: 1.32; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nyp-reprocess-btn { flex-shrink: 0; min-height: 32px; padding: 4px 10px; font-size: 12px; font-weight: 600; border-color: rgba(90,210,186,0.52); background: rgba(90,210,186,0.12); color: #7ce4cf; font-variant-numeric: tabular-nums; }
+  .nyp-reprocess-btn:hover:not([disabled]) { border-color: #5AD2BA; background: rgba(90,210,186,0.22); color: #eefaf7; }
+  .nyp-reprocess-btn.is-running { border-color: #5AD2BA; color: #5AD2BA; animation: nypApiPulse 1.4s ease-in-out infinite; }
   .nyp-api-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 3px; border-radius: 8px; background: rgba(7,15,14,0.72); border: 1px solid rgba(226,194,133,0.22); }
   .nyp-api-tab { cursor: pointer; min-height: 30px; padding: 4px 10px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: #9EB5B0; font-family: "Noto Serif SC", serif; font-size: 12px; font-weight: 600; transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease; touch-action: manipulation; }
   .nyp-api-tab:hover { color: #EEF2EC; background: rgba(226,194,133,0.08); }
@@ -1887,6 +1894,25 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-widget-submodal-mask.is-mobile-mode .nyp-widget-submodal-close {
     min-width: 40px;
     min-height: 40px;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-api-maint-bar,
+  .nyp-wrap.is-mobile-mode ~ .nyp-api-popover-mask .nyp-api-maint-bar,
+  .is-mobile-mode .nyp-api-maint-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-api-maint-sub,
+  .nyp-wrap.is-mobile-mode ~ .nyp-api-popover-mask .nyp-api-maint-sub,
+  .is-mobile-mode .nyp-api-maint-sub {
+    white-space: normal;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-reprocess-btn,
+  .nyp-wrap.is-mobile-mode ~ .nyp-api-popover-mask .nyp-reprocess-btn,
+  .is-mobile-mode .nyp-reprocess-btn {
+    width: 100%;
+    min-height: 38px;
+    justify-content: center;
   }
 
   @media (max-width: 320px) {

@@ -405,6 +405,32 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
     }
     if (btn.id === 'dyq-ext-toggle-hud') {
       hudInstance.toggleMinimized();
+    } else if (btn.id === 'dyq-ext-reprocess-vars') {
+      if (typeof adapter.reprocessLatestFloorVariables !== 'function') {
+        window.toastr?.warning?.('当前宿主未挂载本层变量重算接口');
+        return;
+      }
+      const origLabel = btn.textContent || '⟳ 重新处理最新楼层变量';
+      btn.disabled = true;
+      btn.textContent = '⟳ 正在重算本层变量…';
+      setApiStatusLine('正在以基线楼层重新解析本层 MVU 变量与魔眼侧车…', 'running');
+      try {
+        const res = await adapter.reprocessLatestFloorVariables();
+        if (res?.ok) {
+          hudInstance.refreshAllMountedL2Widgets?.();
+          await hudInstance.refresh?.(true);
+          setApiStatusLine(res.message || `✓ 已重算 #${res.targetIdx} 楼 MVU 变量与魔眼侧车`, 'ok');
+        } else {
+          setApiStatusLine(res?.reason || res?.error || '未能重新处理本层变量', 'error');
+        }
+      } catch (err) {
+        const errMsg = err?.message || '重新处理本层变量异常';
+        setApiStatusLine(errMsg, 'error');
+        console.warn('[daoyuan-mystic-eye] dyq-ext-reprocess-vars error:', err);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origLabel;
+      }
     } else if (btn.id === 'dyq-ext-reset-coords') {
       hudInstance.resetPositions();
     } else if (btn.id === 'dyq-ext-rescan-portraits') {
@@ -416,8 +442,8 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
           window.toastr?.success?.(
             `立绘库同步完成：状态栏库 ${res?.statusBarDbCount || 0} · 官图库 ${res?.officialCatalogCount || 0} · 共索引 ${res?.totalIndexed || 0} 项`
           );
-        } catch {
-          // ignore
+        } catch (err) {
+          console.warn('[daoyuan-mystic-eye] toastr notify failed:', err);
         }
       }
     } else if (btn.id === 'dyq-user-portrait-reset') {
@@ -699,10 +725,12 @@ export async function bootDaoyuanMysticEyeExtension() {
   };
 
   const onMvuUpdateStarted = () => {
+    if (adapter.isReprocessingVariables?.()) return;
     adapter.setExtraAnalysisLock(true);
   };
 
   const onMvuEnded = () => {
+    if (adapter.isReprocessingVariables?.()) return;
     adapter.setExtraAnalysisLock(false);
     // Refresh latest cross-frame stat_data snapshot, ingest latest floor sidecars,
     // and notify all mounted User/Char L2 widgets (under focus-protection) to update immediately.
@@ -727,6 +755,7 @@ export async function bootDaoyuanMysticEyeExtension() {
       if (evs.VARIABLE_INITIALIZED) initKeys.add(evs.VARIABLE_INITIALIZED);
       if (evs.VARIABLE_UPDATE_STARTED) startKeys.add(evs.VARIABLE_UPDATE_STARTED);
       if (evs.VARIABLE_UPDATE_ENDED) endKeys.add(evs.VARIABLE_UPDATE_ENDED);
+      if (evs.VARIABLE_UPDATE_ENDED_FOR_ZOD) endKeys.add(evs.VARIABLE_UPDATE_ENDED_FOR_ZOD);
     }
 
     const thTargets = probe.tavernHelperList.filter(

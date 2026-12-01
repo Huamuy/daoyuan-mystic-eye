@@ -7,16 +7,275 @@
  *  - 窄栏 380px 紧凑自适应（零横向溢出）+ 顶栏「⤢ 大屏」自包含宽屏模态（防 openSubModal 单槽位互顶）
  *  - 严守 stat_data 封闭契约：群聊与积分存组件私有状态，真实资产收支走 mutateStatData 且支持一次性幂等回滚
  *  - v1.0.5 实机全链路加固：实机酒馆零演示污染短路、顶栏双模通道联动与待办纯净直发、180s 长思考链等待+随时取消、异构/JSON Patch 侧车与全品类动态悬赏/晒宝入账、${chatId}::${floor} 实时锚定回滚、布尔 isMobile 安全兜底与空态熄灯角标
+ *  - v1.0.6 MVU & Zod v4 & 基座「重新处理变量」全协同：缓存跨域安全探测、双通道零重扣同步（bridge.mutateStatData + Mvu 有效楼层保留 VWD/schema/chat同步）、额外模型解析写锁、ended_for_zod 内存原地原子合入 + 精确楼层重试核验、主楼层侧车 ingestedMainSwipes 幂等防重刷
  */
-const isRealSillyTavernHost = () => {
+let _lastProbedParent = null;
+let _parentCrossOriginBlocked = false;
+
+const getAccessibleParentWindow = () => {
+  const g = typeof globalThis !== 'undefined' ? globalThis : null;
+  if (!g) return null;
+  let p = null;
   try {
-    const g = typeof globalThis !== 'undefined' ? globalThis : null;
-    if (typeof g?.SillyTavern?.getContext === 'function') return true;
-    if (typeof g?.parent?.SillyTavern?.getContext === 'function') return true;
+    p = g.parent && g.parent !== g ? g.parent : null;
   } catch (err) {
-    console.warn('[xiuzhen-chat-group] host detection failed:', err);
+    if (err?.name === 'SecurityError') {
+      _parentCrossOriginBlocked = true;
+      return null;
+    }
+    console.warn('[xiuzhen-chat-group] parent reference lookup failed:', err);
+    return null;
   }
-  return false;
+  if (!p) return null;
+  if (_parentCrossOriginBlocked && _lastProbedParent === p) return null;
+  try {
+    void p.SillyTavern;
+    _lastProbedParent = p;
+    _parentCrossOriginBlocked = false;
+    return p;
+  } catch (err) {
+    _lastProbedParent = p;
+    if (err?.name === 'SecurityError') {
+      _parentCrossOriginBlocked = true;
+      return null;
+    }
+    console.warn('[xiuzhen-chat-group] parent window probe failed:', err);
+    return null;
+  }
+};
+
+const resolveHostRuntime = () => {
+  const g = typeof globalThis !== 'undefined' ? globalThis : null;
+  const p = getAccessibleParentWindow();
+  let stCtx = null;
+  let hostWin = g;
+  try {
+    if (typeof g?.SillyTavern?.getContext === 'function') {
+      stCtx = g.SillyTavern.getContext();
+      hostWin = g;
+    } else if (typeof p?.SillyTavern?.getContext === 'function') {
+      stCtx = p.SillyTavern.getContext();
+      hostWin = p;
+    }
+  } catch (err) {
+    if (err?.name !== 'SecurityError') {
+      console.warn('[xiuzhen-chat-group] SillyTavern context lookup failed:', err);
+    }
+  }
+  let mvu = null;
+  let th = null;
+  try {
+    mvu = g?.Mvu || p?.Mvu || null;
+    th = g?.TavernHelper || p?.TavernHelper || null;
+  } catch (err) {
+    if (err?.name !== 'SecurityError') {
+      console.warn('[xiuzhen-chat-group] MVU/TavernHelper lookup failed:', err);
+    }
+  }
+  return { stCtx, mvu, th, hostWin };
+};
+
+const isRealSillyTavernHost = () => Boolean(resolveHostRuntime().stCtx);
+
+const isVwdTuple = (v) => Array.isArray(v) && v.length === 2 && typeof v[1] === 'string';
+
+const unwrapMvuVal = (v) => (isVwdTuple(v) ? v[0] : v);
+
+const setMvuPreservingTuple = (targetObj, key, nextValue) => {
+  if (!targetObj || typeof targetObj !== 'object') return;
+  const cur = targetObj[key];
+  if (isVwdTuple(cur)) {
+    targetObj[key] = [nextValue, cur[1]];
+  } else {
+    targetObj[key] = nextValue;
+  }
+};
+
+const clonePlainData = (obj) => {
+  if (obj === null || obj === undefined || typeof obj !== 'object') return obj;
+  try {
+    return JSON.parse(JSON.stringify(obj));
+  } catch (err) {
+    console.warn('[xiuzhen-chat-group] clonePlainData fallback:', err);
+    return obj;
+  }
+};
+
+const getStatHeroObject = (stat, createIfMissing = false) => {
+  if (!stat || typeof stat !== 'object') return null;
+  let hero = unwrapMvuVal(stat.主角);
+  if (!hero || typeof hero !== 'object') {
+    if (!createIfMissing) return null;
+    hero = {};
+    setMvuPreservingTuple(stat, '主角', hero);
+  }
+  return hero;
+};
+
+const getStatSectionObject = (stat, sectionKey, createIfMissing = false) => {
+  const hero = getStatHeroObject(stat, createIfMissing);
+  if (!hero) return null;
+  let sec = unwrapMvuVal(hero[sectionKey]);
+  if (!sec || typeof sec !== 'object') {
+    if (!createIfMissing) return null;
+    sec = {};
+    setMvuPreservingTuple(hero, sectionKey, sec);
+  }
+  return sec;
+};
+
+const getStatBagObject = (stat, createIfMissing = false) =>
+  getStatSectionObject(stat, '储物袋', createIfMissing);
+
+const readBagItemQty = (stat, key) => {
+  const bag = getStatBagObject(stat, false);
+  if (!bag || !key) return 0;
+  const item = unwrapMvuVal(bag[key]);
+  const qty = Number(unwrapMvuVal(item?.数量));
+  return Number.isFinite(qty) && qty > 0 ? Math.floor(qty) : 0;
+};
+
+const readBagItemDesc = (stat, key) => {
+  const bag = getStatBagObject(stat, false);
+  if (!bag || !key) return '';
+  const item = unwrapMvuVal(bag[key]);
+  return String(unwrapMvuVal(item?.描述) || '');
+};
+
+const writeBagItemQty = (stat, key, nextQty, fallbackDesc = '') => {
+  if (!stat || !key) return 0;
+  const bag = getStatBagObject(stat, true);
+  if (!bag) return 0;
+  const cleanQty = Math.floor(Number(nextQty || 0));
+  if (!Number.isFinite(cleanQty) || cleanQty <= 0) {
+    delete bag[key];
+    return 0;
+  }
+  const existingRaw = bag[key];
+  const existingObj = unwrapMvuVal(existingRaw);
+  if (existingObj && typeof existingObj === 'object') {
+    setMvuPreservingTuple(existingObj, '数量', cleanQty);
+    if (existingObj.描述 === undefined && fallbackDesc) {
+      existingObj.描述 = fallbackDesc;
+    }
+  } else {
+    bag[key] = {
+      描述: fallbackDesc || key,
+      数量: cleanQty,
+    };
+  }
+  return cleanQty;
+};
+
+const sanitizeStatDataForZod = (statData) => {
+  if (!statData || typeof statData !== 'object') return statData;
+  const hero = getStatHeroObject(statData, false);
+  if (!hero) return statData;
+  const bag = getStatBagObject(statData, false);
+  if (bag && typeof bag === 'object') {
+    for (const [k, rawItem] of Object.entries(bag)) {
+      if (!k || k.startsWith('$')) continue;
+      const item = unwrapMvuVal(rawItem);
+      const qty = Number(unwrapMvuVal(item?.数量));
+      if (!Number.isFinite(qty) || qty <= 0) {
+        delete bag[k];
+      } else if (item && typeof item === 'object' && qty !== Math.floor(qty)) {
+        setMvuPreservingTuple(item, '数量', Math.floor(qty));
+      }
+    }
+  }
+  const vitalKeys = ['生命', '精血', '灵力', '修为', '神识', '道心'];
+  for (const vk of vitalKeys) {
+    if (vk in hero) {
+      const num = Number(unwrapMvuVal(hero[vk]));
+      if (Number.isFinite(num)) {
+        const clamped = Math.max(0, Math.min(100, num));
+        if (clamped !== num) {
+          setMvuPreservingTuple(hero, vk, clamped);
+        }
+      }
+    }
+  }
+  return statData;
+};
+
+const shouldSyncToChatVariables = (stCtx) => {
+  try {
+    const charIdx = stCtx?.characterId;
+    const charSettings =
+      charIdx !== undefined && charIdx !== null
+        ? stCtx?.characters?.[charIdx]?.data?.extensions?.mvu_settings
+        : null;
+    const charVal = charSettings?.兼容性?.更新到聊天变量;
+    if (typeof charVal === 'boolean') return charVal;
+    const globalExtVal = stCtx?.extensionSettings?.mvu_settings?.兼容性?.更新到聊天变量;
+    if (typeof globalExtVal === 'boolean') return globalExtVal;
+    const rt = resolveHostRuntime();
+    if (typeof rt.th?.getVariables === 'function') {
+      const gVars = rt.th.getVariables({ type: 'global' });
+      const thVal = gVars?.兼容性?.更新到聊天变量 ?? gVars?.mvu_settings?.兼容性?.更新到聊天变量;
+      if (typeof thVal === 'boolean') return thVal;
+    }
+  } catch (err) {
+    console.warn('[xiuzhen-chat-group] mvu_settings lookup failed:', err);
+  }
+  return true;
+};
+
+const resolveLatestValidMvuFloor = (stCtx, mvu) => {
+  if (!stCtx || !Array.isArray(stCtx.chat) || stCtx.chat.length === 0) {
+    let chatData = null;
+    if (typeof mvu?.getMvuData === 'function') {
+      try {
+        chatData = mvu.getMvuData({ type: 'chat' });
+      } catch (err) {
+        console.warn('[xiuzhen-chat-group] Mvu.getMvuData(chat) failed:', err);
+      }
+    }
+    return {
+      floorIdx: 0,
+      swipeId: 0,
+      scope: { type: 'chat' },
+      mvuData: chatData,
+    };
+  }
+  for (let i = stCtx.chat.length - 1; i >= 0; i -= 1) {
+    const msg = stCtx.chat[i];
+    const swipeId = Number.isInteger(msg?.swipe_id) ? msg.swipe_id : 0;
+    let data = null;
+    if (typeof mvu?.getMvuData === 'function') {
+      try {
+        data = mvu.getMvuData({ type: 'message', message_id: i });
+      } catch (err) {
+        console.warn('[xiuzhen-chat-group] Mvu.getMvuData failed at floor', i, err);
+      }
+    }
+    const stat = unwrapMvuVal(data?.stat_data);
+    if (stat && typeof stat === 'object' && unwrapMvuVal(stat.主角)) {
+      return {
+        floorIdx: i,
+        swipeId,
+        scope: { type: 'message', message_id: i },
+        mvuData: data,
+      };
+    }
+  }
+  let chatData = null;
+  if (typeof mvu?.getMvuData === 'function') {
+    try {
+      chatData = mvu.getMvuData({ type: 'chat' });
+    } catch (err) {
+      console.warn('[xiuzhen-chat-group] Mvu.getMvuData(chat) fallback failed:', err);
+    }
+  }
+  const fallbackIdx = Math.max(0, stCtx.chat.length - 1);
+  const fallbackMsg = stCtx.chat[fallbackIdx];
+  return {
+    floorIdx: fallbackIdx,
+    swipeId: Number.isInteger(fallbackMsg?.swipe_id) ? fallbackMsg.swipe_id : 0,
+    scope: chatData?.stat_data ? { type: 'chat' } : { type: 'message', message_id: fallbackIdx },
+    mvuData: chatData,
+  };
 };
 
 const resolveLiveChatAndFloor = (meta, widgetState) => {
@@ -27,17 +286,7 @@ const resolveLiveChatAndFloor = (meta, widgetState) => {
       ? Number(rawMsgId)
       : NaN;
 
-  let stCtx = null;
-  try {
-    const g = typeof globalThis !== 'undefined' ? globalThis : null;
-    if (typeof g?.SillyTavern?.getContext === 'function') {
-      stCtx = g.SillyTavern.getContext();
-    } else if (typeof g?.parent?.SillyTavern?.getContext === 'function') {
-      stCtx = g.parent.SillyTavern.getContext();
-    }
-  } catch (err) {
-    console.warn('[xiuzhen-chat-group] SillyTavern context lookup failed:', err);
-  }
+  const { stCtx, mvu } = resolveHostRuntime();
 
   const chatId =
     rawChatId ||
@@ -45,10 +294,24 @@ const resolveLiveChatAndFloor = (meta, widgetState) => {
     'default';
 
   let floorNum = 0;
+  let swipeId = Number.isInteger(meta?.swipeId) ? meta.swipeId : 0;
+
   if (Number.isFinite(parsedMetaNum)) {
     floorNum = Math.max(0, Math.floor(parsedMetaNum));
+    if (!Number.isInteger(meta?.swipeId) && stCtx && Array.isArray(stCtx.chat) && stCtx.chat[floorNum]) {
+      const s = stCtx.chat[floorNum]?.swipe_id;
+      if (Number.isInteger(s)) swipeId = s;
+    }
+  } else if (stCtx && typeof mvu?.getMvuData === 'function') {
+    const valid = resolveLatestValidMvuFloor(stCtx, mvu);
+    floorNum = valid.floorIdx;
+    if (!Number.isInteger(meta?.swipeId)) swipeId = valid.swipeId;
   } else if (stCtx && Array.isArray(stCtx.chat)) {
     floorNum = stCtx.chat.length > 0 ? stCtx.chat.length - 1 : 0;
+    const msg = stCtx.chat[floorNum];
+    if (!Number.isInteger(meta?.swipeId) && Number.isInteger(msg?.swipe_id)) {
+      swipeId = msg.swipe_id;
+    }
   } else if (Number.isFinite(Number(widgetState?.lastKnownFloor))) {
     floorNum = Math.max(0, Math.floor(Number(widgetState.lastKnownFloor)));
   }
@@ -56,12 +319,319 @@ const resolveLiveChatAndFloor = (meta, widgetState) => {
   return {
     chatId,
     floorNum,
+    swipeId,
     scopedKey: `${chatId}::${floorNum}`,
   };
 };
 
-const unwrapMvuVal = (v) =>
-  Array.isArray(v) && v.length === 2 && typeof v[1] === 'string' ? v[0] : v;
+const isMvuExtraAnalysisRunning = (localLock = false) => {
+  if (localLock) return true;
+  const { mvu, th } = resolveHostRuntime();
+  try {
+    if (typeof mvu?.isDuringExtraAnalysis === 'function' && mvu.isDuringExtraAnalysis()) {
+      return true;
+    }
+  } catch (err) {
+    console.warn('[xiuzhen-chat-group] isDuringExtraAnalysis check failed:', err);
+  }
+  try {
+    const globalVars =
+      typeof th?.getVariables === 'function' ? th.getVariables({ type: 'global' }) : null;
+    if (globalVars && globalVars.extra_analysis) {
+      return true;
+    }
+  } catch (err) {
+    console.warn('[xiuzhen-chat-group] global extra_analysis check failed:', err);
+  }
+  return false;
+};
+
+const readLiveStatDataCompat = (bridge) => {
+  const { stCtx, mvu } = resolveHostRuntime();
+  if (stCtx && typeof mvu?.getMvuData === 'function') {
+    const valid = resolveLatestValidMvuFloor(stCtx, mvu);
+    const liveStat = unwrapMvuVal(valid?.mvuData?.stat_data);
+    if (liveStat && typeof liveStat === 'object' && unwrapMvuVal(liveStat.主角)) {
+      return liveStat;
+    }
+  }
+  return (typeof bridge?.getStatData === 'function' ? bridge.getStatData() : null) || {};
+};
+
+const applyTargetSectionDiff = (targetStat, nextStat, bagKeys, artifactKeys, artKeys) => {
+  if (!targetStat || typeof targetStat !== 'object') return;
+  if (bagKeys.size > 0) {
+    const targetBag = getStatBagObject(targetStat, true);
+    const nextBag = getStatBagObject(nextStat, false) || {};
+    for (const k of bagKeys) {
+      if (!(k in nextBag)) {
+        delete targetBag[k];
+      } else {
+        const nextQty = readBagItemQty(nextStat, k);
+        const nextDesc = readBagItemDesc(nextStat, k);
+        writeBagItemQty(targetStat, k, nextQty, nextDesc);
+      }
+    }
+  }
+  if (artifactKeys.size > 0) {
+    const targetArts = getStatSectionObject(targetStat, '器物', true);
+    const nextArts = getStatSectionObject(nextStat, '器物', false) || {};
+    for (const k of artifactKeys) {
+      if (!(k in nextArts)) delete targetArts[k];
+      else targetArts[k] = clonePlainData(nextArts[k]);
+    }
+  }
+  if (artKeys.size > 0) {
+    const targetGongfa = getStatSectionObject(targetStat, '功法', true);
+    const nextGongfa = getStatSectionObject(nextStat, '功法', false) || {};
+    for (const k of artKeys) {
+      if (!(k in nextGongfa)) delete targetGongfa[k];
+      else targetGongfa[k] = clonePlainData(nextGongfa[k]);
+    }
+  }
+  sanitizeStatDataForZod(targetStat);
+};
+
+const mutateStatDataCompat = async (bridge, mutatorFn, opts = {}) => {
+  const { stCtx, mvu } = resolveHostRuntime();
+  const hasRealMvu =
+    Boolean(stCtx) &&
+    typeof mvu?.getMvuData === 'function' &&
+    typeof mvu?.replaceMvuData === 'function';
+
+  let floorInfo = null;
+  let baseMvu = null;
+  if (hasRealMvu) {
+    if (Number.isFinite(Number(opts?.exactFloorIdx))) {
+      const fIdx = Math.max(0, Math.floor(Number(opts.exactFloorIdx)));
+      const scope = { type: 'message', message_id: fIdx };
+      let exactData = null;
+      try {
+        exactData = mvu.getMvuData(scope);
+      } catch (err) {
+        console.warn('[xiuzhen-chat-group] exact floor getMvuData failed:', err);
+      }
+      const msg = Array.isArray(stCtx.chat) ? stCtx.chat[fIdx] : null;
+      floorInfo = {
+        floorIdx: fIdx,
+        swipeId: Number.isInteger(msg?.swipe_id) ? msg.swipe_id : 0,
+        scope,
+        mvuData: exactData,
+      };
+    } else {
+      floorInfo = resolveLatestValidMvuFloor(stCtx, mvu);
+    }
+    baseMvu = floorInfo?.mvuData ? clonePlainData(floorInfo.mvuData) : null;
+  }
+
+  const rawBaseStat =
+    baseMvu?.stat_data && typeof baseMvu.stat_data === 'object'
+      ? baseMvu.stat_data
+      : (typeof bridge?.getStatData === 'function' ? bridge.getStatData() : {}) || {};
+
+  const baseStatBefore = clonePlainData(rawBaseStat);
+  const nextStat = clonePlainData(rawBaseStat);
+  mutatorFn(nextStat);
+  sanitizeStatDataForZod(nextStat);
+
+  // Collect changed keys across 储物袋 / 器物 / 功法 so both channels perform idempotent target assignment (ZERO double-deduction)
+  const bagKeys = new Set();
+  const beforeBag = getStatBagObject(baseStatBefore, false) || {};
+  const afterBag = getStatBagObject(nextStat, false) || {};
+  for (const k of new Set([...Object.keys(beforeBag), ...Object.keys(afterBag)])) {
+    if (!k || k.startsWith('$')) continue;
+    const prevQty = readBagItemQty(baseStatBefore, k);
+    const nextQty = readBagItemQty(nextStat, k);
+    const existedBefore = k in beforeBag;
+    const existsAfter = k in afterBag;
+    if (prevQty !== nextQty || existedBefore !== existsAfter) {
+      bagKeys.add(k);
+    }
+  }
+
+  const artifactKeys = new Set();
+  const beforeArtifacts = getStatSectionObject(baseStatBefore, '器物', false) || {};
+  const afterArtifacts = getStatSectionObject(nextStat, '器物', false) || {};
+  for (const k of new Set([...Object.keys(beforeArtifacts), ...Object.keys(afterArtifacts)])) {
+    if (!k || k.startsWith('$')) continue;
+    if (JSON.stringify(beforeArtifacts[k]) !== JSON.stringify(afterArtifacts[k])) {
+      artifactKeys.add(k);
+    }
+  }
+
+  const artKeys = new Set();
+  const beforeArts = getStatSectionObject(baseStatBefore, '功法', false) || {};
+  const afterArts = getStatSectionObject(nextStat, '功法', false) || {};
+  for (const k of new Set([...Object.keys(beforeArts), ...Object.keys(afterArts)])) {
+    if (!k || k.startsWith('$')) continue;
+    if (JSON.stringify(beforeArts[k]) !== JSON.stringify(afterArts[k])) {
+      artKeys.add(k);
+    }
+  }
+
+  // Channel 1: Sync host in-memory snapshot via bridge.mutateStatData using idempotent target values
+  if (typeof bridge?.mutateStatData === 'function') {
+    const hostRes = await bridge.mutateStatData((draft) => {
+      applyTargetSectionDiff(draft, nextStat, bagKeys, artifactKeys, artKeys);
+    });
+    if (hostRes && typeof hostRes === 'object' && hostRes.ok === false) {
+      return { ok: false, blocked: Boolean(hostRes.blocked) };
+    }
+    if (!hostRes) {
+      return { ok: false };
+    }
+  }
+
+  // Channel 2: Persist exact target values into real MVU effective floor (preserving VWD/$meta/schema) & optional chat scope
+  if (hasRealMvu && floorInfo) {
+    try {
+      const freshFloorMvu = clonePlainData(mvu.getMvuData(floorInfo.scope) || baseMvu || {});
+      if (!freshFloorMvu.stat_data || typeof freshFloorMvu.stat_data !== 'object') {
+        freshFloorMvu.stat_data = clonePlainData(nextStat);
+      } else {
+        applyTargetSectionDiff(freshFloorMvu.stat_data, nextStat, bagKeys, artifactKeys, artKeys);
+      }
+      if (freshFloorMvu.schema === undefined) {
+        freshFloorMvu.schema = '没有用别管这个';
+      }
+      await mvu.replaceMvuData(freshFloorMvu, floorInfo.scope);
+
+      if (floorInfo.scope.type === 'message' && shouldSyncToChatVariables(stCtx)) {
+        const chatMvu = clonePlainData(mvu.getMvuData({ type: 'chat' }) || {});
+        if (!chatMvu.stat_data || typeof chatMvu.stat_data !== 'object') {
+          chatMvu.stat_data = clonePlainData(freshFloorMvu.stat_data);
+        } else {
+          applyTargetSectionDiff(chatMvu.stat_data, nextStat, bagKeys, artifactKeys, artKeys);
+        }
+        if (chatMvu.schema === undefined) {
+          chatMvu.schema = freshFloorMvu.schema;
+        }
+        await mvu.replaceMvuData(chatMvu, { type: 'chat' });
+      }
+    } catch (err) {
+      console.warn('[xiuzhen-chat-group] MVU floor persistence sync failed:', err);
+    }
+  }
+
+  const chatId =
+    String(stCtx?.chatId || stCtx?.characterId || bridge?.getWidgetState?.()?.lastKnownChatId || 'default').trim() ||
+    'default';
+  const anchorFloor =
+    floorInfo && Number.isFinite(floorInfo.floorIdx)
+      ? floorInfo.floorIdx
+      : resolveLiveChatAndFloor(null, bridge?.getWidgetState?.() || {}).floorNum;
+  const anchorSwipe =
+    floorInfo && Number.isInteger(floorInfo.swipeId)
+      ? floorInfo.swipeId
+      : resolveLiveChatAndFloor(null, bridge?.getWidgetState?.() || {}).swipeId;
+
+  return {
+    ok: true,
+    statData: nextStat,
+    baseStatBefore,
+    anchor: {
+      chatId,
+      floorNum: anchorFloor,
+      swipeId: anchorSwipe,
+      scopedKey: `${chatId}::${anchorFloor}`,
+    },
+  };
+};
+
+const statMatchesLedger = (statData, ledger) => {
+  if (!statData || !ledger) return false;
+  const bagDeltas = ledger.netBagDeltas || {};
+  const expectedBag = ledger.expectedBag || {};
+  let checkedCount = 0;
+  for (const [k, delta] of Object.entries(bagDeltas)) {
+    if (!Number(delta)) continue;
+    checkedCount += 1;
+    const cur = readBagItemQty(statData, k);
+    const exp = Number(expectedBag[k] ?? 0);
+    if (cur !== exp) return false;
+  }
+  const arts = getStatSectionObject(statData, '器物', false) || {};
+  for (const name of Object.keys(ledger.grantedArtifacts || {})) {
+    checkedCount += 1;
+    if (!(name in arts)) return false;
+  }
+  const gongfa = getStatSectionObject(statData, '功法', false) || {};
+  for (const name of Object.keys(ledger.grantedArts || {})) {
+    checkedCount += 1;
+    if (!(name in gongfa)) return false;
+  }
+  return checkedCount > 0;
+};
+
+const applyLedgerToStatDataInPlace = (statData, ledger) => {
+  if (!statData || typeof statData !== 'object' || !ledger) {
+    return { changed: false, nextExpectedBag: {} };
+  }
+  let changed = false;
+  const nextExpectedBag = { ...(ledger.expectedBag || {}) };
+  for (const [k, deltaRaw] of Object.entries(ledger.netBagDeltas || {})) {
+    const delta = Math.trunc(Number(deltaRaw || 0));
+    if (!delta) continue;
+    const cur = readBagItemQty(statData, k);
+    const merged = Math.max(0, cur + delta);
+    const desc = readBagItemDesc(statData, k) || `${k}（诸天聊天群本层资产）`;
+    writeBagItemQty(statData, k, merged, desc);
+    nextExpectedBag[k] = merged;
+    changed = true;
+  }
+  const grantedArtifacts = ledger.grantedArtifacts || {};
+  if (Object.keys(grantedArtifacts).length > 0) {
+    const arts = getStatSectionObject(statData, '器物', true);
+    for (const [name, obj] of Object.entries(grantedArtifacts)) {
+      if (!(name in arts)) {
+        arts[name] = clonePlainData(obj);
+        changed = true;
+      }
+    }
+  }
+  const grantedArts = ledger.grantedArts || {};
+  if (Object.keys(grantedArts).length > 0) {
+    const gongfa = getStatSectionObject(statData, '功法', true);
+    for (const [name, obj] of Object.entries(grantedArts)) {
+      if (!(name in gongfa)) {
+        gongfa[name] = clonePlainData(obj);
+        changed = true;
+      }
+    }
+  }
+  if (changed) {
+    sanitizeStatDataForZod(statData);
+  }
+  return { changed, nextExpectedBag };
+};
+
+const pruneScopedFloorMap = (mapObj, targetChatId, targetFloorNum, hasSwipeSuffix = false) => {
+  if (!mapObj || typeof mapObj !== 'object') return { nextMap: {}, removedCount: 0 };
+  const nextMap = { ...mapObj };
+  let removedCount = 0;
+  for (const key of Object.keys(nextMap)) {
+    let chatPart = '';
+    let floorPart = key;
+    if (hasSwipeSuffix) {
+      const parts = key.split('::');
+      if (parts.length >= 3) {
+        floorPart = parts[parts.length - 2];
+        chatPart = parts.slice(0, -2).join('::');
+      }
+    } else if (key.includes('::')) {
+      const sepIdx = key.lastIndexOf('::');
+      chatPart = key.slice(0, sepIdx);
+      floorPart = key.slice(sepIdx + 2);
+    }
+    if (targetChatId && chatPart && chatPart !== targetChatId) continue;
+    const fNum = floorPart === 'latest' ? targetFloorNum : Number(floorPart);
+    if (Number.isFinite(fNum) && fNum >= targetFloorNum) {
+      delete nextMap[key];
+      removedCount += 1;
+    }
+  }
+  return { nextMap, removedCount };
+};
 
 const isFortuneInactiveOrSuppressed = (item) => {
   if (!item || typeof item !== 'object') return false;
@@ -87,7 +657,7 @@ const resolveGroupSealText = (stat) => {
 
 export default {
   id: 'xiuzhen-chat-group',
-  version: '1.0.5',
+  version: '1.0.6',
   title: '诸天聊天群',
   icon: '💬',
   side: 'user',
@@ -1319,15 +1889,9 @@ export default {
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;');
 
-    const unwrapVal = (v) =>
-      Array.isArray(v) && v.length === 2 && typeof v[1] === 'string' ? v[0] : v;
+    const unwrapVal = unwrapMvuVal;
 
-    const getBagQty = (stat, key) => {
-      const bag = unwrapVal(stat?.主角?.储物袋) || {};
-      const item = unwrapVal(bag[key]);
-      const qty = Number(unwrapVal(item?.数量));
-      return Number.isFinite(qty) && qty > 0 ? Math.floor(qty) : 0;
-    };
+    const getBagQty = (stat, key) => readBagItemQty(stat, key);
 
     const getHostOutputMode = () => {
       try {
@@ -1377,7 +1941,7 @@ export default {
         return st;
       }
       const realHost = isRealSillyTavernHost();
-      const worldTime = String(unwrapVal(bridge.getStatData()?.世界?.当前时间) || '戌时初');
+      const worldTime = String(unwrapVal(readLiveStatDataCompat(bridge)?.世界?.当前时间) || '戌时初');
       const shortTime = worldTime.split('·').pop()?.trim() || '戌时初';
       const existingLogs = Array.isArray(st.inboxLogs) ? st.inboxLogs : [];
       const liveAnchor = resolveLiveChatAndFloor(null, st);
@@ -1421,6 +1985,12 @@ export default {
           pendingRefunds: Array.isArray(st.pendingRefunds) ? [...st.pendingRefunds] : [],
           floorSnapshots:
             st.floorSnapshots && typeof st.floorSnapshots === 'object' ? { ...st.floorSnapshots } : {},
+          floorLedgers:
+            st.floorLedgers && typeof st.floorLedgers === 'object' ? { ...st.floorLedgers } : {},
+          ingestedMainSwipes:
+            st.ingestedMainSwipes && typeof st.ingestedMainSwipes === 'object'
+              ? { ...st.ingestedMainSwipes }
+              : {},
           lastKnownChatId: liveAnchor.chatId,
           lastKnownFloor: liveAnchor.floorNum,
           rollbacks: Array.isArray(st.rollbacks) ? [...st.rollbacks] : [],
@@ -1458,6 +2028,12 @@ export default {
         pendingRefunds: Array.isArray(st.pendingRefunds) ? [...st.pendingRefunds] : [],
         floorSnapshots:
           st.floorSnapshots && typeof st.floorSnapshots === 'object' ? { ...st.floorSnapshots } : {},
+        floorLedgers:
+          st.floorLedgers && typeof st.floorLedgers === 'object' ? { ...st.floorLedgers } : {},
+        ingestedMainSwipes:
+          st.ingestedMainSwipes && typeof st.ingestedMainSwipes === 'object'
+            ? { ...st.ingestedMainSwipes }
+            : {},
         lastKnownChatId: liveAnchor.chatId,
         lastKnownFloor: liveAnchor.floorNum,
         rollbacks: Array.isArray(st.rollbacks) ? [...st.rollbacks] : [],
@@ -1465,7 +2041,7 @@ export default {
       return bridge.setWidgetState(seeded);
     };
 
-    // Local runtime state for Big-Screen Modal anti-collision routing & waiting guard
+    // Local runtime state for Big-Screen Modal anti-collision routing, waiting guard & MVU reprocess handshake
     let bigScreenOpen = false;
     let bigScreenBodyEl = null;
     let bigScreenPanel = null; // null | { kind: 'send-packet' | 'show-treasure' | 'packet-detail' | 'treasure-detail' | 'member-card', data?: any }
@@ -1473,6 +2049,14 @@ export default {
     let draftInputValue = '';
     let isDispatchingImmediate = false;
     let awaitingReplyTimer = null;
+    let localMvuUpdateLock = false;
+    let mvuLockSafetyTimer = null;
+    let mvuUpdateOrigin = null; // null | { scopedKey, floorNum, swipeId, mode: 'wiped-base' | 'with-ledger', mergedInMemory: boolean, hostReprocessActive: boolean }
+    let mvuVerifyTimer = null;
+    let boundMvuChannelKey = '';
+    let boundCustomEvents = false;
+    const runtimeUnsubscribers = [];
+    const handledCustomEvents = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
 
     const getAllRosterMembers = (stat) => {
       const list = CORE_MEMBERS.map((m) => ({
@@ -1507,11 +2091,11 @@ export default {
       return list;
     };
 
-    const recordPendingRefund = (refundEntry, logText) => {
-      const worldTime = String(unwrapVal(bridge.getStatData()?.世界?.当前时间) || '方才');
+    const recordPendingRefund = (refundEntry, logText, explicitAnchor = null) => {
+      const worldTime = String(unwrapVal(readLiveStatDataCompat(bridge)?.世界?.当前时间) || '方才');
       const shortTime = worldTime.split('·').pop()?.trim() || '方才';
       bridge.setWidgetState((prev) => {
-        const anchor = resolveLiveChatAndFloor(null, prev);
+        const anchor = explicitAnchor || resolveLiveChatAndFloor(null, prev);
         const nextSnapshots =
           prev?.floorSnapshots && typeof prev.floorSnapshots === 'object'
             ? { ...prev.floorSnapshots }
@@ -1534,6 +2118,79 @@ export default {
           lastKnownChatId: anchor.chatId,
           lastKnownFloor: anchor.floorNum,
           inboxLogs: nextLogs.slice(0, 24),
+        };
+      });
+    };
+
+    // Positive per-floor asset ledger for atomic in-memory merge during MVU / host reprocess
+    const recordFloorLedger = ({
+      anchor,
+      baseStatBefore,
+      afterStat,
+      netBagDeltas = {},
+      grantedArtifacts = {},
+      grantedArts = {},
+    }) => {
+      if (!anchor) return;
+      bridge.setWidgetState((prev) => {
+        const prevLedgers =
+          prev?.floorLedgers && typeof prev.floorLedgers === 'object' ? { ...prev.floorLedgers } : {};
+        const existing = prevLedgers[anchor.scopedKey];
+        const sameSwipe = existing && Number(existing.swipeId) === Number(anchor.swipeId);
+        const nextLedger = sameSwipe
+          ? {
+              ...existing,
+              baseBag: { ...(existing.baseBag || {}) },
+              netBagDeltas: { ...(existing.netBagDeltas || {}) },
+              expectedBag: { ...(existing.expectedBag || {}) },
+              grantedArtifacts: { ...(existing.grantedArtifacts || {}) },
+              grantedArts: { ...(existing.grantedArts || {}) },
+              updatedAt: Date.now(),
+            }
+          : {
+              chatId: anchor.chatId,
+              floorNum: anchor.floorNum,
+              swipeId: anchor.swipeId,
+              baseBag: {},
+              netBagDeltas: {},
+              expectedBag: {},
+              grantedArtifacts: {},
+              grantedArts: {},
+              updatedAt: Date.now(),
+            };
+
+        for (const [k, rawDelta] of Object.entries(netBagDeltas || {})) {
+          const delta = Math.trunc(Number(rawDelta || 0));
+          if (!delta) continue;
+          if (!(k in nextLedger.baseBag)) {
+            nextLedger.baseBag[k] = readBagItemQty(baseStatBefore, k);
+          }
+          nextLedger.netBagDeltas[k] = (Number(nextLedger.netBagDeltas[k]) || 0) + delta;
+          nextLedger.expectedBag[k] = readBagItemQty(afterStat, k);
+        }
+        for (const [name, obj] of Object.entries(grantedArtifacts || {})) {
+          if (name && obj) nextLedger.grantedArtifacts[name] = clonePlainData(obj);
+        }
+        for (const [name, obj] of Object.entries(grantedArts || {})) {
+          if (name && obj) nextLedger.grantedArts[name] = clonePlainData(obj);
+        }
+
+        prevLedgers[anchor.scopedKey] = nextLedger;
+        // Keep most recent 12 floors to avoid unbounded state growth
+        const keys = Object.keys(prevLedgers);
+        if (keys.length > 12) {
+          keys
+            .sort((a, b) => Number(prevLedgers[a]?.updatedAt || 0) - Number(prevLedgers[b]?.updatedAt || 0))
+            .slice(0, keys.length - 12)
+            .forEach((oldKey) => {
+              delete prevLedgers[oldKey];
+            });
+        }
+        return {
+          ...prev,
+          floorLedgers: prevLedgers,
+          lastKnownChatId: anchor.chatId,
+          lastKnownFloor: anchor.floorNum,
         };
       });
     };
@@ -1711,7 +2368,7 @@ export default {
         bridge.notify('info', '诸天群友正在神念传音，请稍候...');
         return;
       }
-      const stat = bridge.getStatData();
+      const stat = readLiveStatDataCompat(bridge);
       const heroName = String(unwrapVal(stat?.主角?.姓名) || '我');
       await dispatchAction({
         kind: 'refresh-bounties',
@@ -1758,7 +2415,7 @@ export default {
         return;
       }
       try {
-        const stat = bridge.getStatData();
+        const stat = readLiveStatDataCompat(bridge);
         const heroName = String(unwrapVal(stat?.主角?.姓名) || '我');
         const heroRealm = String(unwrapVal(stat?.主角?.境界) || '修士').split('（')[0];
         const worldTime = String(unwrapVal(stat?.世界?.当前时间) || '方才');
@@ -1801,27 +2458,33 @@ export default {
           openDetailOrDrawer('packet-detail', { msgId });
           return;
         }
-        const stat = bridge.getStatData();
+        if (isMvuExtraAnalysisRunning(localMvuUpdateLock)) {
+          bridge.notify('warning', 'MVU 正在进行变量解析，请待解析完成后再操作');
+          return;
+        }
+        const stat = readLiveStatDataCompat(bridge);
         const heroName = String(unwrapVal(stat?.主角?.姓名) || '我');
         const rewardItem = String(pkt.rewardItem || '下品灵石');
-        const rewardQty = Math.max(1, Number(pkt.rewardQty || 60));
+        const rewardQty = Math.max(1, Math.floor(Number(pkt.rewardQty || 60)));
         const bonusItem = String(pkt.bonusItem || '');
-        const bonusQty = Math.max(0, Number(pkt.bonusQty || 0));
+        const bonusQty = Math.max(0, Math.floor(Number(pkt.bonusQty || 0)));
 
-        const res = await bridge.mutateStatData((draft) => {
-          if (!draft.主角) draft.主角 = {};
-          if (!draft.主角.储物袋) draft.主角.储物袋 = {};
-          const curMain = Number(draft.主角.储物袋[rewardItem]?.数量 || 0);
-          draft.主角.储物袋[rewardItem] = {
-            描述: draft.主角.储物袋[rewardItem]?.描述 || `来自诸天聊天群「${pkt.packetTitle}」的灵石/灵物`,
-            数量: curMain + rewardQty,
-          };
+        const res = await mutateStatDataCompat(bridge, (draft) => {
+          const curMain = readBagItemQty(draft, rewardItem);
+          writeBagItemQty(
+            draft,
+            rewardItem,
+            curMain + rewardQty,
+            readBagItemDesc(draft, rewardItem) || `来自诸天聊天群「${pkt.packetTitle}」的灵石/灵物`
+          );
           if (bonusItem && bonusQty > 0) {
-            const curBonus = Number(draft.主角.储物袋[bonusItem]?.数量 || 0);
-            draft.主角.储物袋[bonusItem] = {
-              描述: draft.主角.储物袋[bonusItem]?.描述 || `来自诸天聊天群「${pkt.packetTitle}」的附赠灵物`,
-              数量: curBonus + bonusQty,
-            };
+            const curBonus = readBagItemQty(draft, bonusItem);
+            writeBagItemQty(
+              draft,
+              bonusItem,
+              curBonus + bonusQty,
+              readBagItemDesc(draft, bonusItem) || `来自诸天聊天群「${pkt.packetTitle}」的附赠灵物`
+            );
           }
         });
         if (!res?.ok) return;
@@ -1845,16 +2508,25 @@ export default {
         }));
 
         const bagDeltas = { [rewardItem]: -rewardQty };
+        const netBagDeltas = { [rewardItem]: rewardQty };
         if (bonusItem && bonusQty > 0) {
           bagDeltas[bonusItem] = (bagDeltas[bonusItem] || 0) - bonusQty;
+          netBagDeltas[bonusItem] = (netBagDeltas[bonusItem] || 0) + bonusQty;
         }
         recordPendingRefund(
           {
             bagDeltas,
             reopenPacketIds: [msgId],
           },
-          `拆开「${pkt.packetTitle}」，实得 ${gainLabel}`
+          `拆开「${pkt.packetTitle}」，实得 ${gainLabel}`,
+          res.anchor
         );
+        recordFloorLedger({
+          anchor: res.anchor,
+          baseStatBefore: res.baseStatBefore,
+          afterStat: res.statData,
+          netBagDeltas,
+        });
         await dispatchAction({
           kind: 'open-packet',
           packetTitle: pkt.packetTitle,
@@ -1870,13 +2542,17 @@ export default {
 
     // Action: Send Red Packet (deduct real stones or bag item)
     const handleCreateRedPacket = async ({ title, mode, targetName, itemKey, qty }) => {
+      if (isMvuExtraAnalysisRunning(localMvuUpdateLock)) {
+        bridge.notify('warning', 'MVU 正在进行变量解析，请待解析完成后再操作');
+        return false;
+      }
       const cleanQty = Math.floor(Number(qty || 0));
       if (!itemKey || !Number.isFinite(cleanQty) || cleanQty <= 0) {
         bridge.notify('warning', '请输入大于 0 的灵石或灵物数量');
         return false;
       }
       try {
-        const stat = bridge.getStatData();
+        const stat = readLiveStatDataCompat(bridge);
         const available = getBagQty(stat, itemKey);
         if (available < cleanQty) {
           bridge.notify('warning', `储物袋中「${itemKey}」仅有 ${available}，不足 ${cleanQty}`);
@@ -1887,10 +2563,9 @@ export default {
         const worldTime = String(unwrapVal(stat?.世界?.当前时间) || '方才');
         const shortTime = worldTime.split('·').pop()?.trim() || '方才';
 
-        const res = await bridge.mutateStatData((draft) => {
-          if (!draft.主角?.储物袋?.[itemKey]) return;
-          const cur = Number(draft.主角.储物袋[itemKey].数量 || 0);
-          draft.主角.储物袋[itemKey].数量 = cur - cleanQty;
+        const res = await mutateStatDataCompat(bridge, (draft) => {
+          const cur = readBagItemQty(draft, itemKey);
+          writeBagItemQty(draft, itemKey, cur - cleanQty, readBagItemDesc(draft, itemKey));
         });
         if (!res?.ok) return false;
 
@@ -1920,8 +2595,15 @@ export default {
             bagDeltas: { [itemKey]: cleanQty },
             messageIdsAdded: [pktId],
           },
-          `发出${mode === 'exclusive' ? `专属(@${targetName})` : '拼手气'}红包「${cleanTitle}」：${cleanQty} ${itemKey}`
+          `发出${mode === 'exclusive' ? `专属(@${targetName})` : '拼手气'}红包「${cleanTitle}」：${cleanQty} ${itemKey}`,
+          res.anchor
         );
+        recordFloorLedger({
+          anchor: res.anchor,
+          baseStatBefore: res.baseStatBefore,
+          afterStat: res.statData,
+          netBagDeltas: { [itemKey]: -cleanQty },
+        });
         await dispatchAction({
           kind: 'send-packet',
           packetId: pktId,
@@ -1948,7 +2630,7 @@ export default {
         return false;
       }
       try {
-        const stat = bridge.getStatData();
+        const stat = readLiveStatDataCompat(bridge);
         const heroName = String(unwrapVal(stat?.主角?.姓名) || '我');
         const heroRealm = String(unwrapVal(stat?.主角?.境界) || '修士').split('（')[0];
         const worldTime = String(unwrapVal(stat?.世界?.当前时间) || '方才');
@@ -1957,15 +2639,15 @@ export default {
         let grade = '灵品';
         let desc = String(note || '').trim();
         if (category === '器物') {
-          const obj = unwrapVal(stat?.主角?.器物?.[itemName]) || {};
+          const obj = unwrapVal(getStatSectionObject(stat, '器物', false)?.[itemName]) || {};
           grade = String(unwrapVal(obj.等级) || '玄阶法宝');
           if (!desc) desc = String(unwrapVal(obj.描述) || '主角随身祭炼的灵器法宝。');
         } else if (category === '功法') {
-          const obj = unwrapVal(stat?.主角?.功法?.[itemName]) || {};
+          const obj = unwrapVal(getStatSectionObject(stat, '功法', false)?.[itemName]) || {};
           grade = String(unwrapVal(obj.境界) || '珍稀功法');
           if (!desc) desc = String(unwrapVal(obj.描述) || '玄妙非凡的修真法门。');
         } else {
-          const obj = unwrapVal(stat?.主角?.储物袋?.[itemName]) || {};
+          const obj = unwrapVal(getStatBagObject(stat, false)?.[itemName]) || {};
           grade = `存量 ${Number(unwrapVal(obj.数量) || 1)}`;
           if (!desc) desc = String(unwrapVal(obj.描述) || '储物袋珍藏灵物。');
         }
@@ -2011,6 +2693,10 @@ export default {
     // Action: Exchange for a group member's treasure card (full-category routing: 功法 / 储物袋灵物丹药 / 器物)
     const handleBuyTreasureCard = async (msgId) => {
       try {
+        if (isMvuExtraAnalysisRunning(localMvuUpdateLock)) {
+          bridge.notify('warning', 'MVU 正在进行变量解析，请待解析完成后再操作');
+          return false;
+        }
         const st = ensureState();
         const msgs = Array.isArray(st.messages) ? [...st.messages] : [];
         const idx = msgs.findIndex((m) => m.id === msgId);
@@ -2018,9 +2704,9 @@ export default {
         const card = msgs[idx];
         if (card.exchanged || card.isHeroShowcase) return false;
 
-        const stat = bridge.getStatData();
+        const stat = readLiveStatDataCompat(bridge);
         const costStone = String(card.costStone || '上品灵石');
-        const costQty = Math.max(1, Number(card.costQty || 1));
+        const costQty = Math.max(1, Math.floor(Number(card.costQty || 1)));
         if (getBagQty(stat, costStone) < costQty) {
           bridge.notify('warning', `${costStone}不足 ${costQty}，暂无法与${card.sender}易物`);
           return false;
@@ -2032,34 +2718,43 @@ export default {
         const isBagItem = !isArt && /(储物袋|丹药|灵物|灵药|材料|符箓|灵石)/.test(itemKind);
         const grantQty = Math.max(1, Math.floor(Number(card.itemQty || card.qty || 1)));
 
-        const res = await bridge.mutateStatData((draft) => {
-          if (!draft.主角) draft.主角 = {};
-          if (!draft.主角.储物袋) draft.主角.储物袋 = {};
-          draft.主角.储物袋[costStone].数量 = Number(draft.主角.储物袋[costStone]?.数量 || 0) - costQty;
-
-          if (isArt) {
-            if (!draft.主角.功法) draft.主角.功法 = {};
-            draft.主角.功法[itemName] = {
+        const artObj = isArt
+          ? {
               类型: String(card.artifactType || '跨界秘典'),
               境界: String(card.grade || '初窥门径'),
               熟练度: 10,
               描述: String(card.desc || '自诸天聊天群易物所得功法。'),
-            };
+            }
+          : null;
+        const artifactObj =
+          !isArt && !isBagItem
+            ? {
+                等级: String(card.grade || '天阶下品'),
+                类型: String(card.artifactType || '法宝'),
+                损耗度: 0,
+                状态: '完好',
+                描述: String(card.desc || '自诸天聊天群易物所得珍品。'),
+              }
+            : null;
+
+        const res = await mutateStatDataCompat(bridge, (draft) => {
+          const curCost = readBagItemQty(draft, costStone);
+          writeBagItemQty(draft, costStone, curCost - costQty, readBagItemDesc(draft, costStone));
+
+          if (isArt && artObj) {
+            const gongfa = getStatSectionObject(draft, '功法', true);
+            gongfa[itemName] = clonePlainData(artObj);
           } else if (isBagItem) {
-            const curItemQty = Number(draft.主角.储物袋[itemName]?.数量 || 0);
-            draft.主角.储物袋[itemName] = {
-              描述: draft.主角.储物袋[itemName]?.描述 || String(card.desc || '自诸天聊天群易物所得灵物。'),
-              数量: curItemQty + grantQty,
-            };
-          } else {
-            if (!draft.主角.器物) draft.主角.器物 = {};
-            draft.主角.器物[itemName] = {
-              等级: String(card.grade || '天阶下品'),
-              类型: String(card.artifactType || '法宝'),
-              损耗度: 0,
-              状态: '完好',
-              描述: String(card.desc || '自诸天聊天群易物所得珍品。'),
-            };
+            const curItemQty = readBagItemQty(draft, itemName);
+            writeBagItemQty(
+              draft,
+              itemName,
+              curItemQty + grantQty,
+              readBagItemDesc(draft, itemName) || String(card.desc || '自诸天聊天群易物所得灵物。')
+            );
+          } else if (artifactObj) {
+            const artifacts = getStatSectionObject(draft, '器物', true);
+            artifacts[itemName] = clonePlainData(artifactObj);
           }
         });
         if (!res?.ok) return false;
@@ -2067,8 +2762,10 @@ export default {
         msgs[idx] = { ...card, exchanged: true };
         bridge.setWidgetState((prev) => ({ ...prev, messages: msgs }));
         const bagDeltas = { [costStone]: costQty };
+        const netBagDeltas = { [costStone]: -costQty };
         if (isBagItem) {
           bagDeltas[itemName] = (bagDeltas[itemName] || 0) - grantQty;
+          netBagDeltas[itemName] = (netBagDeltas[itemName] || 0) + grantQty;
         }
         const categoryLabel = isArt ? '功法' : isBagItem ? '灵物' : '器物';
         const targetLabel = isArt ? '主角功法栏' : isBagItem ? '主角储物袋' : '主角器物栏';
@@ -2079,8 +2776,17 @@ export default {
             removedArts: isArt ? [itemName] : [],
             revertTreasureIds: [msgId],
           },
-          `花费 ${costQty} ${costStone} 购入${categoryLabel}「${itemName}」${isBagItem && grantQty > 1 ? ` ×${grantQty}` : ''}`
+          `花费 ${costQty} ${costStone} 购入${categoryLabel}「${itemName}」${isBagItem && grantQty > 1 ? ` ×${grantQty}` : ''}`,
+          res.anchor
         );
+        recordFloorLedger({
+          anchor: res.anchor,
+          baseStatBefore: res.baseStatBefore,
+          afterStat: res.statData,
+          netBagDeltas,
+          grantedArtifacts: artifactObj ? { [itemName]: artifactObj } : {},
+          grantedArts: artObj ? { [itemName]: artObj } : {},
+        });
         await dispatchAction({
           kind: 'trade-treasure',
           seller: card.sender,
@@ -2101,12 +2807,16 @@ export default {
     // Action: Complete World Bounty (full-category reward ledger & rollback parity)
     const handleCompleteBounty = async (bountyId) => {
       try {
+        if (isMvuExtraAnalysisRunning(localMvuUpdateLock)) {
+          bridge.notify('warning', 'MVU 正在进行变量解析，请待解析完成后再操作');
+          return;
+        }
         const st = ensureState();
         const bounties = Array.isArray(st.bounties) ? [...st.bounties] : [];
         const idx = bounties.findIndex((b) => b.id === bountyId);
         if (idx < 0 || bounties[idx].done) return;
         const b = bounties[idx];
-        const stat = bridge.getStatData();
+        const stat = readLiveStatDataCompat(bridge);
 
         if (getBagQty(stat, b.costItem) < b.costQty) {
           bridge.notify('warning', `储物袋「${b.costItem}」不足 ${b.costQty}，无法交付悬赏`);
@@ -2122,42 +2832,53 @@ export default {
           Boolean(rewardName) &&
           !(hasExplicitStone && rewardName === String(b.rewardStone).trim());
         const bagRewardQty = Math.max(1, Math.floor(Number(b.rewardQty || 1)));
+        const rewardArtifactObj =
+          rewardKind === '器物' && rewardName
+            ? {
+                等级: '地阶上品',
+                类型: '群易灵宝',
+                损耗度: 0,
+                状态: '完好',
+                描述: b.rewardDesc || `群悬赏报酬（${b.publisher}）`,
+              }
+            : null;
+        const rewardArtObj =
+          rewardKind === '功法' && rewardName
+            ? {
+                类型: '跨界秘典',
+                境界: '初窥门径',
+                熟练度: 12,
+                描述: b.rewardDesc || `群悬赏报酬（${b.publisher}）`,
+              }
+            : null;
 
-        const res = await bridge.mutateStatData((draft) => {
-          if (!draft.主角) draft.主角 = {};
-          if (!draft.主角.储物袋) draft.主角.储物袋 = {};
-          draft.主角.储物袋[b.costItem].数量 = Number(draft.主角.储物袋[b.costItem]?.数量 || 0) - b.costQty;
+        const res = await mutateStatDataCompat(bridge, (draft) => {
+          const curCost = readBagItemQty(draft, b.costItem);
+          writeBagItemQty(draft, b.costItem, curCost - b.costQty, readBagItemDesc(draft, b.costItem));
 
           if (hasExplicitStone) {
-            const curS = Number(draft.主角.储物袋[b.rewardStone]?.数量 || 0);
-            draft.主角.储物袋[b.rewardStone] = {
-              描述: draft.主角.储物袋[b.rewardStone]?.描述 || `群悬赏报酬（${b.publisher}）`,
-              数量: curS + Number(b.rewardStoneQty),
-            };
+            const curS = readBagItemQty(draft, b.rewardStone);
+            writeBagItemQty(
+              draft,
+              b.rewardStone,
+              curS + Number(b.rewardStoneQty),
+              readBagItemDesc(draft, b.rewardStone) || `群悬赏报酬（${b.publisher}）`
+            );
           }
-          if (rewardKind === '器物' && rewardName) {
-            if (!draft.主角.器物) draft.主角.器物 = {};
-            draft.主角.器物[rewardName] = {
-              等级: '地阶上品',
-              类型: '群易灵宝',
-              损耗度: 0,
-              状态: '完好',
-              描述: b.rewardDesc || `群悬赏报酬（${b.publisher}）`,
-            };
-          } else if (rewardKind === '功法' && rewardName) {
-            if (!draft.主角.功法) draft.主角.功法 = {};
-            draft.主角.功法[rewardName] = {
-              类型: '跨界秘典',
-              境界: '初窥门径',
-              熟练度: 12,
-              描述: b.rewardDesc || `群悬赏报酬（${b.publisher}）`,
-            };
+          if (rewardArtifactObj) {
+            const artifacts = getStatSectionObject(draft, '器物', true);
+            artifacts[rewardName] = clonePlainData(rewardArtifactObj);
+          } else if (rewardArtObj) {
+            const gongfa = getStatSectionObject(draft, '功法', true);
+            gongfa[rewardName] = clonePlainData(rewardArtObj);
           } else if (shouldGrantBagReward) {
-            const curBag = Number(draft.主角.储物袋[rewardName]?.数量 || 0);
-            draft.主角.储物袋[rewardName] = {
-              描述: draft.主角.储物袋[rewardName]?.描述 || b.rewardDesc || `群悬赏报酬（${b.publisher}）`,
-              数量: curBag + bagRewardQty,
-            };
+            const curBag = readBagItemQty(draft, rewardName);
+            writeBagItemQty(
+              draft,
+              rewardName,
+              curBag + bagRewardQty,
+              readBagItemDesc(draft, rewardName) || b.rewardDesc || `群悬赏报酬（${b.publisher}）`
+            );
           }
         });
         if (!res?.ok) return;
@@ -2171,22 +2892,34 @@ export default {
         }));
 
         const bagDeltas = { [b.costItem]: b.costQty };
+        const netBagDeltas = { [b.costItem]: -b.costQty };
         if (hasExplicitStone) {
           bagDeltas[b.rewardStone] = (bagDeltas[b.rewardStone] || 0) - Number(b.rewardStoneQty);
+          netBagDeltas[b.rewardStone] = (netBagDeltas[b.rewardStone] || 0) + Number(b.rewardStoneQty);
         }
         if (shouldGrantBagReward) {
           bagDeltas[rewardName] = (bagDeltas[rewardName] || 0) - bagRewardQty;
+          netBagDeltas[rewardName] = (netBagDeltas[rewardName] || 0) + bagRewardQty;
         }
         recordPendingRefund(
           {
             bagDeltas,
-            removedArtifacts: rewardKind === '器物' && rewardName ? [rewardName] : [],
-            removedArts: rewardKind === '功法' && rewardName ? [rewardName] : [],
+            removedArtifacts: rewardArtifactObj ? [rewardName] : [],
+            removedArts: rewardArtObj ? [rewardName] : [],
             pointsDelta: -ptsGain,
             revertBountyIds: [bountyId],
           },
-          `交付${b.publisher}悬赏「${b.title}」，获「${rewardName || b.rewardStone}」+${ptsGain} 群积分`
+          `交付${b.publisher}悬赏「${b.title}」，获「${rewardName || b.rewardStone}」+${ptsGain} 群积分`,
+          res.anchor
         );
+        recordFloorLedger({
+          anchor: res.anchor,
+          baseStatBefore: res.baseStatBefore,
+          afterStat: res.statData,
+          netBagDeltas,
+          grantedArtifacts: rewardArtifactObj ? { [rewardName]: rewardArtifactObj } : {},
+          grantedArts: rewardArtObj ? { [rewardName]: rewardArtObj } : {},
+        });
         await dispatchAction({
           kind: 'bounty',
           publisher: b.publisher,
@@ -2204,21 +2937,25 @@ export default {
     // Action: Daily Group Sign-in (keyed to 世界.当前时间)
     const handleSignIn = async () => {
       try {
+        if (isMvuExtraAnalysisRunning(localMvuUpdateLock)) {
+          bridge.notify('warning', 'MVU 正在进行变量解析，请待解析完成后再操作');
+          return;
+        }
         const st = ensureState();
-        const stat = bridge.getStatData();
+        const stat = readLiveStatDataCompat(bridge);
         const worldTime = String(unwrapVal(stat?.世界?.当前时间) || '玄天历 · 默认时辰');
         if (st.lastSignInTime === worldTime) {
           bridge.notify('info', '当前时辰已签到，可在左栏推进修真历后再次签到');
           return;
         }
-        const res = await bridge.mutateStatData((draft) => {
-          if (!draft.主角) draft.主角 = {};
-          if (!draft.主角.储物袋) draft.主角.储物袋 = {};
-          const cur = Number(draft.主角.储物袋['下品灵石']?.数量 || 0);
-          draft.主角.储物袋['下品灵石'] = {
-            描述: draft.主角.储物袋['下品灵石']?.描述 || '修真界基础流通灵石',
-            数量: cur + 60,
-          };
+        const res = await mutateStatDataCompat(bridge, (draft) => {
+          const cur = readBagItemQty(draft, '下品灵石');
+          writeBagItemQty(
+            draft,
+            '下品灵石',
+            cur + 60,
+            readBagItemDesc(draft, '下品灵石') || '修真界基础流通灵石'
+          );
         });
         if (!res?.ok) return;
 
@@ -2234,8 +2971,15 @@ export default {
             pointsDelta: -35,
             restoreSignInTime: prevStamp,
           },
-          `完成群签到（${worldTime}），获得 60 下品灵石 + 35 群积分`
+          `完成群签到（${worldTime}），获得 60 下品灵石 + 35 群积分`,
+          res.anchor
         );
+        recordFloorLedger({
+          anchor: res.anchor,
+          baseStatBefore: res.baseStatBefore,
+          afterStat: res.statData,
+          netBagDeltas: { 下品灵石: 60 },
+        });
         await dispatchAction({
           kind: 'signin',
           worldTime,
@@ -2251,30 +2995,34 @@ export default {
     // Action: Redeem Points Shop Item
     const handleRedeemPoints = async (itemSpec) => {
       try {
+        if (isMvuExtraAnalysisRunning(localMvuUpdateLock)) {
+          bridge.notify('warning', 'MVU 正在进行变量解析，请待解析完成后再操作');
+          return;
+        }
         const st = ensureState();
         if (Number(st.points || 0) < itemSpec.costPoints) {
           bridge.notify('warning', `群积分不足 ${itemSpec.costPoints}，请先签到或交付群悬赏`);
           return;
         }
-        const res = await bridge.mutateStatData((draft) => {
-          if (!draft.主角) draft.主角 = {};
-          if (itemSpec.kind === '功法') {
-            if (!draft.主角.功法) draft.主角.功法 = {};
-            draft.主角.功法[itemSpec.name] = {
-              类型: '神识心法',
-              境界: '初窥门径',
-              熟练度: 10,
-              描述: itemSpec.desc,
-            };
+        const redeemedArtObj =
+          itemSpec.kind === '功法'
+            ? {
+                类型: '神识心法',
+                境界: '初窥门径',
+                熟练度: 10,
+                描述: itemSpec.desc,
+              }
+            : null;
+        const key = itemSpec.stoneKey || itemSpec.name;
+        const addQty = Math.max(1, Math.floor(Number(itemSpec.qty || 1)));
+
+        const res = await mutateStatDataCompat(bridge, (draft) => {
+          if (redeemedArtObj) {
+            const gongfa = getStatSectionObject(draft, '功法', true);
+            gongfa[itemSpec.name] = clonePlainData(redeemedArtObj);
           } else {
-            if (!draft.主角.储物袋) draft.主角.储物袋 = {};
-            const key = itemSpec.stoneKey || itemSpec.name;
-            const addQty = Number(itemSpec.qty || 1);
-            const cur = Number(draft.主角.储物袋[key]?.数量 || 0);
-            draft.主角.储物袋[key] = {
-              描述: draft.主角.储物袋[key]?.描述 || itemSpec.desc,
-              数量: cur + addQty,
-            };
+            const cur = readBagItemQty(draft, key);
+            writeBagItemQty(draft, key, cur + addQty, readBagItemDesc(draft, key) || itemSpec.desc);
           }
         });
         if (!res?.ok) return;
@@ -2283,16 +3031,22 @@ export default {
           ...prev,
           points: Math.max(0, Number(prev?.points || 0) - itemSpec.costPoints),
         }));
-        const key = itemSpec.stoneKey || itemSpec.name;
-        const addQty = Number(itemSpec.qty || 1);
         recordPendingRefund(
           {
-            bagDeltas: itemSpec.kind === '功法' ? {} : { [key]: -addQty },
-            removedArts: itemSpec.kind === '功法' ? [itemSpec.name] : [],
+            bagDeltas: redeemedArtObj ? {} : { [key]: -addQty },
+            removedArts: redeemedArtObj ? [itemSpec.name] : [],
             pointsDelta: itemSpec.costPoints,
           },
-          `消耗 ${itemSpec.costPoints} 群积分兑换「${itemSpec.name}」`
+          `消耗 ${itemSpec.costPoints} 群积分兑换「${itemSpec.name}」`,
+          res.anchor
         );
+        recordFloorLedger({
+          anchor: res.anchor,
+          baseStatBefore: res.baseStatBefore,
+          afterStat: res.statData,
+          netBagDeltas: redeemedArtObj ? {} : { [key]: addQty },
+          grantedArts: redeemedArtObj ? { [itemSpec.name]: redeemedArtObj } : {},
+        });
         bridge.notify('success', `已兑换「${itemSpec.name}」并同步至主角面板`);
         refreshAllViews();
       } catch (err) {
@@ -2302,7 +3056,7 @@ export default {
 
     // Build reusable sub-panel DOM (used BOTH in narrow-view openSubModal AND Big-Screen right inner drawer!)
     const renderSubPanelContent = (containerEl, panelSpec, onDone) => {
-      const stat = bridge.getStatData();
+      const stat = readLiveStatDataCompat(bridge);
       const st = ensureState();
       const bag = unwrapVal(stat?.主角?.储物袋) || {};
       const artifacts = unwrapVal(stat?.主角?.器物) || {};
@@ -3109,7 +3863,7 @@ export default {
     const renderBigScreenView = () => {
       if (!bigScreenBodyEl) return;
       const st = ensureState();
-      const stat = bridge.getStatData();
+      const stat = readLiveStatDataCompat(bridge);
       const members = getAllRosterMembers(stat);
       const worldTime = String(unwrapVal(stat?.世界?.当前时间) || '未知时辰');
       const signed = st.lastSignInTime === worldTime;
@@ -3243,7 +3997,7 @@ export default {
     // Narrow 380px / Mobile Inline View
     const renderInlineView = () => {
       const st = ensureState();
-      const stat = bridge.getStatData();
+      const stat = readLiveStatDataCompat(bridge);
       const modeClass = resolveIsMobile() ? 'is-mobile-mode' : 'is-desktop-mode';
       const seal = resolveGroupSealText(stat);
       const outputMode = getHostOutputMode();
@@ -3268,16 +4022,533 @@ export default {
       bindCommonInteractions(rootEl);
     };
 
+    // --- MVU & Host Reprocess Atomic Ledger Guard Lifecycle ---
+    const clearMvuLockSafetyTimer = () => {
+      if (mvuLockSafetyTimer !== null) {
+        clearTimeout(mvuLockSafetyTimer);
+        mvuLockSafetyTimer = null;
+      }
+    };
+
+    const setLocalMvuLock = (locked) => {
+      localMvuUpdateLock = Boolean(locked);
+      clearMvuLockSafetyTimer();
+      if (localMvuUpdateLock) {
+        mvuLockSafetyTimer = setTimeout(() => {
+          mvuLockSafetyTimer = null;
+          localMvuUpdateLock = false;
+        }, 180000);
+      }
+    };
+
+    const clearMvuVerifyTimer = () => {
+      if (mvuVerifyTimer !== null) {
+        clearTimeout(mvuVerifyTimer);
+        mvuVerifyTimer = null;
+      }
+    };
+
+    const resolveReprocessTargetFloor = (detail) => {
+      const rt = resolveHostRuntime();
+      const st = bridge.getWidgetState() || {};
+      const chatId =
+        String(
+          detail?.chatId || rt.stCtx?.chatId || rt.stCtx?.characterId || st.lastKnownChatId || 'default'
+        ).trim() || 'default';
+      if (detail && detail.messageId !== undefined && detail.messageId !== null && detail.messageId !== '') {
+        const explicitFloor = Number(detail.messageId);
+        if (Number.isFinite(explicitFloor)) {
+          const f = Math.max(0, Math.floor(explicitFloor));
+          const msg = Array.isArray(rt.stCtx?.chat) ? rt.stCtx.chat[f] : null;
+          const swipeId = Number.isInteger(detail.swipeId)
+            ? detail.swipeId
+            : Number.isInteger(msg?.swipe_id)
+              ? msg.swipe_id
+              : 0;
+          return { chatId, floorNum: f, swipeId, scopedKey: `${chatId}::${f}` };
+        }
+      }
+      if (rt.stCtx && Array.isArray(rt.stCtx.chat) && rt.stCtx.chat.length > 0) {
+        for (let i = rt.stCtx.chat.length - 1; i >= 0; i -= 1) {
+          const msg = rt.stCtx.chat[i];
+          if (!msg || msg.is_system || msg.is_user) continue;
+          const swipeId = Number.isInteger(msg.swipe_id) ? msg.swipe_id : 0;
+          return { chatId, floorNum: i, swipeId, scopedKey: `${chatId}::${i}` };
+        }
+        const lastIdx = rt.stCtx.chat.length - 1;
+        const lastMsg = rt.stCtx.chat[lastIdx];
+        return {
+          chatId,
+          floorNum: lastIdx,
+          swipeId: Number.isInteger(lastMsg?.swipe_id) ? lastMsg.swipe_id : 0,
+          scopedKey: `${chatId}::${lastIdx}`,
+        };
+      }
+      const fallbackFloor = Number.isFinite(Number(st.lastKnownFloor))
+        ? Math.max(0, Math.floor(Number(st.lastKnownFloor)))
+        : 0;
+      return { chatId, floorNum: fallbackFloor, swipeId: 0, scopedKey: `${chatId}::${fallbackFloor}` };
+    };
+
+    const getMatchingLedgerForTarget = (target) => {
+      if (!target) return null;
+      const st = bridge.getWidgetState() || {};
+      const ledger = st?.floorLedgers?.[target.scopedKey];
+      if (!ledger) return null;
+      if (Number(ledger.floorNum) !== Number(target.floorNum)) return null;
+      if (Number(ledger.swipeId) !== Number(target.swipeId)) return null;
+      return ledger;
+    };
+
+    const syncHostBridgeFromPersistedStat = async (persistedStat, ledger) => {
+      if (!persistedStat || !ledger || typeof bridge?.mutateStatData !== 'function') return;
+      const bagKeys = new Set(Object.keys(ledger.netBagDeltas || {}));
+      const artifactKeys = new Set(Object.keys(ledger.grantedArtifacts || {}));
+      const artKeys = new Set(Object.keys(ledger.grantedArts || {}));
+      if (bagKeys.size === 0 && artifactKeys.size === 0 && artKeys.size === 0) return;
+      try {
+        await bridge.mutateStatData((draft) => {
+          applyTargetSectionDiff(draft, persistedStat, bagKeys, artifactKeys, artKeys);
+        });
+      } catch (err) {
+        console.warn('[xiuzhen-chat-group] host bridge sync after reprocess failed:', err);
+      }
+    };
+
+    // Strict exact-floor post-verification: reads ONLY { type: 'message', message_id: origin.floorNum }, NEVER falls back to floor - 1!
+    const verifyExactFloorLedger = async (origin, attempt = 0) => {
+      if (!origin) return;
+      const rt = resolveHostRuntime();
+      const ledger = getMatchingLedgerForTarget(origin);
+      if (!ledger) {
+        if (mvuUpdateOrigin === origin) mvuUpdateOrigin = null;
+        passiveUpdateViews();
+        return;
+      }
+
+      if (!rt.mvu || typeof rt.mvu.getMvuData !== 'function') {
+        if (mvuUpdateOrigin === origin) mvuUpdateOrigin = null;
+        passiveUpdateViews();
+        return;
+      }
+
+      const exactScope = { type: 'message', message_id: origin.floorNum };
+      let exactMvu = null;
+      try {
+        exactMvu = rt.mvu.getMvuData(exactScope);
+      } catch (err) {
+        console.warn('[xiuzhen-chat-group] exact floor verify getMvuData failed:', err);
+      }
+
+      const persistedStat = unwrapMvuVal(exactMvu?.stat_data);
+      if (!persistedStat || typeof persistedStat !== 'object' || !unwrapMvuVal(persistedStat.主角)) {
+        // Exact floor is still in transient unset/flush window -> retry up to 2 times, NEVER write to floor - 1!
+        if (attempt < 2) {
+          clearMvuVerifyTimer();
+          const delayMs = attempt === 0 ? 120 : 260;
+          mvuVerifyTimer = setTimeout(() => {
+            mvuVerifyTimer = null;
+            void verifyExactFloorLedger(origin, attempt + 1);
+          }, delayMs);
+        } else {
+          if (mvuUpdateOrigin === origin) mvuUpdateOrigin = null;
+        }
+        return;
+      }
+
+      if (origin.mode === 'with-ledger') {
+        // Incremental repair path: NEVER replay netBagDeltas! Shift expectedBag if persisted qty changed.
+        const shiftedExpected = { ...(ledger.expectedBag || {}) };
+        const shiftedBase = { ...(ledger.baseBag || {}) };
+        let shifted = false;
+        for (const [k, deltaRaw] of Object.entries(ledger.netBagDeltas || {})) {
+          const delta = Math.trunc(Number(deltaRaw || 0));
+          if (!delta) continue;
+          const liveQty = readBagItemQty(persistedStat, k);
+          if (liveQty !== Number(shiftedExpected[k] ?? 0)) {
+            shiftedExpected[k] = liveQty;
+            shiftedBase[k] = Math.max(0, liveQty - delta);
+            shifted = true;
+          }
+        }
+        if (shifted) {
+          bridge.setWidgetState((prev) => {
+            const nextLedgers = { ...(prev?.floorLedgers || {}) };
+            if (nextLedgers[origin.scopedKey]) {
+              nextLedgers[origin.scopedKey] = {
+                ...nextLedgers[origin.scopedKey],
+                baseBag: shiftedBase,
+                expectedBag: shiftedExpected,
+                updatedAt: Date.now(),
+              };
+            }
+            return { ...prev, floorLedgers: nextLedgers };
+          });
+          await syncHostBridgeFromPersistedStat(persistedStat, ledger);
+        }
+        if (mvuUpdateOrigin === origin) mvuUpdateOrigin = null;
+        passiveUpdateViews();
+        return;
+      }
+
+      // origin.mode === 'wiped-base'
+      if (!origin.mergedInMemory && !statMatchesLedger(persistedStat, ledger)) {
+        // Fallback when reprocess bypassed ended_for_zod: apply once strictly to exact floorNum (NEVER floor - 1!)
+        const nextMvu = clonePlainData(exactMvu);
+        const mergeRes = applyLedgerToStatDataInPlace(nextMvu.stat_data, ledger);
+        if (mergeRes.changed) {
+          if (nextMvu.schema === undefined) {
+            nextMvu.schema = '没有用别管这个';
+          }
+          try {
+            if (typeof rt.mvu.replaceMvuData === 'function') {
+              await rt.mvu.replaceMvuData(nextMvu, exactScope);
+              if (shouldSyncToChatVariables(rt.stCtx)) {
+                const chatMvu = clonePlainData(rt.mvu.getMvuData({ type: 'chat' }) || {});
+                if (!chatMvu.stat_data || typeof chatMvu.stat_data !== 'object') {
+                  chatMvu.stat_data = clonePlainData(nextMvu.stat_data);
+                } else {
+                  applyTargetSectionDiff(
+                    chatMvu.stat_data,
+                    nextMvu.stat_data,
+                    new Set(Object.keys(ledger.netBagDeltas || {})),
+                    new Set(Object.keys(ledger.grantedArtifacts || {})),
+                    new Set(Object.keys(ledger.grantedArts || {}))
+                  );
+                }
+                if (chatMvu.schema === undefined) chatMvu.schema = nextMvu.schema;
+                await rt.mvu.replaceMvuData(chatMvu, { type: 'chat' });
+              }
+            }
+          } catch (err) {
+            console.warn('[xiuzhen-chat-group] exact floor fallback merge write failed:', err);
+          }
+          origin.mergedInMemory = true;
+          bridge.setWidgetState((prev) => {
+            const nextLedgers = { ...(prev?.floorLedgers || {}) };
+            if (nextLedgers[origin.scopedKey]) {
+              nextLedgers[origin.scopedKey] = {
+                ...nextLedgers[origin.scopedKey],
+                expectedBag: mergeRes.nextExpectedBag,
+                updatedAt: Date.now(),
+              };
+            }
+            const nextLogs = Array.isArray(prev?.inboxLogs) ? [...prev.inboxLogs] : [];
+            nextLogs.unshift({
+              id: `mvu_guard_${Date.now()}`,
+              time: '护账',
+              text: `楼层 #${origin.floorNum} 变量重算已完成群资产护账核验`,
+            });
+            return { ...prev, floorLedgers: nextLedgers, inboxLogs: nextLogs.slice(0, 24) };
+          });
+          await syncHostBridgeFromPersistedStat(nextMvu.stat_data, ledger);
+        }
+      } else {
+        await syncHostBridgeFromPersistedStat(persistedStat, ledger);
+      }
+
+      if (mvuUpdateOrigin === origin) mvuUpdateOrigin = null;
+      passiveUpdateViews();
+    };
+
+    const scheduleExactFloorVerify = (origin, delayMs = 120) => {
+      clearMvuVerifyTimer();
+      mvuVerifyTimer = setTimeout(() => {
+        mvuVerifyTimer = null;
+        void verifyExactFloorLedger(origin, 0);
+      }, delayMs);
+    };
+
+    const handleHostReprocessStart = (ev) => {
+      if (handledCustomEvents && ev && typeof ev === 'object') {
+        if (handledCustomEvents.has(ev)) return;
+        handledCustomEvents.add(ev);
+      }
+      setLocalMvuLock(true);
+      clearMvuVerifyTimer();
+      const target = resolveReprocessTargetFloor(ev?.detail || null);
+      const ledger = getMatchingLedgerForTarget(target);
+      if (ledger) {
+        mvuUpdateOrigin = {
+          scopedKey: target.scopedKey,
+          floorNum: target.floorNum,
+          swipeId: target.swipeId,
+          mode: 'wiped-base',
+          mergedInMemory: false,
+          hostReprocessActive: true,
+        };
+      } else {
+        mvuUpdateOrigin = null;
+      }
+    };
+
+    const handleHostReprocessDone = (ev) => {
+      if (handledCustomEvents && ev && typeof ev === 'object') {
+        if (handledCustomEvents.has(ev)) return;
+        handledCustomEvents.add(ev);
+      }
+      setLocalMvuLock(false);
+      const target = resolveReprocessTargetFloor(ev?.detail || null);
+      const activeOrigin =
+        mvuUpdateOrigin &&
+        mvuUpdateOrigin.scopedKey === target.scopedKey &&
+        Number(mvuUpdateOrigin.swipeId) === Number(target.swipeId)
+          ? mvuUpdateOrigin
+          : getMatchingLedgerForTarget(target)
+            ? {
+                scopedKey: target.scopedKey,
+                floorNum: target.floorNum,
+                swipeId: target.swipeId,
+                mode: 'wiped-base',
+                mergedInMemory: false,
+                hostReprocessActive: false,
+              }
+            : null;
+      if (activeOrigin) {
+        activeOrigin.hostReprocessActive = false;
+        clearMvuVerifyTimer();
+        void verifyExactFloorLedger(activeOrigin, 0);
+      } else {
+        passiveUpdateViews();
+      }
+    };
+
+    const handleMvuUpdateStarted = (varsObj) => {
+      setLocalMvuLock(true);
+      clearMvuVerifyTimer();
+      // If host reprocess start already pinned the exact floor, refine its mode using varsObj
+      if (mvuUpdateOrigin && mvuUpdateOrigin.hostReprocessActive) {
+        const ledger = getMatchingLedgerForTarget(mvuUpdateOrigin);
+        if (ledger && varsObj?.stat_data && statMatchesLedger(varsObj.stat_data, ledger)) {
+          mvuUpdateOrigin.mode = 'with-ledger';
+        } else {
+          mvuUpdateOrigin.mode = 'wiped-base';
+        }
+        return;
+      }
+      const target = resolveReprocessTargetFloor(null);
+      const ledger = getMatchingLedgerForTarget(target);
+      if (!ledger) {
+        mvuUpdateOrigin = null;
+        return;
+      }
+      const startedWithLedger = Boolean(varsObj?.stat_data && statMatchesLedger(varsObj.stat_data, ledger));
+      mvuUpdateOrigin = {
+        scopedKey: target.scopedKey,
+        floorNum: target.floorNum,
+        swipeId: target.swipeId,
+        mode: startedWithLedger ? 'with-ledger' : 'wiped-base',
+        mergedInMemory: false,
+        hostReprocessActive: false,
+      };
+    };
+
+    const handleMvuEndedForZod = (varsObj, startVarsObj) => {
+      if (!mvuUpdateOrigin?.hostReprocessActive) {
+        setLocalMvuLock(false);
+      }
+      let origin = mvuUpdateOrigin;
+      if (!origin) {
+        const target = resolveReprocessTargetFloor(null);
+        const ledger = getMatchingLedgerForTarget(target);
+        if (!ledger) {
+          passiveUpdateViews();
+          return;
+        }
+        const startHadLedger = Boolean(startVarsObj?.stat_data && statMatchesLedger(startVarsObj.stat_data, ledger));
+        origin = {
+          scopedKey: target.scopedKey,
+          floorNum: target.floorNum,
+          swipeId: target.swipeId,
+          mode: startHadLedger ? 'with-ledger' : 'wiped-base',
+          mergedInMemory: false,
+          hostReprocessActive: false,
+        };
+        mvuUpdateOrigin = origin;
+      }
+
+      const ledger = getMatchingLedgerForTarget(origin);
+      if (!ledger) {
+        mvuUpdateOrigin = null;
+        passiveUpdateViews();
+        return;
+      }
+
+      if (
+        origin.mode === 'wiped-base' &&
+        !origin.mergedInMemory &&
+        varsObj &&
+        typeof varsObj === 'object' &&
+        varsObj.stat_data &&
+        typeof varsObj.stat_data === 'object'
+      ) {
+        // Atomic in-memory merge BEFORE upstream cn(e) or host Mvu.replaceMvuData persists to disk!
+        const mergeRes = applyLedgerToStatDataInPlace(varsObj.stat_data, ledger);
+        if (varsObj.schema === undefined) {
+          varsObj.schema = '没有用别管这个';
+        }
+        if (mergeRes.changed) {
+          origin.mergedInMemory = true;
+          bridge.setWidgetState((prev) => {
+            const nextLedgers = { ...(prev?.floorLedgers || {}) };
+            if (nextLedgers[origin.scopedKey]) {
+              nextLedgers[origin.scopedKey] = {
+                ...nextLedgers[origin.scopedKey],
+                expectedBag: mergeRes.nextExpectedBag,
+                updatedAt: Date.now(),
+              };
+            }
+            const nextLogs = Array.isArray(prev?.inboxLogs) ? [...prev.inboxLogs] : [];
+            nextLogs.unshift({
+              id: `mvu_atomic_${Date.now()}`,
+              time: '护账',
+              text: `楼层 #${origin.floorNum} 重算变量已原子合入本层群资产`,
+            });
+            return { ...prev, floorLedgers: nextLedgers, inboxLogs: nextLogs.slice(0, 24) };
+          });
+        }
+      }
+
+      // Schedule exact-floor post-verification (waits for done/ended event, with short safety fallback)
+      scheduleExactFloorVerify(origin, origin.hostReprocessActive ? 260 : 120);
+    };
+
+    const handleMvuUpdateEnded = () => {
+      if (!mvuUpdateOrigin?.hostReprocessActive) {
+        setLocalMvuLock(false);
+      }
+      if (mvuUpdateOrigin && !mvuUpdateOrigin.hostReprocessActive) {
+        const origin = mvuUpdateOrigin;
+        clearMvuVerifyTimer();
+        void verifyExactFloorLedger(origin, 0);
+      }
+    };
+
+    const handleMvuInitialized = () => {
+      setLocalMvuLock(false);
+      passiveUpdateViews();
+    };
+
+    const ensureRuntimeListenersBound = () => {
+      const rt = resolveHostRuntime();
+      // 1) Bind CustomEvents for host '重新处理变量' handshake (deduped via WeakSet across window/document)
+      if (!boundCustomEvents) {
+        boundCustomEvents = true;
+        const targets = [];
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          targets.push(window);
+        }
+        if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+          targets.push(document);
+        }
+        if (
+          rt.hostWin &&
+          rt.hostWin !== (typeof window !== 'undefined' ? window : null) &&
+          typeof rt.hostWin.addEventListener === 'function'
+        ) {
+          targets.push(rt.hostWin);
+        }
+        for (const t of targets) {
+          t.addEventListener('daoyuan:reprocess-variables-start', handleHostReprocessStart);
+          t.addEventListener('daoyuan:reprocess-variables-done', handleHostReprocessDone);
+          runtimeUnsubscribers.push(() => {
+            t.removeEventListener('daoyuan:reprocess-variables-start', handleHostReprocessStart);
+            t.removeEventListener('daoyuan:reprocess-variables-done', handleHostReprocessDone);
+          });
+        }
+      }
+
+      // 2) Bind MVU lifecycle events via TavernHelper.eventOn (or stCtx.eventSource.on fallback)
+      const hasTh = typeof rt.th?.eventOn === 'function';
+      const hasEs = typeof rt.stCtx?.eventSource?.on === 'function';
+      const nextKey = hasTh ? 'th' : hasEs ? 'es' : '';
+      if (!nextKey || boundMvuChannelKey === nextKey) return;
+      boundMvuChannelKey = nextKey;
+
+      const initEvents = Array.from(
+        new Set(
+          [
+            rt.mvu?.events?.VARIABLE_INITIALIZED,
+            'mag_variable_initialized',
+            'mag_variable_initiailized',
+          ].filter(Boolean)
+        )
+      );
+      const startEvents = Array.from(
+        new Set([rt.mvu?.events?.VARIABLE_UPDATE_STARTED, 'mag_variable_update_started'].filter(Boolean))
+      );
+      const zodEndEvents = Array.from(
+        new Set(['mag_variable_update_ended_for_zod'].filter(Boolean))
+      );
+      const endEvents = Array.from(
+        new Set([rt.mvu?.events?.VARIABLE_UPDATE_ENDED, 'mag_variable_update_ended'].filter(Boolean))
+      );
+
+      const subscribeEvent = (evtName, handler) => {
+        if (hasTh) {
+          const handle = rt.th.eventOn(evtName, handler);
+          runtimeUnsubscribers.push(() => {
+            try {
+              if (typeof handle?.stop === 'function') handle.stop();
+              else if (typeof rt.th.eventRemoveListener === 'function') {
+                rt.th.eventRemoveListener(evtName, handler);
+              }
+            } catch (err) {
+              console.warn('[xiuzhen-chat-group] eventOn cleanup failed:', err);
+            }
+          });
+        } else if (hasEs) {
+          rt.stCtx.eventSource.on(evtName, handler);
+          runtimeUnsubscribers.push(() => {
+            try {
+              if (typeof rt.stCtx.eventSource.removeListener === 'function') {
+                rt.stCtx.eventSource.removeListener(evtName, handler);
+              } else if (typeof rt.stCtx.eventSource.off === 'function') {
+                rt.stCtx.eventSource.off(evtName, handler);
+              }
+            } catch (err) {
+              console.warn('[xiuzhen-chat-group] eventSource cleanup failed:', err);
+            }
+          });
+        }
+      };
+
+      initEvents.forEach((evtName) => subscribeEvent(evtName, handleMvuInitialized));
+      startEvents.forEach((evtName) => subscribeEvent(evtName, handleMvuUpdateStarted));
+      zodEndEvents.forEach((evtName) => subscribeEvent(evtName, handleMvuEndedForZod));
+      endEvents.forEach((evtName) => subscribeEvent(evtName, handleMvuUpdateEnded));
+    };
+
+    const unbindRuntimeListeners = () => {
+      clearMvuLockSafetyTimer();
+      clearMvuVerifyTimer();
+      localMvuUpdateLock = false;
+      mvuUpdateOrigin = null;
+      boundMvuChannelKey = '';
+      boundCustomEvents = false;
+      while (runtimeUnsubscribers.length > 0) {
+        const unsub = runtimeUnsubscribers.pop();
+        try {
+          unsub?.();
+        } catch (err) {
+          console.warn('[xiuzhen-chat-group] unsubscriber failed:', err);
+        }
+      }
+    };
+
+    ensureRuntimeListenersBound();
     renderInlineView();
     rootEl._dywXzcgRender = passiveUpdateViews;
     rootEl._dywXzcgUpdate = (nextBridge, nextCtx) => {
       if (nextBridge) bridge = nextBridge;
       if (nextCtx && typeof nextCtx === 'object') liveCtx = nextCtx;
+      ensureRuntimeListenersBound();
       passiveUpdateViews();
     };
     rootEl._dywXzcgCleanup = () => {
       clearAwaitingTimer();
       cleanupBigScreenListeners();
+      unbindRuntimeListeners();
     };
   },
 
@@ -3327,7 +4598,7 @@ export default {
       '{{widget_schema}}',
     ].join('\n'),
     buildContext(bridge) {
-      const stat = bridge.getStatData() || {};
+      const stat = readLiveStatDataCompat(bridge) || {};
       const st = bridge.getWidgetState() || {};
       const realHost = isRealSillyTavernHost();
 
@@ -3393,7 +4664,7 @@ export default {
       const pending = bridge.getPendingActions();
       if (!pending.length) return '';
 
-      const stat = bridge.getStatData() || {};
+      const stat = readLiveStatDataCompat(bridge) || {};
       const st = bridge.getWidgetState() || {};
 
       const heroName = String(unwrapMvuVal(stat?.主角?.姓名) || '主角');
@@ -3452,8 +4723,23 @@ export default {
       const anchor = resolveLiveChatAndFloor(meta, prevState);
       const floorKey = anchor.scopedKey;
       const displayFloor = String(anchor.floorNum);
+      const rawMsgId = meta?.messageId;
+      const hasConcreteFloor =
+        rawMsgId !== undefined &&
+        rawMsgId !== null &&
+        rawMsgId !== '' &&
+        rawMsgId !== 'latest' &&
+        Number.isFinite(Number(rawMsgId));
+      const sourceTag = String(meta?.source || '').trim().toLowerCase();
+      const isReprocessScan = Boolean(meta?.isReprocess);
+      const isImmediateChannel =
+        !isReprocessScan &&
+        (sourceTag === 'extra-api' || sourceTag === 'widget-immediate' || sourceTag === 'immediate');
+      const swipeId = Number.isInteger(meta?.swipeId) ? meta.swipeId : anchor.swipeId;
+      const mainSwipeKey = `${anchor.chatId}::${anchor.floorNum}::${swipeId}`;
+      const shouldDedupMainSwipe = (!isImmediateChannel && hasConcreteFloor) || isReprocessScan;
 
-      const worldTime = String(unwrapMvuVal(bridge.getStatData()?.世界?.当前时间) || '方才');
+      const worldTime = String(unwrapMvuVal(readLiveStatDataCompat(bridge)?.世界?.当前时间) || '方才');
       const shortTime = worldTime.split('·').pop()?.trim() || '方才';
 
       // Unpack RFC 6902 JSON Patch arrays into a normalized object payload
@@ -3670,6 +4956,48 @@ export default {
         }
       }
 
+      // Main-swipe sidecar idempotency lock: prevent duplicate bubbles/packets when host re-scans <MysticEyeData> on reprocess
+      let payloadSig = '';
+      try {
+        payloadSig = JSON.stringify({
+          m: newMessages.map((x) => [
+            x.type,
+            x.sender || '',
+            x.text || x.packetTitle || x.treasureName || '',
+            x.rewardQty || x.costQty || 0,
+          ]),
+          b: incomingBounties.map((x) => [x.publisher || '', x.title || '', x.rewardName || '']),
+          c: Array.isArray(payload?.packetClaims)
+            ? payload.packetClaims.map((x) => [x?.name || x?.sender || '', x?.detail || x?.text || ''])
+            : [],
+        });
+      } catch (err) {
+        console.warn('[xiuzhen-chat-group] sidecar signature failed:', err);
+        payloadSig = `${newMessages.length}:${incomingBounties.length}`;
+      }
+
+      if (shouldDedupMainSwipe) {
+        const prevSwipes =
+          prevState?.ingestedMainSwipes && typeof prevState.ingestedMainSwipes === 'object'
+            ? prevState.ingestedMainSwipes
+            : {};
+        const existingSig = prevSwipes[mainSwipeKey];
+        const hasPayloadContent =
+          newMessages.length > 0 ||
+          incomingBounties.length > 0 ||
+          (Array.isArray(payload?.packetClaims) && payload.packetClaims.length > 0);
+        if ((isReprocessScan && existingSig) || (existingSig && hasPayloadContent && existingSig === payloadSig)) {
+          if (prevState?.awaitingReply) {
+            bridge.setWidgetState((prev) => ({
+              ...prev,
+              awaitingReply: false,
+              awaitingSince: 0,
+            }));
+          }
+          return;
+        }
+      }
+
       let appliedClaimCount = 0;
       let addedBountyCount = 0;
 
@@ -3730,6 +5058,20 @@ export default {
         }
 
         const totalChanges = newMessages.length + appliedClaimCount + addedBountyCount;
+        const nextIngestedMainSwipes =
+          prev?.ingestedMainSwipes && typeof prev.ingestedMainSwipes === 'object'
+            ? { ...prev.ingestedMainSwipes }
+            : {};
+        if (shouldDedupMainSwipe && totalChanges > 0) {
+          nextIngestedMainSwipes[mainSwipeKey] = payloadSig;
+          const swipeKeys = Object.keys(nextIngestedMainSwipes);
+          if (swipeKeys.length > 60) {
+            swipeKeys.slice(0, swipeKeys.length - 60).forEach((oldKey) => {
+              delete nextIngestedMainSwipes[oldKey];
+            });
+          }
+        }
+
         const nextLogs = Array.isArray(prev?.inboxLogs) ? [...prev.inboxLogs] : [];
         if (totalChanges > 0) {
           const parts = [];
@@ -3751,6 +5093,7 @@ export default {
           awaitingReply: false,
           awaitingSince: 0,
           floorSnapshots,
+          ingestedMainSwipes: nextIngestedMainSwipes,
           lastKnownChatId: anchor.chatId,
           lastKnownFloor: anchor.floorNum,
           pendingRefunds: [],
@@ -3814,8 +5157,17 @@ export default {
       const pendingList = Array.isArray(st.pendingRefunds) ? st.pendingRefunds : [];
       const toConsume = [...floorRecords, ...pendingList];
 
-      // One-shot idempotency guard: if nothing remains to consume for this floor range, exit cleanly
+      // One-shot idempotency guard: if nothing remains to consume, STILL purge >= targetFloor ledgers & main-swipe locks
       if (toConsume.length === 0) {
+        const ledgerPrune = pruneScopedFloorMap(st.floorLedgers, targetChatId, targetFloorNum, false);
+        const swipePrune = pruneScopedFloorMap(st.ingestedMainSwipes, targetChatId, targetFloorNum, true);
+        if (ledgerPrune.removedCount > 0 || swipePrune.removedCount > 0) {
+          bridge.setWidgetState((prev) => ({
+            ...prev,
+            floorLedgers: ledgerPrune.nextMap,
+            ingestedMainSwipes: swipePrune.nextMap,
+          }));
+        }
         bridge.clearPendingActions();
         bridge.notify('info', `楼层 #${displayFloor} 无待回滚资产（已幂等跳过）`);
         return;
@@ -3920,6 +5272,9 @@ export default {
               : `楼层 #${displayFloor} 已回滚：逆向退还 ${toConsume.length} 项记录并销毁快照`,
         });
 
+        const ledgerPrune = pruneScopedFloorMap(prev?.floorLedgers, targetChatId, targetFloorNum, false);
+        const swipePrune = pruneScopedFloorMap(prev?.ingestedMainSwipes, targetChatId, targetFloorNum, true);
+
         return {
           ...prev,
           messages: nextMsgs,
@@ -3929,6 +5284,8 @@ export default {
           awaitingReply: false,
           awaitingSince: 0,
           floorSnapshots: nextSnapshots,
+          floorLedgers: ledgerPrune.nextMap,
+          ingestedMainSwipes: swipePrune.nextMap,
           pendingRefunds: [],
           rollbacks: nextRollbacks.slice(-12),
           inboxLogs: nextLogs.slice(0, 24),
@@ -3938,29 +5295,22 @@ export default {
       const hasStatChanges =
         Object.keys(aggBagDeltas).length > 0 || removeArtifacts.size > 0 || removeArts.size > 0;
       if (hasStatChanges) {
-        void bridge.mutateStatData((draft) => {
-          if (!draft.主角) draft.主角 = {};
-          if (!draft.主角.储物袋) draft.主角.储物袋 = {};
+        void mutateStatDataCompat(bridge, (draft) => {
           for (const [key, delta] of Object.entries(aggBagDeltas)) {
-            const cur = Number(draft.主角.储物袋[key]?.数量 || 0);
+            const cur = readBagItemQty(draft, key);
             const nextQty = cur + Number(delta);
-            if (nextQty <= 0) {
-              delete draft.主角.储物袋[key];
-            } else {
-              draft.主角.储物袋[key] = {
-                描述: draft.主角.储物袋[key]?.描述 || `${key}（回滚退还）`,
-                数量: nextQty,
-              };
-            }
+            writeBagItemQty(draft, key, nextQty, readBagItemDesc(draft, key) || `${key}（回滚退还）`);
           }
-          if (draft.主角.器物) {
+          const arts = getStatSectionObject(draft, '器物', false);
+          if (arts) {
             for (const name of removeArtifacts) {
-              delete draft.主角.器物[name];
+              delete arts[name];
             }
           }
-          if (draft.主角.功法) {
+          const gongfa = getStatSectionObject(draft, '功法', false);
+          if (gongfa) {
             for (const name of removeArts) {
-              delete draft.主角.功法[name];
+              delete gongfa[name];
             }
           }
         });

@@ -368,6 +368,43 @@ export function createPluginApiBridge({ win, adapter, hud }) {
       void hud?.refresh?.(true);
       return flag;
     },
+    getReprocessFloorStatus: () => {
+      if (typeof adapter?.getReprocessFloorStatus === 'function') {
+        return adapter.getReprocessFloorStatus();
+      }
+      return {
+        canReprocess: false,
+        running: false,
+        targetIdx: -1,
+        prevFloorIdx: -1,
+        swipeId: 0,
+        reason: '当前宿主未挂载本层变量重算接口',
+      };
+    },
+    reprocessVariables: async (opts = {}) => {
+      if (typeof adapter?.reprocessLatestFloorVariables !== 'function') {
+        return { ok: false, error: '当前宿主未挂载本层变量重算接口' };
+      }
+      const res = await adapter.reprocessLatestFloorVariables(opts || {});
+      if (res?.ok) {
+        hud?.refreshAllMountedL2Widgets?.();
+        await hud?.refresh?.(true);
+        emit('reprocess-variables', {
+          ok: true,
+          targetIdx: res.targetIdx,
+          prevFloorIdx: res.prevFloorIdx,
+          swipeId: res.swipeId,
+        });
+        emit('snapshot', api.getSnapshot());
+      } else {
+        emit('reprocess-variables', {
+          ok: false,
+          blocked: Boolean(res?.blocked),
+          reason: res?.reason || res?.error || '',
+        });
+      }
+      return res;
+    },
     subscribe: (listener) => {
       if (typeof listener !== 'function') return () => {};
       subscribers.add(listener);

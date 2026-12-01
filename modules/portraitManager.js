@@ -24,6 +24,8 @@
  * Layer 5: Dead-Link Self-Healer (`evictDeadLocalBlobAndHeal`) + Built-In Ink-Seal SVG Crest Fallback
  */
 
+import { isCrossOriginSecurityError, probeSafeParentWindow } from '../core/stHostAdapter.js';
+
 export const CUSTOM_PORTRAIT_DB_NAME = 'nyp_daoyuan_custom_portraits_db';
 export const CUSTOM_PORTRAIT_STORE = 'portraits';
 export const DAOYUAN_IMAGES_CACHE_KEY = 'daoyuan_images_cache_v2';
@@ -1084,31 +1086,55 @@ export function createPortraitManager(opts = {}) {
     }
   }
 
-  function readStorageJsonSafe(key) {
+  function collectAccessibleLocalStorages() {
     const storages = [];
-    try { if (win?.localStorage) storages.push(win.localStorage); } catch {}
-    try { if (win?.parent && win.parent !== win && win.parent.localStorage) storages.push(win.parent.localStorage); } catch {}
+    const pushStorageFromWin = (targetWin, label) => {
+      if (!targetWin) return;
+      try {
+        if (targetWin.localStorage && !storages.includes(targetWin.localStorage)) {
+          storages.push(targetWin.localStorage);
+        }
+      } catch (err) {
+        if (!isCrossOriginSecurityError(err)) {
+          console.warn(`[portraitManager] ${label} localStorage access warning:`, err);
+        }
+      }
+    };
+    pushStorageFromWin(win, 'host');
+    const safeParent = probeSafeParentWindow(win);
+    if (safeParent && safeParent !== win) {
+      pushStorageFromWin(safeParent, 'parent');
+    }
+    return storages;
+  }
+
+  function readStorageJsonSafe(key) {
+    const storages = collectAccessibleLocalStorages();
     for (const st of storages) {
       try {
         const raw = st.getItem(key);
         if (!raw) continue;
         return JSON.parse(raw);
-      } catch {
-        // try next storage or treat as plain string elsewhere
+      } catch (err) {
+        if (!isCrossOriginSecurityError(err)) {
+          console.warn(`[portraitManager] readStorageJsonSafe(${key}) parse fallback:`, err);
+        }
       }
     }
     return null;
   }
 
   function readStorageStringSafe(key) {
-    const storages = [];
-    try { if (win?.localStorage) storages.push(win.localStorage); } catch {}
-    try { if (win?.parent && win.parent !== win && win.parent.localStorage) storages.push(win.parent.localStorage); } catch {}
+    const storages = collectAccessibleLocalStorages();
     for (const st of storages) {
       try {
         const raw = st.getItem(key);
         if (raw) return String(raw);
-      } catch {}
+      } catch (err) {
+        if (!isCrossOriginSecurityError(err)) {
+          console.warn(`[portraitManager] readStorageStringSafe(${key}) warning:`, err);
+        }
+      }
     }
     return '';
   }
@@ -1635,14 +1661,17 @@ export function createPortraitManager(opts = {}) {
         // Test same-origin readability
         void w.document;
         scopes.push(w);
-      } catch {
-        // cross-origin ignore
+      } catch (err) {
+        if (!isCrossOriginSecurityError(err)) {
+          console.warn('[portraitManager] window readability probe warning:', err);
+        }
       }
     };
     pushWin(win);
-    try {
-      if (win?.parent && win.parent !== win) pushWin(win.parent);
-    } catch {}
+    const safeParent = probeSafeParentWindow(win);
+    if (safeParent && safeParent !== win) {
+      pushWin(safeParent);
+    }
     if (doc) {
       const iframeSelectors = [
         '#chat iframe',
@@ -1656,9 +1685,17 @@ export function createPortraitManager(opts = {}) {
         for (const fr of frames) {
           try {
             if (fr.contentWindow) pushWin(fr.contentWindow);
-          } catch {}
+          } catch (err) {
+            if (!isCrossOriginSecurityError(err)) {
+              console.warn('[portraitManager] iframe contentWindow access warning:', err);
+            }
+          }
         }
-      } catch {}
+      } catch (err) {
+        if (!isCrossOriginSecurityError(err)) {
+          console.warn('[portraitManager] iframe query warning:', err);
+        }
+      }
     }
     return scopes;
   }

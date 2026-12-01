@@ -1701,6 +1701,45 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         ? `当前通道：${curApi.provider === 'st-native' ? '酒馆原生通道' : `${curApi.provider} · ${curApi.model || '未指定模型'}`}（超时 ${curApi.timeoutSec || 180}s）`
         : '独立解析未启用；开启后可由独立 API 异步补全当层侧车洞察。');
 
+    const readReprocessStatus = () => {
+      if (typeof hostAdapter.getReprocessFloorStatus === 'function') {
+        return hostAdapter.getReprocessFloorStatus();
+      }
+      const floorNum = Number(snap?.sidecarFloorId ?? snap?.floorId);
+      if (Number.isInteger(floorNum) && floorNum >= 1) {
+        return {
+          canReprocess: typeof hostAdapter.reprocessLatestFloorVariables === 'function',
+          running: false,
+          targetIdx: floorNum,
+          prevFloorIdx: floorNum - 1,
+          swipeId: 0,
+          reason:
+            typeof hostAdapter.reprocessLatestFloorVariables === 'function'
+              ? `将以 #${floorNum - 1} 楼为基线重算 #${floorNum} 楼 MVU 变量与侧车`
+              : '当前宿主未挂载本层变量重算接口',
+        };
+      }
+      return {
+        canReprocess: false,
+        running: false,
+        targetIdx: Number.isInteger(floorNum) ? floorNum : -1,
+        prevFloorIdx: -1,
+        swipeId: 0,
+        reason: '开局第 #0 层为初始变量层，请从第 #1 层起使用重新处理变量',
+      };
+    };
+    const initReprocess = readReprocessStatus();
+    const formatReprocessBtnLabel = (st) =>
+      st?.running
+        ? `⟳ 正在重算${Number.isInteger(st?.targetIdx) && st.targetIdx >= 1 ? ` #${st.targetIdx}` : ''}…`
+        : Number.isInteger(st?.targetIdx) && st.targetIdx >= 1
+          ? `⟳ 重新处理本层变量 (#${st.targetIdx})`
+          : '⟳ 重新处理本层变量';
+    const formatReprocessMetaTitle = (st) =>
+      Number.isInteger(st?.targetIdx) && st.targetIdx >= 1
+        ? `楼层维护 · 目标 #${st.targetIdx}${Number.isInteger(st?.prevFloorIdx) && st.prevFloorIdx >= 0 ? `（基线 #${st.prevFloorIdx}）` : ''}`
+        : '楼层维护 · MVU 变量重算';
+
     const mask = doc.createElement('div');
     mask.className = 'nyp-api-popover-mask';
     mask.innerHTML = `<div class="nyp-api-popover" role="dialog" aria-label="道渊枢机：API 通道与提示词管理">
@@ -1708,6 +1747,13 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         <div class="nyp-api-pop-head">
           <span class="nyp-api-pop-title">⚙ 道渊枢机 · 通道与提示词</span>
           <button type="button" class="nyp-hud-btn" data-api-act="close">关闭 ✕</button>
+        </div>
+        <div class="nyp-api-maint-bar" data-reprocess-bar>
+          <div class="nyp-api-maint-meta">
+            <span class="nyp-api-maint-title" data-reprocess-title>${escapeHtml(formatReprocessMetaTitle(initReprocess))}</span>
+            <span class="nyp-api-maint-sub" data-reprocess-sub title="${escapeHtml(initReprocess.reason || '')}">${escapeHtml(initReprocess.reason || '')}</span>
+          </div>
+          <button type="button" class="nyp-hud-btn nyp-reprocess-btn${initReprocess.running ? ' is-running' : ''}" data-api-act="reprocess-vars"${initReprocess.canReprocess ? '' : ' disabled'} title="${escapeHtml(initReprocess.reason || '')}">${escapeHtml(formatReprocessBtnLabel(initReprocess))}</button>
         </div>
         <div class="nyp-api-tabs" role="tablist">
           <button type="button" class="nyp-api-tab${apiPopoverActiveTab === 'api' ? ' is-active' : ''}" data-pop-tab="api" role="tab" aria-selected="${apiPopoverActiveTab === 'api' ? 'true' : 'false'}">⚙ API 通道</button>
@@ -1863,11 +1909,32 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     const pmFootOps = mask.querySelector('[data-foot-ops="prompts"]');
     const abortBtn = mask.querySelector('[data-api-act="abort"]');
     const footPreviewBtn = mask.querySelector('[data-pm-foot-act="toggle-preview"]');
+    const reprocessBtn = mask.querySelector('[data-api-act="reprocess-vars"]');
+    const reprocessTitleEl = mask.querySelector('[data-reprocess-title]');
+    const reprocessSubEl = mask.querySelector('[data-reprocess-sub]');
 
     const setPopStatus = (msg, isErr = false) => {
       if (!statusBox) return;
       statusBox.textContent = msg;
       statusBox.setAttribute('data-tone', isErr ? 'error' : 'info');
+    };
+
+    const syncReprocessBtnState = (overrideBusy = false) => {
+      const st = readReprocessStatus();
+      const effectiveSt = overrideBusy ? { ...st, running: true, canReprocess: false } : st;
+      if (reprocessTitleEl) {
+        reprocessTitleEl.textContent = formatReprocessMetaTitle(effectiveSt);
+      }
+      if (reprocessSubEl) {
+        reprocessSubEl.textContent = effectiveSt.reason || '';
+        reprocessSubEl.setAttribute('title', effectiveSt.reason || '');
+      }
+      if (reprocessBtn) {
+        reprocessBtn.disabled = Boolean(overrideBusy || !effectiveSt.canReprocess);
+        reprocessBtn.classList.toggle('is-running', Boolean(effectiveSt.running));
+        reprocessBtn.textContent = formatReprocessBtnLabel(effectiveSt);
+        reprocessBtn.setAttribute('title', effectiveSt.reason || '');
+      }
     };
 
     const setBusyUi = (busy) => {
@@ -1876,6 +1943,11 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         const b = mask.querySelector(`[data-api-act="${actName}"]`);
         if (b) b.disabled = Boolean(busy);
       });
+      if (busy) {
+        if (reprocessBtn) reprocessBtn.disabled = true;
+      } else {
+        syncReprocessBtnState(false);
+      }
     };
 
     const syncProviderVisibility = () => {
@@ -3049,6 +3121,36 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         setBusyUi(false);
         syncApiHeaderBtnVisual();
         setPopStatus(res?.message || '已手动中止当前请求', false);
+        return;
+      }
+      if (act === 'reprocess-vars') {
+        if (typeof hostAdapter.reprocessLatestFloorVariables !== 'function') {
+          setPopStatus('当前宿主未挂载本层变量重算接口', true);
+          return;
+        }
+        setBusyUi(true);
+        syncReprocessBtnState(true);
+        setPopStatus('正在以基线楼层重新解析本层 MVU 变量与魔眼侧车…');
+        try {
+          const res = await hostAdapter.reprocessLatestFloorVariables();
+          if (res?.ok) {
+            refreshAllMountedL2Widgets();
+            await refresh(true);
+            setPopStatus(
+              res.message || `✓ 已重算 #${res.targetIdx} 楼 MVU 变量与魔眼侧车`,
+              false
+            );
+          } else {
+            setPopStatus(res?.reason || res?.error || '未能重新处理本层变量', true);
+          }
+        } catch (err) {
+          console.warn('[hudRenderer] reprocess-vars action failed:', err);
+          setPopStatus(err?.message || '重新处理本层变量异常', true);
+        } finally {
+          setBusyUi(false);
+          syncReprocessBtnState(false);
+          syncApiHeaderBtnVisual();
+        }
         return;
       }
       const nextCfg = readFormConfig();
