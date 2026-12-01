@@ -6,11 +6,88 @@
  *  - 视觉 1:1 还原松烟玄玉 × 朱砂织金美学（宣纸气泡、瑶池红包、玄天剑胎鉴宝灵卡、双端频道栏、仅记缓冲拨杆）
  *  - 窄栏 380px 紧凑自适应（零横向溢出）+ 顶栏「⤢ 大屏」自包含宽屏模态（防 openSubModal 单槽位互顶）
  *  - 严守 stat_data 封闭契约：群聊与积分存组件私有状态，真实资产收支走 mutateStatData 且支持一次性幂等回滚
- *  - v1.0.4 对齐《道渊 v5.5.5》原版跨界大佬群像（荒天帝/叶天帝等随机轮换水群与造化红包）、--nyp-* 四套主题变量自适应与 >= messageId 级联楼层回滚
+ *  - v1.0.5 实机全链路加固：实机酒馆零演示污染短路、顶栏双模通道联动与待办纯净直发、180s 长思考链等待+随时取消、异构/JSON Patch 侧车与全品类动态悬赏/晒宝入账、${chatId}::${floor} 实时锚定回滚、布尔 isMobile 安全兜底与空态熄灯角标
  */
+const isRealSillyTavernHost = () => {
+  try {
+    const g = typeof globalThis !== 'undefined' ? globalThis : null;
+    if (typeof g?.SillyTavern?.getContext === 'function') return true;
+    if (typeof g?.parent?.SillyTavern?.getContext === 'function') return true;
+  } catch (err) {
+    console.warn('[xiuzhen-chat-group] host detection failed:', err);
+  }
+  return false;
+};
+
+const resolveLiveChatAndFloor = (meta, widgetState) => {
+  const rawChatId = String(meta?.chatId || '').trim();
+  const rawMsgId = meta?.messageId;
+  const parsedMetaNum =
+    rawMsgId !== undefined && rawMsgId !== null && rawMsgId !== '' && rawMsgId !== 'latest'
+      ? Number(rawMsgId)
+      : NaN;
+
+  let stCtx = null;
+  try {
+    const g = typeof globalThis !== 'undefined' ? globalThis : null;
+    if (typeof g?.SillyTavern?.getContext === 'function') {
+      stCtx = g.SillyTavern.getContext();
+    } else if (typeof g?.parent?.SillyTavern?.getContext === 'function') {
+      stCtx = g.parent.SillyTavern.getContext();
+    }
+  } catch (err) {
+    console.warn('[xiuzhen-chat-group] SillyTavern context lookup failed:', err);
+  }
+
+  const chatId =
+    rawChatId ||
+    String(stCtx?.chatId || stCtx?.characterId || widgetState?.lastKnownChatId || 'default').trim() ||
+    'default';
+
+  let floorNum = 0;
+  if (Number.isFinite(parsedMetaNum)) {
+    floorNum = Math.max(0, Math.floor(parsedMetaNum));
+  } else if (stCtx && Array.isArray(stCtx.chat)) {
+    floorNum = stCtx.chat.length > 0 ? stCtx.chat.length - 1 : 0;
+  } else if (Number.isFinite(Number(widgetState?.lastKnownFloor))) {
+    floorNum = Math.max(0, Math.floor(Number(widgetState.lastKnownFloor)));
+  }
+
+  return {
+    chatId,
+    floorNum,
+    scopedKey: `${chatId}::${floorNum}`,
+  };
+};
+
+const unwrapMvuVal = (v) =>
+  Array.isArray(v) && v.length === 2 && typeof v[1] === 'string' ? v[0] : v;
+
+const isFortuneInactiveOrSuppressed = (item) => {
+  if (!item || typeof item !== 'object') return false;
+  const sup = String(unwrapMvuVal(item?.压制状态) || '').trim();
+  if (sup && sup !== '正常' && /压制|封印|受损|禁锢|失效|禁用/.test(sup)) return true;
+  const use = String(unwrapMvuVal(item?.使用状态) || unwrapMvuVal(item?.状态) || '').trim();
+  if (use && /未激活|已耗尽|失效|封印|禁用/.test(use)) return true;
+  return false;
+};
+
+const resolveGroupSealText = (stat) => {
+  const qy = unwrapMvuVal(stat?.主角?.气运);
+  if (qy && typeof qy === 'object') {
+    for (const [k, raw] of Object.entries(qy)) {
+      if (!k || k.startsWith('$')) continue;
+      if (/^真[·・.\-\s]*诸天聊天群$/.test(k.trim()) && !isFortuneInactiveOrSuppressed(unwrapMvuVal(raw))) {
+        return { text: '逆天·真仙', isTrueGrade: true };
+      }
+    }
+  }
+  return { text: '诸天', isTrueGrade: false };
+};
+
 export default {
   id: 'xiuzhen-chat-group',
-  version: '1.0.4',
+  version: '1.0.5',
   title: '诸天聊天群',
   icon: '💬',
   side: 'user',
@@ -114,6 +191,30 @@ export default {
       font-size: 12px;
       font-weight: 700;
       line-height: 1.3;
+      max-width: 100%;
+    }
+    .dyw-xzcg-seal.is-normal {
+      border-color: var(--nyp-border, rgba(226, 194, 133, 0.42));
+      background: var(--nyp-topbar-bg, rgba(226, 194, 133, 0.16));
+      color: var(--nyp-gold, #f5e2ba);
+    }
+    .dyw-xzcg-channel-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.32));
+      background: var(--nyp-card, rgba(16, 36, 33, 0.85));
+      color: var(--nyp-muted, #c9dad4);
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1.35;
+      max-width: 100%;
+    }
+    .dyw-xzcg-channel-badge.is-extra {
+      border-color: var(--nyp-jade, rgba(90, 210, 186, 0.5));
+      color: var(--nyp-jade, #aef5e7);
     }
     .dyw-xzcg-header-ops {
       display: flex;
@@ -125,6 +226,20 @@ export default {
       font-size: 12px;
       color: var(--nyp-muted, #c8d8d2);
       font-variant-numeric: tabular-nums;
+    }
+    .dyw-xzcg-pending-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+      width: 100%;
+      padding: 6px 9px;
+      border-radius: 8px;
+      border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.32));
+      background: var(--nyp-topbar-bg, rgba(226, 194, 133, 0.1));
+      color: var(--nyp-gold, #f5e2ba);
+      font-size: 12px;
     }
 
     /* Channel Tabs: Desktop 5-tab underline bar vs Mobile capsule bar */
@@ -701,8 +816,10 @@ export default {
     .dyw-xzcg-typing-banner {
       display: flex;
       align-items: center;
+      justify-content: space-between;
       gap: 7px;
-      padding: 7px 11px;
+      flex-wrap: wrap;
+      padding: 7px 10px;
       border-radius: 8px;
       border: 1px solid var(--nyp-jade, rgba(90, 210, 186, 0.34));
       background: var(--nyp-card, rgba(14, 34, 32, 0.88));
@@ -710,6 +827,29 @@ export default {
       font-size: 12px;
       font-weight: 600;
       word-break: break-word;
+    }
+    .dyw-xzcg-typing-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+    .dyw-xzcg-cancel-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 28px;
+      padding: 3px 9px;
+      border-radius: 6px;
+      border: 1px solid rgba(235, 130, 120, 0.52);
+      background: rgba(145, 36, 30, 0.28);
+      color: #ffd7d0;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .dyw-xzcg-cancel-btn:hover {
+      background: rgba(175, 46, 38, 0.42);
     }
     .dyw-xzcg-typing-dot {
       width: 7px;
@@ -921,17 +1061,19 @@ export default {
   `,
 
   getBadge(bridge) {
-    const st = bridge.getWidgetState();
+    const st = bridge.getWidgetState() || {};
     const pending = bridge.getPendingActions();
     if (pending.length > 0) return String(pending.length);
     const msgs = Array.isArray(st?.messages) ? st.messages : [];
-    const unopened = msgs.filter((m) => m.type === 'redpacket' && !m.opened).length;
+    const unopened = msgs.filter((m) => m && m.type === 'redpacket' && !m.opened).length;
     if (unopened > 0) return String(unopened);
     const unread = Number(st?.unreadCount || 0);
-    return unread > 0 ? String(unread) : true;
+    return unread > 0 ? String(unread) : null;
   },
 
-  mount(rootEl, bridge, ctx) {
+  mount(rootEl, initialBridge, initialCtx) {
+    let bridge = initialBridge;
+    let liveCtx = initialCtx && typeof initialCtx === 'object' ? initialCtx : {};
     const STONE_KEYS = ['下品灵石', '中品灵石', '上品灵石', '极品灵石', '仙石'];
 
     const CORE_MEMBERS = [
@@ -1187,10 +1329,45 @@ export default {
       return Number.isFinite(qty) && qty > 0 ? Math.floor(qty) : 0;
     };
 
+    const getHostOutputMode = () => {
+      try {
+        const mode =
+          (typeof bridge?.getOutputMode === 'function' ? bridge.getOutputMode() : '') ||
+          liveCtx?.outputMode ||
+          'main-chat';
+        return mode === 'extra-api' ? 'extra-api' : 'main-chat';
+      } catch (err) {
+        console.warn('[xiuzhen-chat-group] getOutputMode failed:', err);
+        return 'main-chat';
+      }
+    };
+
+    const resolveSendModePref = (st) => {
+      if (st?.sendModePref === 'immediate' || st?.sendModePref === 'buffer' || st?.sendModePref === 'auto') {
+        return st.sendModePref;
+      }
+      if (st?.bufferOnly === true) return 'buffer';
+      return 'auto';
+    };
+
+    const resolveEffectiveImmediate = (st) => {
+      const pref = resolveSendModePref(st);
+      if (pref === 'immediate') return true;
+      if (pref === 'buffer') return false;
+      return getHostOutputMode() === 'extra-api';
+    };
+
+    const resolveIsMobile = () => {
+      if (typeof liveCtx?.isMobileMode === 'boolean') return liveCtx.isMobileMode;
+      const hostWrap = rootEl.closest?.('.nyp-wrap');
+      if (hostWrap) return hostWrap.classList.contains('is-mobile-mode');
+      return Boolean(typeof bridge?.isMobile === 'function' ? bridge.isMobile() : bridge?.isMobile);
+    };
+
     const ensureState = () => {
       const st = bridge.getWidgetState() || {};
       if (st.initialized) {
-        if (st.awaitingReply && Date.now() - Number(st.awaitingSince || 0) > 25000) {
+        if (st.awaitingReply && Date.now() - Number(st.awaitingSince || 0) > 180000) {
           return bridge.setWidgetState((prev) => ({
             ...prev,
             awaitingReply: false,
@@ -1199,15 +1376,68 @@ export default {
         }
         return st;
       }
+      const realHost = isRealSillyTavernHost();
+      const worldTime = String(unwrapVal(bridge.getStatData()?.世界?.当前时间) || '戌时初');
+      const shortTime = worldTime.split('·').pop()?.trim() || '戌时初';
+      const existingLogs = Array.isArray(st.inboxLogs) ? st.inboxLogs : [];
+      const liveAnchor = resolveLiveChatAndFloor(null, st);
+
+      if (realHost) {
+        const existingMsgs = Array.isArray(st.messages) ? st.messages.filter(Boolean) : [];
+        const initialMessages =
+          existingMsgs.length > 0
+            ? existingMsgs.slice(-40)
+            : [
+                {
+                  id: 'sys_welcome_real',
+                  type: 'system',
+                  text: '✦ 诸天聊天群灵网已接通，静候道友发言，或前往「世界」刷新诸天悬赏。',
+                },
+              ];
+        const seededReal = {
+          initialized: true,
+          isRealHostSeed: true,
+          activeChannel: st.activeChannel || 'chat',
+          rosterExpanded: Boolean(st.rosterExpanded),
+          lotusOpen: Boolean(st.lotusOpen),
+          sendModePref: resolveSendModePref(st),
+          bufferOnly: Boolean(st.bufferOnly),
+          awaitingReply: Boolean(st.awaitingReply),
+          awaitingSince: Number(st.awaitingSince || 0),
+          points: Number.isFinite(Number(st.points)) ? Number(st.points) : 0,
+          lastSignInTime: String(st.lastSignInTime || ''),
+          unreadCount: Number.isFinite(Number(st.unreadCount)) ? Math.max(0, Number(st.unreadCount)) : 0,
+          memberCount: Number.isFinite(Number(st.memberCount)) ? Number(st.memberCount) : 128,
+          messages: initialMessages,
+          bounties: Array.isArray(st.bounties) ? st.bounties : [],
+          inboxLogs: [
+            ...existingLogs,
+            {
+              id: 'init_log_real',
+              time: shortTime,
+              text: '已连通「诸天聊天群」灵网，静候诸天传讯。',
+            },
+          ].slice(0, 24),
+          pendingRefunds: Array.isArray(st.pendingRefunds) ? [...st.pendingRefunds] : [],
+          floorSnapshots:
+            st.floorSnapshots && typeof st.floorSnapshots === 'object' ? { ...st.floorSnapshots } : {},
+          lastKnownChatId: liveAnchor.chatId,
+          lastKnownFloor: liveAnchor.floorNum,
+          rollbacks: Array.isArray(st.rollbacks) ? [...st.rollbacks] : [],
+        };
+        return bridge.setWidgetState(seededReal);
+      }
+
       const existingMsgs = Array.isArray(st.messages)
         ? st.messages.filter((m) => m && !DEFAULT_MESSAGES.some((d) => d.id === m.id))
         : [];
-      const existingLogs = Array.isArray(st.inboxLogs) ? st.inboxLogs : [];
       const seeded = {
         initialized: true,
+        isRealHostSeed: false,
         activeChannel: st.activeChannel || 'chat',
         rosterExpanded: Boolean(st.rosterExpanded),
         lotusOpen: Boolean(st.lotusOpen),
+        sendModePref: resolveSendModePref(st),
         bufferOnly: Boolean(st.bufferOnly),
         awaitingReply: Boolean(st.awaitingReply),
         awaitingSince: Number(st.awaitingSince || 0),
@@ -1228,6 +1458,8 @@ export default {
         pendingRefunds: Array.isArray(st.pendingRefunds) ? [...st.pendingRefunds] : [],
         floorSnapshots:
           st.floorSnapshots && typeof st.floorSnapshots === 'object' ? { ...st.floorSnapshots } : {},
+        lastKnownChatId: liveAnchor.chatId,
+        lastKnownFloor: liveAnchor.floorNum,
         rollbacks: Array.isArray(st.rollbacks) ? [...st.rollbacks] : [],
       };
       return bridge.setWidgetState(seeded);
@@ -1279,8 +1511,15 @@ export default {
       const worldTime = String(unwrapVal(bridge.getStatData()?.世界?.当前时间) || '方才');
       const shortTime = worldTime.split('·').pop()?.trim() || '方才';
       bridge.setWidgetState((prev) => {
-        const nextRefunds = Array.isArray(prev?.pendingRefunds) ? [...prev.pendingRefunds] : [];
-        nextRefunds.push(refundEntry);
+        const anchor = resolveLiveChatAndFloor(null, prev);
+        const nextSnapshots =
+          prev?.floorSnapshots && typeof prev.floorSnapshots === 'object'
+            ? { ...prev.floorSnapshots }
+            : {};
+        nextSnapshots[anchor.scopedKey] = [
+          ...(Array.isArray(nextSnapshots[anchor.scopedKey]) ? nextSnapshots[anchor.scopedKey] : []),
+          refundEntry,
+        ];
         const nextLogs = Array.isArray(prev?.inboxLogs) ? [...prev.inboxLogs] : [];
         if (logText) {
           nextLogs.unshift({
@@ -1291,7 +1530,9 @@ export default {
         }
         return {
           ...prev,
-          pendingRefunds: nextRefunds,
+          floorSnapshots: nextSnapshots,
+          lastKnownChatId: anchor.chatId,
+          lastKnownFloor: anchor.floorNum,
           inboxLogs: nextLogs.slice(0, 24),
         };
       });
@@ -1317,7 +1558,7 @@ export default {
 
     const isWaitingImmediateReply = () => {
       const st = ensureState();
-      return Boolean(isDispatchingImmediate || (!st.bufferOnly && st.awaitingReply));
+      return Boolean(isDispatchingImmediate || st.awaitingReply);
     };
 
     const scrollFeedToBottom = (scopeEl) => {
@@ -1372,9 +1613,12 @@ export default {
         });
     };
 
-    const dispatchAction = async (record) => {
+    const dispatchAction = async (record, opts = {}) => {
       const st = ensureState();
-      const immediate = !st.bufferOnly;
+      const immediate =
+        typeof opts?.forceImmediate === 'boolean'
+          ? opts.forceImmediate
+          : resolveEffectiveImmediate(st);
       if (!immediate) {
         return await bridge.enqueueAction(record, { immediate: false });
       }
@@ -1398,7 +1642,7 @@ export default {
           bridge.setWidgetState((prev) => ({ ...prev, awaitingReply: false, awaitingSince: 0 }));
           refreshAllViews();
         } else {
-          const timeoutMs = isSandbox ? 1800 : 22000;
+          const timeoutMs = isSandbox ? 1800 : 180000;
           awaitingReplyTimer = setTimeout(() => {
             awaitingReplyTimer = null;
             const cur = bridge.getWidgetState() || {};
@@ -1414,6 +1658,71 @@ export default {
         }
       }
       return enqueueRes;
+    };
+
+    const handleCancelWait = () => {
+      clearAwaitingTimer();
+      isDispatchingImmediate = false;
+      try {
+        bridge.abortExtraApiRequest?.('玩家手动取消聊天群传音等待');
+      } catch (err) {
+        console.warn('[xiuzhen-chat-group] abortExtraApiRequest failed:', err);
+      }
+      bridge.setWidgetState((prev) => ({
+        ...prev,
+        awaitingReply: false,
+        awaitingSince: 0,
+      }));
+      bridge.notify('info', '已取消神念传音等待');
+      refreshAllViews();
+    };
+
+    // Pure queue flush: merge buffered actions -> clearPendingActions -> immediate dispatch (ZERO duplicate bubbles / ZERO double deductions)
+    const handleFlushPendingNow = async () => {
+      if (isWaitingImmediateReply()) {
+        bridge.notify('info', '诸天群友正在神念传音，请稍候...');
+        return;
+      }
+      const queued = bridge.getPendingActions();
+      if (!Array.isArray(queued) || queued.length === 0) {
+        bridge.notify('info', '当前暂无待结算的群内动作');
+        return;
+      }
+      const mergedText = queued
+        .map((item, idx) => `${idx + 1}. ${String(item?.text || item?.kind || '群内互动').trim()}`)
+        .join('；');
+      bridge.clearPendingActions();
+      await dispatchAction(
+        {
+          kind: 'flush-pending',
+          count: queued.length,
+          text: `【诸天聊天群积压传讯汇总（共${queued.length}条）】${mergedText}`,
+        },
+        { forceImmediate: true }
+      );
+      bridge.notify('success', `已将 ${queued.length} 条待结算传讯立即发往诸天群友`);
+      refreshAllViews();
+    };
+
+    const handleRefreshBounties = async () => {
+      const st = ensureState();
+      const willImmediate = resolveEffectiveImmediate(st);
+      if (willImmediate && isWaitingImmediateReply()) {
+        bridge.notify('info', '诸天群友正在神念传音，请稍候...');
+        return;
+      }
+      const stat = bridge.getStatData();
+      const heroName = String(unwrapVal(stat?.主角?.姓名) || '我');
+      await dispatchAction({
+        kind: 'refresh-bounties',
+        sender: heroName,
+        text: `${heroName}在诸天聊天群「世界悬赏榜」发帖征集最新跨界悬赏与百宝易物，请群内各位大佬通过 newBounties 给出 1~3 条新悬赏任务`,
+      });
+      bridge.notify(
+        'success',
+        willImmediate ? '已即时向诸天群友征集最新悬赏' : '征集悬赏请求已记入待结算队列，下轮正文一并刷新'
+      );
+      refreshAllViews();
     };
 
     const refreshAllViews = () => {
@@ -1467,12 +1776,13 @@ export default {
           isSelf: true,
         });
         recordPendingRefund({ messageIdsAdded: [msgId] }, `你在群内传讯：「${text.slice(0, 24)}」`);
+        const willImmediate = resolveEffectiveImmediate(ensureState());
         await dispatchAction({
           kind: 'chat',
           sender: heroName,
           text: `${heroName}在诸天聊天群发言：「${text}」`,
         });
-        bridge.notify('success', ensureState().bufferOnly ? '传讯已记入单通道缓冲，待下轮群友回应' : '已即时发往诸天聊天群');
+        bridge.notify('success', willImmediate ? '已即时发往诸天聊天群' : '传讯已记入随AI直出队列，待下轮群友回应');
         refreshAllViews();
       } catch (err) {
         bridge.notify('error', `发送群传讯失败：${err?.message || '未知异常'}`);
@@ -1698,7 +2008,7 @@ export default {
       }
     };
 
-    // Action: Exchange for a group member's treasure card
+    // Action: Exchange for a group member's treasure card (full-category routing: 功法 / 储物袋灵物丹药 / 器物)
     const handleBuyTreasureCard = async (msgId) => {
       try {
         const st = ensureState();
@@ -1716,40 +2026,70 @@ export default {
           return false;
         }
 
-        const itemName = String(card.itemName || card.treasureName);
+        const itemName = String(card.itemName || card.treasureName).trim();
+        const itemKind = String(card.itemKind || '器物').trim();
+        const isArt = itemKind === '功法';
+        const isBagItem = !isArt && /(储物袋|丹药|灵物|灵药|材料|符箓|灵石)/.test(itemKind);
+        const grantQty = Math.max(1, Math.floor(Number(card.itemQty || card.qty || 1)));
+
         const res = await bridge.mutateStatData((draft) => {
           if (!draft.主角) draft.主角 = {};
           if (!draft.主角.储物袋) draft.主角.储物袋 = {};
           draft.主角.储物袋[costStone].数量 = Number(draft.主角.储物袋[costStone]?.数量 || 0) - costQty;
-          if (!draft.主角.器物) draft.主角.器物 = {};
-          draft.主角.器物[itemName] = {
-            等级: String(card.grade || '天阶下品'),
-            类型: String(card.artifactType || '法宝'),
-            损耗度: 0,
-            状态: '完好',
-            描述: String(card.desc || '自诸天聊天群易物所得珍品。'),
-          };
+
+          if (isArt) {
+            if (!draft.主角.功法) draft.主角.功法 = {};
+            draft.主角.功法[itemName] = {
+              类型: String(card.artifactType || '跨界秘典'),
+              境界: String(card.grade || '初窥门径'),
+              熟练度: 10,
+              描述: String(card.desc || '自诸天聊天群易物所得功法。'),
+            };
+          } else if (isBagItem) {
+            const curItemQty = Number(draft.主角.储物袋[itemName]?.数量 || 0);
+            draft.主角.储物袋[itemName] = {
+              描述: draft.主角.储物袋[itemName]?.描述 || String(card.desc || '自诸天聊天群易物所得灵物。'),
+              数量: curItemQty + grantQty,
+            };
+          } else {
+            if (!draft.主角.器物) draft.主角.器物 = {};
+            draft.主角.器物[itemName] = {
+              等级: String(card.grade || '天阶下品'),
+              类型: String(card.artifactType || '法宝'),
+              损耗度: 0,
+              状态: '完好',
+              描述: String(card.desc || '自诸天聊天群易物所得珍品。'),
+            };
+          }
         });
         if (!res?.ok) return false;
 
         msgs[idx] = { ...card, exchanged: true };
         bridge.setWidgetState((prev) => ({ ...prev, messages: msgs }));
+        const bagDeltas = { [costStone]: costQty };
+        if (isBagItem) {
+          bagDeltas[itemName] = (bagDeltas[itemName] || 0) - grantQty;
+        }
+        const categoryLabel = isArt ? '功法' : isBagItem ? '灵物' : '器物';
+        const targetLabel = isArt ? '主角功法栏' : isBagItem ? '主角储物袋' : '主角器物栏';
         recordPendingRefund(
           {
-            bagDeltas: { [costStone]: costQty },
-            removedArtifacts: [itemName],
+            bagDeltas,
+            removedArtifacts: !isArt && !isBagItem ? [itemName] : [],
+            removedArts: isArt ? [itemName] : [],
             revertTreasureIds: [msgId],
           },
-          `花费 ${costQty} ${costStone} 购入器物「${itemName}」`
+          `花费 ${costQty} ${costStone} 购入${categoryLabel}「${itemName}」${isBagItem && grantQty > 1 ? ` ×${grantQty}` : ''}`
         );
         await dispatchAction({
           kind: 'trade-treasure',
           seller: card.sender,
           itemName,
+          itemKind: categoryLabel,
           cost: `${costQty} ${costStone}`,
-          text: `与群友${card.sender}完成鉴宝交割，以 ${costQty} ${costStone} 购得器物「${itemName}」`,
+          text: `与群友${card.sender}完成鉴宝交割，以 ${costQty} ${costStone} 购得${categoryLabel}「${itemName}」`,
         });
-        bridge.notify('success', `已购入器物「${itemName}」并收入主角器物栏`);
+        bridge.notify('success', `已购入${categoryLabel}「${itemName}」并收入${targetLabel}`);
         refreshAllViews();
         return true;
       } catch (err) {
@@ -1758,7 +2098,7 @@ export default {
       }
     };
 
-    // Action: Complete World Bounty
+    // Action: Complete World Bounty (full-category reward ledger & rollback parity)
     const handleCompleteBounty = async (bountyId) => {
       try {
         const st = ensureState();
@@ -1773,34 +2113,50 @@ export default {
           return;
         }
 
+        const rewardName = String(b.rewardName || '').trim();
+        const rewardKind = String(b.rewardKind || '').trim();
+        const hasExplicitStone = Boolean(b.rewardStone && Number(b.rewardStoneQty) > 0);
+        const shouldGrantBagReward =
+          rewardKind !== '器物' &&
+          rewardKind !== '功法' &&
+          Boolean(rewardName) &&
+          !(hasExplicitStone && rewardName === String(b.rewardStone).trim());
+        const bagRewardQty = Math.max(1, Math.floor(Number(b.rewardQty || 1)));
+
         const res = await bridge.mutateStatData((draft) => {
           if (!draft.主角) draft.主角 = {};
           if (!draft.主角.储物袋) draft.主角.储物袋 = {};
           draft.主角.储物袋[b.costItem].数量 = Number(draft.主角.储物袋[b.costItem]?.数量 || 0) - b.costQty;
 
-          if (b.rewardStone && Number(b.rewardStoneQty) > 0) {
+          if (hasExplicitStone) {
             const curS = Number(draft.主角.储物袋[b.rewardStone]?.数量 || 0);
             draft.主角.储物袋[b.rewardStone] = {
               描述: draft.主角.储物袋[b.rewardStone]?.描述 || `群悬赏报酬（${b.publisher}）`,
               数量: curS + Number(b.rewardStoneQty),
             };
           }
-          if (b.rewardKind === '器物') {
+          if (rewardKind === '器物' && rewardName) {
             if (!draft.主角.器物) draft.主角.器物 = {};
-            draft.主角.器物[b.rewardName] = {
+            draft.主角.器物[rewardName] = {
               等级: '地阶上品',
               类型: '群易灵宝',
               损耗度: 0,
               状态: '完好',
-              描述: b.rewardDesc,
+              描述: b.rewardDesc || `群悬赏报酬（${b.publisher}）`,
             };
-          } else if (b.rewardKind === '功法') {
+          } else if (rewardKind === '功法' && rewardName) {
             if (!draft.主角.功法) draft.主角.功法 = {};
-            draft.主角.功法[b.rewardName] = {
+            draft.主角.功法[rewardName] = {
               类型: '跨界秘典',
               境界: '初窥门径',
               熟练度: 12,
-              描述: b.rewardDesc,
+              描述: b.rewardDesc || `群悬赏报酬（${b.publisher}）`,
+            };
+          } else if (shouldGrantBagReward) {
+            const curBag = Number(draft.主角.储物袋[rewardName]?.数量 || 0);
+            draft.主角.储物袋[rewardName] = {
+              描述: draft.主角.储物袋[rewardName]?.描述 || b.rewardDesc || `群悬赏报酬（${b.publisher}）`,
+              数量: curBag + bagRewardQty,
             };
           }
         });
@@ -1815,27 +2171,30 @@ export default {
         }));
 
         const bagDeltas = { [b.costItem]: b.costQty };
-        if (b.rewardStone && Number(b.rewardStoneQty) > 0) {
+        if (hasExplicitStone) {
           bagDeltas[b.rewardStone] = (bagDeltas[b.rewardStone] || 0) - Number(b.rewardStoneQty);
+        }
+        if (shouldGrantBagReward) {
+          bagDeltas[rewardName] = (bagDeltas[rewardName] || 0) - bagRewardQty;
         }
         recordPendingRefund(
           {
             bagDeltas,
-            removedArtifacts: b.rewardKind === '器物' ? [b.rewardName] : [],
-            removedArts: b.rewardKind === '功法' ? [b.rewardName] : [],
+            removedArtifacts: rewardKind === '器物' && rewardName ? [rewardName] : [],
+            removedArts: rewardKind === '功法' && rewardName ? [rewardName] : [],
             pointsDelta: -ptsGain,
             revertBountyIds: [bountyId],
           },
-          `交付${b.publisher}悬赏「${b.title}」，获「${b.rewardName}」+${ptsGain} 群积分`
+          `交付${b.publisher}悬赏「${b.title}」，获「${rewardName || b.rewardStone}」+${ptsGain} 群积分`
         );
         await dispatchAction({
           kind: 'bounty',
           publisher: b.publisher,
           title: b.title,
-          reward: b.rewardName,
-          text: `在诸天聊天群交付${b.publisher}悬赏「${b.title}」，消耗 ${b.costQty} ${b.costItem} 换得「${b.rewardName}」`,
+          reward: rewardName || b.rewardStone,
+          text: `在诸天聊天群交付${b.publisher}悬赏「${b.title}」，消耗 ${b.costQty} ${b.costItem} 换得「${rewardName || b.rewardStone}」`,
         });
-        bridge.notify('success', `悬赏交割完成！已获得「${b.rewardName}」并 +${ptsGain} 群积分`);
+        bridge.notify('success', `悬赏交割完成！已获得「${rewardName || b.rewardStone}」并 +${ptsGain} 群积分`);
         refreshAllViews();
       } catch (err) {
         bridge.notify('error', `交付悬赏失败：${err?.message || '未知异常'}`);
@@ -2238,31 +2597,53 @@ export default {
         return `
           <div class="dyw-xzcg-subview">
             <div class="dyw-xzcg-card">
-              <div class="dyw-xzcg-card-title">诸天跨界悬赏与百宝易物</div>
+              <div class="dyw-xzcg-card-head">
+                <span class="dyw-xzcg-card-title">诸天跨界悬赏与百宝易物</span>
+                <button type="button" class="dyw-xzcg-btn is-jade" data-act="refresh-bounties">⟳ 刷新诸天悬赏</button>
+              </div>
               <div class="dyw-xzcg-muted">交割直连主角真实储物袋、器物与功法，重 Roll 自动逆向退还。</div>
             </div>
-            ${bounties
-              .map((b) => {
-                const owned = getBagQty(stat, b.costItem);
-                const enough = owned >= b.costQty;
-                return `
+            ${
+              bounties.length > 0
+                ? bounties
+                    .map((b) => {
+                      const owned = getBagQty(stat, b.costItem);
+                      const enough = owned >= b.costQty;
+                      const rewardQtySuffix =
+                        Number(b.rewardQty || 0) > 1 && b.rewardKind !== '器物' && b.rewardKind !== '功法'
+                          ? ` ×${Math.floor(Number(b.rewardQty))}`
+                          : '';
+                      const extraStoneTxt =
+                        b.rewardStone &&
+                        Number(b.rewardStoneQty) > 0 &&
+                        b.rewardStone !== b.rewardName
+                          ? ` + ${b.rewardStoneQty} ${esc(b.rewardStone)}`
+                          : '';
+                      return `
+                        <div class="dyw-xzcg-card">
+                          <div class="dyw-xzcg-card-head">
+                            <span class="dyw-xzcg-card-title">${esc(b.title)}</span>
+                            <span class="dyw-xzcg-rank-stamp">${esc(b.publisher)} · ${esc(b.rank)}</span>
+                          </div>
+                          <div class="dyw-xzcg-muted">需交付：${b.costQty} ${esc(b.costItem)}（当前持有 ${owned}）</div>
+                          <div>回馈：${esc(b.rewardName || b.rewardStone || '诸天灵赏')}${rewardQtySuffix}${extraStoneTxt}</div>
+                          <div class="dyw-xzcg-muted">${esc(b.rewardDesc || '诸天群友发布的跨界悬赏任务。')}</div>
+                          <div class="dyw-xzcg-btn-row">
+                            <button type="button" class="dyw-xzcg-btn ${b.done ? '' : 'is-gold'}" data-bounty-id="${esc(b.id)}" ${b.done || !enough ? 'disabled' : ''}>
+                              ${b.done ? '已交割完成' : enough ? '一键交付易物' : `缺少 ${esc(b.costItem)}`}
+                            </button>
+                          </div>
+                        </div>
+                      `;
+                    })
+                    .join('')
+                : `
                   <div class="dyw-xzcg-card">
-                    <div class="dyw-xzcg-card-head">
-                      <span class="dyw-xzcg-card-title">${esc(b.title)}</span>
-                      <span class="dyw-xzcg-rank-stamp">${esc(b.publisher)} · ${esc(b.rank)}</span>
-                    </div>
-                    <div class="dyw-xzcg-muted">需交付：${b.costQty} ${esc(b.costItem)}（当前持有 ${owned}）</div>
-                    <div>回馈：${esc(b.rewardName)}${b.rewardStone && b.rewardStoneQty ? ` + ${b.rewardStoneQty} ${esc(b.rewardStone)}` : ''}</div>
-                    <div class="dyw-xzcg-muted">${esc(b.rewardDesc)}</div>
-                    <div class="dyw-xzcg-btn-row">
-                      <button type="button" class="dyw-xzcg-btn ${b.done ? '' : 'is-gold'}" data-bounty-id="${esc(b.id)}" ${b.done || !enough ? 'disabled' : ''}>
-                        ${b.done ? '已交割完成' : enough ? '一键交付易物' : `缺少 ${esc(b.costItem)}`}
-                      </button>
-                    </div>
+                    <div class="dyw-xzcg-card-title">当前暂无跨界悬赏</div>
+                    <div class="dyw-xzcg-muted">可点击上方「⟳ 刷新诸天悬赏」向诸天群友征集最新易物悬赏，或等待群友随剧情发布。</div>
                   </div>
-                `;
-              })
-              .join('')}
+                `
+            }
           </div>
         `;
       }
@@ -2448,6 +2829,10 @@ export default {
         })
         .join('');
 
+      const effectiveImmediate = resolveEffectiveImmediate(st);
+      const isWaiting = Boolean(st.awaitingReply || isDispatchingImmediate);
+      const pending = bridge.getPendingActions();
+
       return `
         ${
           !isBig
@@ -2475,11 +2860,16 @@ export default {
         <div class="dyw-xzcg-feed" data-chat-feed="1">
           ${feedHtml}
           ${
-            !st.bufferOnly && (st.awaitingReply || isDispatchingImmediate)
-              ? `<div class="dyw-xzcg-typing-banner" data-typing-banner="1" role="status" aria-live="polite"><span class="dyw-xzcg-typing-dot"></span><span>✦ 诸天群友正在神念传音...</span></div>`
+            isWaiting
+              ? `<div class="dyw-xzcg-typing-banner" data-typing-banner="1" role="status" aria-live="polite"><span class="dyw-xzcg-typing-left"><span class="dyw-xzcg-typing-dot"></span><span>✦ 诸天群友正在神念传音...</span></span><button type="button" class="dyw-xzcg-cancel-btn" data-act="cancel-wait">⏹ 取消等待</button></div>`
               : ''
           }
         </div>
+        ${
+          pending.length > 0 && !isWaiting
+            ? `<div class="dyw-xzcg-pending-bar" data-pending-bar="1"><span>待随下轮结算：${pending.length} 条互动</span><button type="button" class="dyw-xzcg-btn is-jade" data-act="flush-pending">⚡ 立即神念传讯</button></div>`
+            : ''
+        }
         ${
           st.lotusOpen
             ? `<div class="dyw-xzcg-lotus-drawer">
@@ -2499,15 +2889,15 @@ export default {
             <button type="button" class="dyw-xzcg-tool-btn" data-act="send-packet">发红包</button>
             <button type="button" class="dyw-xzcg-tool-btn" data-act="show-treasure">晒宝</button>
           </div>
-          <button type="button" role="switch" aria-checked="${st.bufferOnly ? 'true' : 'false'}" class="dyw-xzcg-switch-btn ${st.bufferOnly ? 'is-on' : ''}" data-act="toggle-buffer">
+          <button type="button" role="switch" aria-checked="${effectiveImmediate ? 'true' : 'false'}" class="dyw-xzcg-switch-btn ${effectiveImmediate ? 'is-on' : ''}" data-act="toggle-immediate">
             <span class="dyw-xzcg-switch-track"><span class="dyw-xzcg-switch-knob"></span></span>
-            <span>仅记缓冲</span>
+            <span>即时传音</span>
           </button>
         </div>
         <div class="dyw-xzcg-composer">
           <button type="button" class="dyw-xzcg-lotus-btn ${st.lotusOpen ? 'is-active' : ''}" data-act="toggle-lotus" aria-label="快捷水群与签到">${SVG_LOTUS}</button>
           <input type="text" class="dyw-xzcg-input" data-chat-input="1" value="${esc(draftInputValue)}" placeholder="请输入传讯内容..." />
-          <button type="button" class="dyw-xzcg-send-btn" data-act="send-chat" ${!st.bufferOnly && (st.awaitingReply || isDispatchingImmediate) ? 'disabled' : ''}>${SVG_SEND}<span>${!st.bufferOnly && (st.awaitingReply || isDispatchingImmediate) ? '传音中' : '传讯'}</span></button>
+          <button type="button" class="dyw-xzcg-send-btn" data-act="send-chat" ${isWaiting ? 'disabled' : ''}>${SVG_SEND}<span>${isWaiting ? '传音中' : '传讯'}</span></button>
         </div>
       `;
     };
@@ -2577,9 +2967,31 @@ export default {
         refreshAllViews();
       });
 
-      scopeEl.querySelector('[data-act="toggle-buffer"]')?.addEventListener('click', () => {
-        bridge.setWidgetState((prev) => ({ ...prev, bufferOnly: !prev?.bufferOnly }));
+      scopeEl.querySelector('[data-act="toggle-immediate"]')?.addEventListener('click', () => {
+        bridge.setWidgetState((prev) => {
+          const currentlyImmediate = resolveEffectiveImmediate(prev);
+          const nextImmediate = !currentlyImmediate;
+          return {
+            ...prev,
+            sendModePref: nextImmediate ? 'immediate' : 'buffer',
+            bufferOnly: !nextImmediate,
+          };
+        });
         refreshAllViews();
+      });
+
+      scopeEl.querySelector('[data-act="cancel-wait"]')?.addEventListener('click', () => {
+        handleCancelWait();
+      });
+
+      scopeEl.querySelector('[data-act="flush-pending"]')?.addEventListener('click', () => {
+        void handleFlushPendingNow();
+      });
+
+      scopeEl.querySelectorAll('[data-act="refresh-bounties"]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          void handleRefreshBounties();
+        });
       });
 
       scopeEl.querySelectorAll('[data-act="send-packet"]').forEach((btn) => {
@@ -2703,9 +3115,7 @@ export default {
       const signed = st.lastSignInTime === worldTime;
       const pending = bridge.getPendingActions();
 
-      const isMob =
-        rootEl.closest?.('.nyp-wrap')?.classList.contains('is-mobile-mode') ??
-        Boolean(bridge.isMobile?.());
+      const isMob = resolveIsMobile();
       const modeClass = isMob ? 'is-mobile-mode' : 'is-desktop-mode';
 
       bigScreenBodyEl.innerHTML = `
@@ -2834,13 +3244,17 @@ export default {
     const renderInlineView = () => {
       const st = ensureState();
       const stat = bridge.getStatData();
+      const modeClass = resolveIsMobile() ? 'is-mobile-mode' : 'is-desktop-mode';
+      const seal = resolveGroupSealText(stat);
+      const outputMode = getHostOutputMode();
 
       rootEl.innerHTML = `
-        <div class="dyw-xzcg">
+        <div class="dyw-xzcg ${modeClass}">
           <div class="dyw-xzcg-header">
             <div class="dyw-xzcg-brand">
               <span class="dyw-xzcg-title">诸天聊天群</span>
-              <span class="dyw-xzcg-seal">真仙</span>
+              <span class="dyw-xzcg-seal ${seal.isTrueGrade ? '' : 'is-normal'}">${esc(seal.text)}</span>
+              <span class="dyw-xzcg-channel-badge ${outputMode === 'extra-api' ? 'is-extra' : 'is-main'}">${outputMode === 'extra-api' ? '⚡ 额外API' : '✦ 随AI直出'}</span>
             </div>
             <div class="dyw-xzcg-header-ops">
               <button type="button" class="dyw-xzcg-btn is-jade" data-act="open-bigscreen">⤢ 大屏</button>
@@ -2856,19 +3270,29 @@ export default {
 
     renderInlineView();
     rootEl._dywXzcgRender = passiveUpdateViews;
+    rootEl._dywXzcgUpdate = (nextBridge, nextCtx) => {
+      if (nextBridge) bridge = nextBridge;
+      if (nextCtx && typeof nextCtx === 'object') liveCtx = nextCtx;
+      passiveUpdateViews();
+    };
     rootEl._dywXzcgCleanup = () => {
       clearAwaitingTimer();
       cleanupBigScreenListeners();
     };
   },
 
-  update(rootEl) {
-    rootEl._dywXzcgRender?.();
+  update(rootEl, nextBridge, nextCtx) {
+    if (typeof rootEl?._dywXzcgUpdate === 'function') {
+      rootEl._dywXzcgUpdate(nextBridge, nextCtx);
+    } else {
+      rootEl?._dywXzcgRender?.();
+    }
   },
 
   unmount(rootEl) {
-    rootEl._dywXzcgCleanup?.();
+    rootEl?._dywXzcgCleanup?.();
     delete rootEl._dywXzcgRender;
+    delete rootEl._dywXzcgUpdate;
     delete rootEl._dywXzcgCleanup;
   },
 
@@ -2879,7 +3303,7 @@ export default {
     scope: 'both',
     depth: 1,
     schemaHint:
-      '请在 <MysticEyeData> 的 l2Widgets["xiuzhen-chat-group"] 返回合法 JSON：{ "replies": [{ "sender": "群友道号", "rank": "境界", "text": "鲜活吹牛水群回复（15~65字）" }], "packetClaims": [{ "packetId": "可选红包ID", "name": "抢包群友", "detail": "抢得数额或调侃" }], "incomingPacket": { "sender": "发包大佬道号", "rank": "境界", "title": "红包标题", "stone": "下品灵石", "qty": 120, "bonusItem": "可选逆天造化灵物名（如悟道古茶叶/雷劫液/仙丹残片）", "bonusQty": 1 }, "appraisalNote": "可选：主角晒宝/易物时的群内鉴宝评语" }（仅返回本轮实际发生的字段，勿编造未发生的灵石扣除）。',
+      '请在 <MysticEyeData> 的 l2Widgets["xiuzhen-chat-group"] 返回合法 JSON：{ "replies": [{ "sender": "群友道号", "rank": "境界", "text": "鲜活吹牛水群回复（15~65字）" }], "packetClaims": [{ "packetId": "可选红包ID", "name": "抢包群友", "detail": "抢得数额或调侃" }], "incomingPacket": { "sender": "发包大佬道号", "rank": "境界", "title": "红包标题", "stone": "下品灵石", "qty": 120, "bonusItem": "可选逆天造化灵物名", "bonusQty": 1 }, "incomingTreasure": { "sender": "晒宝大佬", "rank": "境界", "itemName": "宝物名", "itemKind": "器物|功法|丹药|灵物", "grade": "品阶", "costStone": "上品灵石", "costQty": 2, "desc": "简述" }, "newBounties": [{ "publisher": "发布大佬", "rank": "境界", "title": "悬赏标题", "costItem": "需交付物品", "costQty": 1, "rewardKind": "器物|功法|丹药|灵物|灵石", "rewardName": "奖励名", "rewardQty": 1, "rewardStone": "可选附赠灵石阶位", "rewardStoneQty": 0, "rewardDesc": "奖励说明", "rewardPoints": 30 }], "appraisalNote": "可选：群内鉴宝评语" }（仅返回本轮实际发生的字段，勿编造未发生的灵石扣除）。',
     template: [
       '【真·诸天聊天群 · 《道渊 v5.5.5》原味跨界水群法则】',
       '原卡气运定位：「加入跨界聊天群，与荒天帝、叶天帝等大佬吹牛打屁，偶尔抢个红包就是逆天造化」。',
@@ -2891,7 +3315,7 @@ export default {
       '   - 韩天尊（道祖·凡人界）：谨慎稳健、逢红包必秒抢、逢宝必砍价的跨界老怪，常传授“打不过就跑、灵药先催熟”的保命真经。',
       '   - 九天玄女（真仙·瑶池仙宫）：温雅大度，偶尔发瑶池灵石红包调和群内气氛、提携后辈。',
       '   - 若主角道侣在场或被提及，也可顺势打趣、护短或吃醋；严禁生硬客服腔。',
-      '2. 红包与逆天造化规则：当群友被主角逗乐、吹牛投缘或答谢主角发包/晒宝时，可顺势回发 `incomingPacket`（支持填写 `stone`、`qty` 以及可选的 `bonusItem` 与 `bonusQty`，玩家拆包后将自动把灵石与附赠造化灵物一并存入 `stat_data.主角.储物袋`）。',
+      '2. 红包、晒宝与跨界悬赏规则：群友兴起时可回发 `incomingPacket`（支持 `bonusItem/bonusQty`）、`incomingTreasure`（新晒宝卡）或响应悬赏征集返回 `newBounties`（1~3条）。',
       '',
       '【当前群聊上下文】',
       '{{widget_context}}',
@@ -2903,16 +3327,15 @@ export default {
       '{{widget_schema}}',
     ].join('\n'),
     buildContext(bridge) {
-      const unwrap = (v) =>
-        Array.isArray(v) && v.length === 2 && typeof v[1] === 'string' ? v[0] : v;
       const stat = bridge.getStatData() || {};
       const st = bridge.getWidgetState() || {};
+      const realHost = isRealSillyTavernHost();
 
-      const heroName = String(unwrap(stat?.主角?.姓名) || '主角');
-      const heroRealm = String(unwrap(stat?.主角?.境界) || '未知境界');
-      const worldTime = String(unwrap(stat?.世界?.当前时间) || '未知历法');
+      const heroName = String(unwrapMvuVal(stat?.主角?.姓名) || '主角');
+      const heroRealm = String(unwrapMvuVal(stat?.主角?.境界) || '未知境界');
+      const worldTime = String(unwrapMvuVal(stat?.世界?.当前时间) || '未知历法');
 
-      const companionNames = Object.keys(unwrap(stat?.道侣) || {})
+      const companionNames = Object.keys(unwrapMvuVal(stat?.道侣) || {})
         .filter((k) => k && !k.startsWith('$'))
         .slice(0, 6);
       const rosterSummary = [
@@ -2925,37 +3348,42 @@ export default {
         ...companionNames.map((n) => `${n}(道侣)`),
       ].join('、');
 
-      const liveMsgs =
-        st.initialized && Array.isArray(st.messages) && st.messages.length > 0
-          ? st.messages.slice(-6)
-          : null;
+      const rawMsgs = Array.isArray(st.messages)
+        ? st.messages.filter((m) => m && m.id !== 'sys_welcome_real')
+        : [];
+      const liveMsgs = rawMsgs.length > 0 ? rawMsgs.slice(-6) : null;
 
-      const recentSummary = liveMsgs
-        ? liveMsgs
-            .map((m) => {
-              if (m.type === 'redpacket') {
-                return `${m.sender || '群友'}发红包「${m.packetTitle || '红包'}」(${m.opened ? '已拆' : '未拆'}${m.bonusItem ? `·含${m.bonusItem}` : ''})`;
-              }
-              if (m.type === 'treasure') {
-                return `${m.sender || '群友'}晒宝「${m.treasureName || '灵宝'}」`;
-              }
-              if (m.type === 'system') {
-                return `[系统]${String(m.text || '').slice(0, 36)}`;
-              }
-              return `${m.sender || '群友'}:${String(m.text || '').slice(0, 52)}`;
-            })
-            .join(' | ')
-        : [
-            '荒天帝:刚在界海边烤了头太古遗种，群里哪个小友在线？吹两句牛，本帝心情好再撒波雷劫液造化红包！',
-            '叶天帝发红包「天庭造化红包」(未拆，内含120下品灵石+悟道古茶叶)',
-            '无始大帝晒宝「无始道纹剑胎 · 鉴宝灵卡」(天阶极品剑胚，2上品灵石可易物)',
-          ].join(' | ');
+      let recentSummary;
+      if (liveMsgs) {
+        recentSummary = liveMsgs
+          .map((m) => {
+            if (m.type === 'redpacket') {
+              return `${m.sender || '群友'}发红包「${m.packetTitle || '红包'}」(${m.opened ? '已拆' : '未拆'}${m.bonusItem ? `·含${m.bonusItem}` : ''})`;
+            }
+            if (m.type === 'treasure') {
+              return `${m.sender || '群友'}晒宝「${m.treasureName || '灵宝'}」`;
+            }
+            if (m.type === 'system') {
+              return `[系统]${String(m.text || '').slice(0, 36)}`;
+            }
+            return `${m.sender || '群友'}:${String(m.text || '').slice(0, 52)}`;
+          })
+          .join(' | ');
+      } else if (realHost || st.initialized) {
+        recentSummary = '群内刚连通，静候道友发言';
+      } else {
+        recentSummary = [
+          '荒天帝:刚在界海边烤了头太古遗种，群里哪个小友在线？吹两句牛，本帝心情好再撒波雷劫液造化红包！',
+          '叶天帝发红包「天庭造化红包」(未拆，内含120下品灵石+悟道古茶叶)',
+          '无始大帝晒宝「无始道纹剑胎 · 鉴宝灵卡」(天阶极品剑胚，2上品灵石可易物)',
+        ].join(' | ');
+      }
 
-      const points = Number.isFinite(Number(st.points)) ? Number(st.points) : 80;
+      const points = Number.isFinite(Number(st.points)) ? Number(st.points) : realHost ? 0 : 80;
       return [
         `主角：${heroName}（${heroRealm}） · 当前历法：${worldTime} · 群积分：${points}`,
         `跨界诸天大佬与在场道侣：${rosterSummary}`,
-        `近期群聊（最近6条${liveMsgs ? '' : '·初始群幕'}）：${recentSummary}`,
+        `近期群聊（最近6条${liveMsgs ? '' : realHost || st.initialized ? '·初入群' : '·初始群幕'}）：${recentSummary}`,
       ].join('\n');
     },
   },
@@ -2965,15 +3393,13 @@ export default {
       const pending = bridge.getPendingActions();
       if (!pending.length) return '';
 
-      const unwrap = (v) =>
-        Array.isArray(v) && v.length === 2 && typeof v[1] === 'string' ? v[0] : v;
       const stat = bridge.getStatData() || {};
       const st = bridge.getWidgetState() || {};
 
-      const heroName = String(unwrap(stat?.主角?.姓名) || '主角');
-      const heroRealm = String(unwrap(stat?.主角?.境界) || '未知境界');
+      const heroName = String(unwrapMvuVal(stat?.主角?.姓名) || '主角');
+      const heroRealm = String(unwrapMvuVal(stat?.主角?.境界) || '未知境界');
 
-      const companionNames = Object.keys(unwrap(stat?.道侣) || {})
+      const companionNames = Object.keys(unwrapMvuVal(stat?.道侣) || {})
         .filter((k) => k && !k.startsWith('$'))
         .slice(0, 6);
       const rosterSummary = [
@@ -2986,7 +3412,9 @@ export default {
         ...companionNames.map((n) => `${n}(道侣)`),
       ].join('、');
 
-      const msgs = Array.isArray(st.messages) ? st.messages.slice(-6) : [];
+      const msgs = Array.isArray(st.messages)
+        ? st.messages.filter((m) => m && m.id !== 'sys_welcome_real').slice(-6)
+        : [];
       const recentSummary =
         msgs.length > 0
           ? msgs
@@ -3003,7 +3431,7 @@ export default {
                 return `${m.sender || '群友'}:${String(m.text || '').slice(0, 48)}`;
               })
               .join(' | ')
-          : '暂无历史发言';
+          : '群内刚连通，静候道友发言';
 
       const pendingSummary = pending
         .slice(-5)
@@ -3015,67 +3443,224 @@ export default {
         `跨界大佬与在场道侣：${rosterSummary}（请随机轮换不同纪元大佬吹牛接梗，勿固定同一两人复读）。`,
         `近期群聊（最近6条）：${recentSummary}。`,
         `本轮主角动作：${pendingSummary}。`,
-        '请在 <MysticEyeData> 的 l2Widgets["xiuzhen-chat-group"] 返回：{ "replies": [{ "sender": "大佬道号", "rank": "境界", "text": "鲜活吹水回复" }], "packetClaims": [{ "packetId": "可选", "name": "抢包群友", "detail": "抢得数额" }], "incomingPacket": { "sender": "发包大佬", "rank": "境界", "title": "造化红包标题", "stone": "下品灵石", "qty": 120, "bonusItem": "可选逆天造化灵物", "bonusQty": 1 } }。',
+        '请在 <MysticEyeData> 的 l2Widgets["xiuzhen-chat-group"] 返回：{ "replies": [{ "sender": "大佬道号", "rank": "境界", "text": "鲜活吹水回复" }], "packetClaims": [{ "packetId": "可选", "name": "抢包群友", "detail": "抢得数额" }], "incomingPacket": { "sender": "发包大佬", "rank": "境界", "title": "造化红包标题", "stone": "下品灵石", "qty": 120, "bonusItem": "可选逆天造化灵物", "bonusQty": 1 }, "incomingTreasure": { "sender": "晒宝大佬", "rank": "境界", "itemName": "宝物名", "itemKind": "器物|功法|丹药|灵物", "grade": "品阶", "costStone": "上品灵石", "costQty": 2, "desc": "简述" }, "newBounties": [{ "publisher": "发布大佬", "rank": "境界", "title": "悬赏标题", "costItem": "需交付物品", "costQty": 1, "rewardKind": "器物|功法|丹药|灵物|灵石", "rewardName": "奖励名", "rewardQty": 1, "rewardDesc": "说明" }] }。',
       ].join('\n');
     },
 
-    onIngestSidecar(payload, meta, bridge) {
-      const floorKey = String(meta?.messageId ?? 'latest');
-      const worldTime = String(
-        (Array.isArray(bridge.getStatData()?.世界?.当前时间)
-          ? bridge.getStatData().世界.当前时间[0]
-          : bridge.getStatData()?.世界?.当前时间) || '方才'
-      );
+    onIngestSidecar(rawPayload, meta, bridge) {
+      const prevState = bridge.getWidgetState() || {};
+      const anchor = resolveLiveChatAndFloor(meta, prevState);
+      const floorKey = anchor.scopedKey;
+      const displayFloor = String(anchor.floorNum);
+
+      const worldTime = String(unwrapMvuVal(bridge.getStatData()?.世界?.当前时间) || '方才');
       const shortTime = worldTime.split('·').pop()?.trim() || '方才';
+
+      // Unpack RFC 6902 JSON Patch arrays into a normalized object payload
+      let payload = rawPayload;
+      if (Array.isArray(rawPayload)) {
+        const unpacked = {};
+        const pushInto = (key, val) => {
+          if (!Array.isArray(unpacked[key])) unpacked[key] = [];
+          if (Array.isArray(val)) unpacked[key].push(...val);
+          else if (val !== undefined && val !== null) unpacked[key].push(val);
+        };
+        for (const opItem of rawPayload) {
+          if (!opItem || typeof opItem !== 'object') continue;
+          const op = String(opItem.op || 'add').toLowerCase();
+          if (op !== 'add' && op !== 'replace') continue;
+          const cleanPath = String(opItem.path || '')
+            .replace(/^\/+/, '')
+            .replace(/\/-$/, '');
+          const seg = cleanPath.split('/')[0];
+          const val = opItem.value;
+          if (!seg) {
+            if (val && typeof val === 'object' && !Array.isArray(val)) Object.assign(unpacked, val);
+          } else if (
+            seg === 'replies' ||
+            seg === 'packetClaims' ||
+            seg === 'incomingPackets' ||
+            seg === 'incomingTreasures' ||
+            seg === 'newBounties' ||
+            seg === 'bounties'
+          ) {
+            pushInto(seg, val);
+          } else if (seg === 'incomingPacket' || seg === 'incomingTreasure') {
+            if (Array.isArray(val)) pushInto(`${seg}s`, val);
+            else unpacked[seg] = val;
+          } else {
+            unpacked[seg] = val;
+          }
+        }
+        payload = unpacked;
+      }
 
       const addedMsgIds = [];
       const newMessages = [];
+      const incomingBounties = [];
+      const nowToken = Date.now().toString(36);
+
+      const parseReplyItem = (rep) => {
+        if (typeof rep === 'string') {
+          const trimmed = rep.trim();
+          if (!trimmed) return null;
+          const m = trimmed.match(/^([^：:]{1,16})[：:]\s*(.+)$/);
+          if (m) {
+            return { sender: m[1].trim(), rank: '仙帝', text: m[2].trim() };
+          }
+          return { sender: '荒天帝', rank: '仙帝', text: trimmed };
+        }
+        if (rep && typeof rep === 'object') {
+          const txt = String(rep.text ?? rep.content ?? rep.message ?? '').trim();
+          if (!txt) return null;
+          return {
+            sender: String(rep.sender || rep.name || rep.author || '荒天帝').trim(),
+            rank: String(rep.rank || rep.realm || rep.title || '仙帝').trim(),
+            text: txt,
+          };
+        }
+        return null;
+      };
+
+      const normalizePacketItem = (inc, idx) => {
+        if (!inc || typeof inc !== 'object') return null;
+        const cleanBonusItem = String(inc.bonusItem || inc.extraItem || '').trim();
+        const cleanBonusQty = cleanBonusItem
+          ? Math.max(1, Math.floor(Number(inc.bonusQty ?? inc.extraQty ?? 1) || 1))
+          : 0;
+        const id = `ai_pkt_${displayFloor}_${idx}_${nowToken}`;
+        addedMsgIds.push(id);
+        return {
+          id,
+          type: 'redpacket',
+          sender: String(inc.sender || inc.name || '叶天帝').trim(),
+          rank: String(inc.rank || inc.realm || '天帝').trim(),
+          time: shortTime,
+          packetTitle: String(inc.title || inc.packetTitle || '诸天造化红包').trim(),
+          packetMode: inc.packetMode === 'exclusive' ? 'exclusive' : 'lucky',
+          targetName: String(inc.targetName || '').trim(),
+          rewardItem: String(inc.stone || inc.rewardItem || inc.item || '下品灵石').trim(),
+          rewardQty: Math.max(1, Math.floor(Number(inc.qty ?? inc.rewardQty ?? inc.amount ?? 80) || 80)),
+          bonusItem: cleanBonusItem,
+          bonusQty: cleanBonusQty,
+          opened: false,
+          claims: [],
+        };
+      };
+
+      const normalizeTreasureItem = (tr, idx) => {
+        if (!tr || typeof tr !== 'object') return null;
+        const rawItemName = String(tr.itemName || tr.name || tr.treasureName || '').trim();
+        if (!rawItemName) return null;
+        const id = `ai_trs_${displayFloor}_${idx}_${nowToken}`;
+        addedMsgIds.push(id);
+        const rawTitle = String(tr.treasureName || '').trim();
+        return {
+          id,
+          type: 'treasure',
+          sender: String(tr.sender || tr.name_sender || '无始大帝').trim(),
+          rank: String(tr.rank || tr.realm || '大帝').trim(),
+          time: shortTime,
+          treasureName: rawTitle || `${rawItemName} · 鉴宝灵卡`,
+          itemName: rawItemName,
+          itemKind: String(tr.itemKind || tr.kind || tr.category || '器物').trim(),
+          grade: String(tr.grade || tr.rankGrade || '天阶下品').trim(),
+          artifactType: String(tr.artifactType || tr.type || '法宝').trim(),
+          costStone: String(tr.costStone || tr.stone || '上品灵石').trim(),
+          costQty: Math.max(0, Math.floor(Number(tr.costQty ?? tr.price ?? tr.qty ?? 2) || 0)),
+          itemQty: Math.max(1, Math.floor(Number(tr.itemQty ?? tr.rewardQty ?? 1) || 1)),
+          desc: String(tr.desc || tr.description || '自诸天聊天群晒出的稀世灵珍。').trim(),
+          exchanged: false,
+        };
+      };
+
+      const normalizeBountyItem = (b, idx) => {
+        if (!b || typeof b !== 'object') return null;
+        const title = String(b.title || b.name || '').trim();
+        const costItem = String(b.costItem || b.needItem || b.cost || '').trim();
+        if (!title || !costItem) return null;
+        const rewardKind = String(b.rewardKind || b.kind || '灵物').trim();
+        const rewardName = String(b.rewardName || b.reward || b.rewardStone || '').trim();
+        const rewardStone = String(b.rewardStone || '').trim();
+        const rewardStoneQty = Math.max(0, Math.floor(Number(b.rewardStoneQty || 0)));
+        const rewardQty = Math.max(1, Math.floor(Number(b.rewardQty ?? b.qty ?? 1) || 1));
+        if (!rewardName && !(rewardStone && rewardStoneQty > 0)) return null;
+        return {
+          id: String(b.id || `ai_bty_${displayFloor}_${idx}_${nowToken}`),
+          publisher: String(b.publisher || b.sender || '荒天帝').trim(),
+          rank: String(b.rank || b.realm || '仙帝').trim(),
+          title,
+          costItem,
+          costQty: Math.max(1, Math.floor(Number(b.costQty ?? b.needQty ?? 1) || 1)),
+          rewardKind,
+          rewardName: rewardName || rewardStone,
+          rewardQty,
+          rewardDesc: String(b.rewardDesc || b.desc || '诸天群友发布的跨界悬赏报酬。').trim(),
+          rewardStone,
+          rewardStoneQty,
+          rewardPoints: Math.max(0, Math.floor(Number(b.rewardPoints ?? 25) || 0)),
+          done: false,
+        };
+      };
 
       if (payload && typeof payload === 'object') {
-        if (Array.isArray(payload.replies)) {
-          for (const rep of payload.replies.slice(0, 5)) {
-            if (!rep || typeof rep !== 'object' || !String(rep.text || '').trim()) continue;
-            const id = `ai_rep_${floorKey}_${addedMsgIds.length}_${Date.now().toString(36)}`;
-            addedMsgIds.push(id);
-            newMessages.push({
-              id,
-              type: 'text',
-              sender: String(rep.sender || '荒天帝'),
-              rank: String(rep.rank || '仙帝'),
-              time: shortTime,
-              text: String(rep.text).trim(),
-            });
-          }
-        }
-
-        if (payload.incomingPacket && typeof payload.incomingPacket === 'object') {
-          const inc = payload.incomingPacket;
-          const id = `ai_pkt_${floorKey}_${Date.now().toString(36)}`;
-          const cleanBonusItem = String(inc.bonusItem || '').trim();
-          const cleanBonusQty = cleanBonusItem
-            ? Math.max(1, Math.floor(Number(inc.bonusQty || 1)))
-            : 0;
+        const rawReplies = Array.isArray(payload.replies)
+          ? payload.replies
+          : payload.replies
+            ? [payload.replies]
+            : [];
+        for (const rep of rawReplies.slice(0, 6)) {
+          const parsed = parseReplyItem(rep);
+          if (!parsed) continue;
+          const id = `ai_rep_${displayFloor}_${addedMsgIds.length}_${nowToken}`;
           addedMsgIds.push(id);
           newMessages.push({
             id,
-            type: 'redpacket',
-            sender: String(inc.sender || '叶天帝'),
-            rank: String(inc.rank || '天帝'),
+            type: 'text',
+            sender: parsed.sender,
+            rank: parsed.rank,
             time: shortTime,
-            packetTitle: String(inc.title || '诸天造化红包'),
-            packetMode: 'lucky',
-            targetName: '',
-            rewardItem: String(inc.stone || '下品灵石'),
-            rewardQty: Math.max(1, Number(inc.qty || 80)),
-            bonusItem: cleanBonusItem,
-            bonusQty: cleanBonusQty,
-            opened: false,
-            claims: [],
+            text: parsed.text,
           });
         }
 
+        const rawPackets = [];
+        if (payload.incomingPacket && typeof payload.incomingPacket === 'object') {
+          if (Array.isArray(payload.incomingPacket)) rawPackets.push(...payload.incomingPacket);
+          else rawPackets.push(payload.incomingPacket);
+        }
+        if (Array.isArray(payload.incomingPackets)) {
+          rawPackets.push(...payload.incomingPackets);
+        }
+        rawPackets.slice(0, 4).forEach((pkt, idx) => {
+          const norm = normalizePacketItem(pkt, idx);
+          if (norm) newMessages.push(norm);
+        });
+
+        const rawTreasures = [];
+        if (payload.incomingTreasure && typeof payload.incomingTreasure === 'object') {
+          if (Array.isArray(payload.incomingTreasure)) rawTreasures.push(...payload.incomingTreasure);
+          else rawTreasures.push(payload.incomingTreasure);
+        }
+        if (Array.isArray(payload.incomingTreasures)) {
+          rawTreasures.push(...payload.incomingTreasures);
+        }
+        rawTreasures.slice(0, 3).forEach((tr, idx) => {
+          const norm = normalizeTreasureItem(tr, idx);
+          if (norm) newMessages.push(norm);
+        });
+
+        const rawBounties = [
+          ...(Array.isArray(payload.newBounties) ? payload.newBounties : []),
+          ...(Array.isArray(payload.bounties) ? payload.bounties : []),
+        ];
+        rawBounties.slice(0, 6).forEach((b, idx) => {
+          const norm = normalizeBountyItem(b, idx);
+          if (norm) incomingBounties.push(norm);
+        });
+
         if (typeof payload.appraisalNote === 'string' && payload.appraisalNote.trim()) {
-          const id = `ai_app_${floorKey}_${Date.now().toString(36)}`;
+          const id = `ai_app_${displayFloor}_${nowToken}`;
           addedMsgIds.push(id);
           newMessages.push({
             id,
@@ -3084,6 +3669,9 @@ export default {
           });
         }
       }
+
+      let appliedClaimCount = 0;
+      let addedBountyCount = 0;
 
       bridge.setWidgetState((prev) => {
         const curMsgs = Array.isArray(prev?.messages) ? [...prev.messages] : [];
@@ -3097,101 +3685,130 @@ export default {
               const target = curMsgs[targetIdx];
               const claims = Array.isArray(target.claims) ? [...target.claims] : [];
               claims.push({
-                name: String(cl.name || '神秘大佬'),
-                detail: String(cl.detail || '抢得灵石一份'),
+                name: String(cl.name || cl.sender || '神秘大佬'),
+                detail: String(cl.detail || cl.text || '抢得灵石一份'),
               });
               curMsgs[targetIdx] = { ...target, claims };
+              appliedClaimCount += 1;
             }
           }
         }
 
+        const curBounties = Array.isArray(prev?.bounties) ? [...prev.bounties] : [];
+        const addedBountyIds = [];
+        for (const nb of incomingBounties) {
+          const dup = curBounties.some(
+            (ex) => ex && ex.title === nb.title && ex.publisher === nb.publisher
+          );
+          if (!dup) {
+            curBounties.push(nb);
+            addedBountyIds.push(nb.id);
+          }
+        }
+        addedBountyCount = addedBountyIds.length;
+        const mergedBounties = curBounties.slice(-8);
+
         const mergedMsgs = [...curMsgs, ...newMessages].slice(-40);
-        const pendingRefunds = Array.isArray(prev?.pendingRefunds) ? [...prev.pendingRefunds] : [];
-        if (addedMsgIds.length > 0) {
-          pendingRefunds.push({ messageIdsAdded: addedMsgIds });
+        const legacyPending = Array.isArray(prev?.pendingRefunds) ? [...prev.pendingRefunds] : [];
+        const sidecarRefunds = [...legacyPending];
+        if (addedMsgIds.length > 0 || addedBountyIds.length > 0) {
+          sidecarRefunds.push({
+            ...(addedMsgIds.length > 0 ? { messageIdsAdded: addedMsgIds } : {}),
+            ...(addedBountyIds.length > 0 ? { bountyIdsAdded: addedBountyIds } : {}),
+          });
         }
 
         const floorSnapshots =
           prev?.floorSnapshots && typeof prev.floorSnapshots === 'object'
             ? { ...prev.floorSnapshots }
             : {};
-        if (pendingRefunds.length > 0) {
+        if (sidecarRefunds.length > 0) {
           floorSnapshots[floorKey] = [
             ...(Array.isArray(floorSnapshots[floorKey]) ? floorSnapshots[floorKey] : []),
-            ...pendingRefunds,
+            ...sidecarRefunds,
           ];
         }
 
+        const totalChanges = newMessages.length + appliedClaimCount + addedBountyCount;
         const nextLogs = Array.isArray(prev?.inboxLogs) ? [...prev.inboxLogs] : [];
-        nextLogs.unshift({
-          id: `ing_${Date.now()}`,
-          time: shortTime,
-          text: `楼层 #${floorKey} 群友侧车已回填（新增 ${newMessages.length} 条群消息）`,
-        });
+        if (totalChanges > 0) {
+          const parts = [];
+          if (newMessages.length > 0) parts.push(`${newMessages.length} 条群消息`);
+          if (appliedClaimCount > 0) parts.push(`${appliedClaimCount} 条抢包记录`);
+          if (addedBountyCount > 0) parts.push(`${addedBountyCount} 条新悬赏`);
+          nextLogs.unshift({
+            id: `ing_${Date.now()}`,
+            time: shortTime,
+            text: `楼层 #${displayFloor} 群友侧车已回填（新增 ${parts.join('、')}）`,
+          });
+        }
 
         return {
           ...prev,
           messages: mergedMsgs,
+          bounties: mergedBounties,
           unreadCount: Number(prev?.unreadCount || 0) + newMessages.length,
           awaitingReply: false,
           awaitingSince: 0,
           floorSnapshots,
+          lastKnownChatId: anchor.chatId,
+          lastKnownFloor: anchor.floorNum,
           pendingRefunds: [],
           inboxLogs: nextLogs.slice(0, 24),
         };
       });
 
-      bridge.notify(
-        'success',
-        `诸天聊天群已接收楼层 #${floorKey} 回包（新增 ${newMessages.length} 条互动）`
-      );
+      const effectiveChanges = newMessages.length + appliedClaimCount + addedBountyCount;
+      if (effectiveChanges > 0) {
+        const parts = [];
+        if (newMessages.length > 0) parts.push(`${newMessages.length} 条互动`);
+        if (appliedClaimCount > 0) parts.push(`${appliedClaimCount} 条抢包`);
+        if (addedBountyCount > 0) parts.push(`${addedBountyCount} 条悬赏`);
+        bridge.notify(
+          'success',
+          `诸天聊天群已接收楼层 #${displayFloor} 回包（新增 ${parts.join('、')}）`
+        );
+      }
     },
 
     onRollbackFloor(meta, bridge) {
-      const rawMsgId = meta?.messageId;
-      const floorKey = String(rawMsgId ?? 'latest');
-      const targetFloorNum =
-        rawMsgId !== undefined && rawMsgId !== null && rawMsgId !== '' ? Number(rawMsgId) : NaN;
-      const hasNumericFloor = Number.isFinite(targetFloorNum);
-      const targetChatId = String(meta?.chatId || '').trim();
-
       const st = bridge.getWidgetState() || {};
+      const anchor = resolveLiveChatAndFloor(meta, st);
+      const rawMsgId = meta?.messageId;
+      const parsedRawNum =
+        rawMsgId !== undefined && rawMsgId !== null && rawMsgId !== '' && rawMsgId !== 'latest'
+          ? Number(rawMsgId)
+          : NaN;
+      const targetFloorNum = Number.isFinite(parsedRawNum) ? Math.max(0, Math.floor(parsedRawNum)) : anchor.floorNum;
+      const floorKey = anchor.scopedKey;
+      const displayFloor = String(targetFloorNum);
+      const targetChatId = String(meta?.chatId || anchor.chatId || '').trim();
+
       const snapshots =
         st.floorSnapshots && typeof st.floorSnapshots === 'object' ? st.floorSnapshots : {};
 
       const consumedKeys = [];
       const floorRecords = [];
-      if (hasNumericFloor) {
-        const matchedEntries = [];
-        for (const [snapKey, snapList] of Object.entries(snapshots)) {
-          if (!Array.isArray(snapList)) continue;
-          let floorPart = snapKey;
-          if (snapKey.includes('::')) {
-            const sepIdx = snapKey.lastIndexOf('::');
-            const snapChatId = snapKey.slice(0, sepIdx);
-            if (targetChatId && snapChatId && snapChatId !== targetChatId) continue;
-            floorPart = snapKey.slice(sepIdx + 2);
-          }
-          const snapFloorNum = Number(floorPart);
-          if (Number.isFinite(snapFloorNum) && snapFloorNum >= targetFloorNum) {
-            matchedEntries.push({ key: snapKey, floorNum: snapFloorNum, list: snapList });
-          }
+      const matchedEntries = [];
+
+      for (const [snapKey, snapList] of Object.entries(snapshots)) {
+        if (!Array.isArray(snapList)) continue;
+        let floorPart = snapKey;
+        if (snapKey.includes('::')) {
+          const sepIdx = snapKey.lastIndexOf('::');
+          const snapChatId = snapKey.slice(0, sepIdx);
+          if (targetChatId && snapChatId && snapChatId !== targetChatId) continue;
+          floorPart = snapKey.slice(sepIdx + 2);
         }
-        matchedEntries.sort((a, b) => a.floorNum - b.floorNum);
-        for (const entry of matchedEntries) {
-          consumedKeys.push(entry.key);
-          floorRecords.push(...entry.list);
+        const snapFloorNum = floorPart === 'latest' ? targetFloorNum : Number(floorPart);
+        if (Number.isFinite(snapFloorNum) && snapFloorNum >= targetFloorNum) {
+          matchedEntries.push({ key: snapKey, floorNum: snapFloorNum, list: snapList });
         }
-      } else {
-        if (Array.isArray(snapshots[floorKey])) {
-          consumedKeys.push(floorKey);
-          floorRecords.push(...snapshots[floorKey]);
-        }
-        const scopedKey = targetChatId ? `${targetChatId}::${floorKey}` : '';
-        if (scopedKey && scopedKey !== floorKey && Array.isArray(snapshots[scopedKey])) {
-          consumedKeys.push(scopedKey);
-          floorRecords.push(...snapshots[scopedKey]);
-        }
+      }
+      matchedEntries.sort((a, b) => a.floorNum - b.floorNum);
+      for (const entry of matchedEntries) {
+        consumedKeys.push(entry.key);
+        floorRecords.push(...entry.list);
       }
 
       const pendingList = Array.isArray(st.pendingRefunds) ? st.pendingRefunds : [];
@@ -3200,7 +3817,7 @@ export default {
       // One-shot idempotency guard: if nothing remains to consume for this floor range, exit cleanly
       if (toConsume.length === 0) {
         bridge.clearPendingActions();
-        bridge.notify('info', `楼层 #${floorKey} 无待回滚资产（已幂等跳过）`);
+        bridge.notify('info', `楼层 #${displayFloor} 无待回滚资产（已幂等跳过）`);
         return;
       }
 
@@ -3212,6 +3829,7 @@ export default {
       const reopenPktIds = new Set();
       const revertTreasureIds = new Set();
       const revertBountyIds = new Set();
+      const removeBountyIds = new Set();
       let totalPointsDelta = 0;
       let restoreSignIn = null;
 
@@ -3242,6 +3860,9 @@ export default {
         }
         for (const bid of Array.isArray(rec.revertBountyIds) ? rec.revertBountyIds : []) {
           revertBountyIds.add(bid);
+        }
+        for (const bid of Array.isArray(rec.bountyIdsAdded) ? rec.bountyIdsAdded : []) {
+          removeBountyIds.add(bid);
         }
         if (Number.isFinite(Number(rec.pointsDelta))) {
           totalPointsDelta += Number(rec.pointsDelta);
@@ -3276,13 +3897,14 @@ export default {
             return m;
           });
 
-        const nextBounties = (Array.isArray(prev?.bounties) ? prev.bounties : []).map((b) =>
-          revertBountyIds.has(b.id) ? { ...b, done: false } : b
-        );
+        const nextBounties = (Array.isArray(prev?.bounties) ? prev.bounties : [])
+          .filter((b) => !removeBountyIds.has(b.id))
+          .map((b) => (revertBountyIds.has(b.id) ? { ...b, done: false } : b));
 
         const nextRollbacks = Array.isArray(prev?.rollbacks) ? [...prev.rollbacks] : [];
         nextRollbacks.push({
-          messageId: floorKey,
+          messageId: displayFloor,
+          scopedKey: floorKey,
           consumedKeys: [...consumedKeys],
           consumedCount: toConsume.length,
           at: Date.now(),
@@ -3294,8 +3916,8 @@ export default {
           time: '回滚',
           text:
             consumedKeys.length > 1
-              ? `楼层 #${floorKey} 级联回滚 ${consumedKeys.length} 层：逆向退还 ${toConsume.length} 项记录`
-              : `楼层 #${floorKey} 已回滚：逆向退还 ${toConsume.length} 项记录并销毁快照`,
+              ? `楼层 #${displayFloor} 级联回滚 ${consumedKeys.length} 层：逆向退还 ${toConsume.length} 项记录`
+              : `楼层 #${displayFloor} 已回滚：逆向退还 ${toConsume.length} 项记录并销毁快照`,
         });
 
         return {
@@ -3348,8 +3970,8 @@ export default {
       bridge.notify(
         'info',
         consumedKeys.length > 1
-          ? `诸天聊天群已从楼层 #${floorKey} 级联回滚 ${consumedKeys.length} 层资产并释放幂等锁`
-          : `诸天聊天群楼层 #${floorKey} 已回滚：资产已逆向退还并释放幂等锁`
+          ? `诸天聊天群已从楼层 #${displayFloor} 级联回滚 ${consumedKeys.length} 层资产并释放幂等锁`
+          : `诸天聊天群楼层 #${displayFloor} 已回滚：资产已逆向退还并释放幂等锁`
       );
     },
   },
