@@ -544,9 +544,16 @@ function renderSingleUserSystemArtifact(entry, statData, esc) {
       break;
   }
 
+  const isChatGroupFallback =
+    entry.spec.templateId === 'u4_chat_stream' ||
+    /^(?:真[·・])?(?:诸天聊天群|修真聊天群|玉简群聊)$/.test(String(entry.name || '').trim());
+  const headEmblemHtml = isChatGroupFallback
+    ? `<span class="nyp-sub-emblem is-prism-emblem" aria-hidden="true"><span class="nyp-l2-tab-ico is-prism-ico"></span></span>`
+    : `<span class="nyp-sub-emblem" aria-hidden="true">${esc(entry.spec.emblem || tplMeta.emblem)}</span>`;
+
   return `<div class="nyp-sys-card${entry.suppressed ? ' is-suppressed' : ''}" data-template="${esc(tplMeta.id)}" data-fortune="${esc(entry.name)}">
     <div class="nyp-sys-card-head">
-      <span class="nyp-sub-emblem" aria-hidden="true">${esc(entry.spec.emblem || tplMeta.emblem)}</span>
+      ${headEmblemHtml}
       <div class="nyp-sys-title-group">
         <div class="nyp-sys-title-line">
           <strong class="nyp-sys-name">${esc(entry.name)}</strong>
@@ -607,7 +614,14 @@ export function renderUserSystemPivotCabin(
           ${entries
             .map((e) => {
               const isAct = e.name === selected.name;
+              const isChatTab =
+                e.spec?.templateId === 'u4_chat_stream' ||
+                /^(?:真[·・])?(?:诸天聊天群|修真聊天群|玉简群聊)$/.test(String(e.name || '').trim());
+              const tabIcoHtml = isChatTab
+                ? '<span class="nyp-l2-tab-ico is-prism-ico" aria-hidden="true"></span>'
+                : '';
               return `<button type="button" role="tab" aria-selected="${isAct ? 'true' : 'false'}" class="nyp-sys-tab${isAct ? ' is-active' : ''}${e.suppressed ? ' is-suppressed' : ''}" data-sys-fortune="${esc(e.name)}">
+                ${tabIcoHtml}
                 <span>${esc(e.name)}</span>
                 ${e.suppressed ? `<span class="nyp-qianyuan-sup-tag">${esc(e.sealBadgeText)}</span>` : ''}
               </button>`;

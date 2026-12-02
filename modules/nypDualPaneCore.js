@@ -260,22 +260,22 @@ export function renderCharStarOrbitInstrument(opts, esc = escapeNypHtml) {
   const outerPath = 'M 21.01 78.99 A 41 41 0 1 1 78.99 78.99';
   const innerPath = 'M 28.08 71.92 A 31 31 0 1 1 71.92 71.92';
   const milestones = [[21.01, 78.99, 0], [12.12, 34.31, 25], [50.0, 9.0, 50], [87.88, 34.31, 75], [78.99, 78.99, 100]];
-  const svgParts = [`<path d="${outerPath}" fill="none" stroke="rgba(226,194,133,0.16)" stroke-width="5.2" stroke-linecap="round" pathLength="100"/>`];
+  const svgParts = [];
   if (opts.favInfo?.hasValue && outerPct > 0) {
     svgParts.push(
-      `<path d="${outerPath}" fill="none" stroke="${outerColor}" stroke-opacity="0.22" stroke-width="9.0" stroke-linecap="round" pathLength="100" stroke-dasharray="${outerPct} 100"/>`,
-      `<path d="${outerPath}" fill="none" stroke="${outerColor}" stroke-width="5.4" stroke-linecap="round" pathLength="100" stroke-dasharray="${outerPct} 100"/>`
+      `<path d="${outerPath}" fill="none" stroke="${outerColor}" stroke-opacity="0.24" stroke-width="5.2" stroke-linecap="round" pathLength="100" stroke-dasharray="${outerPct} 100"/>`,
+      `<path d="${outerPath}" fill="none" stroke="${outerColor}" stroke-width="2.8" stroke-linecap="round" pathLength="100" stroke-dasharray="${outerPct} 100"/>`
     );
   }
   for (const [mx, my, threshold] of milestones) {
     const lit = opts.favInfo?.hasValue && outerPct >= threshold && (threshold > 0 || outerPct > 0);
-    svgParts.push(`<circle cx="${mx}" cy="${my}" r="${lit ? 2.8 : 2.1}" fill="${lit ? outerColor : 'rgba(226,194,133,0.28)'}" stroke="#0b1614" stroke-width="0.9"/>`);
+    svgParts.push(`<circle cx="${mx}" cy="${my}" r="${lit ? 2.2 : 1.5}" fill="${lit ? outerColor : 'rgba(226,194,133,0.34)'}" stroke="#081211" stroke-width="0.7"/>`);
   }
   if (innerAllowed) {
     svgParts.push(
-      `<path d="${innerPath}" fill="none" stroke="rgba(232,131,120,0.16)" stroke-width="4.2" stroke-linecap="round" pathLength="100"/>`,
-      `<path d="${innerPath}" fill="none" stroke="${coral}" stroke-opacity="0.20" stroke-width="7.4" stroke-linecap="round" pathLength="100" stroke-dasharray="${innerPct} 100"/>`,
-      `<path d="${innerPath}" fill="none" stroke="${coral}" stroke-width="4.4" stroke-linecap="round" pathLength="100" stroke-dasharray="${innerPct} 100"/>`
+      `<path d="${innerPath}" fill="none" stroke="rgba(232,131,120,0.14)" stroke-width="2.0" stroke-linecap="round" pathLength="100"/>`,
+      `<path d="${innerPath}" fill="none" stroke="${coral}" stroke-opacity="0.22" stroke-width="4.8" stroke-linecap="round" pathLength="100" stroke-dasharray="${innerPct} 100"/>`,
+      `<path d="${innerPath}" fill="none" stroke="${coral}" stroke-width="2.4" stroke-linecap="round" pathLength="100" stroke-dasharray="${innerPct} 100"/>`
     );
   }
   const centerNum = opts.favInfo?.displayText || '—';
@@ -292,9 +292,17 @@ export function renderCharStarOrbitInstrument(opts, esc = escapeNypHtml) {
     else if (v >= 20 || /熟稔|友善|相熟/.test(stageTitle)) activeTierIdx = 1;
   }
   const tiersHtml = tiers.map((lbl, i) => `<span class="nyp-orbit-tier${i === activeTierIdx ? ' is-current' : i < activeTierIdx ? ' is-passed' : ''}">${lbl}</span>`).join('');
-  const lustRightHtml = innerAllowed ? `<span class="nyp-orbit-lust-read">情潮 <strong>${innerPct}%</strong></span>` : '';
+  const lustRightHtml = innerAllowed
+    ? `<span class="nyp-orbit-lust-read">情潮 <strong>${innerPct}%</strong><span class="nyp-orbit-lust-track" aria-hidden="true"><i style="width:${innerPct}%"></i></span></span>`
+    : '';
+  const rawPortrait = String(opts.portraitUrl || '').trim();
+  const hasRealPortraitBleed = Boolean(rawPortrait && !rawPortrait.includes('nyp-crest-svg'));
+  const bleedHtml = hasRealPortraitBleed
+    ? `<div class="nyp-orbit-art-bleed" aria-hidden="true"><img src="${esc(rawPortrait)}" alt="" decoding="async" referrerpolicy="no-referrer"></div><div class="nyp-orbit-art-scrim" aria-hidden="true"></div>`
+    : '';
 
-  return `<div class="nyp-star-orbit${opts.favInfo?.isNegative ? ' is-hostile' : ''}">
+  return `<div class="nyp-star-orbit${opts.favInfo?.isNegative ? ' is-hostile' : ''}${hasRealPortraitBleed ? ' has-art-bleed' : ''}">
+    ${bleedHtml}
     <div class="nyp-orbit-dial" title="${esc(openCaption)} ${esc(centerNum)}${innerAllowed ? ` · 情潮 ${innerPct}%` : ''}">
       <svg class="nyp-orbit-svg" viewBox="0 0 100 100" aria-hidden="true">${svgParts.join('')}</svg>
       <div class="nyp-orbit-center"><span class="nyp-orbit-num${opts.favInfo?.isNegative ? ' is-neg' : ''}">${esc(centerNum)}</span></div>
@@ -329,16 +337,21 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
   const hasCrossRealmArtifact = Boolean(hd?.hasCrossRealmArtifact);
   const canBloodBurn = Boolean(hd?.canBloodBurn ?? hd?.burstRef?.canBurnEssence40);
   const canCrossRealmDesperate = Boolean(hd?.canCrossRealmDesperate ?? hd?.burstRef?.canDesperateCrossRealm);
+  const maxMultVal = Number.isFinite(Number(opts.maxMultiplier)) && Number(opts.maxMultiplier) > 0
+    ? Number(opts.maxMultiplier)
+    : 1;
+  const maxMultDisplay = Number.isInteger(maxMultVal) ? String(maxMultVal) : String(Number(maxMultVal.toFixed(1)));
+  const activeCountNum = Math.max(0, Math.round(Number(opts.activeCount) || 0));
 
   const powerNorm = Math.min(1, Math.max(0.24, (maxCapEffectiveDc + 8) / 115));
   const slotRatio = ((normalExternalBonus / 3) * 0.5 + (fortuneSlotBonus > 0 ? 0.5 : 0));
   const slotNorm = Math.min(1, Math.max(0.24, 0.24 + slotRatio * 0.72));
-  const cultNorm = Math.min(1, Math.max(0.22, (Math.max(0, opts.cultivationPct || 0) + Math.max(0, opts.activeCount || 0) * 8) / 160));
+  const cultNorm = Math.min(1, Math.max(0.22, (Math.max(0, opts.cultivationPct || 0) + activeCountNum * 8) / 160));
   const antiNorm = opts.ignoreSuppression ? 0.96 : (opts.crossRealmDelta || 0) > 0 ? Math.min(0.88, Math.max(0.32, (opts.crossRealmDelta || 0) / 60)) : 0.28;
 
-  const cx = 112;
-  const cy = 65;
-  const rMax = 33;
+  const cx = 118;
+  const cy = 69;
+  const rMax = 31;
   const topY = +(cy - powerNorm * rMax).toFixed(1);
   const rightX = +(cx + slotNorm * rMax).toFixed(1);
   const bottomY = +(cy + cultNorm * rMax).toFixed(1);
@@ -351,9 +364,9 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
     ? '视界无视'
     : (opts.crossRealmDelta || 0) > 0
       ? `视界Δ${opts.crossRealmDelta}`
-      : (opts.activeCount || 0) <= 0
+      : activeCountNum <= 0
         ? '待启共鸣'
-        : `共鸣×${opts.activeCount}`;
+        : `共鸣×${activeCountNum}`;
 
   const formulaParts = [
     `<span class="nyp-hd-fpart"><em>境界</em><b>${baseDc}</b></span>`,
@@ -390,23 +403,24 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
             <strong class="nyp-astro-track-num">${maxCapEffectiveDc}</strong>
           </div>
         </div>
+        <div class="nyp-astro-bonus-pill" title="当前生效气运最高修炼/资源倍率与生效气运总数">
+          <span>最高倍率 <b>×${esc(maxMultDisplay)}</b></span>
+          <span class="nyp-astro-bonus-sep" aria-hidden="true">·</span>
+          <span>生效气运 <b>${activeCountNum} 项</b></span>
+        </div>
       </div>
       <div class="nyp-astrolabe-svg-wrap" title="四维天道星盘：${esc(powerStr)} · ${esc(slotStr)} · ${esc(cultStr)} · ${esc(antiLabel)}">
-        <svg class="nyp-astrolabe-svg" viewBox="0 0 224 130" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
-          <circle cx="${cx}" cy="${cy}" r="35" fill="rgba(10,20,18,0.52)" stroke="rgba(226,194,133,0.46)" stroke-width="0.9"/>
-          <circle cx="${cx}" cy="${cy}" r="25" fill="none" stroke="rgba(226,194,133,0.22)" stroke-width="0.7" stroke-dasharray="2.5 2.5"/>
-          <circle cx="${cx}" cy="${cy}" r="14" fill="none" stroke="rgba(226,194,133,0.22)" stroke-width="0.7"/>
-          <polygon points="112,30 137,40 147,65 137,90 112,100 87,90 77,65 87,40" fill="none" stroke="rgba(226,194,133,0.16)" stroke-width="0.65"/>
-          <line x1="112" y1="28" x2="112" y2="102" stroke="rgba(226,194,133,0.26)" stroke-width="0.75"/>
-          <line x1="75" y1="65" x2="149" y2="65" stroke="rgba(226,194,133,0.26)" stroke-width="0.75"/>
-          <polygon points="${cx},${topY} ${rightX},${cy} ${cx},${bottomY} ${leftX},${cy}" fill="${jade}" fill-opacity="0.20" stroke="${gold}" stroke-width="1.35" stroke-linejoin="round"/>
-          <circle cx="${cx}" cy="${topY}" r="2.2" fill="${gold}"/><circle cx="${rightX}" cy="${cy}" r="2.2" fill="${gold}"/>
-          <circle cx="${cx}" cy="${bottomY}" r="2.2" fill="${gold}"/><circle cx="${leftX}" cy="${cy}" r="2.2" fill="${jade}"/>
-          <circle cx="${cx}" cy="${cy}" r="2.2" fill="${gold}"/>
-          <text x="${cx}" y="17" text-anchor="middle" fill="#EEF2EC" font-size="12" font-weight="600">${esc(powerStr)}</text>
-          <text x="154" y="69" text-anchor="start" fill="#E2C285" font-size="12" font-weight="600">${esc(slotStr)}</text>
-          <text x="${cx}" y="120" text-anchor="middle" fill="#9EB5B0" font-size="12" font-weight="600">${esc(cultStr)}</text>
-          <text x="70" y="69" text-anchor="end" fill="#5AD2BA" font-size="12" font-weight="600">${esc(antiLabel)}</text>
+        <svg class="nyp-astrolabe-svg" viewBox="0 0 248 138" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+          <polygon points="${cx},${topY} ${rightX},${cy} ${cx},${bottomY} ${leftX},${cy}" fill="${jade}" fill-opacity="0.24" stroke="${jade}" stroke-width="1.45" stroke-linejoin="round"/>
+          <circle cx="${cx}" cy="${topY}" r="2.3" fill="${gold}" stroke="#081211" stroke-width="0.6"/>
+          <circle cx="${rightX}" cy="${cy}" r="2.3" fill="${gold}" stroke="#081211" stroke-width="0.6"/>
+          <circle cx="${cx}" cy="${bottomY}" r="2.3" fill="${gold}" stroke="#081211" stroke-width="0.6"/>
+          <circle cx="${leftX}" cy="${cy}" r="2.3" fill="${jade}" stroke="#081211" stroke-width="0.6"/>
+          <circle cx="${cx}" cy="${cy}" r="2.1" fill="#F6E3B4"/>
+          <text x="${cx}" y="16" text-anchor="middle" fill="#EEF2EC" font-size="12" font-weight="600">${esc(powerStr)}</text>
+          <text x="167" y="73" text-anchor="start" fill="#F0D49E" font-size="12" font-weight="600">${esc(slotStr)}</text>
+          <text x="${cx}" y="129" text-anchor="middle" fill="#B7C8C4" font-size="12" font-weight="600">${esc(cultStr)}</text>
+          <text x="69" y="73" text-anchor="end" fill="#5AD2BA" font-size="12" font-weight="600">${esc(antiLabel)}</text>
         </svg>
       </div>
     </div>
@@ -1451,6 +1465,23 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     leftL2.querySelectorAll('.nyp-orbit-quote, .nyp-orbit-quote-only, .nyp-desc').forEach((qEl) => {
       qEl.addEventListener('click', (ev) => { ev.stopPropagation(); qEl.classList.toggle('is-expanded'); });
     });
+    leftL2.querySelectorAll('.nyp-sub-seg.is-slim-strip').forEach((stripEl) => {
+      const toggleStripExpanded = (ev) => {
+        if (ev.target && typeof ev.target.closest === 'function') {
+          if (ev.target.closest('button, a, input, select, textarea')) return;
+        }
+        ev.stopPropagation();
+        const nextExpanded = stripEl.classList.toggle('is-text-expanded');
+        stripEl.setAttribute('aria-expanded', nextExpanded ? 'true' : 'false');
+      };
+      stripEl.addEventListener('click', toggleStripExpanded);
+      stripEl.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          toggleStripExpanded(ev);
+        }
+      });
+    });
     setTimeout(syncAllVisionTabShells, 40);
   };
 
@@ -1507,10 +1538,19 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     // Explicit <summary> click takeover for ALL Right L2 <details> so collapsing/expanding
     // never gets blocked by ShadowDOM/ST host event quirks, while ignoring inner action buttons
     // and never conflicting with native keyboard activation.
+    const syncDaoBodyFateGridExpanded = () => {
+      const gridEl = rightL2.querySelector('.nyp-daobody-fate-grid');
+      if (!gridEl) return;
+      const daoDet = gridEl.querySelector(':scope > details.nyp-qianyuan-cabin, :scope > details.nyp-kunze-cabin');
+      const isExpanded = Boolean(daoDet && daoDet.open);
+      gridEl.classList.toggle('is-expanded', isExpanded);
+    };
+
     const emitDetailsOpenState = (det, openState) => {
       if (det.classList.contains('nyp-qy-acc')) {
         callbacks.onQyToggle?.(det.getAttribute('data-qy-key') || '', openState);
       } else if (det.classList.contains('nyp-qianyuan-cabin') || det.classList.contains('nyp-kunze-cabin')) {
+        syncDaoBodyFateGridExpanded();
         callbacks.onDaoBodyToggle?.(openState);
       } else if (det.matches('details.nyp-sys-cabin')) {
         callbacks.onSysCabinToggle?.(openState);
@@ -1547,6 +1587,8 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       });
     });
 
+    syncDaoBodyFateGridExpanded();
+
     // Right L2 Smart Bidirectional "一键收起 <-> 一键展开" button
     rightL2.querySelectorAll('[data-qy-act="collapse-all"]').forEach((collapseBtn) => {
       collapseBtn.addEventListener('click', (ev) => {
@@ -1578,6 +1620,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
           });
           callbacks.onExpandAllRight?.({ qyKeys: expandedKeys, daoBodyOpen, sysCabinOpen });
         }
+        syncDaoBodyFateGridExpanded();
         syncCollapseAllBtnState();
         setTimeout(syncAllRails, 30);
       });

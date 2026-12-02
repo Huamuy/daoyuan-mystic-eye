@@ -298,20 +298,20 @@ function renderNypStructuredTag(rawLine, cardCls, titleCls, effectiveDc, fallbac
 
 /**
  * Compact grouping helper when >=2 dedicated fortunes hit the same domain:
- * first 2 sub-widgets show inline in `.nyp-sub-seg-list`, excess items fold cleanly inside `<details class="nyp-sub-fold">`.
+ * first 3 sub-widgets show inline in `.nyp-sub-seg-list`, excess items fold cleanly inside `<details class="nyp-sub-fold">`.
  */
 function renderGroupedSubWidgets(blocks, foldSummaryLabel, esc) {
   if (!blocks || blocks.length === 0) return '';
-  if (blocks.length <= 2) {
+  if (blocks.length <= 3) {
     return `<div class="nyp-sub-seg-list">${blocks.join('')}</div>`;
   }
-  const headTwo = blocks.slice(0, 2).join('');
-  const tailRest = blocks.slice(2).join('');
+  const headThree = blocks.slice(0, 3).join('');
+  const tailRest = blocks.slice(3).join('');
   return `<div class="nyp-sub-seg-list">
-    ${headTwo}
+    ${headThree}
     <details class="nyp-sub-fold">
       <summary class="nyp-sub-fold-sum">
-        <span>▸ 其余同域器物子盘（+${blocks.length - 2} 项 · ${esc(foldSummaryLabel)}）</span>
+        <span>▸ 其余同域器物子盘（+${blocks.length - 3} 项 · ${esc(foldSummaryLabel)}）</span>
         <span class="nyp-qy-chev">▾</span>
       </summary>
       <div class="nyp-sub-fold-body">${tailRest}</div>
@@ -367,12 +367,11 @@ function renderDomainAcupoint(drivers, charItem, sidecar, heroBonuses, allowErot
       const safeSub = !allowErotic
         ? String(d.reg.subtitle).replace(/贴身灵韵|敏感命门/g, '经络罩门')
         : d.reg.subtitle;
-      return `<div class="nyp-sub-seg" data-template="c1_ocular_acupoint" data-fortune="${esc(d.name)}">
-        <div class="nyp-sub-seg-head">
-          <span class="nyp-sub-emblem" aria-hidden="true">${esc(d.reg.emblem || '瞳')}</span>
-          <span class="nyp-sub-name">${esc(d.name)}</span>
-          <span class="nyp-sub-meta">${esc(safeSub)}</span>
-        </div>
+      return `<div class="nyp-sub-seg is-slim-strip" role="button" tabindex="0" aria-expanded="false" data-template="c1_ocular_acupoint" data-fortune="${esc(d.name)}" title="点击展开或收起「${esc(d.name)}」完整效果摘要">
+        <span class="nyp-sub-emblem" aria-hidden="true">${esc(d.reg.emblem || '瞳')}</span>
+        <span class="nyp-sub-name">${esc(d.name)}</span>
+        <span class="nyp-sub-sep" aria-hidden="true"></span>
+        <span class="nyp-sub-meta" title="${esc(safeSub)}">${esc(safeSub)}</span>
       </div>`;
     });
 
@@ -757,12 +756,12 @@ function renderDomainDomination(drivers, charItem, sidecar, heroBonuses, allowEr
   ]);
   const edictDrivers = drivers.filter((d) => !handledNames.has(d.name));
   for (const ed of edictDrivers) {
-    subWidgets.push(`<div class="nyp-sub-seg nyp-sub-edict" data-template="c5_artifact_edict" data-fortune="${esc(ed.name)}">
-      <div class="nyp-sub-seg-head">
-        <span class="nyp-sub-seal" aria-hidden="true">${esc(ed.reg?.emblem || '敕')}</span>
-        <span class="nyp-sub-name">${esc(ed.name)}</span>
-        <span class="nyp-sub-meta">${esc(ed.reg?.subtitle || '法则敕令生效中')}</span>
-      </div>
+    const safeEdictSub = ed.reg?.subtitle || '法则敕令生效中';
+    subWidgets.push(`<div class="nyp-sub-seg is-slim-strip nyp-sub-edict" role="button" tabindex="0" aria-expanded="false" data-template="c5_artifact_edict" data-fortune="${esc(ed.name)}" title="点击展开或收起「${esc(ed.name)}」完整效果摘要">
+      <span class="nyp-sub-emblem is-edict-emblem" aria-hidden="true">${esc(ed.reg?.emblem || '敕')}</span>
+      <span class="nyp-sub-name">${esc(ed.name)}</span>
+      <span class="nyp-sub-sep" aria-hidden="true"></span>
+      <span class="nyp-sub-meta" title="${esc(safeEdictSub)}">${esc(safeEdictSub)}</span>
     </div>`);
   }
 
@@ -861,13 +860,19 @@ export function renderCharDynamicVisionSection(params, escapeFn = defaultEsc) {
   const widgetItems = Array.isArray(extraCharWidgets)
     ? extraCharWidgets
         .filter((w) => w && w.id)
-        .map((w) => ({
-          id: `widget:${w.id}`,
-          widgetId: String(w.id),
-          label: `${w.icon ? `${w.icon} ` : ''}${w.title || w.id}`,
-          badge: w.badge,
-          isWidget: true,
-        }))
+        .map((w) => {
+          const widgetId = String(w.id);
+          const rawIcon = String(w.icon || '').trim();
+          const usePrismIco = widgetId === 'xiuzhen-chat-group' || rawIcon === '💬';
+          return {
+            id: `widget:${widgetId}`,
+            widgetId,
+            usePrismIco,
+            label: usePrismIco ? String(w.title || widgetId) : `${rawIcon ? `${rawIcon} ` : ''}${w.title || widgetId}`,
+            badge: w.badge,
+            isWidget: true,
+          };
+        })
     : [];
 
   const allEntries = [
@@ -963,7 +968,10 @@ export function renderCharDynamicVisionSection(params, escapeFn = defaultEsc) {
     .map((dom) => {
       const isAct = dom.id === selected.id;
       const badgeHtml = dom.isWidget ? renderWidgetBadgeMarkup(dom.badge, esc) : '';
-      return `<button type="button" class="nyp-vision-tab${isAct ? ' is-active' : ''}" data-vision-module="${esc(dom.id)}"${dom.isWidget ? ` data-l2-widget-id="${esc(dom.widgetId)}"` : ''} role="tab" aria-selected="${isAct ? 'true' : 'false'}"><span>${esc(dom.label)}</span>${badgeHtml}</button>`;
+      const prismIcoHtml = dom.isWidget && dom.usePrismIco
+        ? '<span class="nyp-l2-tab-ico is-prism-ico" aria-hidden="true"></span>'
+        : '';
+      return `<button type="button" class="nyp-vision-tab${isAct ? ' is-active' : ''}" data-vision-module="${esc(dom.id)}"${dom.isWidget ? ` data-l2-widget-id="${esc(dom.widgetId)}"` : ''} role="tab" aria-selected="${isAct ? 'true' : 'false'}">${prismIcoHtml}<span>${esc(dom.label)}</span>${badgeHtml}</button>`;
     })
     .join('');
 

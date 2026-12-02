@@ -5037,6 +5037,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           supThreshold,
           stagePlain: c.relation,
           noteText: orbitNote,
+          portraitUrl: hasRealArt ? pInfo.url : '',
         },
         escapeHtml
       );
@@ -5397,7 +5398,11 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                   } catch {}
                 }
                 const badgeHtml = renderWidgetBadgeHtml(badgeVal);
-                return `<button type="button" class="nyp-user-l2-tab${isAct ? ' is-active' : ''}" data-user-l2-tab="${escapeHtml(w.id)}" data-fold-header="${w.foldUserHeaderBlocks ? '1' : '0'}" role="tab" aria-selected="${isAct ? 'true' : 'false'}"><span class="nyp-l2-tab-ico">${escapeHtml(w.icon || '◈')}</span><span>${escapeHtml(w.title)}</span>${badgeHtml}</button>`;
+                const usePrismIco = w.id === 'xiuzhen-chat-group' || String(w.icon || '').trim() === '💬';
+                const tabIcoHtml = usePrismIco
+                  ? `<span class="nyp-l2-tab-ico is-prism-ico" aria-hidden="true"></span>`
+                  : `<span class="nyp-l2-tab-ico" aria-hidden="true">${escapeHtml(w.icon || '◈')}</span>`;
+                return `<button type="button" class="nyp-user-l2-tab${isAct ? ' is-active' : ''}" data-user-l2-tab="${escapeHtml(w.id)}" data-fold-header="${w.foldUserHeaderBlocks ? '1' : '0'}" role="tab" aria-selected="${isAct ? 'true' : 'false'}">${tabIcoHtml}<span>${escapeHtml(w.title)}</span>${badgeHtml}</button>`;
               })
               .join('')}
           </div>`
@@ -5493,25 +5498,36 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                         <div class="nyp-user-l2-scroll">
                           <div class="nyp-user-l2-qiyun-wrap${shouldFoldUserQiyunInit ? ' is-folded' : ''}">
                             ${astrolabeHtml}
-                            ${daoBodyHtml}
-                            ${sysCabinHtml}
                             ${(() => {
                               const fateSnap = snap.fateState || hostAdapter.getFateState?.() || null;
-                              if (!fateSnap) return '';
-                              const pendingSealCnt = Array.isArray(fateSnap.pendingSeals) ? fateSnap.pendingSeals.length : 0;
-                              const drawsCnt = Number(fateSnap.availableBreakthroughDraws || 0);
-                              return `<div class="nyp-fate-strip" data-fate-strip="1">
-                                <div class="nyp-fate-strip-meta">
-                                  <span class="nyp-fate-strip-badge">原卡难度：${escapeHtml(fateSnap.difficulty || '普通')}</span>
-                                  <span class="nyp-fate-strip-badge">破境抽取 ${drawsCnt}</span>
-                                  ${pendingSealCnt > 0 ? `<span class="nyp-fate-strip-badge is-seal">红鸾心印 ${pendingSealCnt}</span>` : ''}
-                                </div>
-                                <div class="nyp-fate-strip-ops">
-                                  <button type="button" class="nyp-fate-open-btn" data-fate-open="draw">✦ 天命造化台</button>
-                                  ${pendingSealCnt > 0 ? `<button type="button" class="nyp-fate-open-btn is-seal" data-fate-open="heart-seal">♡ 启封心印 (${pendingSealCnt})</button>` : ''}
-                                </div>
-                              </div>`;
+                              const pendingSealCnt =
+                                fateSnap && Array.isArray(fateSnap.pendingSeals) ? fateSnap.pendingSeals.length : 0;
+                              const drawsCnt = fateSnap ? Number(fateSnap.availableBreakthroughDraws || 0) : 0;
+                              const diffLabel = fateSnap ? String(fateSnap.difficulty || '普通') : '普通';
+                              const fateStripHtml = fateSnap
+                                ? `<div class="nyp-fate-strip${pendingSealCnt > 0 ? ' has-pending-seal' : ''}" data-fate-strip="1">
+                                    <div class="nyp-fate-strip-ops">
+                                      <button type="button" class="nyp-fate-open-btn" data-fate-open="draw" title="开启天命造化台（原卡难度：${escapeHtml(diffLabel)} · 破境抽取 ${drawsCnt}）">
+                                        <span class="nyp-fate-btn-main">✦ 天命造化台 ✦</span>
+                                        <span class="nyp-fate-btn-sub is-compact-sub">难度：${escapeHtml(diffLabel)} · 破境 ${drawsCnt}</span>
+                                        <span class="nyp-fate-btn-sub is-full-sub">原卡难度：${escapeHtml(diffLabel)} · 破境抽取 ${drawsCnt}</span>
+                                      </button>
+                                      ${pendingSealCnt > 0 ? `<button type="button" class="nyp-fate-open-btn is-seal" data-fate-open="heart-seal">♡ 启封心印 (${pendingSealCnt})</button>` : ''}
+                                    </div>
+                                  </div>`
+                                : '';
+                              if (!daoBodyHtml && !fateStripHtml) return '';
+                              const gridClasses = [
+                                'nyp-daobody-fate-grid',
+                                daoBodyHtml ? 'has-daobody' : 'is-solo-fate',
+                                daoBodyHtml && uiMem.daoBodyOpen ? 'is-expanded' : '',
+                                pendingSealCnt > 0 ? 'has-pending-seal' : '',
+                              ]
+                                .filter(Boolean)
+                                .join(' ');
+                              return `<div class="${gridClasses}">${daoBodyHtml}${fateStripHtml}</div>`;
                             })()}
+                            ${sysCabinHtml}
                             ${qyFilterBarHtml}
                             <div class="nyp-qy-list">${qCardsHtml}</div>
                             ${restrictedHtml}
