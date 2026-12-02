@@ -243,6 +243,59 @@
       </div>
     </div>
 
+    <div class="dyq-api-box" id="dyq-cloud-l2-box">
+      <div class="dyq-api-box-head">
+        <b>☁ 二级扩展组件 · 气运按需懒加载与云端缓存</b>
+      </div>
+
+      <div class="dyq-settings-field">
+        <label for="dyq-cloud-l2-repo">默认 GitHub 仓库（owner/repo）</label>
+        <input
+          id="dyq-cloud-l2-repo"
+          type="text"
+          class="text_pole"
+          placeholder="Huamuy/daoyuan-mystic-eye"
+          autocomplete="off"
+        />
+      </div>
+
+      <div class="dyq-settings-field">
+        <label for="dyq-cloud-l2-branch">组件分发分支（Branch）</label>
+        <input
+          id="dyq-cloud-l2-branch"
+          type="text"
+          class="text_pole"
+          placeholder="l2-widgets"
+          autocomplete="off"
+        />
+      </div>
+
+      <div class="dyq-settings-field">
+        <label for="dyq-cloud-l2-cdn">自定义加速前缀（可选，优先于 jsDelivr / GitHub Raw）</label>
+        <input
+          id="dyq-cloud-l2-cdn"
+          type="url"
+          class="text_pole"
+          placeholder="留空自动启用 testingcf / cdn.jsdelivr / raw 三源容灾"
+          autocomplete="off"
+        />
+      </div>
+
+      <div class="dyq-settings-actions">
+        <button type="button" id="dyq-cloud-l2-sync" class="menu_button">
+          ↻ 预检/同步已解锁插件
+        </button>
+        <button type="button" id="dyq-cloud-l2-clear" class="menu_button">
+          清空云端插件缓存
+        </button>
+      </div>
+
+      <div class="dyq-cloud-l2-list" id="dyq-cloud-l2-list"></div>
+      <div class="dyq-api-status-line" id="dyq-cloud-l2-status">
+        未命中气运组件保持休眠（0 内存占用） · 已下载云端组件持久化于 IndexedDB
+      </div>
+    </div>
+
     <div class="dyq-settings-actions">
       <button type="button" id="dyq-ext-toggle-hud" class="menu_button">
         展开 / 收起魔眼视界

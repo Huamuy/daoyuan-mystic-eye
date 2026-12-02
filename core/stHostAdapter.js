@@ -25,11 +25,27 @@ import {
 } from './extraApiEngine.js';
 import {
   DEFAULT_EXTENSION_SETTINGS,
+  DEFAULT_L2_WIDGET_CLOUD_SETTINGS,
   DEFAULT_USER_PORTRAITS,
   EXT_SETTINGS_NAMESPACE,
   ensureAndMigrateExtensionSettings,
+  normalizeL2WidgetCloudSettings,
   normalizeUserDefaultPortraitsSettings,
 } from './legacyMigration.js';
+import {
+  clearAllCachedWidgetScripts,
+  ensureUnlockedLazyWidgets,
+  fetchRemoteL2Manifest,
+  getInFlightLazyWidgetIds,
+  getLazyWidgetStatusList,
+  loadLazyWidgetByEntry,
+  mergeLazyWidgetManifests,
+  normalizeL2WidgetCloudConfig,
+  parseL2WidgetRepoSpec,
+  resetLazyLoaderRuntimeState,
+  subscribeLazyWidgetStatus,
+  waitForInFlightLazyWidgets,
+} from './l2WidgetLazyLoader.js';
 import {
   buildImmediateL2ActionMessages,
   buildLivePayloadPreview,
@@ -60,6 +76,10 @@ import {
   mutateStatDataSafe,
   setL2WidgetDebugForceUnlock,
 } from '../modules/l2WidgetRegistry.js';
+import {
+  L2_WIDGET_CLOUD_DEFAULTS,
+  L2_WIDGET_LAZY_MANIFEST,
+} from '../modules/l2Widgets/index.js';
 import {
   applyDifficultyUpgrade,
   applyFloorQiyunOpsToStatData,
@@ -1109,10 +1129,29 @@ export function createStHostAdapter(opts = {}) {
   const extraApiStatusListeners = new Set();
   /** @type {Set<(widgetId: string) => void>} */
   const widgetStateListeners = new Set();
+  /** @type {Set<(info: any) => void>} */
+  const lazyWidgetHydratedListeners = new Set();
   /** @type {Set<string>} */
   const inFlightImmediateWidgets = new Set();
   /** @type {AbortController | null} */
   let silentImmediateController = null;
+  const lazyManifestOverride = Array.isArray(opts?.lazyManifestOverride)
+    ? opts.lazyManifestOverride
+    : null;
+  const lazyLoaderTestDeps =
+    opts?.lazyLoaderTestDeps && typeof opts.lazyLoaderTestDeps === 'object'
+      ? opts.lazyLoaderTestDeps
+      : null;
+
+  function emitLazyWidgetHydrated(payload) {
+    for (const cb of lazyWidgetHydratedListeners) {
+      try {
+        cb(payload);
+      } catch (err) {
+        console.warn('[stHostAdapter] lazyWidgetHydratedListener failed:', err);
+      }
+    }
+  }
 
   function emitWidgetStateChanged(widgetId) {
     const cleanId = String(widgetId || '').trim();
@@ -1120,8 +1159,8 @@ export function createStHostAdapter(opts = {}) {
     for (const cb of widgetStateListeners) {
       try {
         cb(cleanId);
-      } catch {
-        // ignore
+      } catch (err) {
+        console.warn('[stHostAdapter] widgetStateListener failed:', err);
       }
     }
   }
@@ -1135,12 +1174,21 @@ export function createStHostAdapter(opts = {}) {
     if (!ctx) {
       return {
         ...DEFAULT_EXTENSION_SETTINGS,
+        l2WidgetCloud: normalizeL2WidgetCloudSettings(null, L2_WIDGET_CLOUD_DEFAULTS),
+        l2WidgetRemoteManifest: [],
         extraApi: normalizeExtraApiConfig(null),
         promptManager: normalizePromptManagerConfig(null),
       };
     }
     if (!ctx.extensionSettings) ctx.extensionSettings = {};
     const ensured = ensureAndMigrateExtensionSettings(ctx.extensionSettings);
+    ensured.l2WidgetCloud = normalizeL2WidgetCloudSettings(
+      ensured.l2WidgetCloud,
+      L2_WIDGET_CLOUD_DEFAULTS
+    );
+    ensured.l2WidgetRemoteManifest = Array.isArray(ensured.l2WidgetRemoteManifest)
+      ? ensured.l2WidgetRemoteManifest
+      : [];
     ensured.extraApi = normalizeExtraApiConfig(ensured.extraApi);
     ensured.promptManager = normalizePromptManagerConfig(ensured.promptManager);
     return ensured;
@@ -1158,6 +1206,8 @@ export function createStHostAdapter(opts = {}) {
         extraApi: rawExtraApi,
         promptManager: rawPromptManager,
         userDefaultPortraits: rawUserDefaultPortraits,
+        l2WidgetCloud: rawL2WidgetCloud,
+        l2WidgetRemoteManifest: rawL2WidgetRemoteManifest,
         ...persisted
       } = partial;
       Object.assign(current, persisted);
@@ -1171,6 +1221,18 @@ export function createStHostAdapter(opts = {}) {
           ...rawUserDefaultPortraits,
         });
         portraitManager?.setUserDefaultPortraits?.(current.userDefaultPortraits);
+      }
+      if (rawL2WidgetCloud && typeof rawL2WidgetCloud === 'object') {
+        current.l2WidgetCloud = normalizeL2WidgetCloudSettings(
+          {
+            ...(current.l2WidgetCloud || L2_WIDGET_CLOUD_DEFAULTS || DEFAULT_L2_WIDGET_CLOUD_SETTINGS),
+            ...rawL2WidgetCloud,
+          },
+          L2_WIDGET_CLOUD_DEFAULTS
+        );
+      }
+      if (Array.isArray(rawL2WidgetRemoteManifest)) {
+        current.l2WidgetRemoteManifest = rawL2WidgetRemoteManifest;
       }
       if (rawExtraApi && typeof rawExtraApi === 'object') {
         current.extraApi = normalizeExtraApiConfig({
@@ -2017,6 +2079,10 @@ export function createStHostAdapter(opts = {}) {
       }
 
       syncPrompt(false);
+      void ensureUnlockedLazyWidgetsLoaded({
+        statData: normalizedStat,
+        reason: 'reprocess-variables',
+      });
       reprocessOk = true;
       const message = `✓ 已重算 #${targetIdx} 楼 MVU 变量与魔眼侧车`;
       if (!silent) notifyHost('success', message);
@@ -2120,11 +2186,17 @@ export function createStHostAdapter(opts = {}) {
         if (writeScope.type === 'message' && isMvuSyncToChatEnabled(ctx, win)) {
           await writeMvuScopeAtomically(probe, ctx, { type: 'chat' }, nextBucket);
         }
+        const normalizedNext = normalizeStatDataTree(nextBucket.stat_data);
+        const lazyWakePromise = ensureUnlockedLazyWidgetsLoaded({
+          statData: normalizedNext,
+          reason: 'mvu-mutate',
+        });
         return {
           ok: true,
           floorIdx: writeScope.type === 'message' ? resolved.latestValidIdx : -1,
           scopeType: writeScope.type,
-          statData: normalizeStatDataTree(nextBucket.stat_data),
+          statData: normalizedNext,
+          lazyWakePromise,
         };
       }
     }
@@ -2863,6 +2935,160 @@ export function createStHostAdapter(opts = {}) {
     return pm.rescanAllPortraitSources(allowRemote);
   }
 
+  function getL2WidgetCloudConfig() {
+    const s = getSettings();
+    return normalizeL2WidgetCloudConfig(s.l2WidgetCloud, L2_WIDGET_CLOUD_DEFAULTS);
+  }
+
+  function setL2WidgetCloudConfig(partial) {
+    const cur = getL2WidgetCloudConfig();
+    let patchObj = partial && typeof partial === 'object' ? { ...partial } : {};
+    if (typeof patchObj.repoSpec === 'string' && patchObj.repoSpec.trim()) {
+      const parsed = parseL2WidgetRepoSpec(patchObj.repoSpec);
+      if (parsed) {
+        patchObj = { ...patchObj, ...parsed };
+      }
+    }
+    const next = normalizeL2WidgetCloudConfig({ ...cur, ...patchObj }, L2_WIDGET_CLOUD_DEFAULTS);
+    saveSettings({ l2WidgetCloud: next });
+    for (const cb of settingsListeners) {
+      try {
+        cb({ l2WidgetCloud: next });
+      } catch (err) {
+        console.warn('[stHostAdapter] settingsListener error on l2WidgetCloud:', err);
+      }
+    }
+    return next;
+  }
+
+  function getEffectiveL2LazyManifest() {
+    const baked = lazyManifestOverride !== null ? lazyManifestOverride : L2_WIDGET_LAZY_MANIFEST;
+    const remoteOverride = getSettings().l2WidgetRemoteManifest || [];
+    return mergeLazyWidgetManifests(baked, remoteOverride);
+  }
+
+  function getLazyWidgetStatuses() {
+    return getLazyWidgetStatusList(getEffectiveL2LazyManifest());
+  }
+
+  function getPersistedWidgetStatesMap(ctx) {
+    const store = ctx?.chatMetadata?.[L2_WIDGET_METADATA_KEY];
+    return store && typeof store === 'object' ? store : {};
+  }
+
+  function handlePostLazyHydration(hydratedIds, reason = 'lazy-widget-hydrated') {
+    if (!Array.isArray(hydratedIds) || hydratedIds.length === 0) return;
+    ingestLatestL2WidgetSidecars(null, { source: 'lazy-widget-hydrated' });
+    syncPrompt(false);
+    emitLazyWidgetHydrated({ newlyRegisteredIds: [...hydratedIds], reason });
+  }
+
+  async function ensureUnlockedLazyWidgetsLoaded(runOpts = {}) {
+    const manifest = Array.isArray(runOpts?.manifest)
+      ? runOpts.manifest
+      : getEffectiveL2LazyManifest();
+    if (!Array.isArray(manifest) || manifest.length === 0) {
+      return { ok: true, wokeIds: [], newlyRegisteredIds: [], dormantIds: [], failed: [] };
+    }
+    const ctx = getStContext();
+    const snap = runOpts?.statData ? { statData: runOpts.statData, activeOnDaoyuan: true } : getSnapshot();
+    if (runOpts?.ignoreCardScope !== true && !snap.activeOnDaoyuan && !runOpts?.forceLoadAll) {
+      return { ok: true, wokeIds: [], newlyRegisteredIds: [], dormantIds: manifest.map((m) => m.id), failed: [] };
+    }
+
+    const res = await ensureUnlockedLazyWidgets({
+      ...(lazyLoaderTestDeps || {}),
+      ...(runOpts || {}),
+      manifest,
+      statData: snap.statData || {},
+      debugForceUnlock:
+        runOpts?.debugForceUnlock !== undefined
+          ? Boolean(runOpts.debugForceUnlock)
+          : Boolean(getSettings().debugForceUnlock || getL2WidgetDebugForceUnlock()),
+      persistedWidgetStates: getPersistedWidgetStatesMap(ctx),
+      cloudConfig: runOpts?.cloudConfig || getL2WidgetCloudConfig(),
+      notify: notifyHost,
+    });
+
+    if (res?.newlyRegisteredIds?.length > 0) {
+      handlePostLazyHydration(res.newlyRegisteredIds, runOpts?.reason || 'lazy-widget-hydrated');
+    }
+    return res;
+  }
+
+  async function wakeLazyWidgetById(widgetId, wakeOpts = {}) {
+    const cleanId = String(widgetId || '').trim();
+    const entry = getEffectiveL2LazyManifest().find((m) => m.id === cleanId);
+    if (!entry) {
+      return { ok: false, id: cleanId, newlyRegistered: false, error: `清单中未找到组件「${cleanId}」` };
+    }
+    const res = await loadLazyWidgetByEntry(entry, {
+      ...(lazyLoaderTestDeps || {}),
+      ...(wakeOpts || {}),
+      cloudConfig: wakeOpts?.cloudConfig || getL2WidgetCloudConfig(),
+      notify: notifyHost,
+    });
+    if (res?.newlyRegistered) {
+      handlePostLazyHydration([entry.id], wakeOpts?.reason || 'manual-wake');
+    }
+    return res;
+  }
+
+  async function syncCloudL2Widgets(syncOpts = {}) {
+    const cloudConfig = syncOpts?.cloudConfig || getL2WidgetCloudConfig();
+    let remoteSyncResult = { ok: false, entries: [], sourceUrl: '', error: '' };
+
+    if (syncOpts?.skipRemoteManifest !== true) {
+      remoteSyncResult = await fetchRemoteL2Manifest(cloudConfig, {
+        ...(lazyLoaderTestDeps || {}),
+        ...(syncOpts || {}),
+      });
+      if (remoteSyncResult.ok && Array.isArray(remoteSyncResult.entries)) {
+        saveSettings({ l2WidgetRemoteManifest: remoteSyncResult.entries });
+      }
+    }
+
+    const wakeRes = await ensureUnlockedLazyWidgetsLoaded({
+      ...(syncOpts || {}),
+      cloudConfig,
+      reason: 'manual-cloud-sync',
+      ignoreCardScope: Boolean(syncOpts?.forceLoadAll),
+    });
+
+    emitLazyWidgetHydrated({
+      newlyRegisteredIds: wakeRes.newlyRegisteredIds || [],
+      reason: 'manual-cloud-sync',
+      remoteSynced: remoteSyncResult.ok,
+    });
+
+    return {
+      ok: Boolean(wakeRes.ok && (syncOpts?.skipRemoteManifest === true || remoteSyncResult.ok || getEffectiveL2LazyManifest().length > 0)),
+      remoteManifestOk: Boolean(remoteSyncResult.ok),
+      remoteManifestCount: remoteSyncResult.entries?.length || 0,
+      remoteManifestError: remoteSyncResult.ok ? '' : remoteSyncResult.error || '',
+      ...wakeRes,
+    };
+  }
+
+  async function clearCloudL2WidgetCache(clearOpts = {}) {
+    const res = await clearAllCachedWidgetScripts({
+      ...(lazyLoaderTestDeps || {}),
+      ...(clearOpts || {}),
+    });
+    saveSettings({ l2WidgetRemoteManifest: [] });
+    resetLazyLoaderRuntimeState();
+    emitLazyWidgetHydrated({ newlyRegisteredIds: [], reason: 'cache-cleared' });
+    if (!clearOpts?.silent) {
+      notifyHost(
+        res.ok ? 'success' : 'warning',
+        res.ok
+          ? `已清空云端二级插件缓存（移除 ${res.clearedCount} 条脚本缓存与热更清单）`
+          : `清空云端插件缓存失败：${res.error || '未知异常'}`
+      );
+    }
+    return res;
+  }
+
   function destroy() {
     if (extraLockTimer) {
       clearTimeout(extraLockTimer);
@@ -2871,8 +3097,8 @@ export function createStHostAdapter(opts = {}) {
     if (silentImmediateController) {
       try {
         silentImmediateController.abort('宿主适配器销毁');
-      } catch {
-        // ignore
+      } catch (err) {
+        console.warn('[stHostAdapter] silentImmediateController abort warning:', err);
       }
       silentImmediateController = null;
     }
@@ -2881,6 +3107,7 @@ export function createStHostAdapter(opts = {}) {
     portraitListeners.clear();
     extraApiStatusListeners.clear();
     widgetStateListeners.clear();
+    lazyWidgetHydratedListeners.clear();
     inFlightImmediateWidgets.clear();
     portraitManager?.destroy?.();
     portraitManager = null;
@@ -2905,8 +3132,8 @@ export function createStHostAdapter(opts = {}) {
       for (const cb of settingsListeners) {
         try {
           cb({ userDefaultPortraits: next });
-        } catch {
-          // ignore
+        } catch (err) {
+          console.warn('[stHostAdapter] settingsListener error:', err);
         }
       }
       return next;
@@ -2918,8 +3145,8 @@ export function createStHostAdapter(opts = {}) {
       for (const cb of settingsListeners) {
         try {
           cb({ userDefaultPortraits: next });
-        } catch {
-          // ignore
+        } catch (err) {
+          console.warn('[stHostAdapter] settingsListener error:', err);
         }
       }
       return next;
@@ -2941,6 +3168,21 @@ export function createStHostAdapter(opts = {}) {
       if (typeof cb === 'function') widgetStateListeners.add(cb);
       return () => widgetStateListeners.delete(cb);
     },
+    onLazyWidgetHydrated: (cb) => {
+      if (typeof cb === 'function') lazyWidgetHydratedListeners.add(cb);
+      return () => lazyWidgetHydratedListeners.delete(cb);
+    },
+    onLazyWidgetStatusChange: (cb) => subscribeLazyWidgetStatus(cb),
+    getL2WidgetCloudConfig,
+    setL2WidgetCloudConfig,
+    getEffectiveL2LazyManifest,
+    getLazyWidgetStatuses,
+    ensureUnlockedLazyWidgetsLoaded,
+    wakeLazyWidgetById,
+    syncCloudL2Widgets,
+    clearCloudL2WidgetCache,
+    waitForInFlightLazyWidgets,
+    getInFlightLazyWidgetIds,
     getExtraApiStatus: () => extraApiEngine.getStatus(),
     abortExtraApiRequest,
     getDebugForceUnlock: () => Boolean(getSettings().debugForceUnlock || getL2WidgetDebugForceUnlock()),
@@ -2949,11 +3191,14 @@ export function createStHostAdapter(opts = {}) {
       saveSettings({ debugForceUnlock: flag });
       setL2WidgetDebugForceUnlock(flag);
       syncPrompt(false);
+      if (flag) {
+        void ensureUnlockedLazyWidgetsLoaded({ debugForceUnlock: true, reason: 'debug-force-unlock' });
+      }
       for (const cb of settingsListeners) {
         try {
           cb({ debugForceUnlock: flag });
-        } catch {
-          // ignore
+        } catch (err) {
+          console.warn('[stHostAdapter] settingsListener error:', err);
         }
       }
       return flag;
@@ -2978,8 +3223,8 @@ export function createStHostAdapter(opts = {}) {
       for (const cb of settingsListeners) {
         try {
           cb(partial || {});
-        } catch {
-          // ignore
+        } catch (err) {
+          console.warn('[stHostAdapter] settingsListener error:', err);
         }
       }
     },

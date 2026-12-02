@@ -202,10 +202,60 @@
 }
 
 #dyq-ext-settings-root .dyq-api-status-line {
-  font-size: 11.5px;
+  font-size: 12px;
   color: #9be0d7;
   line-height: 1.45;
   overflow-wrap: anywhere;
+}
+
+#dyq-ext-settings-root .dyq-cloud-l2-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+#dyq-ext-settings-root .dyq-cloud-l2-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--dyq-border-subtle);
+  background: rgba(8, 16, 16, 0.65);
+  font-size: 12px;
+}
+
+#dyq-ext-settings-root .dyq-cloud-l2-name {
+  color: var(--dyq-text-primary);
+  font-weight: 600;
+  font-size: 12px;
+}
+
+#dyq-ext-settings-root .dyq-cloud-l2-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+#dyq-ext-settings-root .dyq-cloud-l2-state {
+  color: var(--dyq-text-secondary);
+  font-size: 12px;
+}
+
+#dyq-ext-settings-root .dyq-cloud-l2-state.is-loaded {
+  color: #7fd1c7;
+}
+
+#dyq-ext-settings-root .dyq-cloud-l2-state.is-loading {
+  color: var(--dyq-gold);
+}
+
+#dyq-ext-settings-root .dyq-cloud-l2-state.is-error {
+  color: #f28da8;
 }
 
 /* Pure CSS 0ms native hiding for Mystic Eye custom sidecar tags during streaming (zero JS DOM mutation) */

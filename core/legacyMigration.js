@@ -94,6 +94,32 @@ export function normalizeUserDefaultPortraitsSettings(raw) {
   return { male, female };
 }
 
+export const DEFAULT_L2_WIDGET_CLOUD_SETTINGS = {
+  repoOwner: 'Huamuy',
+  repoName: 'daoyuan-mystic-eye',
+  branch: 'l2-widgets',
+  customCdnBaseUrl: '',
+};
+
+export function normalizeL2WidgetCloudSettings(raw, fallback = DEFAULT_L2_WIDGET_CLOUD_SETTINGS) {
+  const base = {
+    ...DEFAULT_L2_WIDGET_CLOUD_SETTINGS,
+    ...(fallback && typeof fallback === 'object' ? fallback : {}),
+  };
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const owner = typeof src.repoOwner === 'string' && src.repoOwner.trim() ? src.repoOwner.trim() : base.repoOwner;
+  const name = typeof src.repoName === 'string' && src.repoName.trim() ? src.repoName.trim() : base.repoName;
+  const branch = typeof src.branch === 'string' && src.branch.trim() ? src.branch.trim() : base.branch;
+  const customCdnBaseUrl =
+    typeof src.customCdnBaseUrl === 'string' ? src.customCdnBaseUrl.trim().replace(/\/+$/, '') : '';
+  return {
+    repoOwner: owner,
+    repoName: name,
+    branch,
+    customCdnBaseUrl,
+  };
+}
+
 export const DEFAULT_EXTENSION_SETTINGS = {
   version: '1.3.0',
   enabled: true,
@@ -111,6 +137,13 @@ export const DEFAULT_EXTENSION_SETTINGS = {
     male: DEFAULT_USER_PORTRAITS.male,
     female: DEFAULT_USER_PORTRAITS.female,
   },
+  l2WidgetCloud: {
+    repoOwner: DEFAULT_L2_WIDGET_CLOUD_SETTINGS.repoOwner,
+    repoName: DEFAULT_L2_WIDGET_CLOUD_SETTINGS.repoName,
+    branch: DEFAULT_L2_WIDGET_CLOUD_SETTINGS.branch,
+    customCdnBaseUrl: DEFAULT_L2_WIDGET_CLOUD_SETTINGS.customCdnBaseUrl,
+  },
+  l2WidgetRemoteManifest: [],
   extraApi: {
     enabled: false,
     provider: 'st-native',
@@ -255,6 +288,12 @@ export function ensureAndMigrateExtensionSettings(extensionSettingsRoot, storage
   merged.userDefaultPortraits = normalizeUserDefaultPortraitsSettings(
     existing.userDefaultPortraits || merged.userDefaultPortraits
   );
+  merged.l2WidgetCloud = normalizeL2WidgetCloudSettings(
+    existing.l2WidgetCloud || merged.l2WidgetCloud
+  );
+  merged.l2WidgetRemoteManifest = Array.isArray(existing.l2WidgetRemoteManifest)
+    ? existing.l2WidgetRemoteManifest
+    : [];
   merged.extraApi = normalizeLegacyExtraApi(existing.extraApi || merged.extraApi);
 
   const localStore =

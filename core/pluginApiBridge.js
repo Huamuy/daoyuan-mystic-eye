@@ -349,6 +349,57 @@ export function createPluginApiBridge({ win, adapter, hud }) {
     listL2Widgets: (opts = {}) => {
       return listL2Widgets({ ...(opts || {}), summaryOnly: true });
     },
+    getLazyWidgetStatuses: () => {
+      return adapter?.getLazyWidgetStatuses?.() || [];
+    },
+    getL2WidgetCloudConfig: () => {
+      return adapter?.getL2WidgetCloudConfig?.() || null;
+    },
+    setL2WidgetCloudConfig: (partial) => {
+      const next = adapter?.setL2WidgetCloudConfig?.(partial) || null;
+      emit('settings', { l2WidgetCloud: next });
+      return next;
+    },
+    ensureLazyWidgetsLoaded: async (opts = {}) => {
+      if (typeof adapter?.ensureUnlockedLazyWidgetsLoaded !== 'function') {
+        return { ok: true, wokeIds: [], newlyRegisteredIds: [], dormantIds: [], failed: [] };
+      }
+      const res = await adapter.ensureUnlockedLazyWidgetsLoaded(opts || {});
+      if (res?.newlyRegisteredIds?.length > 0) {
+        await hud?.refresh?.(true);
+        emit('l2-widgets', { action: 'lazy-hydrated', ids: res.newlyRegisteredIds });
+      }
+      return res;
+    },
+    wakeLazyWidget: async (widgetId, opts = {}) => {
+      if (typeof adapter?.wakeLazyWidgetById !== 'function') {
+        return { ok: false, error: '当前宿主未挂载按需唤醒接口' };
+      }
+      const res = await adapter.wakeLazyWidgetById(widgetId, opts || {});
+      if (res?.newlyRegistered) {
+        await hud?.refresh?.(true);
+        emit('l2-widgets', { action: 'lazy-hydrated', ids: [res.id] });
+      }
+      return res;
+    },
+    syncCloudL2Widgets: async (opts = {}) => {
+      if (typeof adapter?.syncCloudL2Widgets !== 'function') {
+        return { ok: false, error: '当前宿主未挂载云端同步接口' };
+      }
+      const res = await adapter.syncCloudL2Widgets(opts || {});
+      await hud?.refresh?.(true);
+      emit('l2-widgets', { action: 'cloud-sync', newlyRegisteredIds: res?.newlyRegisteredIds || [] });
+      return res;
+    },
+    clearCloudL2WidgetCache: async (opts = {}) => {
+      if (typeof adapter?.clearCloudL2WidgetCache !== 'function') {
+        return { ok: false, error: '当前宿主未挂载缓存清理接口' };
+      }
+      const res = await adapter.clearCloudL2WidgetCache(opts || {});
+      await hud?.refresh?.(true);
+      emit('l2-widgets', { action: 'cache-cleared', clearedCount: res?.clearedCount || 0 });
+      return res;
+    },
     getDebugForceUnlock: () => {
       if (typeof adapter?.getDebugForceUnlock === 'function') {
         return Boolean(adapter.getDebugForceUnlock());

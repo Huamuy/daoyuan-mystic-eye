@@ -2408,6 +2408,125 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     flex: 1 1 auto;
   }
 
+  /* ==================== Cloud L2Widget Lazy Loader Box inside Pivot Popover ==================== */
+  .nyp-cloud-l2-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 11px;
+    border-radius: 8px;
+    border: 1px solid rgba(${accentJadeRgb}, 0.28);
+    background: rgba(8, 17, 16, 0.52);
+  }
+  .nyp-cloud-l2-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .nyp-cloud-l2-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--nyp-ink);
+  }
+  .nyp-cloud-l2-sub {
+    font-size: 12px;
+    color: var(--nyp-ink-2);
+    font-variant-numeric: tabular-nums;
+  }
+  .nyp-cloud-l2-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 156px;
+    overflow-y: auto;
+  }
+  .nyp-cloud-l2-empty {
+    font-size: 12px;
+    color: var(--nyp-ink-2);
+    line-height: 1.48;
+    padding: 6px 8px;
+    border-radius: 6px;
+    border: 1px dashed rgba(255, 255, 255, 0.14);
+  }
+  .nyp-cloud-l2-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(0, 0, 0, 0.24);
+  }
+  .nyp-cloud-l2-row-main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  .nyp-cloud-l2-row-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--nyp-ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .nyp-cloud-l2-row-sub {
+    font-size: 12px;
+    color: var(--nyp-ink-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .nyp-cloud-l2-row-ops {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .nyp-cloud-l2-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 5px;
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--nyp-ink-2);
+  }
+  .nyp-cloud-l2-badge.is-local {
+    border-color: rgba(${accentJadeRgb}, 0.48);
+    background: rgba(${accentJadeRgb}, 0.14);
+    color: #9ff0dc;
+  }
+  .nyp-cloud-l2-badge.is-cached {
+    border-color: rgba(${accentGoldRgb}, 0.48);
+    background: rgba(${accentGoldRgb}, 0.15);
+    color: #f4dfae;
+  }
+  .nyp-cloud-l2-badge.is-loading {
+    border-color: rgba(125, 211, 252, 0.45);
+    background: rgba(56, 189, 248, 0.14);
+    color: #bae6fd;
+  }
+  .nyp-cloud-l2-badge.is-error {
+    border-color: rgba(232, 131, 120, 0.54);
+    background: rgba(232, 131, 120, 0.16);
+    color: #f8b4ac;
+  }
+  .nyp-pm-wcard.is-dormant {
+    border-style: dashed;
+    border-color: rgba(255, 255, 255, 0.18);
+    background: rgba(10, 18, 17, 0.46);
+  }
+
   @media (max-width: 320px) {
     .nyp-wrap.is-mobile-mode { font-size: 13px; --nyp-top-h: 78px; --nyp-avatar-sz: 42px; }
     .nyp-wrap.is-mobile-mode .nyp-char-rail-wrap { width: 46px; }

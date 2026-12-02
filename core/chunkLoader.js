@@ -27,6 +27,36 @@ export function registerPreloadedExtensionChunks(factories) {
 }
 
 /**
+ * Checks whether a root-relative extension chunk has been pre-registered in memory.
+ * @param {string} rootRelPath
+ * @returns {boolean}
+ */
+export function hasPreloadedExtensionChunk(rootRelPath) {
+  const cleanRelPath = String(rootRelPath || '').replace(/^\.?\/+/, '');
+  return Boolean(cleanRelPath && preloadedModuleFactories.has(cleanRelPath));
+}
+
+/**
+ * Clears pre-registered chunk factories (and their cached promises) for clean test/preview resets.
+ * @param {string[]} [keys] Optional subset of keys to clear; clears all preloaded entries if omitted.
+ */
+export function clearPreloadedExtensionChunks(keys) {
+  if (Array.isArray(keys)) {
+    for (const rawKey of keys) {
+      const cleanKey = String(rawKey || '').replace(/^\.?\/+/, '');
+      if (!cleanKey) continue;
+      preloadedModuleFactories.delete(cleanKey);
+      chunkPromiseCache.delete(cleanKey);
+    }
+    return;
+  }
+  for (const key of preloadedModuleFactories.keys()) {
+    chunkPromiseCache.delete(key);
+  }
+  preloadedModuleFactories.clear();
+}
+
+/**
  * Resolves a root-relative path inside `daoyuan-mystic-eye/` to an absolute URL string.
  * @param {string} rootRelPath e.g. 'modules/userSystemWidgets.js' or 'settings.html'
  * @returns {string}

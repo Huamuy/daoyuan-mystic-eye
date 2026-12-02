@@ -26,7 +26,7 @@ import {
 } from './core/stHostAdapter.js';
 import { createDaoyuanExtensionHud } from './modules/hudRenderer.js';
 import { clearWidgetPendingBuffer, subscribeL2Widgets } from './modules/l2WidgetRegistry.js';
-import { bootBundledL2Widgets } from './modules/l2Widgets/index.js';
+import { parseL2WidgetRepoSpec } from './core/l2WidgetLazyLoader.js';
 
 let activeBootCleanup = null;
 
@@ -86,6 +86,88 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
     if (!el) return;
     el.textContent = String(msg || '');
     el.dataset.tone = tone;
+  };
+
+  const setCloudL2StatusLine = (msg, tone = 'idle') => {
+    const el = panelEl.querySelector('#dyq-cloud-l2-status');
+    if (!el) return;
+    el.textContent = String(msg || '');
+    el.dataset.tone = tone;
+  };
+
+  const escHtml = (v) =>
+    String(v ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  const renderCloudL2Section = () => {
+    const cloudCfg = adapter.getL2WidgetCloudConfig?.() || {
+      repoOwner: 'Huamuy',
+      repoName: 'daoyuan-mystic-eye',
+      branch: 'l2-widgets',
+      customCdnBaseUrl: '',
+    };
+    const inpRepo = panelEl.querySelector('#dyq-cloud-l2-repo');
+    const inpBranch = panelEl.querySelector('#dyq-cloud-l2-branch');
+    const inpCdn = panelEl.querySelector('#dyq-cloud-l2-cdn');
+    const listEl = panelEl.querySelector('#dyq-cloud-l2-list');
+    const repoText = `${cloudCfg.repoOwner}/${cloudCfg.repoName}`;
+    if (inpRepo && doc.activeElement !== inpRepo) inpRepo.value = repoText;
+    if (inpBranch && doc.activeElement !== inpBranch) inpBranch.value = cloudCfg.branch || 'l2-widgets';
+    if (inpCdn && doc.activeElement !== inpCdn) inpCdn.value = cloudCfg.customCdnBaseUrl || '';
+
+    const statuses = adapter.getLazyWidgetStatuses?.() || [];
+    if (listEl) {
+      if (statuses.length === 0) {
+        listEl.innerHTML =
+          '<div class="dyq-cloud-l2-empty">当前门控清单为空（未内置外部二级组件，也可点击上方同步拉取云端清单）。</div>';
+      } else {
+        listEl.innerHTML = statuses
+          .map((item) => {
+            let badgeText = '休眠省流';
+            let badgeCls = 'is-dormant';
+            if (item.state === 'loading') {
+              badgeText = '下载中…';
+              badgeCls = 'is-loading';
+            } else if (item.state === 'loaded') {
+              if (item.source === 'local-chunk') {
+                badgeText = `本地已载 v${item.version}`;
+                badgeCls = 'is-local';
+              } else if (item.source === 'idb-cache' || item.source === 'remote-cdn') {
+                badgeText = `云端已缓存 v${item.version}`;
+                badgeCls = 'is-cached';
+              } else {
+                badgeText = `已就绪 v${item.version}`;
+                badgeCls = 'is-local';
+              }
+            } else if (item.state === 'error') {
+              badgeText = '拉取失败';
+              badgeCls = 'is-error';
+            }
+            const gateSummary =
+              Array.isArray(item.matchFortunes) && item.matchFortunes.length > 0
+                ? item.matchFortunes.slice(0, 3).join(' / ')
+                : '常驻组件';
+            const retryBtn =
+              item.state === 'error'
+                ? `<button type="button" class="menu_button dyq-cloud-l2-retry" data-dyq-cloud-retry="${escHtml(item.id)}">重试</button>`
+                : '';
+            return `<div class="dyq-cloud-l2-item" data-dyq-cloud-wid="${escHtml(item.id)}">
+              <div class="dyq-cloud-l2-item-main">
+                <span class="dyq-cloud-l2-item-title">${escHtml(item.icon || '◈')} ${escHtml(item.title || item.id)}</span>
+                <span class="dyq-cloud-l2-item-sub" title="${escHtml(item.error || gateSummary)}">${escHtml(item.state === 'error' && item.error ? item.error : `门控：${gateSummary}`)}</span>
+              </div>
+              <div class="dyq-cloud-l2-item-ops">
+                <span class="dyq-cloud-l2-badge ${badgeCls}">${escHtml(badgeText)}</span>
+                ${retryBtn}
+              </div>
+            </div>`;
+          })
+          .join('');
+      }
+    }
   };
 
   const syncFormFromSettings = () => {
@@ -260,10 +342,13 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
 
     if (statusEl) {
       const chunks = getLoadedChunkNames();
+      const lazyList = adapter.getLazyWidgetStatuses?.() || [];
+      const loadedLazyCount = lazyList.filter((w) => w.state === 'loaded').length;
       statusEl.textContent = snap.activeOnDaoyuan
-        ? `当前状态：《道渊》作用域已激活 · ${snap.floorLabel || '最新楼层'} · 已挂载 ${chunks.length} 个分片`
+        ? `当前状态：《道渊》作用域已激活 · ${snap.floorLabel || '最新楼层'} · 已挂载 ${chunks.length} 个分片 · 二级组件 ${loadedLazyCount}/${lazyList.length} 已载`
         : '当前状态：非《道渊》角色卡 · 已自动休眠并清空提示词注入';
     }
+    renderCloudL2Section();
   };
 
   const patchExtraApi = (partial) => {
@@ -341,6 +426,23 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
       patchPromptManager({ presetTarget: String(t.value), selectedPresetPromptIds: [] });
     } else if (t.id === 'dyq-pm-suppress-main') {
       patchPromptManager({ suppressMainCoreWhenExtraEnabled: Boolean(t.checked) });
+    } else if (t.id === 'dyq-cloud-l2-repo' || t.id === 'dyq-cloud-l2-branch' || t.id === 'dyq-cloud-l2-cdn') {
+      const repoRaw = String(panelEl.querySelector('#dyq-cloud-l2-repo')?.value || '').trim();
+      const branchRaw = String(panelEl.querySelector('#dyq-cloud-l2-branch')?.value || '').trim();
+      const cdnRaw = String(panelEl.querySelector('#dyq-cloud-l2-cdn')?.value || '').trim();
+      const parsedRepo = parseL2WidgetRepoSpec(repoRaw);
+      adapter.setL2WidgetCloudConfig?.({
+        repoOwner: parsedRepo.repoOwner,
+        repoName: parsedRepo.repoName,
+        branch: branchRaw || parsedRepo.branch || 'l2-widgets',
+        customCdnBaseUrl: cdnRaw,
+      });
+      setCloudL2StatusLine(
+        `已保存云端源：${parsedRepo.repoOwner}/${parsedRepo.repoName}@${branchRaw || parsedRepo.branch || 'l2-widgets'}`,
+        'ok'
+      );
+      renderCloudL2Section();
+      return;
     }
     hudInstance.refresh().then(syncFormFromSettings);
   };
@@ -529,6 +631,57 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
         btn.disabled = false;
         syncFormFromSettings();
       }
+    } else if (btn.id === 'dyq-cloud-l2-sync') {
+      btn.disabled = true;
+      setCloudL2StatusLine('正在同步云端清单并预检已解锁二级组件…', 'running');
+      try {
+        const res = await adapter.syncCloudL2Widgets?.({ fetchRemoteManifest: true, forceReload: false });
+        if (res?.ok) {
+          setCloudL2StatusLine(res.message || '云端组件同步完成', 'ok');
+          window.toastr?.success?.(res.message || '云端组件同步完成');
+        } else {
+          setCloudL2StatusLine(res?.message || res?.manifestError || '部分或全部云端组件拉取失败', 'error');
+          window.toastr?.warning?.(res?.message || res?.manifestError || '云端组件同步未完全成功');
+        }
+        await hudInstance.refresh(true);
+      } catch (err) {
+        setCloudL2StatusLine(`同步异常：${err?.message || '网络不可用'}`, 'error');
+      } finally {
+        btn.disabled = false;
+        renderCloudL2Section();
+      }
+    } else if (btn.id === 'dyq-cloud-l2-clear') {
+      btn.disabled = true;
+      setCloudL2StatusLine('正在清空云端组件缓存…', 'running');
+      try {
+        const res = await adapter.clearCloudL2WidgetCache?.();
+        setCloudL2StatusLine(res?.message || '已清空 IndexedDB 云端插件缓存', 'ok');
+        window.toastr?.info?.(res?.message || '已清空云端插件缓存');
+      } catch (err) {
+        setCloudL2StatusLine(`清空缓存异常：${err?.message || '未知错误'}`, 'error');
+      } finally {
+        btn.disabled = false;
+        renderCloudL2Section();
+      }
+    } else if (btn.hasAttribute('data-dyq-cloud-retry')) {
+      const wid = String(btn.getAttribute('data-dyq-cloud-retry') || '').trim();
+      if (!wid) return;
+      btn.disabled = true;
+      setCloudL2StatusLine(`正在重新拉取组件「${wid}」…`, 'running');
+      try {
+        const res = await adapter.wakeLazyWidgetById?.(wid, { forceReload: true });
+        if (res?.ok) {
+          setCloudL2StatusLine(`组件「${wid}」重试加载成功`, 'ok');
+          await hudInstance.refresh(true);
+        } else {
+          setCloudL2StatusLine(`组件「${wid}」仍加载失败：${res?.error || '网络受限'}`, 'error');
+        }
+      } catch (err) {
+        setCloudL2StatusLine(`重试异常：${err?.message || '未知错误'}`, 'error');
+      } finally {
+        btn.disabled = false;
+        renderCloudL2Section();
+      }
     }
   };
 
@@ -536,6 +689,7 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
   panelEl.addEventListener('click', onClick);
   const offApiStatus = adapter.onExtraApiStatusChange?.(() => syncFormFromSettings());
   const offSettings = adapter.onSettingsChanged?.(() => syncFormFromSettings());
+  const offLazyStatus = adapter.onLazyWidgetStatusChange?.(() => renderCloudL2Section());
   syncFormFromSettings();
 
   return {
@@ -544,8 +698,9 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
       try {
         offApiStatus?.();
         offSettings?.();
-      } catch {
-        // ignore
+        offLazyStatus?.();
+      } catch (err) {
+        console.warn('[daoyuan-mystic-eye] settings cleanup listener warning:', err);
       }
       panelEl.removeEventListener('change', onChange);
       panelEl.removeEventListener('click', onClick);
@@ -579,13 +734,6 @@ export async function bootDaoyuanMysticEyeExtension() {
 
   const adapter = createStHostAdapter();
   await adapter.ensurePortraitManager();
-
-  // Zero-config static boot for any L2Widgets bundled by the AIS Workshop
-  try {
-    bootBundledL2Widgets();
-  } catch (err) {
-    adapter.notifyHost?.('warning', `加载内置二级组件失败：${err?.message || '未知异常'}`);
-  }
 
   const hud = createDaoyuanExtensionHud(adapter);
   const settingsBinding = await mountExtensionSettingsPanel(adapter, hud);
@@ -655,6 +803,15 @@ export async function bootDaoyuanMysticEyeExtension() {
     unbinders.push(
       adapter.onL2WidgetStateChange((widgetId) => {
         hud.refreshMountedL2Widget?.(widgetId);
+      })
+    );
+  }
+  if (typeof adapter.onLazyWidgetHydrated === 'function') {
+    unbinders.push(
+      adapter.onLazyWidgetHydrated((evt) => {
+        void hud.refresh(true);
+        settingsBinding?.updateStatus?.();
+        apiBridge.emit('l2-widgets', { action: 'lazy-hydrated', ...(evt || {}) });
       })
     );
   }
@@ -729,12 +886,21 @@ export async function bootDaoyuanMysticEyeExtension() {
     adapter.setExtraAnalysisLock(true);
   };
 
+  const onMvuInitialized = () => {
+    void adapter.ensureUnlockedLazyWidgetsLoaded?.({ reason: 'mvu-initialized' });
+    refreshAll();
+  };
+
   const onMvuEnded = () => {
     if (adapter.isReprocessingVariables?.()) return;
     adapter.setExtraAnalysisLock(false);
-    // Refresh latest cross-frame stat_data snapshot, ingest latest floor sidecars,
-    // and notify all mounted User/Char L2 widgets (under focus-protection) to update immediately.
-    adapter.getSnapshot();
+    // Refresh latest cross-frame stat_data snapshot, wake newly unlocked lazy widgets,
+    // ingest latest floor sidecars, and notify all mounted User/Char L2 widgets.
+    const latestSnap = adapter.getSnapshot();
+    void adapter.ensureUnlockedLazyWidgetsLoaded?.({
+      statData: latestSnap?.statData,
+      reason: 'mvu-ended',
+    });
     adapter.ingestLatestL2WidgetSidecars?.(null, { source: 'mvu-ended' });
     hud.refreshAllMountedL2Widgets?.();
     refreshAll();
@@ -764,7 +930,7 @@ export async function bootDaoyuanMysticEyeExtension() {
     if (thTargets.length > 0) {
       for (const { win: frameWin, tavernHelper: th } of thTargets) {
         const thEventOn = th.eventOn.bind(th);
-        for (const k of initKeys) bindMvuOnTarget(frameWin, thEventOn, k, refreshAll);
+        for (const k of initKeys) bindMvuOnTarget(frameWin, thEventOn, k, onMvuInitialized);
         for (const k of startKeys) bindMvuOnTarget(frameWin, thEventOn, k, onMvuUpdateStarted);
         for (const k of endKeys) bindMvuOnTarget(frameWin, thEventOn, k, onMvuEnded);
       }
@@ -772,7 +938,7 @@ export async function bootDaoyuanMysticEyeExtension() {
     }
 
     if (probe.mvuList.length > 0 && evSource) {
-      for (const k of initKeys) bindMvuOnTarget(null, null, k, refreshAll);
+      for (const k of initKeys) bindMvuOnTarget(null, null, k, onMvuInitialized);
       for (const k of startKeys) bindMvuOnTarget(null, null, k, onMvuUpdateStarted);
       for (const k of endKeys) bindMvuOnTarget(null, null, k, onMvuEnded);
       return true;
@@ -805,11 +971,13 @@ export async function bootDaoyuanMysticEyeExtension() {
     ensureMvuEventsBound();
     clearWidgetPendingBuffer();
     adapter.resetFloorToLatest();
+    void adapter.ensureUnlockedLazyWidgetsLoaded?.({ reason: 'chat-changed' });
     refreshAll();
     debouncedPortraitRescan();
   });
   onStEvent(evTypes.MESSAGE_RECEIVED || 'message_received', () => {
     ensureMvuEventsBound();
+    void adapter.ensureUnlockedLazyWidgetsLoaded?.({ reason: 'message-received' });
     adapter.ingestLatestL2WidgetSidecars?.(null, { source: 'message-received' });
     refreshAll();
     maybeTriggerAutoExtraAnalysis();
@@ -837,10 +1005,12 @@ export async function bootDaoyuanMysticEyeExtension() {
       }
       adapter.handleFloorRollback?.(rollbackMeta);
     }
+    void adapter.ensureUnlockedLazyWidgetsLoaded?.({ reason: 'message-swiped' });
     adapter.ingestLatestL2WidgetSidecars?.(null, { source: 'message-swiped' });
     refreshAll();
   });
   onStEvent(evTypes.MESSAGE_EDITED || 'message_edited', () => {
+    void adapter.ensureUnlockedLazyWidgetsLoaded?.({ reason: 'message-edited' });
     adapter.ingestLatestL2WidgetSidecars?.(null, { source: 'message-edited' });
     refreshAll();
   });
@@ -856,6 +1026,7 @@ export async function bootDaoyuanMysticEyeExtension() {
     setStreamingState(false);
     ensureMvuEventsBound();
     adapter.runDomPurifierIfEnabled();
+    void adapter.ensureUnlockedLazyWidgetsLoaded?.({ reason: 'character-rendered' });
     adapter.ingestLatestL2WidgetSidecars?.(null, { source: 'character-rendered' });
     refreshAll();
     debouncedPortraitRescan();
@@ -864,9 +1035,12 @@ export async function bootDaoyuanMysticEyeExtension() {
   // Guard secondary MVU extra-model calls & safely strip transient `<MysticEyeData>` from `evData.chat`
   const beforeGenEvent =
     evTypes.CHAT_COMPLETION_PROMPT_READY || 'chat_completion_prompt_ready';
-  onStEvent(beforeGenEvent, (evData) => {
+  onStEvent(beforeGenEvent, async (evData) => {
     const primaryMvu = resolveCrossFrameMvuAndTavernHelper(win).primaryMvu || win.Mvu;
     const isExtra = isExtraModelAnalysisCall(evData, primaryMvu, adapter.getExtraAnalysisLock());
+    if (!isExtra && (adapter.getInFlightLazyWidgetIds?.().length || 0) > 0) {
+      await adapter.waitForInFlightLazyWidgets?.(1800);
+    }
     const snap = adapter.getSnapshot();
     const activeDaoyuan = isDaoyuanCardActive(adapter.getStContext(), snap.statData);
     sanitizeTransientPromptChat(
@@ -893,6 +1067,9 @@ export async function bootDaoyuanMysticEyeExtension() {
   } catch {
     // ignore
   }
+
+  // Non-blocking fortune-gated lazy wakeup on boot (0-network for unmatched widgets)
+  void adapter.ensureUnlockedLazyWidgetsLoaded?.({ reason: 'boot' });
 
   adapter.syncPrompt(false);
   adapter.runDomPurifierIfEnabled();

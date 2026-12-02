@@ -24,6 +24,7 @@ import {
   isTrueFortuneName,
 } from '../core/fateProgressionEngine.js';
 import { SANDBOX_HUD_STORAGE_KEY } from '../core/legacyMigration.js';
+import { parseL2WidgetRepoSpec } from '../core/l2WidgetLazyLoader.js';
 import {
   PROMPT_MANAGER_MACROS,
   WIDGET_PROMPT_LIVE_MACROS,
@@ -2448,6 +2449,32 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             <span class="nyp-api-pop-lbl">请求超时上限（秒，推荐 ≥180 兼容长思考模型）</span>
             <input type="number" min="15" max="600" class="nyp-api-pop-inp" style="width:92px;" data-api-field="timeoutSec" value="${escapeHtml(curApi.timeoutSec || 180)}" />
           </div>
+          <div class="nyp-cloud-l2-box" data-cloud-l2-box>
+            <div class="nyp-cloud-l2-head">
+              <span class="nyp-cloud-l2-title">☁ 二级扩展组件 · 懒加载与云端源</span>
+              <span class="nyp-cloud-l2-sub" data-cloud-l2-summary>按需门控加载</span>
+            </div>
+            <div class="nyp-api-pop-grid2">
+              <div class="nyp-api-pop-row">
+                <span class="nyp-api-pop-lbl">GitHub 仓库（owner/repo）</span>
+                <input type="text" class="nyp-api-pop-inp" data-cloud-l2-field="repo" value="" placeholder="Huamuy/daoyuan-mystic-eye" />
+              </div>
+              <div class="nyp-api-pop-row">
+                <span class="nyp-api-pop-lbl">分支 / Tag</span>
+                <input type="text" class="nyp-api-pop-inp" data-cloud-l2-field="branch" value="" placeholder="l2-widgets" />
+              </div>
+            </div>
+            <div class="nyp-api-pop-row">
+              <span class="nyp-api-pop-lbl">自定义镜像 / CDN 前缀（可选，留空走多源自动故障转移）</span>
+              <input type="url" class="nyp-api-pop-inp" data-cloud-l2-field="customCdnBaseUrl" value="" placeholder="https://cdn.example.com/daoyuan-l2/" />
+            </div>
+            <div class="nyp-api-pop-ops">
+              <button type="button" class="nyp-pm-mini-btn" data-cloud-l2-act="save-src">保存云端源</button>
+              <button type="button" class="nyp-pm-mini-btn is-accent" data-cloud-l2-act="sync">↻ 预检/同步已解锁插件</button>
+              <button type="button" class="nyp-pm-mini-btn" data-cloud-l2-act="clear-cache">清空云端插件缓存</button>
+            </div>
+            <div class="nyp-cloud-l2-list" data-cloud-l2-list></div>
+          </div>
           <div class="nyp-api-pop-note">全局脚本接口已挂载：<code>window.DaoyuanMysticEye</code>（支持外部脚本读取状态、切人、重扫立绘、中止请求与独立解析）。</div>
         </div>
 
@@ -2574,6 +2601,87 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       syncPopoverOutputModeSeg(Boolean(enabledChk.checked));
     });
 
+    const cloudRepoInp = mask.querySelector('[data-cloud-l2-field="repo"]');
+    const cloudBranchInp = mask.querySelector('[data-cloud-l2-field="branch"]');
+    const cloudCdnInp = mask.querySelector('[data-cloud-l2-field="customCdnBaseUrl"]');
+    const cloudListEl = mask.querySelector('[data-cloud-l2-list]');
+    const cloudSummaryEl = mask.querySelector('[data-cloud-l2-summary]');
+
+    const renderCloudL2Box = (syncInputs = false) => {
+      const cfg = hostAdapter.getL2WidgetCloudConfig?.() || {
+        repoOwner: 'Huamuy',
+        repoName: 'daoyuan-mystic-eye',
+        branch: 'l2-widgets',
+        customCdnBaseUrl: '',
+      };
+      if (syncInputs) {
+        if (cloudRepoInp && shadowRoot.activeElement !== cloudRepoInp) {
+          cloudRepoInp.value = `${cfg.repoOwner}/${cfg.repoName}`;
+        }
+        if (cloudBranchInp && shadowRoot.activeElement !== cloudBranchInp) {
+          cloudBranchInp.value = cfg.branch || 'l2-widgets';
+        }
+        if (cloudCdnInp && shadowRoot.activeElement !== cloudCdnInp) {
+          cloudCdnInp.value = cfg.customCdnBaseUrl || '';
+        }
+      }
+      const statuses = hostAdapter.getLazyWidgetStatuses?.() || [];
+      const loadedCnt = statuses.filter((s) => s.state === 'loaded').length;
+      if (cloudSummaryEl) {
+        cloudSummaryEl.textContent =
+          statuses.length > 0 ? `已载 ${loadedCnt} / 清单 ${statuses.length}` : '无门控清单';
+      }
+      if (!cloudListEl) return;
+      if (statuses.length === 0) {
+        cloudListEl.innerHTML =
+          '<div class="nyp-cloud-l2-empty">当前门控清单为空（未内置外部组件，可点击「预检/同步已解锁插件」拉取云端清单）。</div>';
+        return;
+      }
+      cloudListEl.innerHTML = statuses
+        .map((item) => {
+          let badgeTxt = '休眠省流';
+          let badgeCls = 'is-dormant';
+          if (item.state === 'loading') {
+            badgeTxt = '下载中…';
+            badgeCls = 'is-loading';
+          } else if (item.state === 'loaded') {
+            if (item.source === 'local-chunk') {
+              badgeTxt = `本地已载 v${item.version}`;
+              badgeCls = 'is-local';
+            } else if (item.source === 'idb-cache' || item.source === 'remote-cdn') {
+              badgeTxt = `云端已缓存 v${item.version}`;
+              badgeCls = 'is-cached';
+            } else {
+              badgeTxt = `已就绪 v${item.version}`;
+              badgeCls = 'is-local';
+            }
+          } else if (item.state === 'error') {
+            badgeTxt = '拉取失败';
+            badgeCls = 'is-error';
+          }
+          const gateTxt =
+            Array.isArray(item.matchFortunes) && item.matchFortunes.length > 0
+              ? item.matchFortunes.slice(0, 3).join(' / ')
+              : '常驻组件';
+          const retryHtml =
+            item.state === 'error'
+              ? `<button type="button" class="nyp-pm-mini-btn" data-cloud-l2-retry="${escapeHtml(item.id)}">重试</button>`
+              : '';
+          return `<div class="nyp-cloud-l2-row" data-cloud-wid="${escapeHtml(item.id)}">
+            <div class="nyp-cloud-l2-row-main">
+              <span class="nyp-cloud-l2-row-title">${escapeHtml(item.icon || '◈')} ${escapeHtml(item.title || item.id)}</span>
+              <span class="nyp-cloud-l2-row-sub" title="${escapeHtml(item.error || gateTxt)}">${escapeHtml(item.state === 'error' && item.error ? item.error : `门控：${gateTxt}`)}</span>
+            </div>
+            <div class="nyp-cloud-l2-row-ops">
+              <span class="nyp-cloud-l2-badge ${badgeCls}">${escapeHtml(badgeTxt)}</span>
+              ${retryHtml}
+            </div>
+          </div>`;
+        })
+        .join('');
+    };
+    renderCloudL2Box(true);
+
     const debugUnlockChk = mask.querySelector('[data-api-field="debugForceUnlock"]');
     debugUnlockChk?.addEventListener('change', () => {
       const nextVal = Boolean(debugUnlockChk.checked);
@@ -2588,6 +2696,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           ? '已开启「调试强开全部二级扩展组件」（仅跳过气运门控，仍遵循性别与灵宠过滤）'
           : '已关闭调试强开模式，恢复正常气运解锁门控'
       );
+      renderCloudL2Box(false);
       void refresh(true);
     });
 
@@ -2956,17 +3065,27 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       const liveSnapForPm = hostAdapter.getSnapshot?.() || snap || {};
       const debugUnlockNow = getL2WidgetDebugForceUnlock();
       const registeredIdSet = new Set(allRegisteredWidgets.map((w) => w.id));
-      const orphanedWidgetIds = Object.keys(curPm.widgetPrompts || {}).filter(
-        (wid) => wid && !registeredIdSet.has(wid)
+      const allLazyStatuses = hostAdapter.getLazyWidgetStatuses?.() || [];
+      const dormantLazyWidgets = allLazyStatuses.filter(
+        (item) => item && item.id && !registeredIdSet.has(item.id)
       );
+      const dormantIdSet = new Set(dormantLazyWidgets.map((item) => item.id));
+      const orphanedWidgetIds = Object.keys(curPm.widgetPrompts || {}).filter(
+        (wid) => wid && !registeredIdSet.has(wid) && !dormantIdSet.has(wid)
+      );
+      const totalWidgetsCount = allRegisteredWidgets.length + dormantLazyWidgets.length;
 
       const subTabsHtml = `<div class="nyp-pm-subtabs" role="tablist" aria-label="提示词视图切换">
         <button type="button" class="nyp-pm-subtab${pmSubView === 'core' ? ' is-active' : ''}" data-pm-subview="core" role="tab" aria-selected="${pmSubView === 'core' ? 'true' : 'false'}">📜 核心底座管线 (${curPm.entries.length})</button>
-        <button type="button" class="nyp-pm-subtab${pmSubView === 'widgets' ? ' is-active' : ''}" data-pm-subview="widgets" role="tab" aria-selected="${pmSubView === 'widgets' ? 'true' : 'false'}">🧩 插件独立提示词 (${allRegisteredWidgets.length})</button>
+        <button type="button" class="nyp-pm-subtab${pmSubView === 'widgets' ? ' is-active' : ''}" data-pm-subview="widgets" role="tab" aria-selected="${pmSubView === 'widgets' ? 'true' : 'false'}">🧩 插件独立提示词 (${totalWidgetsCount})</button>
       </div>`;
 
       const renderWidgetsSubView = () => {
-        if (allRegisteredWidgets.length === 0 && orphanedWidgetIds.length === 0) {
+        if (
+          allRegisteredWidgets.length === 0 &&
+          dormantLazyWidgets.length === 0 &&
+          orphanedWidgetIds.length === 0
+        ) {
           return `<div class="nyp-pm-wempty">
             当前尚未挂载任何外部 L2 二级菜单插件。<br/>
             在酒馆扩展目录或工坊「🧩 二级菜单组件挂载仓」载入任意 <code>.js</code> 插件后，即可在此统一编辑其专属提示词、触发时机、注入方式与动态宏。
@@ -3138,6 +3257,44 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           })
           .join('');
 
+        const dormantCardsHtml =
+          dormantLazyWidgets.length > 0
+            ? dormantLazyWidgets
+                .map((item) => {
+                  const isLoading = item.state === 'loading';
+                  const isErr = item.state === 'error';
+                  const badgeTxt = isLoading
+                    ? '下载中…'
+                    : isErr
+                      ? '拉取失败'
+                      : '休眠省流（未加载脚本）';
+                  const badgeCls = isLoading ? 'is-gold' : isErr ? 'is-warn' : 'is-muted';
+                  const gateJoiner = item.matchMode === 'all' ? ' + ' : ' / ';
+                  const gateTxt =
+                    Array.isArray(item.matchFortunes) && item.matchFortunes.length > 0
+                      ? `门控：${item.matchFortunes.join(gateJoiner)}`
+                      : '常驻组件';
+                  return `<div class="nyp-pm-wcard is-dormant" data-pm-wdormant="${escapeHtml(item.id)}">
+                    <div class="nyp-pm-whead">
+                      <div class="nyp-pm-whead-left">
+                        <span class="nyp-pm-wtitle">${escapeHtml(item.icon || '◈')} ${escapeHtml(item.title || item.id)}</span>
+                        <span class="nyp-pm-wid">${escapeHtml(item.id)} · v${escapeHtml(item.version || '1.0.0')}</span>
+                      </div>
+                      <div class="nyp-pm-wops">
+                        <button type="button" class="nyp-pm-wbtn is-primary" data-pm-wact="wake-lazy:${escapeHtml(item.id)}"${isLoading ? ' disabled' : ''}>${isLoading ? '加载中…' : '⚡ 唤醒并检视提示词'}</button>
+                      </div>
+                    </div>
+                    <div class="nyp-pm-wmeta">
+                      <span class="nyp-pm-wmeta-txt ${badgeCls}">${escapeHtml(badgeTxt)}</span>
+                      <span class="nyp-pm-wmeta-sep">·</span>
+                      <span class="nyp-pm-wmeta-txt">${escapeHtml(gateTxt)}</span>
+                      ${isErr && item.error ? `<span class="nyp-pm-wmeta-sep">·</span><span class="nyp-pm-wmeta-txt is-warn">${escapeHtml(item.error)}</span>` : ''}
+                    </div>
+                  </div>`;
+                })
+                .join('')
+            : '';
+
         const orphanedHtml =
           orphanedWidgetIds.length > 0
             ? `<div class="nyp-pm-worp">
@@ -3153,7 +3310,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
               </div>`
             : '';
 
-        return `<div class="nyp-pm-wlist">${widgetCardsHtml}</div>${orphanedHtml}`;
+        return `<div class="nyp-pm-wlist">${widgetCardsHtml}${dormantCardsHtml}</div>${orphanedHtml}`;
       };
 
       const coreSubViewHtml = `
@@ -3379,6 +3536,31 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
               : resetWidgetPromptToDefault(curPm, wid);
           editingWidgetId = null;
           persistPm(next, `已将插件「${getL2Widget(wid)?.title || wid}」恢复为默认提示词契约`);
+          return;
+        }
+        if (wAct === 'wake-lazy' && wid) {
+          wActBtn.disabled = true;
+          wActBtn.textContent = '加载中…';
+          setPopStatus(`正在按需唤醒插件「${wid}」并载入提示词契约…`, false);
+          void Promise.resolve(hostAdapter.wakeLazyWidgetById?.(wid, { forceReload: false }))
+            .then((res) => {
+              if (res?.ok) {
+                editingWidgetId = wid;
+                pmStatusMsg = `已唤醒插件「${getL2Widget(wid)?.title || wid}」，可直接编辑其独立提示词`;
+                pmStatusIsErr = false;
+                void refresh(true);
+              } else {
+                pmStatusMsg = `唤醒插件「${wid}」失败：${res?.error || '模块未找到或网络受限'}`;
+                pmStatusIsErr = true;
+              }
+              renderCloudL2Box(false);
+              renderPromptsTab();
+            })
+            .catch((err) => {
+              pmStatusMsg = `唤醒插件「${wid}」异常：${err?.message || '未知错误'}`;
+              pmStatusIsErr = true;
+              renderPromptsTab();
+            });
           return;
         }
         if (wAct === 'remove-orphan' && wid) {
@@ -3683,6 +3865,90 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         }
         return;
       }
+      const cloudRetryBtn = ev.target.closest?.('[data-cloud-l2-retry]');
+      if (cloudRetryBtn) {
+        const wid = String(cloudRetryBtn.getAttribute('data-cloud-l2-retry') || '').trim();
+        if (!wid) return;
+        cloudRetryBtn.disabled = true;
+        setPopStatus(`正在重新拉取云端组件「${wid}」…`, false);
+        try {
+          const res = await hostAdapter.wakeLazyWidgetById?.(wid, { forceReload: true });
+          if (res?.ok) {
+            setPopStatus(`组件「${wid}」已成功拉取并激活`, false);
+            void refresh(true);
+          } else {
+            setPopStatus(`组件「${wid}」拉取失败：${res?.error || '网络受限'}`, true);
+          }
+        } catch (err) {
+          setPopStatus(`重试异常：${err?.message || '未知错误'}`, true);
+        } finally {
+          renderCloudL2Box(false);
+        }
+        return;
+      }
+      const cloudActBtn = ev.target.closest?.('[data-cloud-l2-act]');
+      if (cloudActBtn) {
+        const cloudAct = cloudActBtn.getAttribute('data-cloud-l2-act');
+        if (cloudAct === 'save-src') {
+          const repoSpec = parseL2WidgetRepoSpec(String(cloudRepoInp?.value || '').trim());
+          const branch = String(cloudBranchInp?.value || '').trim() || repoSpec.branch || 'l2-widgets';
+          const customCdnBaseUrl = String(cloudCdnInp?.value || '').trim();
+          const saved = hostAdapter.setL2WidgetCloudConfig?.({
+            repoOwner: repoSpec.repoOwner,
+            repoName: repoSpec.repoName,
+            branch,
+            customCdnBaseUrl,
+          });
+          renderCloudL2Box(true);
+          setPopStatus(
+            `已保存云端组件源：${saved?.repoOwner || repoSpec.repoOwner}/${saved?.repoName || repoSpec.repoName}@${saved?.branch || branch}`,
+            false
+          );
+          return;
+        }
+        if (cloudAct === 'sync') {
+          const repoSpec = parseL2WidgetRepoSpec(String(cloudRepoInp?.value || '').trim());
+          const branch = String(cloudBranchInp?.value || '').trim() || repoSpec.branch || 'l2-widgets';
+          const customCdnBaseUrl = String(cloudCdnInp?.value || '').trim();
+          hostAdapter.setL2WidgetCloudConfig?.({
+            repoOwner: repoSpec.repoOwner,
+            repoName: repoSpec.repoName,
+            branch,
+            customCdnBaseUrl,
+          });
+          cloudActBtn.disabled = true;
+          setPopStatus('正在同步云端清单并预检已解锁二级组件…', false);
+          try {
+            const res = await hostAdapter.syncCloudL2Widgets?.({
+              fetchRemoteManifest: true,
+              forceReload: false,
+            });
+            setPopStatus(res?.message || (res?.ok ? '云端组件同步完成' : '同步未完全成功'), !res?.ok);
+            renderCloudL2Box(false);
+            if (apiPopoverActiveTab === 'prompts') renderPromptsTab();
+            void refresh(true);
+          } catch (err) {
+            setPopStatus(`同步失败：${err?.message || '网络不可用'}`, true);
+          } finally {
+            cloudActBtn.disabled = false;
+          }
+          return;
+        }
+        if (cloudAct === 'clear-cache') {
+          cloudActBtn.disabled = true;
+          try {
+            const res = await hostAdapter.clearCloudL2WidgetCache?.();
+            setPopStatus(res?.message || '已清空云端插件缓存与热更清单', false);
+            renderCloudL2Box(false);
+            if (apiPopoverActiveTab === 'prompts') renderPromptsTab();
+          } catch (err) {
+            setPopStatus(`清空缓存失败：${err?.message || '未知错误'}`, true);
+          } finally {
+            cloudActBtn.disabled = false;
+          }
+          return;
+        }
+      }
       const actBtn = ev.target.closest?.('[data-api-act]');
       if (!actBtn) return;
       const act = actBtn.getAttribute('data-api-act');
@@ -3846,8 +4112,19 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       closeApiPopover();
     };
     win.addEventListener?.('keydown', onEsc, true);
+    const offCloudStatus = hostAdapter.onLazyWidgetStatusChange?.(() => {
+      renderCloudL2Box(false);
+      if (apiPopoverActiveTab === 'prompts' && pmSubView === 'widgets') {
+        renderPromptsTab();
+      }
+    });
     apiPopoverCleanup = () => {
       win.removeEventListener?.('keydown', onEsc, true);
+      try {
+        offCloudStatus?.();
+      } catch (err) {
+        console.warn('[hudRenderer] cloud status cleanup warning:', err);
+      }
     };
 
     scrollHost.appendChild(mask);
@@ -5530,6 +5807,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     win.visualViewport?.addEventListener?.('scroll', handleHudViewportResize, { passive: true });
   }
 
+  const offLazyHydrated = hostAdapter.onLazyWidgetHydrated?.(() => {
+    if (!destroyed) void refresh(true);
+  });
+
   return {
     refresh,
     handlePortraitUpdate,
@@ -5639,6 +5920,13 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         win.removeEventListener('resize', handleHudViewportResize);
         win.visualViewport?.removeEventListener?.('resize', handleHudViewportResize);
         win.visualViewport?.removeEventListener?.('scroll', handleHudViewportResize);
+      }
+      if (offLazyHydrated) {
+        try {
+          offLazyHydrated();
+        } catch (err) {
+          console.warn('[hudRenderer] offLazyHydrated cleanup warning:', err);
+        }
       }
       fallbackPortraitMgr?.destroy?.();
       fallbackPortraitMgr = null;
