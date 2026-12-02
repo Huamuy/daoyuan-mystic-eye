@@ -56,9 +56,28 @@ import {
   dispatchL2WidgetsRollbackFloor,
   dispatchL2WidgetsSidecarIngest,
   getL2WidgetDebugForceUnlock,
+  listL2Widgets,
   mutateStatDataSafe,
   setL2WidgetDebugForceUnlock,
 } from '../modules/l2WidgetRegistry.js';
+import {
+  applyDifficultyUpgrade,
+  applyFloorQiyunOpsToStatData,
+  buildDifficultyTransientPromptEntry,
+  buildFateSummaryView,
+  claimLegacyCompanionSeal,
+  generateBreakthroughTripleOffer,
+  normalizeFateLedger,
+  prepareBreakthroughDrawExecution,
+  prepareHeartSealExecution,
+  prepareRegularStrengthenExecution,
+  prunePersistedFateLedgers,
+  rollbackFloorQiyunOps,
+  stripTrueFortunePrefix,
+  syncFateLedgerWithState,
+} from './fateProgressionEngine.js';
+
+const FATE_LEDGER_CHAT_META_KEY = 'daoyuan_fate_ledger_v1';
 
 const EXTRA_ANALYSIS_LOCK_TIMEOUT_MS = 180_000;
 export const MVU_DEFAULT_SCHEMA_SENTINEL = '没有用别管这个';
@@ -1280,8 +1299,17 @@ export function createStHostAdapter(opts = {}) {
         ? `#${sidecarFloorIdx} · 最新楼层`
         : '开局初层 · 最新楼层';
 
+    const effectiveStatData = statData || { 世界: {}, 主角: { 气运: {} } };
+    let fateState = null;
+    if (activeOnDaoyuan) {
+      const syncedLedger = syncAndPersistFateLedger(ctx, effectiveStatData, sidecarData);
+      fateState = buildFateSummaryView(syncedLedger, effectiveStatData, {
+        pluginDrivingFortunes: collectPluginDrivingFortuneNames(effectiveStatData),
+      });
+    }
+
     return {
-      statData: statData || { 世界: {}, 主角: { 气运: {} } },
+      statData: effectiveStatData,
       prevStatData,
       sidecarData,
       hasCurrentFloorSidecar,
@@ -1297,6 +1325,315 @@ export function createStHostAdapter(opts = {}) {
       canPrevFloor: false,
       canNextFloor: false,
       extraApiStatus: extraApiEngine.getStatus(),
+      fateState,
+    };
+  }
+
+  function getActiveChatId(ctx) {
+    return String(ctx?.chatId || ctx?.characterId || 'default').trim() || 'default';
+  }
+
+  function readPersistedFateLedger(ctx) {
+    const chatId = getActiveChatId(ctx);
+    const settings = getSettings();
+    const fromExt = settings?.fateLedgers && typeof settings.fateLedgers === 'object'
+      ? settings.fateLedgers[chatId]
+      : null;
+    const fromMeta = ctx?.chatMetadata?.[FATE_LEDGER_CHAT_META_KEY] || null;
+    if (fromExt && fromMeta) {
+      const extTs = Number(fromExt.updatedAt) || 0;
+      const metaTs = Number(fromMeta.updatedAt) || 0;
+      return normalizeFateLedger(metaTs > extTs ? fromMeta : fromExt, chatId);
+    }
+    return normalizeFateLedger(fromExt || fromMeta, chatId);
+  }
+
+  function persistFateLedger(ctx, ledger) {
+    const chatId = getActiveChatId(ctx);
+    const normalized = normalizeFateLedger(ledger, chatId);
+    normalized.updatedAt = Date.now();
+    const settings = getSettings();
+    const nextMap = prunePersistedFateLedgers({
+      ...(settings?.fateLedgers && typeof settings.fateLedgers === 'object' ? settings.fateLedgers : {}),
+      [chatId]: normalized,
+    });
+    saveSettings({ fateLedgers: nextMap });
+    if (ctx && typeof ctx === 'object') {
+      if (!ctx.chatMetadata || typeof ctx.chatMetadata !== 'object') {
+        ctx.chatMetadata = {};
+      }
+      ctx.chatMetadata[FATE_LEDGER_CHAT_META_KEY] = clonePlainObjectSafe(normalized);
+      try {
+        if (typeof ctx.saveMetadataDebounced === 'function') {
+          ctx.saveMetadataDebounced();
+        } else if (typeof ctx.saveMetadata === 'function') {
+          void ctx.saveMetadata();
+        }
+      } catch (err) {
+        console.warn('[stHostAdapter] saveMetadata for fate ledger failed:', err);
+      }
+    }
+    return normalized;
+  }
+
+  function syncAndPersistFateLedger(ctx, statData, sidecarData) {
+    const chatId = getActiveChatId(ctx);
+    const current = readPersistedFateLedger(ctx);
+    const res = syncFateLedgerWithState(current, {
+      chatId,
+      stContext: ctx,
+      statData,
+      sidecarData,
+      chatLength: Array.isArray(ctx?.chat) ? ctx.chat.length : 0,
+    });
+    if (res.changed) {
+      return persistFateLedger(ctx, res.ledger);
+    }
+    return res.ledger;
+  }
+
+  function collectPluginDrivingFortuneNames(statData) {
+    const driving = new Set();
+    const qKeys = Object.keys(statData?.主角?.气运 || {}).filter((k) => k && !k.startsWith('$'));
+    const widgets = listL2Widgets({ includeDisabled: false }) || [];
+    for (const w of widgets) {
+      const matchList = Array.isArray(w?.matchFortunes) ? w.matchFortunes : [];
+      if (matchList.length === 0) continue;
+      for (const qName of qKeys) {
+        const baseQ = stripTrueFortunePrefix(qName);
+        const hit = matchList.some((m) => {
+          const cleanM = String(m || '').trim();
+          return cleanM && (cleanM === qName || stripTrueFortunePrefix(cleanM) === baseQ);
+        });
+        if (hit) driving.add(qName);
+      }
+    }
+    return driving;
+  }
+
+  function getCurrentFloorOpsKey(ctx) {
+    const chatId = getActiveChatId(ctx);
+    const resolved = resolveLatestValidFloorSnapshot(ctx, win);
+    const floorIdx = resolved.latestValidIdx >= 0 ? resolved.latestValidIdx : 0;
+    const msg = Array.isArray(ctx?.chat) ? ctx.chat[floorIdx] : null;
+    const swipeId = msg ? getMessageActiveSwipeId(msg) : 0;
+    return `${chatId}::${floorIdx}::${swipeId}`;
+  }
+
+  function getFateState() {
+    const snap = getSnapshot();
+    if (!snap.activeOnDaoyuan) return null;
+    return snap.fateState || null;
+  }
+
+  function upgradeDifficulty(targetDifficulty) {
+    const ctx = getStContext();
+    const snap = getSnapshot();
+    if (!snap.activeOnDaoyuan) {
+      return { ok: false, reason: '当前非《道渊》角色卡会话' };
+    }
+    const ledger = readPersistedFateLedger(ctx);
+    const res = applyDifficultyUpgrade(ledger, targetDifficulty);
+    if (!res.ok) {
+      notifyHost('warning', res.reason);
+      return res;
+    }
+    persistFateLedger(ctx, res.ledger);
+    syncPrompt(false);
+    notifyHost('success', `天道难度已单向升阶至「${res.difficulty}」`);
+    return {
+      ...res,
+      fateState: buildFateSummaryView(res.ledger, snap.statData, {
+        pluginDrivingFortunes: collectPluginDrivingFortuneNames(snap.statData),
+      }),
+    };
+  }
+
+  function generateBreakthroughTriple() {
+    const ctx = getStContext();
+    const snap = getSnapshot();
+    if (!snap.activeOnDaoyuan) {
+      return { ok: false, reason: '当前非《道渊》角色卡会话' };
+    }
+    const ledger = syncAndPersistFateLedger(ctx, snap.statData, snap.sidecarData);
+    const res = generateBreakthroughTripleOffer(ledger, snap.statData);
+    if (!res.ok) {
+      notifyHost('warning', res.reason);
+      return res;
+    }
+    persistFateLedger(ctx, res.ledger);
+    return {
+      ...res,
+      fateState: buildFateSummaryView(res.ledger, snap.statData, {
+        pluginDrivingFortunes: collectPluginDrivingFortuneNames(snap.statData),
+      }),
+    };
+  }
+
+  async function executeBreakthroughDraw(opts = {}) {
+    const ctx = getStContext();
+    const snap = getSnapshot();
+    if (!snap.activeOnDaoyuan) {
+      return { ok: false, reason: '当前非《道渊》角色卡会话' };
+    }
+    const ledger = syncAndPersistFateLedger(ctx, snap.statData, snap.sidecarData);
+    const floorKey = getCurrentFloorOpsKey(ctx);
+    const prep = prepareBreakthroughDrawExecution(ledger, snap.statData, {
+      chosenName: opts?.chosenName || '',
+      floorKey,
+      rng: typeof opts?.rng === 'function' ? opts.rng : Math.random,
+    });
+    if (!prep.ok) {
+      notifyHost('warning', prep.reason);
+      return prep;
+    }
+    const writeRes = await mutateStatDataSafeViaMvu(prep.statMutator);
+    if (!writeRes?.ok) {
+      return { ok: false, blocked: Boolean(writeRes?.blocked), reason: writeRes?.reason || '写入气运失败' };
+    }
+    persistFateLedger(ctx, prep.ledger);
+    syncPrompt(false);
+    notifyHost('success', `破境造化抽得「${prep.drawnFortune.name}」`);
+    const nextStat = writeRes.statData || snap.statData;
+    return {
+      ok: true,
+      drawnFortune: prep.drawnFortune,
+      statData: nextStat,
+      fateState: buildFateSummaryView(prep.ledger, nextStat, {
+        pluginDrivingFortunes: collectPluginDrivingFortuneNames(nextStat),
+      }),
+    };
+  }
+
+  async function executeRegularStrengthen(opts = {}) {
+    const ctx = getStContext();
+    const snap = getSnapshot();
+    if (!snap.activeOnDaoyuan) {
+      return { ok: false, reason: '当前非《道渊》角色卡会话' };
+    }
+    const ledger = syncAndPersistFateLedger(ctx, snap.statData, snap.sidecarData);
+    const floorKey = getCurrentFloorOpsKey(ctx);
+    const prep = prepareRegularStrengthenExecution(ledger, snap.statData, {
+      targetName: opts?.targetName || '',
+      fodderNames: Array.isArray(opts?.fodderNames) ? opts.fodderNames : [],
+      floorKey,
+      rng: typeof opts?.rng === 'function' ? opts.rng : Math.random,
+    });
+    if (!prep.ok) {
+      notifyHost('warning', prep.reason);
+      return prep;
+    }
+    const writeRes = await mutateStatDataSafeViaMvu(prep.statMutator);
+    if (!writeRes?.ok) {
+      return { ok: false, blocked: Boolean(writeRes?.blocked), reason: writeRes?.reason || '强化写入失败' };
+    }
+    persistFateLedger(ctx, prep.ledger);
+    syncPrompt(false);
+    notifyHost(prep.succeeded ? 'success' : 'info', prep.summary);
+    const nextStat = writeRes.statData || snap.statData;
+    return {
+      ok: true,
+      succeeded: prep.succeeded,
+      evolvedToTrue: prep.evolvedToTrue,
+      targetName: prep.targetName,
+      resultFortuneName: prep.resultFortuneName,
+      newLevel: prep.newLevel,
+      rate: prep.rate,
+      roll: prep.roll,
+      consumedFodders: prep.consumedFodders,
+      summary: prep.summary,
+      statData: nextStat,
+      fateState: buildFateSummaryView(prep.ledger, nextStat, {
+        pluginDrivingFortunes: collectPluginDrivingFortuneNames(nextStat),
+      }),
+    };
+  }
+
+  async function executeHeartSealAction(opts = {}) {
+    const ctx = getStContext();
+    const snap = getSnapshot();
+    if (!snap.activeOnDaoyuan) {
+      return { ok: false, reason: '当前非《道渊》角色卡会话' };
+    }
+    const ledger = syncAndPersistFateLedger(ctx, snap.statData, snap.sidecarData);
+    const floorKey = getCurrentFloorOpsKey(ctx);
+    const prep = prepareHeartSealExecution(ledger, snap.statData, {
+      sealId: opts?.sealId || '',
+      action: opts?.action || 'draw',
+      targetName: opts?.targetName || '',
+      floorKey,
+      rng: typeof opts?.rng === 'function' ? opts.rng : Math.random,
+    });
+    if (!prep.ok) {
+      notifyHost('warning', prep.reason);
+      return prep;
+    }
+    if (prep.succeeded) {
+      const writeRes = await mutateStatDataSafeViaMvu(prep.statMutator);
+      if (!writeRes?.ok) {
+        return { ok: false, blocked: Boolean(writeRes?.blocked), reason: writeRes?.reason || '道侣心印写入失败' };
+      }
+      persistFateLedger(ctx, prep.ledger);
+      syncPrompt(false);
+      notifyHost('success', prep.summary);
+      const nextStat = writeRes.statData || snap.statData;
+      return {
+        ok: true,
+        action: prep.action,
+        succeeded: true,
+        evolvedToTrue: prep.evolvedToTrue,
+        resultFortuneName: prep.resultFortuneName,
+        newLevel: prep.newLevel,
+        rate: prep.rate,
+        roll: prep.roll,
+        summary: prep.summary,
+        statData: nextStat,
+        fateState: buildFateSummaryView(prep.ledger, nextStat, {
+          pluginDrivingFortunes: collectPluginDrivingFortuneNames(nextStat),
+        }),
+      };
+    }
+    persistFateLedger(ctx, prep.ledger);
+    notifyHost('info', prep.summary);
+    return {
+      ok: true,
+      action: prep.action,
+      succeeded: false,
+      evolvedToTrue: false,
+      resultFortuneName: '',
+      newLevel: 0,
+      rate: prep.rate,
+      roll: prep.roll,
+      summary: prep.summary,
+      statData: snap.statData,
+      fateState: buildFateSummaryView(prep.ledger, snap.statData, {
+        pluginDrivingFortunes: collectPluginDrivingFortuneNames(snap.statData),
+      }),
+    };
+  }
+
+  function manualClaimCompanionSeal(charName, realmStr = '') {
+    const ctx = getStContext();
+    const snap = getSnapshot();
+    if (!snap.activeOnDaoyuan) {
+      return { ok: false, reason: '当前非《道渊》角色卡会话' };
+    }
+    const ledger = syncAndPersistFateLedger(ctx, snap.statData, snap.sidecarData);
+    const liveRealm =
+      String(realmStr || '').trim() ||
+      String(snap.statData?.道侣?.[charName]?.境界 || snap.statData?.人物?.[charName]?.境界 || '凡人').trim();
+    const res = claimLegacyCompanionSeal(ledger, charName, liveRealm);
+    if (!res.ok) {
+      notifyHost('warning', res.reason);
+      return res;
+    }
+    persistFateLedger(ctx, res.ledger);
+    notifyHost('success', `已补录「${res.seal.charName}」第 ${res.seal.orderIndex} 枚道侣心印（成功率 ${res.seal.successRate}%）`);
+    return {
+      ...res,
+      fateState: buildFateSummaryView(res.ledger, snap.statData, {
+        pluginDrivingFortunes: collectPluginDrivingFortuneNames(snap.statData),
+      }),
     };
   }
 
@@ -1615,6 +1952,12 @@ export function createStHostAdapter(opts = {}) {
       ) {
         nextMvuData.schema = MVU_DEFAULT_SCHEMA_SENTINEL;
       }
+
+      // P0 Reprocess Protection: idempotently replay current-floor Qiyun gacha/strengthen ops
+      // so clicking「重新处理本层变量」never wipes freshly drawn or evolved fortunes!
+      const activeFateLedger = readPersistedFateLedger(ctx);
+      const targetFloorOpsKey = `${chatId}::${targetIdx}::${swipeId}`;
+      applyFloorQiyunOpsToStatData(activeFateLedger, nextMvuData.stat_data, targetFloorOpsKey);
 
       const writeMsgRes = await writeMvuScopeAtomically(
         probe,
@@ -2101,14 +2444,37 @@ export function createStHostAdapter(opts = {}) {
       }
     }
 
+    // P0 Rollback Guard: revert Fate Ledger & per-floor Qiyun operations on MESSAGE_SWIPED / MESSAGE_DELETED
+    const activeLedgerBeforeRollback = readPersistedFateLedger(ctx);
+    const targetSwipeId =
+      cleanMeta.swipeId !== undefined && cleanMeta.swipeId !== null
+        ? Number(cleanMeta.swipeId)
+        : hasExplicitNum && Array.isArray(ctx?.chat) && ctx.chat[targetFloor]
+          ? getMessageActiveSwipeId(ctx.chat[targetFloor])
+          : NaN;
+    const rollbackRes = rollbackFloorQiyunOps(activeLedgerBeforeRollback, {
+      chatId: chatKey,
+      targetFloor: hasExplicitNum ? targetFloor : NaN,
+      targetSwipeId,
+      reason: String(cleanMeta.reason || 'delete'),
+    });
+    if (rollbackRes.rolledBack) {
+      persistFateLedger(ctx, rollbackRes.ledger);
+    }
+
     const snap = getSnapshot();
-    if (!snap.activeOnDaoyuan) return { notifiedIds: [] };
+    if (!snap.activeOnDaoyuan) return { notifiedIds: [], fateRolledBack: rollbackRes.rolledBack };
     const meta = { ...getLatestFloorMeta(), ...cleanMeta };
-    return dispatchL2WidgetsRollbackFloor({
+    const widgetRes = dispatchL2WidgetsRollbackFloor({
       meta,
       statData: snap.statData,
       hostDeps: buildWidgetHostDeps(),
     });
+    return {
+      ...widgetRes,
+      fateRolledBack: rollbackRes.rolledBack,
+      revertedFateFloorKeys: rollbackRes.revertedKeys,
+    };
   }
 
   const extraApiEngine = createExtraApiEngine({
@@ -2310,6 +2676,8 @@ export function createStHostAdapter(opts = {}) {
       return { injectedCount: 0, skipped: true };
     }
     const pmCfg = normalizePromptManagerConfig(settings.promptManager);
+    const activeFateLedger = readPersistedFateLedger(ctx);
+    const difficultyPromptEntry = buildDifficultyTransientPromptEntry(activeFateLedger, ctx);
     const entries = buildMainChatTransientInjections({
       promptManager: pmCfg,
       statData: snap.statData,
@@ -2318,6 +2686,7 @@ export function createStHostAdapter(opts = {}) {
       focusedSystemFortune,
       hostDeps: buildWidgetHostDeps(),
       extraApiEnabled: Boolean(settings.extraApi?.enabled),
+      difficultyPromptEntry,
     });
     const injectedCount = injectTransientMainChatPrompts(evData, entries, {
       isDaoyuanActive: snap.activeOnDaoyuan,
@@ -2629,6 +2998,13 @@ export function createStHostAdapter(opts = {}) {
     reprocessLatestFloorVariables,
     getReprocessFloorStatus,
     isReprocessingVariables: () => reprocessingVariables,
+    getFateState,
+    upgradeDifficulty,
+    generateBreakthroughTriple,
+    executeBreakthroughDraw,
+    executeRegularStrengthen,
+    executeHeartSealAction,
+    manualClaimCompanionSeal,
     triggerImmediateL2Action,
     getL2WidgetsPromptAddon,
     ingestLatestL2WidgetSidecars,

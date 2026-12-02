@@ -757,11 +757,21 @@ export function computeRealHeroBonuses(heroRealm, qiyunMap, sidecarData = null, 
       ignoreSuppression = true;
     }
 
-    const deltaHit = eff.match(CROSS_REALM_DELTA_RE);
-    if (deltaHit) {
-      crossRealmDelta = Math.max(crossRealmDelta, Number(deltaHit[1]) || 0);
-    } else if (preset?.crossDelta) {
-      crossRealmDelta = Math.max(crossRealmDelta, preset.crossDelta);
+    const enhanceMatch = eff.match(/(?:\[|【)淬炼\+(\d+)(?:\]|】)/);
+    const enhanceLevel = enhanceMatch ? Math.max(0, Math.min(5, Number(enhanceMatch[1]) || 0)) : 0;
+    const enhanceScale = enhanceLevel > 0 ? 1 + ([0, 30, 65, 100, 135, 175][enhanceLevel] || 30) / 100 : 1;
+
+    let bestDeltaFromEff = 0;
+    for (const dm of eff.matchAll(/(?:无视|越|跨)?\s*Δ?DC\s*[≤<=]+\s*(\d+)/gi)) {
+      const val = Number(dm[1]) || 0;
+      if (val > bestDeltaFromEff) bestDeltaFromEff = val;
+    }
+    const additiveDeltaHit = eff.match(/越阶洞察\s*Δ?DC\s*[+＋]\s*(\d+)/i);
+    const additiveDelta = additiveDeltaHit ? Number(additiveDeltaHit[1]) || 0 : 0;
+    const presetDelta = preset?.crossDelta ? preset.crossDelta + additiveDelta : additiveDelta;
+    const effectiveFortuneDelta = Math.max(bestDeltaFromEff, presetDelta);
+    if (effectiveFortuneDelta > 0) {
+      crossRealmDelta = Math.max(crossRealmDelta, effectiveFortuneDelta);
     }
 
     let foundExplicitMult = false;
@@ -790,8 +800,9 @@ export function computeRealHeroBonuses(heroRealm, qiyunMap, sidecarData = null, 
     } else if (/十倍/.test(eff)) {
       foundExplicitMult = true;
       maxMultiplier = Math.max(maxMultiplier, 10);
-    } else if (!foundExplicitMult && preset?.mult && preset.mult > maxMultiplier) {
-      maxMultiplier = preset.mult;
+    } else if (!foundExplicitMult && preset?.mult) {
+      const scaledMult = Number((preset.mult * enhanceScale).toFixed(2));
+      if (scaledMult > maxMultiplier) maxMultiplier = scaledMult;
     }
 
     const cultHit = eff.match(/(?:双修|修炼|参悟|反哺|效率|增速|修为)[^。；;，,%×]{0,10}?[+＋]\s*(\d+)(?:~(\d+))?%/);
@@ -803,7 +814,9 @@ export function computeRealHeroBonuses(heroRealm, qiyunMap, sidecarData = null, 
         const cn = cultMult[2] ? Number(cultMult[1]) / 100 : Number(cultMult[1]);
         if (Number.isFinite(cn) && cn > 1) cultivationPct += Math.round((cn - 1) * 100);
       } else if (preset?.cultPct) {
-        cultivationPct += preset.cultPct;
+        cultivationPct += Math.round(preset.cultPct * enhanceScale);
+      } else if (enhanceLevel > 0) {
+        cultivationPct += Math.round(([0, 30, 65, 100, 135, 175][enhanceLevel] || 30) * 0.4);
       }
     }
   }

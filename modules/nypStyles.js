@@ -641,6 +641,9 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   const cardBg = palette.bgStart || '#11211F';
   const scrimRgb = hexToRgbTriplet(headBg, '14, 28, 26');
   const cardRgb = hexToRgbTriplet(cardBg, '17, 33, 31');
+  const accentGoldRgb = hexToRgbTriplet(palette.accentGold || palette.goldText, '229, 195, 137');
+  const accentFavRgb = hexToRgbTriplet(palette.accentFav || '#F28DA8', '242, 141, 168');
+  const accentJadeRgb = hexToRgbTriplet(palette.accentJade || '#7FD1C7', '127, 209, 199');
 
   return `
   @keyframes nypCharSwitch { from { opacity: 0.22; } to { opacity: 1; } }
@@ -1913,6 +1916,496 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     width: 100%;
     min-height: 38px;
     justify-content: center;
+  }
+
+  /* ── 天命造化台（原卡难度 / 破境抽卡 / 气运强化 / 红鸾心印）── */
+  .nyp-fate-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 8px 10px;
+    margin-bottom: 8px;
+    border-radius: 6px;
+    border: 1px solid rgba(${accentGoldRgb}, 0.28);
+    background: linear-gradient(180deg, rgba(${accentGoldRgb}, 0.09), rgba(0, 0, 0, 0.24));
+  }
+  .nyp-fate-strip-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--nyp-ink-2);
+    font-variant-numeric: tabular-nums;
+  }
+  .nyp-fate-strip-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 4px;
+    font-size: 12px;
+    line-height: 1.35;
+    border: 1px solid rgba(${accentGoldRgb}, 0.34);
+    background: rgba(${accentGoldRgb}, 0.12);
+    color: var(--nyp-gold);
+    font-variant-numeric: tabular-nums;
+  }
+  .nyp-fate-strip-badge.is-seal {
+    border-color: rgba(${accentFavRgb}, 0.38);
+    background: rgba(${accentFavRgb}, 0.12);
+    color: var(--nyp-fav);
+  }
+  .nyp-fate-strip-ops {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .nyp-fate-open-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 5px 11px;
+    min-height: 30px;
+    border-radius: 5px;
+    border: 1px solid rgba(${accentGoldRgb}, 0.45);
+    background: rgba(${accentGoldRgb}, 0.16);
+    color: var(--nyp-ink);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 160ms ease-out, border-color 160ms ease-out;
+  }
+  .nyp-fate-open-btn:hover {
+    background: rgba(${accentGoldRgb}, 0.28);
+    border-color: rgba(${accentGoldRgb}, 0.72);
+  }
+  .nyp-fate-open-btn.is-seal {
+    border-color: rgba(${accentFavRgb}, 0.48);
+    background: rgba(${accentFavRgb}, 0.16);
+  }
+  .nyp-fate-open-btn.is-seal:hover {
+    background: rgba(${accentFavRgb}, 0.28);
+    border-color: rgba(${accentFavRgb}, 0.75);
+  }
+  .nyp-fate-modal-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    color: var(--nyp-ink);
+    font-size: 12.5px;
+    line-height: 1.55;
+  }
+  .nyp-fate-diff-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 9px 11px;
+    border-radius: 6px;
+    border: 1px solid rgba(${accentGoldRgb}, 0.26);
+    background: rgba(0, 0, 0, 0.26);
+  }
+  .nyp-fate-diff-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .nyp-fate-diff-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--nyp-gold);
+  }
+  .nyp-fate-diff-sub {
+    font-size: 12px;
+    color: var(--nyp-ink-2);
+    font-variant-numeric: tabular-nums;
+  }
+  .nyp-fate-diff-seg {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(0, 0, 0, 0.34);
+  }
+  .nyp-fate-diff-btn {
+    padding: 4px 11px;
+    min-height: 30px;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--nyp-ink-2);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 150ms ease-out, color 150ms ease-out, border-color 150ms ease-out;
+  }
+  .nyp-fate-diff-btn:hover:not(:disabled) {
+    background: rgba(${accentGoldRgb}, 0.16);
+    color: var(--nyp-ink);
+  }
+  .nyp-fate-diff-btn.is-active {
+    background: rgba(${accentGoldRgb}, 0.24);
+    border-color: rgba(${accentGoldRgb}, 0.56);
+    color: var(--nyp-gold);
+  }
+  .nyp-fate-diff-btn:disabled {
+    opacity: 0.44;
+    cursor: not-allowed;
+  }
+  .nyp-fate-confirm-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: 6px;
+    border: 1px solid rgba(${accentGoldRgb}, 0.5);
+    background: rgba(${accentGoldRgb}, 0.12);
+    font-size: 12.5px;
+  }
+  .nyp-fate-confirm-box.is-danger {
+    border-color: rgba(232, 131, 120, 0.52);
+    background: rgba(232, 131, 120, 0.12);
+  }
+  .nyp-fate-confirm-ops {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .nyp-fate-tabs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    padding-bottom: 6px;
+    flex-wrap: wrap;
+  }
+  .nyp-fate-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 12px;
+    min-height: 34px;
+    border-radius: 5px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--nyp-ink-2);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    font-variant-numeric: tabular-nums;
+    transition: background 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out;
+  }
+  .nyp-fate-tab:hover {
+    background: rgba(255, 255, 255, 0.09);
+    color: var(--nyp-ink);
+  }
+  .nyp-fate-tab.is-active {
+    background: rgba(${accentGoldRgb}, 0.2);
+    border-color: rgba(${accentGoldRgb}, 0.55);
+    color: var(--nyp-gold);
+  }
+  .nyp-fate-card {
+    padding: 10px 12px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(0, 0, 0, 0.22);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .nyp-fate-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .nyp-fate-card-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--nyp-ink);
+  }
+  .nyp-fate-stat-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--nyp-ink-2);
+    font-variant-numeric: tabular-nums;
+  }
+  .nyp-fate-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 6px 13px;
+    min-height: 34px;
+    border-radius: 5px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--nyp-ink);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 150ms ease-out, border-color 150ms ease-out;
+  }
+  .nyp-fate-btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.12);
+    border-color: rgba(255, 255, 255, 0.3);
+  }
+  .nyp-fate-btn.is-primary {
+    border-color: rgba(${accentGoldRgb}, 0.56);
+    background: rgba(${accentGoldRgb}, 0.22);
+    color: var(--nyp-gold);
+  }
+  .nyp-fate-btn.is-primary:hover:not(:disabled) {
+    background: rgba(${accentGoldRgb}, 0.32);
+  }
+  .nyp-fate-btn.is-seal {
+    border-color: rgba(${accentFavRgb}, 0.56);
+    background: rgba(${accentFavRgb}, 0.2);
+    color: var(--nyp-fav);
+  }
+  .nyp-fate-btn.is-seal:hover:not(:disabled) {
+    background: rgba(${accentFavRgb}, 0.3);
+  }
+  .nyp-fate-btn.is-danger {
+    border-color: rgba(232, 131, 120, 0.56);
+    background: rgba(232, 131, 120, 0.18);
+    color: #FFE4E0;
+  }
+  .nyp-fate-btn:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+  }
+  .nyp-fate-choice-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .nyp-fate-choice-card {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px;
+    border-radius: 6px;
+    border: 1px solid rgba(${accentGoldRgb}, 0.3);
+    background: rgba(0, 0, 0, 0.32);
+    text-align: left;
+  }
+  .nyp-fate-choice-card.is-true {
+    border-color: rgba(${accentGoldRgb}, 0.68);
+    background: linear-gradient(180deg, rgba(${accentGoldRgb}, 0.16), rgba(0, 0, 0, 0.36));
+  }
+  .nyp-fate-choice-name {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--nyp-ink);
+  }
+  .nyp-fate-choice-card.is-true .nyp-fate-choice-name {
+    color: var(--nyp-gold);
+  }
+  .nyp-fate-choice-eff {
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--nyp-ink-2);
+    word-break: break-word;
+  }
+  .nyp-fate-grid2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .nyp-fate-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 240px;
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+  .nyp-fate-target-item,
+  .nyp-fate-fodder-item {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 8px 10px;
+    border-radius: 5px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.03);
+    color: var(--nyp-ink);
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 150ms ease-out, background 150ms ease-out;
+  }
+  .nyp-fate-target-item:hover:not(:disabled),
+  .nyp-fate-fodder-item:hover {
+    border-color: rgba(${accentGoldRgb}, 0.44);
+    background: rgba(${accentGoldRgb}, 0.08);
+  }
+  .nyp-fate-target-item.is-selected,
+  .nyp-fate-fodder-item.is-selected {
+    border-color: rgba(${accentGoldRgb}, 0.72);
+    background: rgba(${accentGoldRgb}, 0.16);
+  }
+  .nyp-fate-target-item.is-locked {
+    opacity: 0.62;
+    cursor: not-allowed;
+    border-style: dashed;
+  }
+  .nyp-fate-fodder-item.is-plugin-locked {
+    border-color: rgba(${accentJadeRgb}, 0.36);
+  }
+  .nyp-fate-item-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  .nyp-fate-item-sub {
+    font-size: 12px;
+    color: var(--nyp-ink-2);
+    line-height: 1.4;
+  }
+  .nyp-fate-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 12px;
+    font-weight: 600;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--nyp-ink-2);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .nyp-fate-tag.is-gold {
+    border-color: rgba(${accentGoldRgb}, 0.48);
+    background: rgba(${accentGoldRgb}, 0.14);
+    color: var(--nyp-gold);
+  }
+  .nyp-fate-tag.is-jade {
+    border-color: rgba(${accentJadeRgb}, 0.48);
+    background: rgba(${accentJadeRgb}, 0.14);
+    color: var(--nyp-jade);
+  }
+  .nyp-fate-tag.is-seal {
+    border-color: rgba(${accentFavRgb}, 0.48);
+    background: rgba(${accentFavRgb}, 0.14);
+    color: var(--nyp-fav);
+  }
+  .nyp-fate-mutex-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .nyp-fate-mutex-opt {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 9px 10px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(0, 0, 0, 0.28);
+    color: var(--nyp-ink);
+    text-align: left;
+    cursor: pointer;
+    font-size: 12px;
+  }
+  .nyp-fate-mutex-opt.is-selected {
+    border-color: rgba(${accentFavRgb}, 0.72);
+    background: rgba(${accentFavRgb}, 0.16);
+  }
+  .nyp-fate-mutex-opt:disabled {
+    opacity: 0.46;
+    cursor: not-allowed;
+  }
+  .nyp-fate-result-banner {
+    padding: 9px 11px;
+    border-radius: 6px;
+    border: 1px solid rgba(${accentJadeRgb}, 0.42);
+    background: rgba(${accentJadeRgb}, 0.12);
+    color: var(--nyp-ink);
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+  .nyp-fate-result-banner.is-warn {
+    border-color: rgba(${accentGoldRgb}, 0.46);
+    background: rgba(${accentGoldRgb}, 0.12);
+  }
+  .nyp-fate-result-banner.is-error {
+    border-color: rgba(232, 131, 120, 0.5);
+    background: rgba(232, 131, 120, 0.14);
+  }
+  .nyp-fate-input-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .nyp-fate-inp,
+  .nyp-fate-sel {
+    flex: 1 1 130px;
+    min-height: 34px;
+    padding: 5px 9px;
+    border-radius: 5px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(0, 0, 0, 0.36);
+    color: var(--nyp-ink);
+    font-size: 12.5px;
+  }
+  .nyp-fate-empty {
+    padding: 12px;
+    border-radius: 6px;
+    border: 1px dashed rgba(255, 255, 255, 0.14);
+    text-align: center;
+    font-size: 12px;
+    color: var(--nyp-ink-2);
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-choice-grid,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-choice-grid,
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-grid2,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-grid2,
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-mutex-grid,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-mutex-grid {
+    grid-template-columns: 1fr;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-btn,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-btn,
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-diff-btn,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-diff-btn,
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-tab,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-tab,
+  .nyp-wrap.is-mobile-mode .nyp-fate-open-btn {
+    min-height: 40px;
+  }
+  .nyp-wrap.is-mobile-mode .nyp-fate-strip {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .nyp-wrap.is-mobile-mode .nyp-fate-strip-ops {
+    width: 100%;
+  }
+  .nyp-wrap.is-mobile-mode .nyp-fate-open-btn {
+    flex: 1 1 auto;
   }
 
   @media (max-width: 320px) {

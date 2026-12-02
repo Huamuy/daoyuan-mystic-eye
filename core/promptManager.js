@@ -2172,6 +2172,20 @@ export function buildMainChatTransientInjections(rawPromptCfg, extraApiEnabled =
     });
   }
 
+  // Original-card monotonic difficulty override (`scope: 'chat'`, `depth: 1`):
+  // strictly active under BOTH `main-chat` AND `extra-api` output modes, never suppressed by `extraApiEnabled`.
+  const diffEntry = effectiveCtx?.difficultyPromptEntry;
+  if (diffEntry && typeof diffEntry === 'object' && String(diffEntry.content || '').trim()) {
+    out.push({
+      id: String(diffEntry.id || 'dyq-fate-difficulty-override'),
+      name: String(diffEntry.name || '天道难度覆写'),
+      role: diffEntry.role || 'system',
+      position: diffEntry.position || 'in_chat',
+      depth: Number.isFinite(Number(diffEntry.depth)) ? Number(diffEntry.depth) : 1,
+      content: String(diffEntry.content).trim(),
+    });
+  }
+
   return out;
 }
 

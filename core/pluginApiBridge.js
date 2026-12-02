@@ -405,6 +405,84 @@ export function createPluginApiBridge({ win, adapter, hud }) {
       }
       return res;
     },
+    getFateState: () => {
+      if (typeof adapter?.getFateState === 'function') {
+        return adapter.getFateState();
+      }
+      return null;
+    },
+    upgradeDifficulty: (targetDifficulty) => {
+      if (typeof adapter?.upgradeDifficulty !== 'function') {
+        return { ok: false, reason: '当前宿主未挂载难度升阶接口' };
+      }
+      const res = adapter.upgradeDifficulty(targetDifficulty);
+      if (res?.ok) {
+        void hud?.refresh?.(true);
+        emit('fate-updated', { action: 'difficulty-upgrade', difficulty: res.difficulty });
+      }
+      return res;
+    },
+    generateBreakthroughTriple: () => {
+      if (typeof adapter?.generateBreakthroughTriple !== 'function') {
+        return { ok: false, reason: '当前宿主未挂载破境三选一接口' };
+      }
+      const res = adapter.generateBreakthroughTriple();
+      if (res?.ok) {
+        void hud?.refresh?.(true);
+        emit('fate-updated', { action: 'triple-offer', choices: res.choices });
+      }
+      return res;
+    },
+    executeBreakthroughDraw: async (opts = {}) => {
+      if (typeof adapter?.executeBreakthroughDraw !== 'function') {
+        return { ok: false, reason: '当前宿主未挂载破境抽取接口' };
+      }
+      const res = await adapter.executeBreakthroughDraw(opts || {});
+      if (res?.ok) {
+        hud?.refreshAllMountedL2Widgets?.();
+        await hud?.refresh?.(true);
+        emit('fate-updated', { action: 'breakthrough-draw', drawnFortune: res.drawnFortune });
+        emit('snapshot', api.getSnapshot());
+      }
+      return res;
+    },
+    executeRegularStrengthen: async (opts = {}) => {
+      if (typeof adapter?.executeRegularStrengthen !== 'function') {
+        return { ok: false, reason: '当前宿主未挂载气运强化接口' };
+      }
+      const res = await adapter.executeRegularStrengthen(opts || {});
+      if (res?.ok) {
+        hud?.refreshAllMountedL2Widgets?.();
+        await hud?.refresh?.(true);
+        emit('fate-updated', { action: 'regular-strengthen', succeeded: res.succeeded, targetName: res.targetName });
+        emit('snapshot', api.getSnapshot());
+      }
+      return res;
+    },
+    executeHeartSealAction: async (opts = {}) => {
+      if (typeof adapter?.executeHeartSealAction !== 'function') {
+        return { ok: false, reason: '当前宿主未挂载道侣心印接口' };
+      }
+      const res = await adapter.executeHeartSealAction(opts || {});
+      if (res?.ok) {
+        hud?.refreshAllMountedL2Widgets?.();
+        await hud?.refresh?.(true);
+        emit('fate-updated', { action: 'heart-seal', subAction: res.action, succeeded: res.succeeded });
+        emit('snapshot', api.getSnapshot());
+      }
+      return res;
+    },
+    manualClaimCompanionSeal: (charName, realmStr = '') => {
+      if (typeof adapter?.manualClaimCompanionSeal !== 'function') {
+        return { ok: false, reason: '当前宿主未挂载手动补录心印接口' };
+      }
+      const res = adapter.manualClaimCompanionSeal(charName, realmStr);
+      if (res?.ok) {
+        void hud?.refresh?.(true);
+        emit('fate-updated', { action: 'heart-seal-manual', charName });
+      }
+      return res;
+    },
     subscribe: (listener) => {
       if (typeof listener !== 'function') return () => {};
       subscribers.add(listener);
