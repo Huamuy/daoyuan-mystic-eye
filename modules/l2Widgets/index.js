@@ -5,10 +5,10 @@
 
 import { registerL2Widget } from '../l2WidgetRegistry.js';
 import bundledWidget0 from './daoqu-yudie.js';
-import bundledWidget1 from './feiyin-lingqi.js';
-import bundledWidget2 from './xiuzhen-chat-group.js';
+import bundledWidget1 from './xiuzhen-chat-group.js';
+import bundledWidget2 from './feiyin-lingqi.js';
 
-export const BUNDLED_L2_WIDGET_IDS = ["daoqu-yudie","feiyin-lingqi","xiuzhen-chat-group"];
+export const BUNDLED_L2_WIDGET_IDS = ["daoqu-yudie","xiuzhen-chat-group","feiyin-lingqi"];
 
 export function bootBundledL2Widgets() {
   const registered = [];
@@ -23,18 +23,18 @@ export function bootBundledL2Widgets() {
   try {
     if (bundledWidget1) {
       registerL2Widget(bundledWidget1);
-      registered.push("feiyin-lingqi");
-    }
-  } catch (err) {
-    console.warn('[DaoyuanMysticEye] Failed to register bundled L2Widget "feiyin-lingqi":', err);
-  }
-  try {
-    if (bundledWidget2) {
-      registerL2Widget(bundledWidget2);
       registered.push("xiuzhen-chat-group");
     }
   } catch (err) {
     console.warn('[DaoyuanMysticEye] Failed to register bundled L2Widget "xiuzhen-chat-group":', err);
+  }
+  try {
+    if (bundledWidget2) {
+      registerL2Widget(bundledWidget2);
+      registered.push("feiyin-lingqi");
+    }
+  } catch (err) {
+    console.warn('[DaoyuanMysticEye] Failed to register bundled L2Widget "feiyin-lingqi":', err);
   }
   return registered;
 }
