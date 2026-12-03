@@ -1166,8 +1166,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-delta-up { font-size: 11.5px; color: #5AD2BA; margin-left: 3px; font-weight: 700; }
   .nyp-delta-down { font-size: 11.5px; color: #E88378; margin-left: 3px; font-weight: 700; }
 
-  /* 偏心流金日蚀天道星盘（深墨仪器底场 + 显式亮色前景锁） */
-  .nyp-astrolabe-cabin { display: flex; flex-direction: column; gap: 7px; margin-bottom: 8px; padding: 10px 11px; border-radius: 10px; background: #091312 var(--nyp-img-astro-card) center / 100% 100% no-repeat; border: none; box-shadow: 0 6px 20px rgba(3,8,7,0.36); color: #EEF2EC; min-width: 0; max-width: 100%; overflow: hidden; }
+  /* 偏心流金日蚀天道星盘（深墨仪器底场 + 显式亮色前景锁 + 四向双色微铭牌） */
+  .nyp-astrolabe-cabin { display: flex; flex-direction: column; gap: 7px; margin-bottom: 8px; padding: 13px 15px; border-radius: 10px; background: #091312 var(--nyp-img-astro-card) center / 100% 100% no-repeat; border: none; box-shadow: 0 6px 20px rgba(3,8,7,0.36); color: #EEF2EC; min-width: 0; max-width: 100%; overflow: hidden; }
   .nyp-astro-top-row { display: flex; flex-direction: column; align-items: stretch; gap: 7px; min-width: 0; width: 100%; }
   .nyp-astro-dc-stack { flex: 0 0 auto; width: 100%; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
   .nyp-astro-dual-track { display: grid; grid-template-columns: 1fr; gap: 5px; font-variant-numeric: tabular-nums; }
@@ -1178,7 +1178,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-astro-track-cell.is-normal .nyp-astro-track-lbl { color: #7EE2CE; }
   .nyp-astro-track-cell.is-max .nyp-astro-track-lbl { color: #F0D49E; }
   .nyp-astro-track-num { font-size: 17px; font-weight: 700; color: #EEF2EC; line-height: 1.1; font-variant-numeric: tabular-nums; flex-shrink: 0; }
-  .nyp-astro-bonus-pill { display: flex; align-items: center; justify-content: center; gap: 5px; padding: 4px 12px; border-radius: 999px; background: transparent var(--nyp-img-bonus-pill) center / 100% 100% no-repeat; border: none; font-size: 11.5px; color: #B7C8C4; line-height: 1.25; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .nyp-astro-bonus-pill { display: flex; align-items: center; justify-content: center; gap: 5px; padding: 4px 8px; border-radius: 999px; background: transparent var(--nyp-img-bonus-pill) center / 100% 100% no-repeat; border: none; font-size: 11.5px; color: #B7C8C4; line-height: 1.25; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .nyp-astro-bonus-pill b { color: #F6E3B4; font-weight: 700; }
   .nyp-astro-bonus-sep { color: rgba(226,194,133,0.46); }
   .nyp-astro-formula-line { width: 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 6px; padding: 6px 9px; border-radius: 7px; background: rgba(7,15,14,0.74); border: 1px solid rgba(226,194,133,0.18); font-variant-numeric: tabular-nums; }
@@ -1187,9 +1187,22 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-hd-fpart b { font-size: 12px; font-weight: 700; color: #EEF2EC; }
   .nyp-hd-fpart.is-slot b { color: #F6E3B4; }
   .nyp-hd-fop { font-size: 12px; font-weight: 700; color: rgba(226,194,133,0.72); }
-  .nyp-hd-fgroup { display: inline-flex; align-items: baseline; gap: 5px; white-space: nowrap; }
-  .nyp-astrolabe-svg-wrap { position: relative; flex: 0 0 auto; width: 100%; min-width: 0; min-height: 128px; display: flex; align-items: center; justify-content: center; overflow: hidden; border-radius: 8px; background-image: var(--nyp-img-eclipse); background-repeat: no-repeat; background-position: center center; background-size: 138px 138px; }
-  .nyp-astrolabe-svg { position: relative; z-index: 2; width: 100%; max-width: 256px; height: 128px; min-height: 124px; display: block; overflow: visible; }
+  .nyp-hd-fgroup { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .nyp-astrolabe-svg-wrap { position: relative; flex: 0 0 auto; width: 100%; min-width: 0; min-height: 136px; display: flex; align-items: center; justify-content: center; overflow: visible; }
+  .nyp-astrolabe-svg-wrap::before { content: ""; position: absolute; inset: 0; border-radius: 8px; overflow: hidden; pointer-events: none; z-index: 1; background: var(--nyp-img-eclipse) center / 124px 124px no-repeat; filter: brightness(0.86) contrast(0.94) saturate(0.88); opacity: 0.92; }
+  .nyp-astrolabe-svg { position: relative; z-index: 2; width: 100%; max-width: 196px; height: 112px; min-height: 108px; display: block; overflow: visible; }
+  .nyp-astro-plaque { position: absolute; z-index: 3; display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 5px; background: rgba(6, 15, 14, 0.92); border: 1px solid rgba(226, 194, 133, 0.34); box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45); font-size: 11.5px; line-height: 1.25; white-space: nowrap; font-variant-numeric: tabular-nums; pointer-events: none; color: #EEF4F0; }
+  .nyp-astro-plaque-k { color: #9CC8BE; font-weight: 500; }
+  .nyp-astro-plaque-sep { width: 1px; height: 10px; background: rgba(226, 194, 133, 0.34); flex-shrink: 0; }
+  .nyp-astro-plaque-v { color: #EEF4F0; font-weight: 700; }
+  .nyp-astro-plaque.is-top { top: 2px; left: 50%; transform: translateX(-50%); }
+  .nyp-astro-plaque.is-bottom { bottom: 2px; left: 50%; transform: translateX(-50%); }
+  .nyp-astro-plaque.is-bottom .nyp-astro-plaque-v { color: #C5E8DF; }
+  .nyp-astro-plaque.is-left { left: 0; top: 36%; transform: translateY(-50%); }
+  .nyp-astro-plaque.is-left.is-vision-on .nyp-astro-plaque-v { color: #5AD2BA; }
+  .nyp-astro-plaque.is-left.is-vision-off .nyp-astro-plaque-v { color: #B4C8C3; }
+  .nyp-astro-plaque.is-right { right: 0; top: 64%; transform: translateY(-50%); }
+  .nyp-astro-plaque.is-right .nyp-astro-plaque-v { color: #F6E3B4; }
   .nyp-astro-rule-bar { display: flex; flex-direction: column; gap: 2px; padding-top: 6px; border-top: 1px solid rgba(226,194,133,0.18); font-size: 11.5px; line-height: 1.42; font-variant-numeric: tabular-nums; }
   .nyp-astro-rule-ladder { color: #D8E6E2; overflow-wrap: anywhere; }
   .nyp-astro-rule-burst { color: #EFD6A0; opacity: 0.94; overflow-wrap: anywhere; }
@@ -1524,14 +1537,17 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-mobile-mode .nyp-flip-morph,
   .nyp-wrap.is-mobile-mode .nyp-flip-morph-ring { display: none !important; }
   /* 桌面端右栏 User L2 天道有效 DC 星盘舱：上排左双 DC 磁贴 + 倍率胶囊，右偏心日蚀四维星盘并排，中排 100% 全宽公式通栏 */
-  .nyp-wrap.is-desktop-mode .nyp-astro-top-row { display: grid; grid-template-columns: minmax(126px, 148px) minmax(0, 1fr); align-items: center; gap: 8px; }
+  .nyp-wrap.is-desktop-mode .nyp-astrolabe-cabin { padding: 12px 10px; }
+  .nyp-wrap.is-desktop-mode .nyp-astro-top-row { display: grid; grid-template-columns: minmax(182px, 43%) minmax(0, 1fr); align-items: center; gap: 5px; }
   .nyp-wrap.is-desktop-mode .nyp-astro-dc-stack { width: 100%; justify-content: center; gap: 6px; }
   .nyp-wrap.is-desktop-mode .nyp-astro-dual-track { display: flex; flex-direction: column; gap: 6px; width: 100%; }
   .nyp-wrap.is-desktop-mode .nyp-astro-track-cell { width: 100%; padding: 5px 8px; gap: 4px; }
-  .nyp-wrap.is-desktop-mode .nyp-astrolabe-svg-wrap { width: 100%; height: 140px; min-height: 136px; background-size: 144px 144px; }
-  .nyp-wrap.is-desktop-mode .nyp-astrolabe-svg { height: 136px; min-height: 132px; max-width: 256px; }
+  .nyp-wrap.is-desktop-mode .nyp-astrolabe-svg-wrap { width: 100%; height: 142px; min-height: 140px; }
+  .nyp-wrap.is-desktop-mode .nyp-astrolabe-svg-wrap::before { background-size: 124px 124px; }
+  .nyp-wrap.is-desktop-mode .nyp-astrolabe-svg { height: 112px; min-height: 108px; max-width: 192px; }
+  .nyp-wrap.is-desktop-mode .nyp-astro-plaque { padding: 1px 4px; gap: 3px; }
   .nyp-wrap.is-desktop-mode .nyp-astro-formula-line { width: 100%; justify-content: space-between; padding: 6px 10px; gap: 4px 6px; }
-  .nyp-wrap.is-desktop-mode .nyp-user-l2-scroll { padding: 10px 24px 16px 10px; }
+  .nyp-wrap.is-desktop-mode .nyp-user-l2-scroll { padding: 10px 16px 16px 10px; }
   @media (max-width: 740px) {
     .nyp-wrap.is-desktop-mode .nyp-orbit-tiers { display: none; }
   }
@@ -1663,16 +1679,18 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-mobile-mode .nyp-perm-matrix { grid-template-columns: 1fr; }
   .nyp-wrap.is-mobile-mode .nyp-remote-gears { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
-  .nyp-wrap.is-mobile-mode .nyp-astrolabe-cabin { flex-direction: column; align-items: stretch; gap: 6px; padding: 8px; }
+  .nyp-wrap.is-mobile-mode .nyp-astrolabe-cabin { flex-direction: column; align-items: stretch; gap: 7px; padding: 12px 11px; }
   .nyp-wrap.is-mobile-mode .nyp-astro-top-row { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
   .nyp-wrap.is-mobile-mode .nyp-astro-dc-stack { width: 100%; flex: 0 0 auto; gap: 5px; }
   .nyp-wrap.is-mobile-mode .nyp-astro-dual-track { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
   .nyp-wrap.is-mobile-mode .nyp-astro-track-cell { flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; padding: 5px 8px; min-width: 0; }
   .nyp-wrap.is-mobile-mode .nyp-astro-track-lbl { font-size: 11.5px; }
   .nyp-wrap.is-mobile-mode .nyp-astro-track-num { font-size: 17px; }
-  .nyp-wrap.is-mobile-mode .nyp-astro-formula-line { width: 100%; justify-content: center; padding: 5px 7px; gap: 4px 8px; }
-  .nyp-wrap.is-mobile-mode .nyp-astrolabe-svg-wrap { flex: 0 0 auto; width: 100%; min-width: 0; min-height: 148px; background-size: 152px 152px; }
-  .nyp-wrap.is-mobile-mode .nyp-astrolabe-svg { height: 148px; min-height: 144px; max-width: 268px; }
+  .nyp-wrap.is-mobile-mode .nyp-astro-formula-line { width: 100%; justify-content: center; flex-wrap: wrap; padding: 5px 7px; gap: 4px 8px; }
+  .nyp-wrap.is-mobile-mode .nyp-hd-fgroup { display: inline-flex; align-items: center; white-space: nowrap; }
+  .nyp-wrap.is-mobile-mode .nyp-astrolabe-svg-wrap { flex: 0 0 auto; width: 100%; min-width: 0; min-height: 146px; overflow: visible; }
+  .nyp-wrap.is-mobile-mode .nyp-astrolabe-svg-wrap::before { background-size: 124px 124px; }
+  .nyp-wrap.is-mobile-mode .nyp-astrolabe-svg { height: 118px; min-height: 114px; max-width: 210px; }
   .nyp-wrap.is-mobile-mode .nyp-qianyuan-sum,
   .nyp-wrap.is-mobile-mode .nyp-kunze-sum,
   .nyp-wrap.is-mobile-mode .nyp-sys-sum { flex-wrap: wrap; align-items: flex-start; gap: 2px 6px; padding: 6px 8px; }
@@ -2148,34 +2166,72 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   }
 
   /* ==================== 天命造化台 · 20切图墨玉细金天道枢机样式（全字号 >=12px · 零毛玻璃 · 双端物理隔离） ==================== */
+  .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] {
+    padding: 6px;
+  }
   .nyp-hud-scroll.is-desktop-mode .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-card,
   .nyp-widget-submodal-mask.is-desktop-mode[data-widget-submodal="fate-progression"] .nyp-widget-submodal-card {
-    width: min(96%, 900px);
+    width: min(98%, 900px);
     max-width: 900px;
-    max-height: 88%;
-    background: #091312 var(--nyp-img-astro-card) center / 100% 100% no-repeat;
+    max-height: 94%;
+    background: linear-gradient(168deg, #0b1816, #07100f);
     border: 1px solid rgba(${accentGoldRgb}, 0.44);
-    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.76), 0 0 0 1px rgba(${accentGoldRgb}, 0.16) inset;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.76), inset 0 0 0 3px #07100f, inset 0 0 0 4px rgba(${accentGoldRgb}, 0.16);
     color: #EEF2EC;
   }
   .nyp-hud-scroll.is-mobile-mode .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-card,
   .nyp-widget-submodal-mask.is-mobile-mode[data-widget-submodal="fate-progression"] .nyp-widget-submodal-card {
     width: 96%;
     max-width: 520px;
-    max-height: 90%;
-    background: linear-gradient(168deg, rgba(${cardRgb}, 0.98), rgba(${scrimRgb}, 0.99));
+    max-height: 92%;
+    background: linear-gradient(168deg, #0b1816, #07100f);
     border: 1px solid rgba(${accentGoldRgb}, 0.44);
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.72), inset 0 0 0 2px #07100f, inset 0 0 0 3px rgba(${accentGoldRgb}, 0.16);
     color: #EEF2EC;
   }
   .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-head {
-    background: linear-gradient(90deg, rgba(${accentGoldRgb}, 0.14), rgba(9, 19, 18, 0.88) 54%, rgba(${accentLustRgb}, 0.1));
+    min-height: 36px;
+    padding: 7px 14px 7px 18px;
+    background: #091413;
     border-bottom: 1px solid rgba(${accentGoldRgb}, 0.28);
+  }
+  .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-body {
+    padding: 8px 10px 10px;
   }
   .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-title {
     font-family: "Noto Serif SC", "Songti SC", serif;
     font-size: 14px;
     letter-spacing: 0.04em;
     color: ${palette.goldText};
+  }
+  .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-body,
+  .nyp-fate-list,
+  .nyp-fate-realm-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(${accentGoldRgb}, 0.35) rgba(6, 13, 12, 0.6);
+  }
+  .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-body::-webkit-scrollbar,
+  .nyp-fate-list::-webkit-scrollbar,
+  .nyp-fate-realm-scroll::-webkit-scrollbar {
+    width: 4px;
+    height: 4px;
+  }
+  .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-body::-webkit-scrollbar-track,
+  .nyp-fate-list::-webkit-scrollbar-track,
+  .nyp-fate-realm-scroll::-webkit-scrollbar-track {
+    background: rgba(6, 13, 12, 0.6);
+    border-radius: 999px;
+  }
+  .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-body::-webkit-scrollbar-thumb,
+  .nyp-fate-list::-webkit-scrollbar-thumb,
+  .nyp-fate-realm-scroll::-webkit-scrollbar-thumb {
+    background: rgba(${accentGoldRgb}, 0.35);
+    border-radius: 999px;
+  }
+  .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-body::-webkit-scrollbar-thumb:hover,
+  .nyp-fate-list::-webkit-scrollbar-thumb:hover,
+  .nyp-fate-realm-scroll::-webkit-scrollbar-thumb:hover {
+    background: rgba(${accentGoldRgb}, 0.6);
   }
   .nyp-widget-submodal-mask.is-mobile-mode[data-widget-submodal="fate-progression"] .nyp-widget-submodal-body,
   .nyp-hud-scroll.is-mobile-mode .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-body {
@@ -2320,8 +2376,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-fate-stele-desk {
     display: flex;
     align-items: flex-start;
-    gap: 8px;
-    padding: 7px 9px;
+    gap: 6px;
+    padding: 5px 8px;
     min-width: 0;
   }
   .nyp-fate-stele-body {
@@ -2439,13 +2495,13 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     color: #FFE4E8;
   }
 
-  /* 三大古雅十字四芒星游标页签 */
+  /* 三大古雅无框轻盈文本页签 + 底部四芒星鎏金游标 */
   .nyp-fate-tabs {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 8px;
-    border-bottom: 1px solid rgba(${accentGoldRgb}, 0.24);
-    padding-bottom: 6px;
+    border-bottom: 1px solid rgba(${accentGoldRgb}, 0.22);
+    padding-bottom: 4px;
     min-width: 0;
   }
   .nyp-fate-tab {
@@ -2455,28 +2511,28 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     align-items: center;
     justify-content: center;
     gap: 5px;
-    padding: 7px 10px;
-    min-height: 38px;
+    padding: 6px 10px;
+    min-height: 36px;
     min-width: 0;
-    border-radius: 7px;
-    border: 1px solid rgba(${accentGoldRgb}, 0.18);
-    background: rgba(8, 17, 16, 0.72);
-    color: #B4C7C2;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #A6BDB8;
     font-family: "Noto Serif SC", "Songti SC", serif;
     font-size: 13px;
     font-weight: 600;
     cursor: pointer;
     font-variant-numeric: tabular-nums;
     touch-action: manipulation;
-    transition: background 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out;
+    transition: background 150ms ease-out, color 150ms ease-out;
   }
   .nyp-fate-tab::after {
     content: "";
     position: absolute;
-    left: 6%;
-    right: 6%;
-    bottom: -6px;
-    height: 11px;
+    left: 8%;
+    right: 8%;
+    bottom: -5px;
+    height: 10px;
     background: var(--nyp-img-tab-flare) center / 100% 100% no-repeat;
     opacity: 0;
     transform: scaleX(0.45);
@@ -2484,12 +2540,12 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     pointer-events: none;
   }
   .nyp-fate-tab:hover {
-    background: rgba(${accentGoldRgb}, 0.1);
+    background: rgba(${accentGoldRgb}, 0.08);
     color: #EEF2EC;
   }
   .nyp-fate-tab.is-active {
-    background: linear-gradient(180deg, rgba(${accentGoldRgb}, 0.2), rgba(10, 21, 19, 0.92));
-    border-color: rgba(${accentGoldRgb}, 0.64);
+    background: linear-gradient(180deg, rgba(${accentGoldRgb}, 0.12), transparent);
+    border-color: transparent;
     color: ${palette.goldText};
   }
   .nyp-fate-tab.is-active::after {
@@ -2635,7 +2691,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     filter: grayscale(0.35);
   }
 
-  /* 页签一：十五大境仙门星轨轴 + 三生命牒 */
+  /* 页签一：十六大境仙门星轨轴 + 三生命牒 */
   .nyp-fate-realm-scroll {
     width: 100%;
     max-width: 100%;
@@ -2645,8 +2701,6 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     border-radius: 7px;
     border: 1px solid rgba(${accentGoldRgb}, 0.22);
     background: rgba(5, 12, 11, 0.72);
-    scrollbar-width: thin;
-    scrollbar-color: rgba(${accentGoldRgb}, 0.4) transparent;
   }
   .nyp-fate-realm-rail {
     display: inline-flex;
@@ -2656,6 +2710,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     min-width: max-content;
   }
   .nyp-fate-realm-node {
+    flex: 0 0 auto;
     display: inline-flex;
     align-items: center;
     gap: 4px;
@@ -2665,6 +2720,17 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     color: #8CA5A0;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
+  }
+  .nyp-fate-silent-hint {
+    margin-top: 2px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: 1px dashed rgba(${accentGoldRgb}, 0.22);
+    background: rgba(6, 14, 13, 0.56);
+    color: #9FB5B0;
+    font-size: 12px;
+    text-align: center;
+    line-height: 1.45;
   }
   .nyp-fate-realm-node.is-passed {
     color: #C7B284;
@@ -2783,7 +2849,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   /* 页签二：乾坤淬命三栏黄金祭炼枢 */
   .nyp-fate-furnace-layout {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 216px minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) 244px minmax(0, 1fr);
     gap: 9px;
     align-items: stretch;
     min-width: 0;
@@ -2805,20 +2871,20 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
     min-width: 0;
   }
   .nyp-fate-core-meta {
     width: 100%;
     display: flex;
     flex-direction: column;
-    gap: 7px;
+    gap: 6px;
     min-width: 0;
   }
   .nyp-fate-bagua-dial {
     position: relative;
-    width: 156px;
-    height: 156px;
+    width: 124px;
+    height: 124px;
     flex-shrink: 0;
     display: flex;
     align-items: center;
@@ -2857,7 +2923,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   }
   .nyp-fate-bagua-pct {
     font-family: "Noto Serif SC", "Songti SC", serif;
-    font-size: 22px;
+    font-size: 19px;
     font-weight: 700;
     color: ${palette.goldText};
     font-variant-numeric: tabular-nums;
@@ -2872,14 +2938,17 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     display: flex;
     align-items: center;
     justify-content: center;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    overflow: hidden;
     gap: 3px;
     padding: 5px 6px;
     border-radius: 6px;
     background: rgba(5, 13, 12, 0.78);
     border: 1px solid rgba(${accentGoldRgb}, 0.2);
+    min-width: 0;
   }
   .nyp-fate-path-node {
+    flex-shrink: 0;
     font-size: 12px;
     color: #8CA5A0;
     padding: 1px 4px;
@@ -2896,10 +2965,15 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     font-weight: 700;
   }
   .nyp-fate-path-node.is-true-goal {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     color: ${palette.accentFav};
     font-weight: 600;
   }
   .nyp-fate-path-sep {
+    flex-shrink: 0;
     font-size: 12px;
     color: rgba(${accentGoldRgb}, 0.45);
   }
@@ -2938,12 +3012,10 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     display: flex;
     flex-direction: column;
     gap: 6px;
-    max-height: 292px;
+    max-height: 280px;
     overflow-y: auto;
     overflow-x: hidden;
     padding-right: 2px;
-    scrollbar-width: thin;
-    scrollbar-color: rgba(${accentGoldRgb}, 0.34) transparent;
   }
   .nyp-fate-list.is-compact-list {
     max-height: 176px;
@@ -2992,12 +3064,14 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
+    flex-wrap: wrap;
+    gap: 3px 6px;
     font-size: 12.5px;
     font-weight: 600;
     min-width: 0;
   }
   .nyp-fate-item-name {
+    flex: 1 1 78px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -3014,7 +3088,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     display: flex;
     align-items: center;
     min-height: 36px;
-    padding: 5px 9px;
+    padding: 5px 8px;
     border-radius: 7px;
     border: 1px solid rgba(${accentGoldRgb}, 0.16);
     background: #0b1816 var(--nyp-img-sub-strip) center / 100% 100% no-repeat;
@@ -3041,20 +3115,34 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
+    flex-wrap: wrap;
+    gap: 3px 6px;
     min-width: 0;
   }
   .nyp-fate-fodder-left {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     min-width: 0;
-    flex: 1 1 auto;
+    flex: 1 1 92px;
   }
   .nyp-fate-chk {
-    color: ${palette.goldText};
-    font-size: 13px;
+    position: relative;
+    display: inline-block;
+    width: 13px;
+    height: 13px;
     flex-shrink: 0;
+    margin: 3px 4px 3px 3px;
+    border-radius: 2px;
+    border: 1.5px solid rgba(${accentGoldRgb}, 0.62);
+    background: rgba(6, 14, 13, 0.86);
+    transform: rotate(45deg);
+    transition: background 150ms ease-out, border-color 150ms ease-out, box-shadow 150ms ease-out;
+  }
+  .nyp-fate-chk.is-checked {
+    border-color: ${palette.accentFav};
+    background: ${palette.accentFav};
+    box-shadow: 0 0 8px rgba(${accentFavRgb}, 0.55), inset 0 0 0 2px rgba(6, 15, 14, 0.72);
   }
   .nyp-fate-fodder-name {
     overflow: hidden;
@@ -3068,6 +3156,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     align-items: center;
     gap: 4px;
     flex-shrink: 0;
+    margin-left: auto;
   }
   .nyp-fate-core-lock {
     display: inline-flex;

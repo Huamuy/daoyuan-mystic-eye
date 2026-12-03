@@ -579,7 +579,7 @@ export function computeHeavenlyDaoEffectiveDc(statData, sidecarData = null) {
   const baseDc = Math.max(0, parseRealDcNumber(realmStr) ?? 0);
   const isMortal =
     baseDc <= 0 &&
-    !/炼气|筑基|金丹|元婴|化神|炼虚|合体|大乘|渡劫|真仙|金仙|太乙|大罗|道祖/.test(realmStr);
+    !/炼气|筑基|金丹|元婴|化神|炼虚|合体|大乘|渡劫|真仙|散仙|人仙|地仙|天仙|金仙|玄仙|仙帝|半步超脱|超脱|混元|太乙|大罗|道祖/.test(realmStr);
 
   const manualInfo = parseHighestManualBonus(hero.功法, isMortal);
   const rootInfo = parseSpiritRootBonus(hero.灵根, isMortal);

@@ -34,6 +34,25 @@ export const L2_WIDGET_LAZY_MANIFEST = [
     "byteLength": 211266
   },
   {
+    "id": "daoqu-yudie",
+    "version": "1.0.6",
+    "title": "道躯玉牒",
+    "icon": "玉",
+    "side": "both",
+    "matchMode": "all",
+    "matchFortunes": [
+      "好感度显示",
+      "弱点看破",
+      "弱点识破"
+    ],
+    "supersedeBuiltin": false,
+    "bundledLocal": true,
+    "localChunkPath": "modules/l2Widgets/daoqu-yudie.js",
+    "remoteFile": "daoqu-yudie.js",
+    "sha256": "6f2b4dea9a3eb360c26930dcc9aed8f457cbe20ed4cecbdb50c85c653292214c",
+    "byteLength": 212446
+  },
+  {
     "id": "feiyin-lingqi",
     "version": "1.0.3",
     "title": "绯印灵契",
@@ -56,25 +75,6 @@ export const L2_WIDGET_LAZY_MANIFEST = [
     "remoteFile": "feiyin-lingqi.js",
     "sha256": "4b61fba921fa156327a012d9e872c5e9924b83d5f19451a9731755fdd31b05d0",
     "byteLength": 303233
-  },
-  {
-    "id": "daoqu-yudie",
-    "version": "1.0.6",
-    "title": "道躯玉牒",
-    "icon": "玉",
-    "side": "both",
-    "matchMode": "all",
-    "matchFortunes": [
-      "好感度显示",
-      "弱点看破",
-      "弱点识破"
-    ],
-    "supersedeBuiltin": false,
-    "bundledLocal": true,
-    "localChunkPath": "modules/l2Widgets/daoqu-yudie.js",
-    "remoteFile": "daoqu-yudie.js",
-    "sha256": "6f2b4dea9a3eb360c26930dcc9aed8f457cbe20ed4cecbdb50c85c653292214c",
-    "byteLength": 212446
   }
 ];
 

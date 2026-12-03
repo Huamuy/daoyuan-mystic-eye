@@ -343,14 +343,17 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
   const maxMultDisplay = Number.isInteger(maxMultVal) ? String(maxMultVal) : String(Number(maxMultVal.toFixed(1)));
   const activeCountNum = Math.max(0, Math.round(Number(opts.activeCount) || 0));
 
+  const isIgnoreSup = Boolean(opts.ignoreSuppression ?? opts.visionIgnoreSuppression);
+  const rawCrossDelta = Math.max(0, Math.round(Number(opts.crossRealmDelta) || 0));
   const powerNorm = Math.min(1, Math.max(0.22, Math.sqrt(Math.max(0.02, (maxCapEffectiveDc + 2) / 140))));
   const slotRatio = ((normalExternalBonus / 3) * 0.5 + (fortuneSlotBonus > 0 ? 0.5 : 0));
   const slotNorm = Math.min(1, Math.max(0.20, 0.20 + slotRatio * 0.78));
-  const cultNorm = Math.min(1, Math.max(0.18, Math.sqrt(Math.max(0.02, (Math.max(0, opts.cultivationPct || 0) + activeCountNum * 6) / 220))));
-  const antiNorm = opts.ignoreSuppression
+  const cultPctNum = Math.max(0, Math.round(opts.cultivationPct || 0));
+  const cultNorm = Math.min(1, Math.max(0.18, Math.sqrt(Math.max(0.02, (cultPctNum + activeCountNum * 6) / 220))));
+  const antiNorm = isIgnoreSup
     ? 0.96
-    : (opts.crossRealmDelta || 0) > 0
-      ? Math.min(0.90, Math.max(0.22, Math.sqrt((opts.crossRealmDelta || 0) / 55)))
+    : rawCrossDelta > 0
+      ? Math.min(0.90, Math.max(0.22, Math.sqrt(rawCrossDelta / 55)))
       : 0.18;
 
   const cx = 124;
@@ -363,15 +366,23 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
   const leftX = +(cx - antiNorm * rMax).toFixed(1);
 
   const powerStr = `战力 DC:${normalEffectiveDc}`;
-  const slotStr = `槽位 ${normalExternalBonus}/3${fortuneSlotBonus > 0 ? '·+15' : ''}`;
-  const cultStr = `修炼+${Math.max(0, Math.round(opts.cultivationPct || 0))}%`;
-  const antiLabel = opts.ignoreSuppression
-    ? '视界无视'
-    : (opts.crossRealmDelta || 0) > 0
-      ? `视界Δ${opts.crossRealmDelta}`
-      : activeCountNum <= 0
-        ? '待启共鸣'
-        : `共鸣×${activeCountNum}`;
+  const slotVal =
+    activeCountNum === 0 && normalExternalBonus === 0 && fortuneSlotBonus === 0
+      ? '待启共鸣'
+      : `${normalExternalBonus}/3${fortuneSlotBonus > 0 ? `·+${fortuneSlotBonus}` : ''}`;
+  const slotStr = `槽位 ${slotVal}`;
+  const cultVal = `+${cultPctNum}%`;
+  const cultStr = `修炼${cultVal}`;
+  const visionVal = isIgnoreSup
+    ? '无视压制'
+    : rawCrossDelta > 0
+      ? `Δ+${rawCrossDelta}`
+      : '受制';
+  const antiLabel = isIgnoreSup
+    ? '视界无视压制'
+    : rawCrossDelta > 0
+      ? `视界Δ+${rawCrossDelta}`
+      : '视界受制';
 
   const formulaParts = [
     `<span class="nyp-hd-fpart"><em>境界</em><b>${baseDc}</b></span>`,
@@ -419,11 +430,11 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
           <circle cx="${cx}" cy="${bottomY}" r="2.3" fill="${gold}" stroke="#081211" stroke-width="0.6"/>
           <circle cx="${leftX}" cy="${cy}" r="2.3" fill="${jade}" stroke="#081211" stroke-width="0.6"/>
           <circle cx="${cx}" cy="${cy}" r="2.1" fill="#F6E3B4"/>
-          <text x="${cx}" y="15" text-anchor="middle" fill="#EEF2EC" font-size="12" font-weight="600">${esc(powerStr)}</text>
-          <text x="180" y="73" text-anchor="start" fill="#F0D49E" font-size="12" font-weight="600">${esc(slotStr)}</text>
-          <text x="${cx}" y="131" text-anchor="middle" fill="#B7C8C4" font-size="12" font-weight="600">${esc(cultStr)}</text>
-          <text x="68" y="73" text-anchor="end" fill="#5AD2BA" font-size="12" font-weight="600">${esc(antiLabel)}</text>
         </svg>
+        <span class="nyp-astro-plaque is-top"><span class="nyp-astro-plaque-k">战力</span><i class="nyp-astro-plaque-sep" aria-hidden="true"></i><b class="nyp-astro-plaque-v">DC ${normalEffectiveDc}</b></span>
+        <span class="nyp-astro-plaque is-left${isIgnoreSup || rawCrossDelta > 0 ? ' is-vision-on' : ' is-vision-off'}"><span class="nyp-astro-plaque-k">视界</span><i class="nyp-astro-plaque-sep" aria-hidden="true"></i><b class="nyp-astro-plaque-v">${esc(visionVal)}</b></span>
+        <span class="nyp-astro-plaque is-right"><span class="nyp-astro-plaque-k">槽位</span><i class="nyp-astro-plaque-sep" aria-hidden="true"></i><b class="nyp-astro-plaque-v">${esc(slotVal)}</b></span>
+        <span class="nyp-astro-plaque is-bottom"><span class="nyp-astro-plaque-k">修炼</span><i class="nyp-astro-plaque-sep" aria-hidden="true"></i><b class="nyp-astro-plaque-v">${esc(cultVal)}</b></span>
       </div>
     </div>
     <div class="nyp-astro-formula-line" title="天道有效 DC 五段拆解：境界 + 功法(最高非未入门) + 灵根(品阶优先) + 同阶外物(上限+3) + 主动气运槽(+15封顶)">
