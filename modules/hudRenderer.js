@@ -22,6 +22,7 @@ import {
   computeFodderSuccessRate,
   getDifficultyProfile,
   isTrueFortuneName,
+  parseMajorRealmInfo,
 } from '../core/fateProgressionEngine.js';
 import { SANDBOX_HUD_STORAGE_KEY } from '../core/legacyMigration.js';
 import { parseL2WidgetRepoSpec } from '../core/l2WidgetLazyLoader.js';
@@ -1086,7 +1087,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
     const titleText = String(opts.title || '组件详情').trim() || '组件详情';
     const mask = doc.createElement('div');
-    mask.className = `nyp-widget-submodal-mask${isStacked ? ' is-stacked' : ''}${isMobileNow ? ' is-mobile-mode' : ''}`;
+    mask.className = `nyp-widget-submodal-mask${isStacked ? ' is-stacked' : ''}${isMobileNow ? ' is-mobile-mode' : ' is-desktop-mode'}`;
     mask.setAttribute('data-widget-submodal', String(opts.widgetId || ''));
     mask.setAttribute('data-submodal-depth', isStacked ? '2' : '1');
     mask.setAttribute('data-submodal-id', modalId);
@@ -1133,6 +1134,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     scrollHost.appendChild(mask);
     subModalStack.push({
       id: modalId,
+      widgetId: String(opts.widgetId || ''),
       maskEl: mask,
       onClose: typeof opts.onClose === 'function' ? opts.onClose : null,
       stacked: isStacked,
@@ -1157,8 +1159,45 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     let selectedSealId = '';
     let selectedSealAction = 'draw';
     let selectedSealTarget = '';
+    let mobileFurnacePane = 'target'; // 'target' | 'fodder'
     let resultBanner = null; // { tone: 'ok'|'warn'|'error', text: string }
     let busyAction = false;
+
+    const DIFF_STELE_META = {
+      简单: {
+        deskTitle: '简单 · 顺遂问道',
+        sealActive: '易',
+        sealLocked: '锁',
+        sealCls: 'is-gold',
+        lore: '奇遇丰厚 · 天劫宽容',
+        shortRule: '奇遇丰厚 · 天劫宽容',
+      },
+      普通: {
+        deskTitle: '普通 · 原卡常道',
+        sealActive: '常',
+        sealLocked: '锁',
+        sealCls: 'is-gold',
+        lore: '遵循玄天/仙界常律，机缘与凶险并存',
+        shortRule: '遵循玄天/仙界常律 · 机缘与凶险并存',
+      },
+      困难: {
+        deskTitle: '困难 · 天劫严苛',
+        sealActive: '劫',
+        sealLocked: '劫',
+        sealCls: 'is-crimson',
+        lore: '敌修深沉不降智，杀机反噬严苛',
+        shortRule: '敌修深沉不降智 · 杀机反噬严苛',
+      },
+    };
+
+    const SEAL_SCALE_STEPS = [
+      { label: '炼气25%', minIdx: 0, maxIdx: 1 },
+      { label: '筑基38%', minIdx: 2, maxIdx: 2 },
+      { label: '金丹52%', minIdx: 3, maxIdx: 3 },
+      { label: '元婴66%', minIdx: 4, maxIdx: 4 },
+      { label: '化神78%', minIdx: 5, maxIdx: 8 },
+      { label: '渡劫/仙界100%', minIdx: 9, maxIdx: 14 },
+    ];
 
     const readLatestFateState = () => {
       const snap = hostAdapter.getSnapshot?.() || {};
@@ -1172,11 +1211,26 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     }
 
     openSubModal({
-      title: '✦ 天命造化台 · 难度 · 破境 · 淬炼 · 红鸾心印',
+      title: '✦ 天命造化台 · 天道命格枢机',
       widgetId: 'fate-progression',
       render: (bodyEl) => {
+        // Guard form controls inside Fate Modal from leaking keystrokes to host ST shortcuts/chat
+        const guardInputKeyEvent = (ev) => {
+          if (!ev) return;
+          const t = ev.target;
+          const tag = String(t?.tagName || '').toUpperCase();
+          const isControl =
+            tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || Boolean(t?.isContentEditable);
+          if (!isControl) return;
+          if (ev.isComposing || ev.key !== 'Escape') {
+            ev.stopPropagation();
+          }
+        };
+        bodyEl.addEventListener('keydown', guardInputKeyEvent);
+        bodyEl.addEventListener('keyup', guardInputKeyEvent);
+        bodyEl.addEventListener('keypress', guardInputKeyEvent);
+
         const renderContent = () => {
-          const snap = hostAdapter.getSnapshot?.() || {};
           const fate = readLatestFateState();
           if (!fate) {
             bodyEl.innerHTML =
@@ -1232,28 +1286,56 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             selectedSealTarget = eligibleSealTargets[0].name;
           }
 
-          // Top Monotonic Difficulty Bar
-          const diffButtonsHtml = CANONICAL_DIFFICULTIES.map((tier) => {
-            const isCur = fate.difficulty === tier;
-            const canUp = canUpgradeDifficulty(fate.difficulty, tier);
-            const disabledAttr = !isCur && !canUp ? ' disabled' : '';
+          // Top Heavenly Dao Three-Tier Difficulty Steles (Desktop 3-col horizontal / Mobile 3-row centered stack)
+          const curDiffKey = fate.difficulty || '普通';
+          const curDiffMeta = DIFF_STELE_META[curDiffKey] || DIFF_STELE_META.普通;
+          const stelesHtml = CANONICAL_DIFFICULTIES.map((tier) => {
+            const isCur = curDiffKey === tier;
+            const canUp = canUpgradeDifficulty(curDiffKey, tier);
+            const isPassed = !isCur && !canUp;
+            const tierProf = getDifficultyProfile(tier);
+            const ratePct = Math.round((tierProf.trueRate || 0.12) * 100);
+            const meta = DIFF_STELE_META[tier] || DIFF_STELE_META.普通;
+            const sealTxt = isPassed ? meta.sealLocked : meta.sealActive;
+            const steleSealCls = isPassed ? 'is-muted' : meta.sealCls;
             const titleTxt = isCur
-              ? `当前天道难度：${tier}`
+              ? `当前天道难度：${tier}（真气运出率 ${ratePct}%）`
               : canUp
-                ? `单向升阶至「${tier}」（不可回退）`
-                : '天道难度仅可调高，不可回退';
-            return `<button type="button" class="nyp-fate-diff-btn${isCur ? ' is-active' : ''}" data-fate-diff="${escapeHtml(tier)}"${disabledAttr} title="${escapeHtml(titleTxt)}">${!isCur && !canUp ? '🔒 ' : ''}${escapeHtml(tier)}</button>`;
+                ? `点击立誓单向升阶至「${tier}」（不可回退）`
+                : '天道难度仅可单向调高，不可回退';
+            const mobStateText = isCur ? '[当前]' : canUp ? '可升阶' : '已越过';
+            const mobStateCls = isCur ? 'is-current' : canUp ? 'is-up' : 'is-passed';
+            return `<div class="nyp-fate-stele${isCur ? ' is-current' : ''}${canUp ? ' is-upgradable' : ''}${isPassed ? ' is-passed' : ''}${tier === '困难' ? ' is-hard' : ''}" role="button" tabindex="${canUp ? '0' : '-1'}" aria-disabled="${isPassed ? 'true' : 'false'}" data-fate-diff="${escapeHtml(tier)}" title="${escapeHtml(titleTxt)}">
+              <div class="nyp-fate-stele-desk">
+                <span class="nyp-fate-seal-sq ${steleSealCls}" aria-hidden="true">${escapeHtml(sealTxt)}</span>
+                <div class="nyp-fate-stele-body">
+                  <div class="nyp-fate-stele-top">
+                    <span class="nyp-fate-stele-name">${escapeHtml(meta.deskTitle)}</span>
+                    <span class="nyp-fate-jewel-pill${tier === '困难' ? ' is-crimson' : isCur ? ' is-gold' : ' is-jade'}">真气运 ${ratePct}%${isCur ? ' · 当前' : ''}</span>
+                  </div>
+                  <div class="nyp-fate-stele-foot">
+                    <span class="nyp-fate-stele-lore">${escapeHtml(meta.lore)}${isPassed ? ' · 已越过不可逆' : ''}</span>
+                    ${canUp ? `<button type="button" class="nyp-fate-stele-upbtn" data-fate-diff="${escapeHtml(tier)}"${busyAction ? ' disabled' : ''}>立誓升阶</button>` : ''}
+                  </div>
+                </div>
+              </div>
+              <div class="nyp-fate-stele-mob">
+                <span class="nyp-fate-stele-m-name">${escapeHtml(tier)}</span>
+                <span class="nyp-fate-stele-m-rate">真命${ratePct}%</span>
+                <span class="nyp-fate-stele-m-state ${mobStateCls}">${escapeHtml(mobStateText)}</span>
+              </div>
+            </div>`;
           }).join('');
 
           const diffConfirmHtml = pendingDiffUpgrade
             ? (() => {
                 const nextProf = getDifficultyProfile(pendingDiffUpgrade);
                 return `<div class="nyp-fate-confirm-box">
-                  <div><strong>确认单向调高天道难度至「${escapeHtml(pendingDiffUpgrade)}」？</strong></div>
-                  <div class="nyp-fate-item-sub">升阶后<strong>不可降回</strong>：主对话将自动按原卡世界书注入「${escapeHtml(pendingDiffUpgrade)}」法则，破境真气运出率调整为 <strong>${Math.round(nextProf.trueRate * 100)}%</strong>。</div>
+                  <div class="nyp-fate-confirm-title">✦ 确认立誓将此世天道拔高至「${escapeHtml(pendingDiffUpgrade)}」？</div>
+                  <div class="nyp-fate-item-sub">天律一经升阶<strong>永不可逆</strong>：主对话将自动按原卡世界书注入「${escapeHtml(pendingDiffUpgrade)}」法则，破境真气运出率调整为 <strong>${Math.round(nextProf.trueRate * 100)}%</strong>。</div>
                   <div class="nyp-fate-confirm-ops">
-                    <button type="button" class="nyp-fate-btn is-primary" data-fate-act="confirm-diff" data-diff-target="${escapeHtml(pendingDiffUpgrade)}"${busyAction ? ' disabled' : ''}>确认升阶至「${escapeHtml(pendingDiffUpgrade)}」</button>
-                    <button type="button" class="nyp-fate-btn" data-fate-act="cancel-diff">暂不调整</button>
+                    <button type="button" class="nyp-fate-btn is-oct-compact" data-fate-act="confirm-diff" data-diff-target="${escapeHtml(pendingDiffUpgrade)}"${busyAction ? ' disabled' : ''}>立誓升阶</button>
+                    <button type="button" class="nyp-fate-btn" data-fate-act="cancel-diff">暂缓立誓</button>
                   </div>
                 </div>`;
               })()
@@ -1266,25 +1348,61 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           // Tab Content
           let tabPanelHtml = '';
           if (activeTab === 'draw') {
+            const curRealmIdx = Math.max(
+              0,
+              Math.min(
+                CANONICAL_MAJOR_REALMS.length - 1,
+                Number.isFinite(Number(fate.realmInfo?.index)) ? Number(fate.realmInfo.index) : 0
+              )
+            );
+            const realmNodesHtml = CANONICAL_MAJOR_REALMS.map((r, idx) => {
+              const isPassed = idx < curRealmIdx;
+              const isCur = idx === curRealmIdx;
+              const isNext = idx === curRealmIdx + 1;
+              const nodeCls = [
+                'nyp-fate-realm-node',
+                isPassed ? 'is-passed' : '',
+                isCur ? 'is-current' : '',
+                isNext ? 'is-next' : '',
+                r.world === '仙界' ? 'is-immortal' : '',
+              ]
+                .filter(Boolean)
+                .join(' ');
+              const labelTxt = isCur
+                ? `◈ ${r.name}·当前`
+                : isNext
+                  ? `${r.name}(+${fate.nextRealmDraws || 0})`
+                  : r.name;
+              const sep =
+                idx === 9
+                  ? '<span class="nyp-fate-immortal-gate" aria-hidden="true">══(仙门)══▷</span>'
+                  : idx < CANONICAL_MAJOR_REALMS.length - 1
+                    ? '<span class="nyp-fate-realm-arrow" aria-hidden="true">›</span>'
+                    : '';
+              return `<span class="${nodeCls}" data-realm-idx="${idx}">${isPassed ? '<i class="nyp-fate-realm-dot" aria-hidden="true"></i>' : ''}${escapeHtml(labelTxt)}</span>${sep}`;
+            }).join('');
+
             const choices = Array.isArray(fate.pendingTripleOffer) ? fate.pendingTripleOffer : [];
             const tripleHtml =
               choices.length > 0
-                ? `<div class="nyp-fate-card">
+                ? `<div class="nyp-fate-card nyp-fate-triple-panel">
                     <div class="nyp-fate-card-head">
-                      <span class="nyp-fate-card-title">✦ 天命三选一 · 请择一纳为己用（确认后消耗 1 次）</span>
+                      <span class="nyp-fate-card-title">✦ 三生命牒 · 请择一纳为本命（确认后消耗 1 次）</span>
+                      <span class="nyp-fate-jewel-pill is-gold">三选一待定</span>
                     </div>
                     <div class="nyp-fate-choice-grid">
                       ${choices
                         .map(
                           (c) => `<div class="nyp-fate-choice-card${c.isTrue ? ' is-true' : ''}">
-                            <div>
-                              <div class="nyp-fate-item-top">
+                            <div class="nyp-fate-choice-head">
+                              <span class="nyp-fate-seal-sq is-md ${c.isTrue ? 'is-gold' : 'is-violet'}" aria-hidden="true">${c.isTrue ? '真' : '命'}</span>
+                              <div class="nyp-fate-choice-title-wrap">
                                 <span class="nyp-fate-choice-name">${escapeHtml(c.name)}</span>
-                                <span class="nyp-fate-tag${c.isTrue ? ' is-gold' : ''}">${escapeHtml(c.isTrue ? '真气运' : c.poolLabel || '普通')}</span>
+                                <span class="nyp-fate-jewel-pill${c.isTrue ? ' is-gold' : ' is-jade'}">${escapeHtml(c.isTrue ? '先天真命' : c.poolLabel || '凡品命格')}</span>
                               </div>
-                              <div class="nyp-fate-choice-eff" style="margin-top:6px;">${escapeHtml(c.desc || '原卡气运词条')}</div>
                             </div>
-                            <button type="button" class="nyp-fate-btn is-primary" data-fate-act="pick-triple" data-choice-name="${escapeHtml(c.name)}"${busyAction ? ' disabled' : ''}>择取此气运</button>
+                            <div class="nyp-fate-choice-eff">${escapeHtml(c.desc || '原卡气运词条')}</div>
+                            <button type="button" class="nyp-fate-btn is-oct-compact" data-fate-act="pick-triple" data-choice-name="${escapeHtml(c.name)}"${busyAction ? ' disabled' : ''}>✦ 纳为本命</button>
                           </div>`
                         )
                         .join('')}
@@ -1292,23 +1410,28 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                   </div>`
                 : '';
 
-            tabPanelHtml = `<div class="nyp-fate-card">
+            tabPanelHtml = `<div class="nyp-fate-card nyp-fate-draw-card">
               <div class="nyp-fate-card-head">
-                <span class="nyp-fate-card-title">破境天命抽取（原卡玄天界 / 仙界大境界序列）</span>
-                <span class="nyp-fate-tag is-gold">剩余 ${fate.availableBreakthroughDraws} 次</span>
+                <span class="nyp-fate-card-title">玄天 · 仙界十五大境破境星轨</span>
+                <span class="nyp-fate-jewel-pill is-gold">余 ${fate.availableBreakthroughDraws || 0} 次赐命</span>
               </div>
-              <div class="nyp-fate-stat-row">
-                <span>当前境界：<strong>${escapeHtml(fate.realmInfo?.name || '凡人')}</strong>（${escapeHtml(fate.realmInfo?.world || '玄天界')}）</span>
-                <span>·</span>
-                <span>下一大境「${escapeHtml(fate.nextRealmName || '未知')}」突破奖励：<strong>+${fate.nextRealmDraws || 0} 次</strong></span>
-                <span>·</span>
-                <span>真气运出率：<strong>${Math.round((diffProfile.trueRate || 0.12) * 100)}%</strong></span>
-                <span>·</span>
-                <span>常规池余量：${fate.eligibleBreakthroughCount || 0} 项</span>
+              <div class="nyp-fate-realm-scroll" role="region" aria-label="十五大境星轨">
+                <div class="nyp-fate-realm-rail">${realmNodesHtml}</div>
               </div>
-              <div class="nyp-fate-confirm-ops">
-                <button type="button" class="nyp-fate-btn is-primary" data-fate-act="draw-single"${busyAction || fate.availableBreakthroughDraws <= 0 ? ' disabled' : ''}>✦ 直接抽取 1 次</button>
-                <button type="button" class="nyp-fate-btn" data-fate-act="draw-triple"${busyAction || fate.availableBreakthroughDraws <= 0 ? ' disabled' : ''}>◈ 天命三选一（耗 1 次）</button>
+              <div class="nyp-fate-draw-action-bar">
+                <div class="nyp-fate-stat-row">
+                  <span>当前：<strong>${escapeHtml(fate.realmInfo?.name || '凡人')}</strong>（${escapeHtml(fate.realmInfo?.world || '玄天界')}）</span>
+                  <span class="nyp-fate-stat-dot">·</span>
+                  <span>下境「${escapeHtml(fate.nextRealmName || '道祖')}」：<strong>+${fate.nextRealmDraws || 0} 次</strong></span>
+                  <span class="nyp-fate-stat-dot">·</span>
+                  <span>真命出率：<strong>${Math.round((diffProfile.trueRate || 0.12) * 100)}%</strong></span>
+                  <span class="nyp-fate-stat-dot">·</span>
+                  <span>常规池余：<strong>${fate.eligibleBreakthroughCount || 0}</strong></span>
+                </div>
+                <div class="nyp-fate-draw-btns">
+                  <button type="button" class="nyp-fate-btn is-oct-compact" data-fate-act="draw-single"${busyAction || fate.availableBreakthroughDraws <= 0 ? ' disabled' : ''}>✦ 叩问天命 · 直抽壹次</button>
+                  <button type="button" class="nyp-fate-btn is-oct-compact is-alt" data-fate-act="draw-triple"${busyAction || fate.availableBreakthroughDraws <= 0 ? ' disabled' : ''}>◈ 三生卜筮 · 择一纳命</button>
+                </div>
               </div>
             </div>${tripleHtml}`;
           } else if (activeTab === 'strengthen') {
@@ -1325,96 +1448,208 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                 : regularTargets
                     .map((t) => {
                       const isSel = t.name === selectedTargetName;
+                      const sealChar = t.isTrue
+                        ? '锁'
+                        : t.isHeartSeal
+                          ? '鸾'
+                          : t.hasCanonicalTruePair
+                            ? '命'
+                            : '淬';
+                      const sealTone = t.isTrue
+                        ? 'is-muted'
+                        : t.isHeartSeal
+                          ? 'is-crimson'
+                          : t.hasCanonicalTruePair
+                            ? 'is-gold'
+                            : 'is-violet';
                       const badgeTxt = t.isTrue
                         ? '真·满境'
                         : t.isHeartSeal
-                          ? '心印专属'
+                          ? '心印隔离'
                           : t.hasCanonicalTruePair
-                            ? `Lv.${t.level} → 可化真`
-                            : `Lv.${t.level}/${t.maxLevel}`;
+                            ? `化真 ${t.level}/3`
+                            : `精炼 +${t.level}/${t.maxLevel}`;
+                      const pillTone = t.isHeartSeal
+                        ? 'is-crimson'
+                        : t.hasCanonicalTruePair
+                          ? 'is-gold'
+                          : t.isTrue
+                            ? 'is-muted'
+                            : 'is-violet';
                       const subTxt = t.eligible ? t.nextPreviewLabel : t.lockedReason;
                       return `<button type="button" class="nyp-fate-target-item${isSel ? ' is-selected' : ''}${t.eligible ? '' : ' is-locked'}" data-fate-target="${escapeHtml(t.name)}"${t.eligible ? '' : ' disabled'}>
-                        <div class="nyp-fate-item-top">
-                          <span>${escapeHtml(t.name)}</span>
-                          <span class="nyp-fate-tag${t.isHeartSeal ? ' is-seal' : t.hasCanonicalTruePair ? ' is-gold' : ''}">${escapeHtml(badgeTxt)}</span>
+                        <div class="nyp-fate-target-row">
+                          <span class="nyp-fate-seal-sq is-sm ${sealTone}" aria-hidden="true">${sealChar}</span>
+                          <div class="nyp-fate-target-main">
+                            <div class="nyp-fate-item-top">
+                              <span class="nyp-fate-item-name">${escapeHtml(t.name)}</span>
+                              <span class="nyp-fate-jewel-pill ${pillTone}">${escapeHtml(badgeTxt)}</span>
+                            </div>
+                            <div class="nyp-fate-item-sub">${escapeHtml(subTxt)}</div>
+                          </div>
                         </div>
-                        <div class="nyp-fate-item-sub">${escapeHtml(subTxt)}</div>
                       </button>`;
                     })
                     .join('');
 
             const fodderListHtml =
               fodderCandidates.length === 0
-                ? '<div class="nyp-fate-empty">暂无可作为耗材献祭的其他气运</div>'
+                ? '<div class="nyp-fate-empty">暂无可作为祭品献祭的其他气运</div>'
                 : fodderCandidates
                     .map((f) => {
                       const checked = selectedFodders.has(f.name);
                       const isTrue = isTrueFortuneName(f.name);
                       const isPluginCore = pluginDrivingSet.has(f.name);
                       return `<button type="button" class="nyp-fate-fodder-item${checked ? ' is-selected' : ''}${isPluginCore ? ' is-plugin-locked' : ''}" data-fate-fodder="${escapeHtml(f.name)}">
-                        <div class="nyp-fate-item-top">
-                          <span>${checked ? '☑ ' : '☐ '}${escapeHtml(f.name)}</span>
-                          <span class="nyp-fate-tag${isTrue ? ' is-gold' : ''}">+${isTrue ? 15 : 5}%</span>
+                        <div class="nyp-fate-fodder-row">
+                          <span class="nyp-fate-fodder-left">
+                            <span class="nyp-fate-chk" aria-hidden="true">${checked ? '☑' : '☐'}</span>
+                            <span class="nyp-fate-fodder-name">${escapeHtml(f.name)}</span>
+                          </span>
+                          <span class="nyp-fate-fodder-right">
+                            ${isPluginCore ? '<span class="nyp-fate-core-lock">🔒 视界核心</span>' : ''}
+                            <span class="nyp-fate-jewel-pill ${isTrue ? 'is-violet' : 'is-jade'}">${isTrue ? '真命 +15%' : '凡命 +5%'}</span>
+                          </span>
                         </div>
-                        ${isPluginCore ? '<div class="nyp-fate-item-sub">🔒 核心插件驱动气运（献祭前需二次确认）</div>' : ''}
                       </button>`;
                     })
                     .join('');
 
+            const pathTrackHtml = (() => {
+              if (!activeTargetObj) {
+                return '<div class="nyp-fate-path-empty">请先择一凡品本命开启淬炼道途</div>';
+              }
+              const curLv = Math.max(0, Number(activeTargetObj.level || 0));
+              if (activeTargetObj.hasCanonicalTruePair) {
+                const trueTargetLabel = activeTargetObj.canonicalTrueName
+                  ? activeTargetObj.canonicalTrueName
+                  : `真·${String(activeTargetObj.baseName || activeTargetObj.name || '').replace(/\+\d+$/, '')}`;
+                const steps = ['凡品', '+1', '+2', trueTargetLabel];
+                return `<div class="nyp-fate-path-track">${steps
+                  .map((lbl, idx) => {
+                    const cls =
+                      idx === curLv
+                        ? 'is-current'
+                        : idx < curLv
+                          ? 'is-passed'
+                          : idx === 3
+                            ? 'is-true-goal'
+                            : '';
+                    return `<span class="nyp-fate-path-node ${cls}">${escapeHtml(lbl)}</span>${idx < steps.length - 1 ? '<span class="nyp-fate-path-sep" aria-hidden="true">➔</span>' : ''}`;
+                  })
+                  .join('')}</div>`;
+              }
+              const maxLv = Math.max(1, Math.min(5, Number(activeTargetObj.maxLevel || 5)));
+              const steps = ['凡品'];
+              for (let i = 1; i <= maxLv; i += 1) steps.push(`+${i}`);
+              return `<div class="nyp-fate-path-track">${steps
+                .map((lbl, idx) => {
+                  const cls = idx === curLv ? 'is-current' : idx < curLv ? 'is-passed' : '';
+                  return `<span class="nyp-fate-path-node ${cls}">${escapeHtml(lbl)}</span>${idx < steps.length - 1 ? '<span class="nyp-fate-path-sep" aria-hidden="true">➔</span>' : ''}`;
+                })
+                .join('')}</div>`;
+            })();
+
+            const clampedRate = Math.max(0, Math.min(100, Number(fodderRateInfo.rate || 0)));
+
             const pluginConfirmHtml =
               pendingPluginFodderConfirm && selectedPluginFodders.length > 0
                 ? `<div class="nyp-fate-confirm-box is-danger">
-                    <div><strong>⚠ 即将献祭核心插件驱动气运</strong></div>
-                    <div class="nyp-fate-item-sub">已选耗材包含：<strong>${escapeHtml(selectedPluginFodders.join('、'))}</strong>。无论本次强化成功与否，这些耗材均会被永久移除，可能关闭对应的视界仪或系统模块。</div>
+                    <div class="nyp-fate-confirm-title">⚠ 即将献祭核心视界驱动气运</div>
+                    <div class="nyp-fate-item-sub">已选祭品包含：<strong>${escapeHtml(selectedPluginFodders.join('、'))}</strong>。无论本次祭炼成败，上述祭品均会永久焚毁，可能关闭对应的视界仪或独立面板。</div>
                     <div class="nyp-fate-confirm-ops">
-                      <button type="button" class="nyp-fate-btn is-danger" data-fate-act="confirm-strengthen"${busyAction ? ' disabled' : ''}>确认永久献祭并强化</button>
-                      <button type="button" class="nyp-fate-btn" data-fate-act="cancel-strengthen">取消</button>
+                      <button type="button" class="nyp-fate-btn is-danger" data-fate-act="confirm-strengthen"${busyAction ? ' disabled' : ''}>确认永久献祭并启炉</button>
+                      <button type="button" class="nyp-fate-btn" data-fate-act="cancel-strengthen">取消献祭</button>
                     </div>
                   </div>`
                 : '';
 
-            tabPanelHtml = `<div class="nyp-fate-grid2">
-              <div class="nyp-fate-card">
+            tabPanelHtml = `<div class="nyp-fate-furnace-layout" data-mobile-pane="${mobileFurnacePane}">
+              <div class="nyp-fate-mob-furnace-switch" role="tablist" aria-label="手机端淬命清单切换">
+                <button type="button" class="nyp-fate-seg-btn${mobileFurnacePane === 'target' ? ' is-active' : ''}" data-fate-furnace-seg="target" role="tab" aria-selected="${mobileFurnacePane === 'target' ? 'true' : 'false'}">
+                  <span class="nyp-fate-seg-title">1. 择本命</span>
+                  <span class="nyp-fate-seg-sub">${escapeHtml(activeTargetObj ? activeTargetObj.name : '未择定')}</span>
+                </button>
+                <button type="button" class="nyp-fate-seg-btn${mobileFurnacePane === 'fodder' ? ' is-active' : ''}" data-fate-furnace-seg="fodder" role="tab" aria-selected="${mobileFurnacePane === 'fodder' ? 'true' : 'false'}">
+                  <span class="nyp-fate-seg-title">2. 投祭品</span>
+                  <span class="nyp-fate-seg-sub">已选${fodderRateInfo.totalCount}枚 +${clampedRate}%</span>
+                </button>
+              </div>
+
+              <div class="nyp-fate-card nyp-fate-col-target">
                 <div class="nyp-fate-card-head">
-                  <span class="nyp-fate-card-title">1. 选择待强化主气运</span>
-                  <span class="nyp-fate-tag">仅常规普通气运</span>
+                  <span class="nyp-fate-card-title">壹 · 择本命 · 仅凡品池</span>
+                  <span class="nyp-fate-jewel-pill is-gold">共 ${regularTargets.length} 项</span>
                 </div>
                 <div class="nyp-fate-list">${targetListHtml}</div>
               </div>
-              <div class="nyp-fate-card">
+
+              <div class="nyp-fate-card nyp-fate-col-core">
+                <div class="nyp-fate-card-head is-core-head">
+                  <span class="nyp-fate-card-title">乾坤祭炼枢</span>
+                  <span class="nyp-fate-jewel-pill is-jade">${activeTargetObj ? escapeHtml(activeTargetObj.name) : '待择本命'}</span>
+                </div>
+                <div class="nyp-fate-core-top">
+                  <div class="nyp-fate-bagua-dial" role="img" aria-label="先天八卦祭炼成算 ${clampedRate}%">
+                    <svg class="nyp-fate-bagua-svg" viewBox="0 0 120 120" aria-hidden="true">
+                      <circle class="nyp-fate-bagua-track" cx="60" cy="60" r="35" pathLength="100" />
+                      <circle class="nyp-fate-bagua-arc" cx="60" cy="60" r="35" pathLength="100" stroke-dasharray="${clampedRate} 100" />
+                    </svg>
+                    <div class="nyp-fate-bagua-readout">
+                      <span class="nyp-fate-bagua-pct">${clampedRate}%</span>
+                      <span class="nyp-fate-bagua-lbl">祭炼成算</span>
+                    </div>
+                  </div>
+                  <div class="nyp-fate-core-meta">
+                    ${pathTrackHtml}
+                    <div class="nyp-fate-preview-box">
+                      <div class="nyp-fate-preview-line">蜕变：<strong>${escapeHtml(activeTargetObj?.nextPreviewLabel || '择取凡品本命查看')}</strong></div>
+                      <div class="nyp-fate-preview-sub">已投祭品 <strong>${fodderRateInfo.totalCount}</strong> 枚（凡命×${fodderRateInfo.normalCount} · 真命×${fodderRateInfo.trueCount}）</div>
+                    </div>
+                  </div>
+                </div>
+                <div class="nyp-fate-core-cta-wrap">
+                  <button type="button" class="nyp-fate-btn is-oct-wide" data-fate-act="run-strengthen"${busyAction || !selectedTargetName || fodderRateInfo.totalCount === 0 ? ' disabled' : ''}>✦ 启炉祭炼 · ${clampedRate}%</button>
+                </div>
+              </div>
+
+              <div class="nyp-fate-card nyp-fate-col-fodder">
                 <div class="nyp-fate-card-head">
-                  <span class="nyp-fate-card-title">2. 勾选献祭耗材（成败均消耗）</span>
-                  <span class="nyp-fate-tag is-jade">普通+5% / 真+15%</span>
+                  <span class="nyp-fate-card-title">贰 · 投祭品 · 成败皆焚</span>
+                  <span class="nyp-fate-jewel-pill is-jade">凡+5% · 真+15%</span>
                 </div>
                 <div class="nyp-fate-list">${fodderListHtml}</div>
               </div>
-            </div>
-            <div class="nyp-fate-card">
-              <div class="nyp-fate-stat-row">
-                <span>目标：<strong>${escapeHtml(activeTargetObj?.name || '未选择')}</strong></span>
-                <span>·</span>
-                <span>已选耗材：<strong>${fodderRateInfo.totalCount} 项</strong>（普通 ${fodderRateInfo.normalCount} / 真 ${fodderRateInfo.trueCount}）</span>
-                <span>·</span>
-                <span>本次成功率：<strong>${fodderRateInfo.rate}%</strong></span>
-              </div>
-              <div class="nyp-fate-confirm-ops">
-                <button type="button" class="nyp-fate-btn is-primary" data-fate-act="run-strengthen"${busyAction || !selectedTargetName || fodderRateInfo.totalCount === 0 ? ' disabled' : ''}>✦ 开始献祭淬炼（${fodderRateInfo.rate}%）</button>
-              </div>
             </div>${pluginConfirmHtml}`;
           } else {
-            // Heart-Seal Tab
+            // Heart-Seal Tab (红鸾心印)
+            const activeSealRealmIdx = activeSeal ? parseMajorRealmInfo(activeSeal.realm).index : -1;
+            const sealScaleHtml = `<div class="nyp-fate-seal-scale" role="region" aria-label="道侣境界心印成算尺">
+              <span class="nyp-fate-seal-scale-hd">道侣境界成算尺</span>
+              <div class="nyp-fate-seal-scale-steps">${SEAL_SCALE_STEPS.map((st) => {
+                const isHit =
+                  activeSealRealmIdx >= 0 &&
+                  activeSealRealmIdx >= st.minIdx &&
+                  activeSealRealmIdx <= st.maxIdx;
+                return `<span class="nyp-fate-scale-step${isHit ? ' is-active' : ''}">${escapeHtml(st.label)}</span>`;
+              }).join('<span class="nyp-fate-scale-dot" aria-hidden="true">·</span>')}</div>
+            </div>`;
+
             const sealListHtml =
               pendingSeals.length === 0
-                ? '<div class="nyp-fate-empty">当前暂无待启封的道侣红鸾心印（新结道侣契约后自动识别，或可在下方手动补录老档道侣）。</div>'
+                ? '<div class="nyp-fate-empty">当前暂无待启封的道侣红鸾心印（新结道侣契约后自动识别，或可在下方立契补录旧档道侣）。</div>'
                 : pendingSeals
                     .map((s) => {
                       const isSel = s.id === selectedSealId;
-                      return `<button type="button" class="nyp-fate-target-item${isSel ? ' is-selected' : ''}" data-fate-seal-id="${escapeHtml(s.id)}">
-                        <div class="nyp-fate-item-top">
-                          <span>♡ ${escapeHtml(s.charName)} · 第 ${s.orderIndex} 枚心印</span>
-                          <span class="nyp-fate-tag is-seal">成功率 ${s.successRate}%</span>
+                      return `<button type="button" class="nyp-fate-seal-plaque${isSel ? ' is-selected' : ''}" data-fate-seal-id="${escapeHtml(s.id)}">
+                        <span class="nyp-fate-seal-sq is-md is-crimson" aria-hidden="true">鸾</span>
+                        <div class="nyp-fate-seal-plaque-main">
+                          <div class="nyp-fate-item-top">
+                            <span class="nyp-fate-item-name">${escapeHtml(s.charName)} · 第 ${s.orderIndex} 枚红鸾心印</span>
+                            <span class="nyp-fate-jewel-pill is-crimson">${escapeHtml(s.realm || '凡人')} · 成算 ${s.successRate}%</span>
+                          </div>
+                          <div class="nyp-fate-item-sub">${s.orderIndex === 1 ? '首次同心印：仅开放道侣专属隔离池抽取' : '第 2+ 枚同心印：专池抽新命 / 免祭强化旧命互斥二选一'}</div>
                         </div>
-                        <div class="nyp-fate-item-sub">道侣境界：${escapeHtml(s.realm || '凡人')} · ${s.orderIndex === 1 ? '首次心印：仅开放特殊池抽取' : '第2+枚心印：抽取新气运 / 免耗材强化互斥二选一'}</div>
                       </button>`;
                     })
                     .join('');
@@ -1424,39 +1659,50 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                   const allowStrengthen = activeSeal.orderIndex >= 2 && eligibleSealTargets.length > 0;
                   const strengthenPickHtml =
                     selectedSealAction === 'strengthen' && allowStrengthen
-                      ? `<div class="nyp-fate-list" style="max-height:150px;">
+                      ? `<div class="nyp-fate-list is-compact-list">
                           ${eligibleSealTargets
                             .map((t) => {
                               const isSel = t.name === selectedSealTarget;
                               return `<button type="button" class="nyp-fate-target-item${isSel ? ' is-selected' : ''}" data-fate-seal-target="${escapeHtml(t.name)}">
-                                <div class="nyp-fate-item-top">
-                                  <span>${escapeHtml(t.name)}</span>
-                                  <span class="nyp-fate-tag is-seal">Lv.${t.level}/${t.maxLevel}</span>
+                                <div class="nyp-fate-target-row">
+                                  <span class="nyp-fate-seal-sq is-sm is-crimson" aria-hidden="true">鸾</span>
+                                  <div class="nyp-fate-target-main">
+                                    <div class="nyp-fate-item-top">
+                                      <span class="nyp-fate-item-name">${escapeHtml(t.name)}</span>
+                                      <span class="nyp-fate-jewel-pill is-crimson">精炼 +${t.level}/${t.maxLevel}</span>
+                                    </div>
+                                    <div class="nyp-fate-item-sub">${escapeHtml(t.nextPreviewLabel)}</div>
+                                  </div>
                                 </div>
-                                <div class="nyp-fate-item-sub">${escapeHtml(t.nextPreviewLabel)}</div>
                               </button>`;
                             })
                             .join('')}
                         </div>`
                       : '';
-                  return `<div class="nyp-fate-card">
+                  return `<div class="nyp-fate-card nyp-fate-seal-op-card">
                     <div class="nyp-fate-card-head">
                       <span class="nyp-fate-card-title">启封「${escapeHtml(activeSeal.charName)}」第 ${activeSeal.orderIndex} 枚红鸾心印</span>
-                      <span class="nyp-fate-tag is-seal">成功率 ${activeSeal.successRate}%（按道侣境界计算）</span>
+                      <span class="nyp-fate-jewel-pill is-crimson">成算 ${activeSeal.successRate}%</span>
                     </div>
                     <div class="nyp-fate-mutex-grid">
                       <button type="button" class="nyp-fate-mutex-opt${selectedSealAction === 'draw' ? ' is-selected' : ''}" data-fate-seal-action="draw">
-                        <div class="nyp-fate-item-top"><span>✦ 抽取道侣专属特殊气运</span><span class="nyp-fate-tag is-seal">池余 ${fate.eligibleHeartSealCount || 0}</span></div>
+                        <div class="nyp-fate-item-top">
+                          <span>✦ 专池抽取新命</span>
+                          <span class="nyp-fate-jewel-pill is-crimson">池余 ${fate.eligibleHeartSealCount || 0}</span>
+                        </div>
                         <div class="nyp-fate-item-sub">仅从道侣心印物理隔离池抽取（含好感度显示、弱点识破、透视神眼等）。</div>
                       </button>
                       <button type="button" class="nyp-fate-mutex-opt${selectedSealAction === 'strengthen' ? ' is-selected' : ''}" data-fate-seal-action="strengthen"${allowStrengthen ? '' : ' disabled'}>
-                        <div class="nyp-fate-item-top"><span>◈ 免耗材强化已有特殊气运</span><span class="nyp-fate-tag">互斥</span></div>
-                        <div class="nyp-fate-item-sub">${activeSeal.orderIndex <= 1 ? '首次心印仅限抽取，第 2 枚起解锁强化。' : eligibleSealTargets.length === 0 ? '当前尚未拥有可强化的特殊道侣池气运。' : '与抽取互斥，成功概率同此心印成功率，无需消耗其他气运。'}</div>
+                        <div class="nyp-fate-item-top">
+                          <span>◈ 免祭强化旧命</span>
+                          <span class="nyp-fate-jewel-pill is-violet">互斥</span>
+                        </div>
+                        <div class="nyp-fate-item-sub">${activeSeal.orderIndex <= 1 ? '首次心印仅限专池抽取，第 2 枚起解锁免祭强化。' : eligibleSealTargets.length === 0 ? '当前尚未拥有可强化的特殊道侣池气运。' : '与抽取互斥，成算同此心印境界概率，无需献祭其他气运。'}</div>
                       </button>
                     </div>
                     ${strengthenPickHtml}
-                    <div class="nyp-fate-confirm-ops">
-                      <button type="button" class="nyp-fate-btn is-seal" data-fate-act="run-heart-seal"${busyAction || (selectedSealAction === 'strengthen' && !selectedSealTarget) ? ' disabled' : ''}>♡ 启封心印执行${selectedSealAction === 'strengthen' ? `强化「${escapeHtml(selectedSealTarget)}」` : '特殊池抽取'}（${activeSeal.successRate}%）</button>
+                    <div class="nyp-fate-seal-cta-wrap">
+                      <button type="button" class="nyp-fate-btn is-rose-main" data-fate-act="run-heart-seal"${busyAction || (selectedSealAction === 'strengthen' && !selectedSealTarget) ? ' disabled' : ''}>♡ 启封同心印 · ${selectedSealAction === 'strengthen' ? `免祭强化「${escapeHtml(selectedSealTarget)}」` : '专池抽取新命'} (${activeSeal.successRate}%)</button>
                     </div>
                   </div>`;
                 })()
@@ -1464,10 +1710,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
             const manualRowsHtml =
               manualCandidates.length > 0
-                ? `<div class="nyp-fate-confirm-ops">${manualCandidates
+                ? `<div class="nyp-fate-claim-chips">${manualCandidates
                     .map(
                       (c) =>
-                        `<button type="button" class="nyp-fate-btn" data-fate-act="claim-candidate" data-claim-name="${escapeHtml(c.charName)}" data-claim-realm="${escapeHtml(c.realm || '凡人')}">+ 补录「${escapeHtml(c.charName)}」(${escapeHtml(c.realm || '凡人')})</button>`
+                        `<button type="button" class="nyp-fate-claim-chip" data-fate-act="claim-candidate" data-claim-name="${escapeHtml(c.charName)}" data-claim-realm="${escapeHtml(c.realm || '凡人')}">+ 补录「${escapeHtml(c.charName)}」(${escapeHtml(c.realm || '凡人')})</button>`
                     )
                     .join('')}</div>`
                 : '';
@@ -1476,57 +1722,93 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
               (r) => `<option value="${escapeHtml(r.name)}">${escapeHtml(r.name)}（${escapeHtml(r.world)}）</option>`
             ).join('');
 
-            tabPanelHtml = `<div class="nyp-fate-card">
-              <div class="nyp-fate-card-head">
-                <span class="nyp-fate-card-title">待启封红鸾心印（累计已结 ${fate.totalSealsCount || 0} 枚 · 已用 ${fate.usedSealsCount || 0} 枚）</span>
-                <span class="nyp-fate-tag is-seal">物理隔离池</span>
-              </div>
-              <div class="nyp-fate-list">${sealListHtml}</div>
-            </div>
-            ${activeSealOpHtml}
+            tabPanelHtml = `${sealScaleHtml}
             <div class="nyp-fate-card">
               <div class="nyp-fate-card-head">
-                <span class="nyp-fate-card-title">老档道侣心印补录（每人终身去重 1 枚）</span>
+                <span class="nyp-fate-card-title">待启封红鸾合卺牒（已结 ${fate.totalSealsCount || 0} · 已启 ${fate.usedSealsCount || 0}）</span>
+                <span class="nyp-fate-jewel-pill is-crimson">物理隔离池</span>
+              </div>
+              <div class="nyp-fate-list is-compact-list">${sealListHtml}</div>
+            </div>
+            ${activeSealOpHtml}
+            <div class="nyp-fate-card nyp-fate-claim-card">
+              <div class="nyp-fate-card-head">
+                <span class="nyp-fate-card-title">旧档道侣补录 · 终身唯一</span>
               </div>
               ${manualRowsHtml}
               <div class="nyp-fate-input-row">
-                <input type="text" class="nyp-fate-inp" data-fate-claim-inp placeholder="输入已结心印道侣姓名..." />
-                <select class="nyp-fate-sel" data-fate-claim-realm>${realmOptionsHtml}</select>
-                <button type="button" class="nyp-fate-btn" data-fate-act="claim-manual">手动补录</button>
+                <input type="text" class="nyp-fate-inp" data-fate-claim-inp placeholder="道侣道号/姓名…" aria-label="道侣道号或姓名" />
+                <select class="nyp-fate-sel" data-fate-claim-realm aria-label="道侣当前大境界">${realmOptionsHtml}</select>
+                <button type="button" class="nyp-fate-btn is-oct-compact is-claim-btn" data-fate-act="claim-manual">立契补录</button>
               </div>
             </div>`;
           }
 
           bodyEl.innerHTML = `<div class="nyp-fate-modal-wrap">
-            <div class="nyp-fate-diff-bar">
-              <div class="nyp-fate-diff-meta">
-                <span class="nyp-fate-diff-title">原卡天道难度：${escapeHtml(fate.difficulty || '普通')}（开局：${escapeHtml(fate.openingDifficulty || '普通')}）</span>
-                <span class="nyp-fate-diff-sub">仅可单向调高 · 真气运出率 ${Math.round((diffProfile.trueRate || 0.12) * 100)}% · 自动同步主对话天道规则</span>
-              </div>
-              <div class="nyp-fate-diff-seg" role="group" aria-label="原卡天道难度切换">${diffButtonsHtml}</div>
+            <div class="nyp-fate-stele-panel" role="group" aria-label="天道三阶法碑 · 难度择定">
+              <div class="nyp-fate-stele-grid">${stelesHtml}</div>
+              <div class="nyp-fate-stele-mob-rule">${escapeHtml(curDiffMeta.shortRule)} · 单向升阶不可逆</div>
             </div>
             ${diffConfirmHtml}
             ${bannerHtml}
-            <div class="nyp-fate-tabs" role="tablist">
-              <button type="button" class="nyp-fate-tab${activeTab === 'draw' ? ' is-active' : ''}" data-fate-tab="draw" role="tab" aria-selected="${activeTab === 'draw' ? 'true' : 'false'}">✦ 破境抽取 (${fate.availableBreakthroughDraws || 0})</button>
-              <button type="button" class="nyp-fate-tab${activeTab === 'strengthen' ? ' is-active' : ''}" data-fate-tab="strengthen" role="tab" aria-selected="${activeTab === 'strengthen' ? 'true' : 'false'}">◈ 气运强化</button>
-              <button type="button" class="nyp-fate-tab${activeTab === 'heart-seal' ? ' is-active' : ''}" data-fate-tab="heart-seal" role="tab" aria-selected="${activeTab === 'heart-seal' ? 'true' : 'false'}">♡ 红鸾心印 (${pendingSeals.length})</button>
+            <div class="nyp-fate-tabs" role="tablist" aria-label="天命造化台功能页签">
+              <button type="button" class="nyp-fate-tab${activeTab === 'draw' ? ' is-active' : ''}" data-fate-tab="draw" role="tab" aria-selected="${activeTab === 'draw' ? 'true' : 'false'}">
+                <span class="nyp-fate-tab-top"><span class="nyp-fate-tab-num">壹 · </span><span class="nyp-fate-tab-main">破境问道</span></span>
+                <span class="nyp-fate-tab-count"><span class="nyp-fate-tab-paren">(</span>余 ${fate.availableBreakthroughDraws || 0} 次<span class="nyp-fate-tab-paren">)</span></span>
+              </button>
+              <button type="button" class="nyp-fate-tab${activeTab === 'strengthen' ? ' is-active' : ''}" data-fate-tab="strengthen" role="tab" aria-selected="${activeTab === 'strengthen' ? 'true' : 'false'}">
+                <span class="nyp-fate-tab-top"><span class="nyp-fate-tab-num">贰 · </span><span class="nyp-fate-tab-main">乾坤淬命</span></span>
+                <span class="nyp-fate-tab-count is-mob-only">双轨祭炼</span>
+              </button>
+              <button type="button" class="nyp-fate-tab${activeTab === 'heart-seal' ? ' is-active' : ''}" data-fate-tab="heart-seal" role="tab" aria-selected="${activeTab === 'heart-seal' ? 'true' : 'false'}">
+                <span class="nyp-fate-tab-top"><span class="nyp-fate-tab-num">叁 · </span><span class="nyp-fate-tab-main">红鸾心印</span></span>
+                <span class="nyp-fate-tab-count"><span class="nyp-fate-tab-paren">(</span>待启 ${pendingSeals.length}<span class="nyp-fate-tab-paren">)</span></span>
+              </button>
             </div>
             ${tabPanelHtml}
           </div>`;
+
+          // Auto-center current major realm inside internal scroll container (never scrollIntoView!)
+          if (activeTab === 'draw') {
+            const scrollEl = bodyEl.querySelector('.nyp-fate-realm-scroll');
+            const curNode = scrollEl?.querySelector?.('.nyp-fate-realm-node.is-current');
+            if (scrollEl && curNode) {
+              const targetLeft = Math.max(
+                0,
+                curNode.offsetLeft - Math.max(0, (scrollEl.clientWidth - curNode.offsetWidth) / 2)
+              );
+              scrollEl.scrollLeft = targetLeft;
+            }
+          }
         };
 
         renderContent();
 
+        // Keyboard accessibility for non-button role="button" difficulty steles
+        bodyEl.addEventListener('keydown', (ev) => {
+          if (ev.key !== 'Enter' && ev.key !== ' ') return;
+          const steleEl = ev.target?.closest?.('[role="button"][data-fate-diff]');
+          if (!steleEl || steleEl.getAttribute('aria-disabled') === 'true') return;
+          ev.preventDefault();
+          steleEl.click();
+        });
+
         bodyEl.addEventListener('click', async (ev) => {
-          const targetEl = ev.target?.closest?.('button');
-          if (!targetEl || targetEl.disabled) return;
+          const targetEl = ev.target?.closest?.('button, [data-fate-diff]');
+          if (!targetEl || targetEl.disabled || targetEl.getAttribute('aria-disabled') === 'true') return;
           ev.stopPropagation();
 
           const tabAttr = targetEl.getAttribute('data-fate-tab');
           if (tabAttr) {
             activeTab = tabAttr;
             pendingPluginFodderConfirm = false;
+            renderContent();
+            return;
+          }
+
+          const furnaceSegAttr = targetEl.getAttribute('data-fate-furnace-seg');
+          if (furnaceSegAttr === 'target' || furnaceSegAttr === 'fodder') {
+            mobileFurnacePane = furnaceSegAttr;
             renderContent();
             return;
           }
@@ -1595,15 +1877,15 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             resultBanner = res?.ok
               ? { tone: 'ok', text: `天道难度已单向升阶至「${res.difficulty}」，主对话规则与真气运出率已同步生效。` }
               : { tone: 'error', text: res?.reason || '调整难度失败' };
-            await refresh(true, { bypassFocusGuard: true });
+            await refresh(true, { bypassFocusGuard: true, preserveFateModal: true });
             renderContent();
             return;
           }
           if (act === 'draw-triple') {
             const res = hostAdapter.generateBreakthroughTriple?.();
             resultBanner = res?.ok
-              ? { tone: 'ok', text: '天机已化三象，请任选其一纳为己用（择取后消耗 1 次破境抽取）。' }
-              : { tone: 'error', text: res?.reason || '生成天命三选一失败' };
+              ? { tone: 'ok', text: '天机已化三象，请任选其一纳为本命（择取后消耗 1 次破境抽取）。' }
+              : { tone: 'error', text: res?.reason || '生成三生卜筮失败' };
             renderContent();
             return;
           }
@@ -1616,7 +1898,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
               resultBanner = res?.ok
                 ? { tone: 'ok', text: `✦ 破境造化已成：获得「${res.drawnFortune?.name || ''}」！` }
                 : { tone: 'error', text: res?.reason || '破境抽取失败' };
-              await refresh(true, { bypassFocusGuard: true });
+              await refresh(true, { bypassFocusGuard: true, preserveFateModal: true });
             } catch (err) {
               console.warn('[hudRenderer] breakthrough draw failed:', err);
               resultBanner = { tone: 'error', text: err?.message || '破境抽取异常' };
@@ -1651,12 +1933,12 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
               });
               selectedFodders.clear();
               resultBanner = res?.ok
-                ? { tone: res.succeeded ? 'ok' : 'warn', text: res.summary || '强化结算完成' }
-                : { tone: 'error', text: res?.reason || '气运强化失败' };
-              await refresh(true, { bypassFocusGuard: true });
+                ? { tone: res.succeeded ? 'ok' : 'warn', text: res.summary || '祭炼结算完成' }
+                : { tone: 'error', text: res?.reason || '气运祭炼失败' };
+              await refresh(true, { bypassFocusGuard: true, preserveFateModal: true });
             } catch (err) {
               console.warn('[hudRenderer] regular strengthen failed:', err);
-              resultBanner = { tone: 'error', text: err?.message || '气运强化异常' };
+              resultBanner = { tone: 'error', text: err?.message || '气运祭炼异常' };
             } finally {
               busyAction = false;
               renderContent();
@@ -1675,7 +1957,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
               resultBanner = res?.ok
                 ? { tone: res.succeeded ? 'ok' : 'warn', text: res.summary || '红鸾心印启封完成' }
                 : { tone: 'error', text: res?.reason || '红鸾心印启封失败' };
-              await refresh(true, { bypassFocusGuard: true });
+              await refresh(true, { bypassFocusGuard: true, preserveFateModal: true });
             } catch (err) {
               console.warn('[hudRenderer] heart seal execution failed:', err);
               resultBanner = { tone: 'error', text: err?.message || '红鸾心印启封异常' };
@@ -1698,10 +1980,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             resultBanner = res?.ok
               ? {
                   tone: 'ok',
-                  text: `已补录「${res.seal?.charName || cName}」第 ${res.seal?.orderIndex || 1} 枚红鸾心印（成功率 ${res.seal?.successRate || 15}%）。`,
+                  text: `已补录「${res.seal?.charName || cName}」第 ${res.seal?.orderIndex || 1} 枚红鸾心印（成算 ${res.seal?.successRate || 15}%）。`,
                 }
               : { tone: 'error', text: res?.reason || '补录心印失败' };
-            await refresh(true, { bypassFocusGuard: true });
+            await refresh(true, { bypassFocusGuard: true, preserveFateModal: true });
             renderContent();
           }
         });
@@ -4867,6 +5149,16 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
     // Snapshot L2 & scroll state before rebuilding ShadowRoot (Constraint #3)
     snapshotScrollAndOpenState();
+    const preservedFateModals = [];
+    if (refreshOpts?.preserveFateModal && subModalStack.length > 0) {
+      for (let i = subModalStack.length - 1; i >= 0; i -= 1) {
+        if (subModalStack[i]?.widgetId === 'fate-progression') {
+          const [detached] = subModalStack.splice(i, 1);
+          try { detached.maskEl?.remove?.(); } catch {}
+          preservedFateModals.unshift(detached);
+        }
+      }
+    }
     closeSubModal({ all: true });
     unmountAllL2Widgets();
     shadowRoot?.querySelector?.('.nyp-wrap')?.__nypDestroy?.();
@@ -5426,7 +5718,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     shadowRoot.innerHTML = `<style>${shadowCss}</style>
       <div class="nyp-hud-shell">
         ${topBarHtml}
-        <div class="nyp-hud-scroll${isMobile ? ' is-mobile-mode' : ''}">
+        <div class="nyp-hud-scroll${isMobile ? ' is-mobile-mode' : ' is-desktop-mode'}">
           <div class="nyp-wrap is-hud-mode ${isMobile ? 'is-mobile-mode' : 'is-desktop-mode'}" data-nyp-hud-sig="${escapeHtml(nextSig)}">
             <div class="nyp-body">
               <div class="nyp-stage" data-device-mode="${mode}">
@@ -5794,6 +6086,21 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     // Restore L2 panes & scroll positions cleanly (Constraint #3) without re-triggering open zoom flash
     restoreL2AndScrollState(wrapEl, mode);
     applyDrawerOpenVisuals(isDrawerOpen, settings || {}, false);
+
+    // Re-attach preserved Fate Progression modal cleanly & sync desktop/mobile mode class
+    if (preservedFateModals.length > 0) {
+      const nextScrollHost = shadowRoot?.querySelector?.('.nyp-hud-scroll');
+      if (nextScrollHost) {
+        for (const item of preservedFateModals) {
+          if (!item?.maskEl) continue;
+          item.maskEl.classList.toggle('is-mobile-mode', isMobile);
+          item.maskEl.classList.toggle('is-desktop-mode', !isMobile);
+          nextScrollHost.appendChild(item.maskEl);
+          subModalStack.push(item);
+        }
+        ensureSubModalEscListener();
+      }
+    }
   }
 
   // rAF-throttled viewport / visualViewport resize handler (never rebuilds ShadowRoot unless deviceMode flips!)
@@ -5853,7 +6160,12 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     getSubModalCount: () => subModalStack.length,
     setForcedDeviceMode: (nextMode) => {
       forcedDeviceMode = nextMode || null;
-      void refresh(true, { bypassFocusGuard: true });
+      const isMob = getDeviceMode() === 'mobile';
+      for (const item of subModalStack) {
+        item?.maskEl?.classList?.toggle('is-mobile-mode', isMob);
+        item?.maskEl?.classList?.toggle('is-desktop-mode', !isMob);
+      }
+      void refresh(true, { bypassFocusGuard: true, preserveFateModal: true });
     },
     openDrawer: () => openFloatingDrawer(true),
     closeDrawer: () => closeFloatingDrawer(true),

@@ -644,8 +644,9 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   const scrimRgb = hexToRgbTriplet(headBg, '14, 28, 26');
   const cardRgb = hexToRgbTriplet(cardBg, '17, 33, 31');
   const accentGoldRgb = hexToRgbTriplet(palette.accentGold || palette.goldText, '229, 195, 137');
-  const accentFavRgb = hexToRgbTriplet(palette.accentFav || '#F28DA8', '242, 141, 168');
-  const accentJadeRgb = hexToRgbTriplet(palette.accentJade || '#7FD1C7', '127, 209, 199');
+  const accentFavRgb = hexToRgbTriplet(palette.accentFav || '#7FD1C7', '127, 209, 199');
+  const accentJadeRgb = hexToRgbTriplet(palette.accentJade || palette.accentFav || '#7FD1C7', '127, 209, 199');
+  const accentLustRgb = hexToRgbTriplet(palette.accentLust || '#F28DA8', '242, 141, 168');
 
   return `
   @keyframes nypCharSwitch { from { opacity: 0.22; } to { opacity: 1; } }
@@ -665,7 +666,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   @keyframes nypTabFade { from { opacity: 0; } to { opacity: 1; } }
   @keyframes nypApiPulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(90,210,186,0.34); } 50% { box-shadow: 0 0 0 4px rgba(90,210,186,0.08); } }
   *, *::before, *::after { box-sizing: border-box; }
-  :host { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; position: relative; }
+  :host { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; position: relative; --nyp-ink: #EEF2EC; --nyp-ink-2: #B7C8C4; --nyp-ivory: #EEF2EC; --nyp-gold: ${palette.goldText}; --nyp-accent: ${palette.accentGold}; --nyp-jade: ${palette.accentFav}; --nyp-fav: ${palette.accentFav}; --nyp-coral: ${palette.accentLust}; --nyp-lust: ${palette.accentLust}; --nyp-violet: ${palette.accentWeak}; --nyp-muted: #9EB5B0; --nyp-bg1: ${palette.bgStart}; --nyp-bg2: ${palette.bgEnd}; --nyp-border: ${palette.borderMain}; --nyp-img-eclipse: url("${NYP_L2_UI_ASSETS.astrolabeRing}"); --nyp-img-astro-card: url("${NYP_L2_UI_ASSETS.astrolabeCardFrame}"); --nyp-img-dc-normal: url("${NYP_L2_UI_ASSETS.dcCellNormalBg}"); --nyp-img-dc-max: url("${NYP_L2_UI_ASSETS.dcCellMaxBg}"); --nyp-img-bonus-pill: url("${NYP_L2_UI_ASSETS.bonusPillBg}"); --nyp-img-fate-btn: url("${NYP_L2_UI_ASSETS.fateBtnWideBg}"); --nyp-img-fate-compact: url("${NYP_L2_UI_ASSETS.fateBtnCompactBg}"); --nyp-img-fate-rose: url("${NYP_L2_UI_ASSETS.fateBtnRoseBg}"); --nyp-img-bagua-dial: url("${NYP_L2_UI_ASSETS.baguaDizhiDial}"); --nyp-img-daobody: url("${NYP_L2_UI_ASSETS.daoBodyCardBg}"); --nyp-img-tab-flare: url("${NYP_L2_UI_ASSETS.tabStarFlare}"); --nyp-img-chat-ico: url("${NYP_L2_UI_ASSETS.chatPrismIcon}"); --nyp-img-true-strip: url("${NYP_L2_UI_ASSETS.trueTierStrip}"); --nyp-img-pill-jade: url("${NYP_L2_UI_ASSETS.pillJewelJade}"); --nyp-img-pill-violet: url("${NYP_L2_UI_ASSETS.pillJewelViolet}"); --nyp-img-armillary: url("${NYP_L2_UI_ASSETS.armillaryRing}"); --nyp-img-mark-plaque: url("${NYP_L2_UI_ASSETS.markPlaqueBg}"); --nyp-img-sub-strip: url("${NYP_L2_UI_ASSETS.subStripBg}"); --nyp-img-seal-crimson: url("${NYP_L2_UI_ASSETS.sealCrimsonBg}"); --nyp-img-seal-gold: url("${NYP_L2_UI_ASSETS.sealGoldBg}"); --nyp-img-seal-violet: url("${NYP_L2_UI_ASSETS.sealVioletBg}"); }
   :host(:not(.is-open)), :host(:not(.is-open)) * { pointer-events: none !important; }
 
   /* HUD 顶栏、独立 API 枢机配置浮层与内嵌预览外壳 */
@@ -860,8 +861,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-preview-orb-btn.is-mobile-orb .nyp-orb-badge { position: absolute; right: -3px; bottom: -3px; min-width: 18px; height: 18px; padding: 0 3px; border-radius: 999px; background: #12211e; border: 1px solid rgba(230,203,148,0.65); color: #f3dfb6; font-size: 11.5px; line-height: 16px; text-align: center; font-family: sans-serif; font-weight: 700; }
   .nyp-preview-orb-btn.is-desktop-orb { min-height: 36px; padding: 6px 15px; border-radius: 999px; font-size: 13.5px; font-weight: 600; background: linear-gradient(145deg, rgba(25,44,40,0.94), rgba(14,27,24,0.96)); display: inline-flex; align-items: center; gap: 6px; }
 
-  /* ================= v0.28 原版双栏对称画卷样式 (100% 逐字符提取 + v1.2 动效与卡片重构 + v2.0 墨玉日蚀内联位图) ================= */
-  .nyp-wrap { width: 100%; max-width: 100%; height: 100%; margin: 0; background: transparent; border: none; border-radius: 0; box-shadow: none; position: relative; color: #EEF2EC; font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; font-size: 14px; line-height: 1.56; overflow: hidden; -webkit-font-smoothing: antialiased; display: flex; flex-direction: column; flex: 1 1 0%; min-height: 0; --nyp-top-h: 96px; --nyp-avatar-sz: 56px; --nyp-head-bg: ${headBg}; --nyp-head-scrim-rgb: ${scrimRgb}; --nyp-card: ${cardBg}; --nyp-ivory: #EEF2EC; --nyp-gold: #E2C285; --nyp-accent: #E2C285; --nyp-jade: #5AD2BA; --nyp-fav: #5AD2BA; --nyp-coral: #E88378; --nyp-lust: #E88378; --nyp-violet: #B29DF2; --nyp-muted: #9EB5B0; --nyp-bg1: ${palette.bgStart}; --nyp-bg2: ${palette.bgEnd}; --nyp-border: ${palette.borderMain}; --nyp-img-eclipse: url("${NYP_L2_UI_ASSETS.astrolabeRing}"); --nyp-img-astro-card: url("${NYP_L2_UI_ASSETS.astrolabeCardFrame}"); --nyp-img-dc-normal: url("${NYP_L2_UI_ASSETS.dcCellNormalBg}"); --nyp-img-dc-max: url("${NYP_L2_UI_ASSETS.dcCellMaxBg}"); --nyp-img-bonus-pill: url("${NYP_L2_UI_ASSETS.bonusPillBg}"); --nyp-img-fate-btn: url("${NYP_L2_UI_ASSETS.fateBtnWideBg}"); --nyp-img-fate-compact: url("${NYP_L2_UI_ASSETS.fateBtnCompactBg}"); --nyp-img-daobody: url("${NYP_L2_UI_ASSETS.daoBodyCardBg}"); --nyp-img-tab-flare: url("${NYP_L2_UI_ASSETS.tabStarFlare}"); --nyp-img-chat-ico: url("${NYP_L2_UI_ASSETS.chatPrismIcon}"); --nyp-img-true-strip: url("${NYP_L2_UI_ASSETS.trueTierStrip}"); --nyp-img-pill-jade: url("${NYP_L2_UI_ASSETS.pillJewelJade}"); --nyp-img-pill-violet: url("${NYP_L2_UI_ASSETS.pillJewelViolet}"); --nyp-img-armillary: url("${NYP_L2_UI_ASSETS.armillaryRing}"); --nyp-img-mark-plaque: url("${NYP_L2_UI_ASSETS.markPlaqueBg}"); --nyp-img-sub-strip: url("${NYP_L2_UI_ASSETS.subStripBg}"); --nyp-img-seal-crimson: url("${NYP_L2_UI_ASSETS.sealCrimsonBg}"); --nyp-img-seal-gold: url("${NYP_L2_UI_ASSETS.sealGoldBg}"); --nyp-img-seal-violet: url("${NYP_L2_UI_ASSETS.sealVioletBg}"); }
+  /* ================= v0.28 原版双栏对称画卷样式 (100% 逐字符提取 + v1.2 动效与卡片重构 + v2.2 20切图墨玉细金内联位图) ================= */
+  .nyp-wrap { width: 100%; max-width: 100%; height: 100%; margin: 0; background: transparent; border: none; border-radius: 0; box-shadow: none; position: relative; color: #EEF2EC; font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; font-size: 14px; line-height: 1.56; overflow: hidden; -webkit-font-smoothing: antialiased; display: flex; flex-direction: column; flex: 1 1 0%; min-height: 0; --nyp-top-h: 96px; --nyp-avatar-sz: 56px; --nyp-head-bg: ${headBg}; --nyp-head-scrim-rgb: ${scrimRgb}; --nyp-card: ${cardBg}; --nyp-ivory: #EEF2EC; --nyp-gold: #E2C285; --nyp-accent: #E2C285; --nyp-jade: #5AD2BA; --nyp-fav: #5AD2BA; --nyp-coral: #E88378; --nyp-lust: #E88378; --nyp-violet: #B29DF2; --nyp-muted: #9EB5B0; --nyp-bg1: ${palette.bgStart}; --nyp-bg2: ${palette.bgEnd}; --nyp-border: ${palette.borderMain}; }
   .nyp-wrap.is-hud-mode { display: flex; flex-direction: column; flex: 1 1 0%; min-height: 0; height: 100%; }
   .nyp-body { display: flex; flex-direction: column; flex: 1 1 0%; min-height: 0; height: 100%; position: relative; }
 
@@ -2124,101 +2125,294 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     flex: 0 1 auto;
     flex-direction: row;
     gap: 5px;
-    min-height: 44px;
-    padding: 6px 14px;
-    background-image: linear-gradient(135deg, rgba(58, 22, 34, 0.94), rgba(24, 14, 22, 0.96));
-    border: 1px solid rgba(242, 141, 168, 0.54);
-    color: #FFD2DE;
-    font-size: 12.5px;
+    min-height: 48px;
+    padding: 8px 18px;
+    border-radius: 8px;
+    border: none;
+    background-color: transparent;
+    background-image: var(--nyp-img-fate-rose);
+    background-position: center center;
+    background-repeat: no-repeat;
+    background-size: 100% 100%;
+    color: #FFE8EE;
+    font-family: "Noto Serif SC", "Songti SC", serif;
+    font-size: 13px;
     font-weight: 700;
+    letter-spacing: 0.04em;
     white-space: nowrap;
+    text-shadow: 0 1px 6px rgba(14, 4, 8, 0.92);
   }
   .nyp-fate-open-btn.is-seal:hover {
-    border-color: rgba(242, 141, 168, 0.85);
-    color: #FFF0F4;
+    filter: brightness(1.1);
+    color: #FFF4F7;
+  }
+
+  /* ==================== 天命造化台 · 20切图墨玉细金天道枢机样式（全字号 >=12px · 零毛玻璃 · 双端物理隔离） ==================== */
+  .nyp-hud-scroll.is-desktop-mode .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-card,
+  .nyp-widget-submodal-mask.is-desktop-mode[data-widget-submodal="fate-progression"] .nyp-widget-submodal-card {
+    width: min(96%, 900px);
+    max-width: 900px;
+    max-height: 88%;
+    background: #091312 var(--nyp-img-astro-card) center / 100% 100% no-repeat;
+    border: 1px solid rgba(${accentGoldRgb}, 0.44);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.76), 0 0 0 1px rgba(${accentGoldRgb}, 0.16) inset;
+    color: #EEF2EC;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-card,
+  .nyp-widget-submodal-mask.is-mobile-mode[data-widget-submodal="fate-progression"] .nyp-widget-submodal-card {
+    width: 96%;
+    max-width: 520px;
+    max-height: 90%;
+    background: linear-gradient(168deg, rgba(${cardRgb}, 0.98), rgba(${scrimRgb}, 0.99));
+    border: 1px solid rgba(${accentGoldRgb}, 0.44);
+    color: #EEF2EC;
+  }
+  .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-head {
+    background: linear-gradient(90deg, rgba(${accentGoldRgb}, 0.14), rgba(9, 19, 18, 0.88) 54%, rgba(${accentLustRgb}, 0.1));
+    border-bottom: 1px solid rgba(${accentGoldRgb}, 0.28);
+  }
+  .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-title {
+    font-family: "Noto Serif SC", "Songti SC", serif;
+    font-size: 14px;
+    letter-spacing: 0.04em;
+    color: ${palette.goldText};
+  }
+  .nyp-widget-submodal-mask.is-mobile-mode[data-widget-submodal="fate-progression"] .nyp-widget-submodal-body,
+  .nyp-hud-scroll.is-mobile-mode .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-body {
+    padding: 8px 8px 10px;
+    overflow-x: hidden;
   }
   .nyp-fate-modal-wrap {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    color: var(--nyp-ink);
+    gap: 8px;
+    color: #EEF2EC;
     font-size: 12.5px;
-    line-height: 1.55;
+    line-height: 1.5;
+    min-width: 0;
+    max-width: 100%;
   }
-  .nyp-fate-diff-bar {
+
+  /* 通用双线单字方印与晶石胶囊 */
+  .nyp-fate-seal-sq {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    flex-shrink: 0;
+    font-family: "Noto Serif SC", "Songti SC", serif;
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1;
+    color: #F6E3B4;
+    background: transparent var(--nyp-img-seal-gold) center / 100% 100% no-repeat;
+    text-shadow: 0 1px 3px rgba(4, 10, 9, 0.9);
+  }
+  .nyp-fate-seal-sq.is-sm {
+    width: 22px;
+    height: 22px;
+    font-size: 12px;
+  }
+  .nyp-fate-seal-sq.is-md {
+    width: 24px;
+    height: 24px;
+    font-size: 12.5px;
+  }
+  .nyp-fate-seal-sq.is-crimson {
+    background-image: var(--nyp-img-seal-crimson);
+    color: #FFE4E0;
+  }
+  .nyp-fate-seal-sq.is-violet {
+    background-image: var(--nyp-img-seal-violet);
+    color: #EFE6FF;
+  }
+  .nyp-fate-seal-sq.is-muted {
+    background-image: var(--nyp-img-seal-violet);
+    color: #B4C4BF;
+    opacity: 0.7;
+    filter: grayscale(0.55);
+  }
+  .nyp-fate-jewel-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.25;
+    white-space: nowrap;
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
+    background: transparent var(--nyp-img-pill-jade) center / 100% 100% no-repeat;
+    color: #DDFBF4;
+    text-shadow: 0 1px 2px rgba(4, 10, 9, 0.85);
+  }
+  .nyp-fate-jewel-pill.is-gold {
+    background-image: var(--nyp-img-bonus-pill);
+    padding: 2px 15px;
+    color: #F6E3B4;
+  }
+  .nyp-fate-jewel-pill.is-violet {
+    background-image: var(--nyp-img-pill-violet);
+    color: #EFE6FF;
+  }
+  .nyp-fate-jewel-pill.is-crimson {
+    background: rgba(${accentLustRgb}, 0.2);
+    border: 1px solid rgba(${accentLustRgb}, 0.56);
+    color: #FFE2EB;
+  }
+  .nyp-fate-jewel-pill.is-muted {
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: #A8BBB6;
+  }
+
+  /* 顶部：天道三阶法碑 · 难度择定舱 */
+  .nyp-fate-stele-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+  }
+  .nyp-fate-stele-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    min-width: 0;
+  }
+  .nyp-fate-stele {
+    position: relative;
+    border-radius: 8px;
+    border: 1px solid rgba(${accentGoldRgb}, 0.24);
+    background: #0c1917 var(--nyp-img-dc-normal) center / 100% 100% no-repeat;
+    color: #EEF2EC;
+    overflow: hidden;
+    min-width: 0;
+    transition: border-color 160ms ease-out, filter 160ms ease-out, transform 140ms ease-out;
+  }
+  .nyp-fate-stele.is-current {
+    background: #0e1c1a var(--nyp-img-daobody) center / 100% 100% no-repeat;
+    border-color: rgba(${accentGoldRgb}, 0.78);
+    box-shadow: inset 3px 0 0 ${palette.accentGold}, 0 0 14px rgba(${accentGoldRgb}, 0.2);
+  }
+  .nyp-fate-stele.is-hard {
+    background: #1a1013 var(--nyp-img-mark-plaque) center / 100% 100% no-repeat;
+    border-color: rgba(${accentLustRgb}, 0.42);
+  }
+  .nyp-fate-stele.is-hard.is-current {
+    border-color: rgba(${accentLustRgb}, 0.85);
+    box-shadow: inset 3px 0 0 ${palette.accentLust}, 0 0 14px rgba(${accentLustRgb}, 0.24);
+  }
+  .nyp-fate-stele.is-upgradable {
+    cursor: pointer;
+  }
+  .nyp-fate-stele.is-upgradable:hover {
+    filter: brightness(1.08);
+    border-color: rgba(${accentGoldRgb}, 0.74);
+    transform: translateY(-1px);
+  }
+  .nyp-fate-stele.is-passed {
+    opacity: 0.62;
+    cursor: not-allowed;
+  }
+  .nyp-fate-stele-desk {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 7px 9px;
+    min-width: 0;
+  }
+  .nyp-fate-stele-body {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .nyp-fate-stele-top {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 5px;
     flex-wrap: wrap;
-    padding: 9px 11px;
-    border-radius: 6px;
-    border: 1px solid rgba(${accentGoldRgb}, 0.26);
-    background: rgba(0, 0, 0, 0.26);
   }
-  .nyp-fate-diff-meta {
+  .nyp-fate-stele-name {
+    font-family: "Noto Serif SC", "Songti SC", serif;
+    font-size: 13px;
+    font-weight: 700;
+    color: #F6E3B4;
+    white-space: nowrap;
+  }
+  .nyp-fate-stele.is-hard .nyp-fate-stele-name {
+    color: #FFD9E2;
+  }
+  .nyp-fate-stele-foot {
     display: flex;
-    flex-direction: column;
-    gap: 2px;
+    align-items: flex-end;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 8px;
     min-width: 0;
   }
-  .nyp-fate-diff-title {
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--nyp-gold);
-  }
-  .nyp-fate-diff-sub {
+  .nyp-fate-stele-lore {
     font-size: 12px;
-    color: var(--nyp-ink-2);
-    font-variant-numeric: tabular-nums;
+    color: #B7C8C4;
+    line-height: 1.38;
+    min-width: 112px;
+    flex: 1 1 112px;
   }
-  .nyp-fate-diff-seg {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 3px;
-    border-radius: 6px;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    background: rgba(0, 0, 0, 0.34);
-  }
-  .nyp-fate-diff-btn {
-    padding: 4px 11px;
-    min-height: 30px;
-    border-radius: 4px;
-    border: 1px solid transparent;
-    background: transparent;
-    color: var(--nyp-ink-2);
+  .nyp-fate-stele-upbtn {
+    flex-shrink: 0;
+    margin-left: auto;
+    min-height: 26px;
+    padding: 2px 11px;
+    border-radius: 5px;
+    border: none;
+    background: transparent var(--nyp-img-fate-compact) center / 100% 100% no-repeat;
+    color: #F6E3B4;
+    font-family: "Noto Serif SC", "Songti SC", serif;
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 700;
+    white-space: nowrap;
     cursor: pointer;
-    transition: background 150ms ease-out, color 150ms ease-out, border-color 150ms ease-out;
+    text-shadow: 0 1px 3px rgba(4, 10, 9, 0.9);
   }
-  .nyp-fate-diff-btn:hover:not(:disabled) {
-    background: rgba(${accentGoldRgb}, 0.16);
-    color: var(--nyp-ink);
+  .nyp-fate-stele-upbtn:hover:not(:disabled) {
+    filter: brightness(1.12);
   }
-  .nyp-fate-diff-btn.is-active {
-    background: rgba(${accentGoldRgb}, 0.24);
-    border-color: rgba(${accentGoldRgb}, 0.56);
-    color: var(--nyp-gold);
+  .nyp-fate-stele-mob {
+    display: none;
   }
-  .nyp-fate-diff-btn:disabled {
-    opacity: 0.44;
-    cursor: not-allowed;
+  .nyp-fate-stele-mob-rule {
+    display: none;
   }
+
+  /* 确认舱与结果横幅 */
   .nyp-fate-confirm-box {
     display: flex;
     flex-direction: column;
     gap: 8px;
     padding: 10px 12px;
-    border-radius: 6px;
-    border: 1px solid rgba(${accentGoldRgb}, 0.5);
-    background: rgba(${accentGoldRgb}, 0.12);
+    border-radius: 8px;
+    border: 1px solid rgba(${accentGoldRgb}, 0.56);
+    background: linear-gradient(135deg, rgba(${accentGoldRgb}, 0.14), rgba(9, 19, 18, 0.9));
     font-size: 12.5px;
+    color: #EEF2EC;
   }
   .nyp-fate-confirm-box.is-danger {
-    border-color: rgba(232, 131, 120, 0.52);
-    background: rgba(232, 131, 120, 0.12);
+    border-color: rgba(${accentLustRgb}, 0.64);
+    background: linear-gradient(135deg, rgba(96, 24, 34, 0.42), rgba(16, 10, 12, 0.92));
+  }
+  .nyp-fate-confirm-title {
+    font-family: "Noto Serif SC", "Songti SC", serif;
+    font-size: 13px;
+    font-weight: 700;
+    color: ${palette.goldText};
+  }
+  .nyp-fate-confirm-box.is-danger .nyp-fate-confirm-title {
+    color: #FFD6DF;
   }
   .nyp-fate-confirm-ops {
     display: flex;
@@ -2226,47 +2420,115 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     gap: 8px;
     flex-wrap: wrap;
   }
+  .nyp-fate-result-banner {
+    padding: 8px 12px;
+    border-radius: 7px;
+    border: 1px solid rgba(${accentFavRgb}, 0.48);
+    background: rgba(${accentFavRgb}, 0.12);
+    color: #EEF2EC;
+    font-size: 12.5px;
+    line-height: 1.48;
+  }
+  .nyp-fate-result-banner.is-warn {
+    border-color: rgba(${accentGoldRgb}, 0.56);
+    background: rgba(${accentGoldRgb}, 0.14);
+  }
+  .nyp-fate-result-banner.is-error {
+    border-color: rgba(${accentLustRgb}, 0.6);
+    background: rgba(120, 28, 38, 0.28);
+    color: #FFE4E8;
+  }
+
+  /* 三大古雅十字四芒星游标页签 */
   .nyp-fate-tabs {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    border-bottom: 1px solid rgba(${accentGoldRgb}, 0.24);
     padding-bottom: 6px;
-    flex-wrap: wrap;
+    min-width: 0;
   }
   .nyp-fate-tab {
+    position: relative;
     display: inline-flex;
+    flex-direction: row;
     align-items: center;
+    justify-content: center;
     gap: 5px;
-    padding: 6px 12px;
-    min-height: 34px;
-    border-radius: 5px;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    background: rgba(255, 255, 255, 0.04);
-    color: var(--nyp-ink-2);
-    font-size: 12.5px;
+    padding: 7px 10px;
+    min-height: 38px;
+    min-width: 0;
+    border-radius: 7px;
+    border: 1px solid rgba(${accentGoldRgb}, 0.18);
+    background: rgba(8, 17, 16, 0.72);
+    color: #B4C7C2;
+    font-family: "Noto Serif SC", "Songti SC", serif;
+    font-size: 13px;
     font-weight: 600;
     cursor: pointer;
     font-variant-numeric: tabular-nums;
+    touch-action: manipulation;
     transition: background 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out;
   }
+  .nyp-fate-tab::after {
+    content: "";
+    position: absolute;
+    left: 6%;
+    right: 6%;
+    bottom: -6px;
+    height: 11px;
+    background: var(--nyp-img-tab-flare) center / 100% 100% no-repeat;
+    opacity: 0;
+    transform: scaleX(0.45);
+    transition: opacity 160ms ease, transform 180ms ease;
+    pointer-events: none;
+  }
   .nyp-fate-tab:hover {
-    background: rgba(255, 255, 255, 0.09);
-    color: var(--nyp-ink);
+    background: rgba(${accentGoldRgb}, 0.1);
+    color: #EEF2EC;
   }
   .nyp-fate-tab.is-active {
-    background: rgba(${accentGoldRgb}, 0.2);
-    border-color: rgba(${accentGoldRgb}, 0.55);
-    color: var(--nyp-gold);
+    background: linear-gradient(180deg, rgba(${accentGoldRgb}, 0.2), rgba(10, 21, 19, 0.92));
+    border-color: rgba(${accentGoldRgb}, 0.64);
+    color: ${palette.goldText};
   }
+  .nyp-fate-tab.is-active::after {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+  .nyp-fate-tab-top {
+    display: inline-flex;
+    align-items: center;
+    white-space: nowrap;
+  }
+  .nyp-fate-tab-main {
+    white-space: nowrap;
+  }
+  .nyp-fate-tab-count {
+    font-family: "PingFang SC", sans-serif;
+    font-size: 12px;
+    color: #C7D8D3;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .nyp-fate-tab.is-active .nyp-fate-tab-count {
+    color: ${palette.goldText};
+  }
+  .nyp-fate-tab-count.is-mob-only {
+    display: none;
+  }
+
+  /* 通用器物舱与按钮体系 */
   .nyp-fate-card {
     padding: 10px 12px;
-    border-radius: 6px;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    background: rgba(0, 0, 0, 0.22);
+    border-radius: 9px;
+    border: 1px solid rgba(${accentGoldRgb}, 0.24);
+    background: linear-gradient(165deg, rgba(10, 21, 19, 0.84), rgba(6, 14, 13, 0.92));
     display: flex;
     flex-direction: column;
     gap: 8px;
+    min-width: 0;
+    max-width: 100%;
   }
   .nyp-fate-card-head {
     display: flex;
@@ -2274,145 +2536,457 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     justify-content: space-between;
     gap: 8px;
     flex-wrap: wrap;
+    min-width: 0;
   }
   .nyp-fate-card-title {
+    font-family: "Noto Serif SC", "Songti SC", serif;
     font-size: 13px;
-    font-weight: 600;
-    color: var(--nyp-ink);
+    font-weight: 700;
+    color: ${palette.goldText};
   }
   .nyp-fate-stat-row {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: 6px;
     font-size: 12px;
-    color: var(--nyp-ink-2);
+    color: #C4D6D2;
     font-variant-numeric: tabular-nums;
+  }
+  .nyp-fate-stat-row strong {
+    color: #F6E3B4;
+  }
+  .nyp-fate-stat-dot {
+    opacity: 0.45;
   }
   .nyp-fate-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 5px;
-    padding: 6px 13px;
-    min-height: 34px;
-    border-radius: 5px;
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    background: rgba(255, 255, 255, 0.06);
-    color: var(--nyp-ink);
+    padding: 6px 14px;
+    min-height: 36px;
+    border-radius: 6px;
+    border: 1px solid rgba(${accentGoldRgb}, 0.3);
+    background: rgba(12, 24, 22, 0.86);
+    color: #EEF2EC;
     font-size: 12.5px;
     font-weight: 600;
     cursor: pointer;
-    transition: background 150ms ease-out, border-color 150ms ease-out;
+    touch-action: manipulation;
+    transition: transform 140ms ease-out, filter 160ms ease-out, border-color 150ms ease-out;
   }
   .nyp-fate-btn:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.12);
-    border-color: rgba(255, 255, 255, 0.3);
+    filter: brightness(1.09);
+    border-color: rgba(${accentGoldRgb}, 0.68);
   }
-  .nyp-fate-btn.is-primary {
-    border-color: rgba(${accentGoldRgb}, 0.56);
-    background: rgba(${accentGoldRgb}, 0.22);
-    color: var(--nyp-gold);
+  .nyp-fate-btn:active:not(:disabled) {
+    transform: scale(0.985);
   }
-  .nyp-fate-btn.is-primary:hover:not(:disabled) {
-    background: rgba(${accentGoldRgb}, 0.32);
+  .nyp-fate-btn.is-oct-compact {
+    border: none;
+    background: transparent var(--nyp-img-fate-compact) center / 100% 100% no-repeat;
+    color: #F6E3B4;
+    font-family: "Noto Serif SC", "Songti SC", serif;
+    font-size: 12.5px;
+    font-weight: 700;
+    min-height: 40px;
+    padding: 7px 16px;
+    text-shadow: 0 1px 4px rgba(4, 10, 9, 0.92);
   }
-  .nyp-fate-btn.is-seal {
-    border-color: rgba(${accentFavRgb}, 0.56);
-    background: rgba(${accentFavRgb}, 0.2);
-    color: var(--nyp-fav);
+  .nyp-fate-btn.is-oct-compact.is-alt {
+    filter: hue-rotate(8deg) saturate(0.92);
+    color: #E2FAF4;
   }
-  .nyp-fate-btn.is-seal:hover:not(:disabled) {
-    background: rgba(${accentFavRgb}, 0.3);
+  .nyp-fate-btn.is-oct-wide {
+    width: 100%;
+    border: none;
+    background: transparent var(--nyp-img-fate-btn) center / 100% 100% no-repeat;
+    color: #F6E3B4;
+    font-family: "Noto Serif SC", "Songti SC", serif;
+    font-size: 13.5px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    min-height: 44px;
+    padding: 8px 16px;
+    text-shadow: 0 1px 5px rgba(4, 10, 9, 0.94);
+  }
+  .nyp-fate-btn.is-rose-main {
+    width: 100%;
+    border: none;
+    background: transparent var(--nyp-img-fate-rose) center / 100% 100% no-repeat;
+    color: #FFE8EE;
+    font-family: "Noto Serif SC", "Songti SC", serif;
+    font-size: 13.5px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    min-height: 46px;
+    padding: 8px 18px;
+    text-shadow: 0 1px 6px rgba(14, 4, 8, 0.94);
   }
   .nyp-fate-btn.is-danger {
-    border-color: rgba(232, 131, 120, 0.56);
-    background: rgba(232, 131, 120, 0.18);
-    color: #FFE4E0;
+    border-color: rgba(${accentLustRgb}, 0.62);
+    background: rgba(132, 30, 42, 0.42);
+    color: #FFE4E8;
   }
   .nyp-fate-btn:disabled {
     opacity: 0.42;
     cursor: not-allowed;
+    filter: grayscale(0.35);
+  }
+
+  /* 页签一：十五大境仙门星轨轴 + 三生命牒 */
+  .nyp-fate-realm-scroll {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 6px 8px;
+    border-radius: 7px;
+    border: 1px solid rgba(${accentGoldRgb}, 0.22);
+    background: rgba(5, 12, 11, 0.72);
+    scrollbar-width: thin;
+    scrollbar-color: rgba(${accentGoldRgb}, 0.4) transparent;
+  }
+  .nyp-fate-realm-rail {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    min-width: max-content;
+  }
+  .nyp-fate-realm-node {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 12px;
+    color: #8CA5A0;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .nyp-fate-realm-node.is-passed {
+    color: #C7B284;
+  }
+  .nyp-fate-realm-dot {
+    width: 5px;
+    height: 5px;
+    transform: rotate(45deg);
+    background: ${palette.accentGold};
+    display: inline-block;
+  }
+  .nyp-fate-realm-node.is-current {
+    padding: 3px 10px;
+    background: transparent var(--nyp-img-bonus-pill) center / 100% 100% no-repeat;
+    color: ${palette.goldText};
+    font-weight: 700;
+  }
+  .nyp-fate-realm-node.is-next {
+    border: 1px dashed rgba(${accentFavRgb}, 0.54);
+    background: rgba(${accentFavRgb}, 0.1);
+    color: ${palette.accentFav};
+    font-weight: 600;
+  }
+  .nyp-fate-realm-arrow {
+    font-size: 12px;
+    color: rgba(${accentGoldRgb}, 0.44);
+  }
+  .nyp-fate-immortal-gate {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    color: ${palette.accentFav};
+    background: rgba(${accentFavRgb}, 0.12);
+    border: 1px solid rgba(${accentFavRgb}, 0.36);
+    white-space: nowrap;
+  }
+  .nyp-fate-draw-action-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .nyp-fate-draw-btns {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
   }
   .nyp-fate-choice-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 8px;
+    gap: 9px;
+    min-width: 0;
   }
   .nyp-fate-choice-card {
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    gap: 8px;
+    gap: 9px;
     padding: 10px;
-    border-radius: 6px;
-    border: 1px solid rgba(${accentGoldRgb}, 0.3);
-    background: rgba(0, 0, 0, 0.32);
+    border-radius: 8px;
+    border: 1px solid rgba(${accentGoldRgb}, 0.32);
+    background: #0b1816 var(--nyp-img-dc-normal) center / 100% 100% no-repeat;
     text-align: left;
+    min-width: 0;
   }
   .nyp-fate-choice-card.is-true {
-    border-color: rgba(${accentGoldRgb}, 0.68);
-    background: linear-gradient(180deg, rgba(${accentGoldRgb}, 0.16), rgba(0, 0, 0, 0.36));
+    border-color: rgba(${accentGoldRgb}, 0.78);
+    background: #101914 var(--nyp-img-dc-max) center / 100% 100% no-repeat;
+    box-shadow: inset 0 2px 0 ${palette.accentGold}, 0 6px 18px rgba(0, 0, 0, 0.36);
+  }
+  .nyp-fate-choice-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0;
+    padding-bottom: 6px;
+    border-bottom: 1px solid rgba(${accentGoldRgb}, 0.16);
+  }
+  .nyp-fate-choice-card.is-true .nyp-fate-choice-head {
+    background: transparent var(--nyp-img-true-strip) center / 100% 100% no-repeat;
+    padding: 5px 6px;
+    border-radius: 6px;
+    border-bottom: none;
+  }
+  .nyp-fate-choice-title-wrap {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
   }
   .nyp-fate-choice-name {
-    font-size: 13px;
+    font-family: "Noto Serif SC", "Songti SC", serif;
+    font-size: 13.5px;
     font-weight: 700;
-    color: var(--nyp-ink);
+    color: #EEF2EC;
+    word-break: break-word;
   }
   .nyp-fate-choice-card.is-true .nyp-fate-choice-name {
-    color: var(--nyp-gold);
+    color: ${palette.goldText};
   }
   .nyp-fate-choice-eff {
     font-size: 12px;
-    line-height: 1.5;
-    color: var(--nyp-ink-2);
+    line-height: 1.52;
+    color: #C7D8D3;
+    word-break: break-word;
+    flex: 1 1 auto;
+  }
+
+  /* 页签二：乾坤淬命三栏黄金祭炼枢 */
+  .nyp-fate-furnace-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 216px minmax(0, 1fr);
+    gap: 9px;
+    align-items: stretch;
+    min-width: 0;
+  }
+  .nyp-fate-mob-furnace-switch {
+    display: none;
+  }
+  .nyp-fate-col-target,
+  .nyp-fate-col-fodder,
+  .nyp-fate-col-core {
+    min-width: 0;
+  }
+  .nyp-fate-col-core {
+    background: linear-gradient(180deg, rgba(11, 24, 22, 0.94), rgba(6, 14, 13, 0.96));
+    border-color: rgba(${accentGoldRgb}, 0.42);
+    justify-content: space-between;
+  }
+  .nyp-fate-core-top {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .nyp-fate-core-meta {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    min-width: 0;
+  }
+  .nyp-fate-bagua-dial {
+    position: relative;
+    width: 156px;
+    height: 156px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent var(--nyp-img-bagua-dial) center / 100% 100% no-repeat;
+  }
+  .nyp-fate-bagua-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    transform: rotate(-90deg);
+    pointer-events: none;
+  }
+  .nyp-fate-bagua-track {
+    fill: none;
+    stroke: rgba(${accentGoldRgb}, 0.16);
+    stroke-width: 3.2;
+  }
+  .nyp-fate-bagua-arc {
+    fill: none;
+    stroke: ${palette.accentGold};
+    stroke-width: 3.8;
+    stroke-linecap: round;
+    transition: stroke-dasharray 220ms ease-out;
+  }
+  .nyp-fate-bagua-readout {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    line-height: 1.15;
+  }
+  .nyp-fate-bagua-pct {
+    font-family: "Noto Serif SC", "Songti SC", serif;
+    font-size: 22px;
+    font-weight: 700;
+    color: ${palette.goldText};
+    font-variant-numeric: tabular-nums;
+    text-shadow: 0 1px 8px rgba(4, 10, 9, 0.94);
+  }
+  .nyp-fate-bagua-lbl {
+    font-size: 12px;
+    color: #B9CCC7;
+    margin-top: 2px;
+  }
+  .nyp-fate-path-track {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 3px;
+    padding: 5px 6px;
+    border-radius: 6px;
+    background: rgba(5, 13, 12, 0.78);
+    border: 1px solid rgba(${accentGoldRgb}, 0.2);
+  }
+  .nyp-fate-path-node {
+    font-size: 12px;
+    color: #8CA5A0;
+    padding: 1px 4px;
+    border-radius: 4px;
+    white-space: nowrap;
+  }
+  .nyp-fate-path-node.is-passed {
+    color: #C7B284;
+  }
+  .nyp-fate-path-node.is-current {
+    background: rgba(${accentGoldRgb}, 0.22);
+    border: 1px solid rgba(${accentGoldRgb}, 0.56);
+    color: ${palette.goldText};
+    font-weight: 700;
+  }
+  .nyp-fate-path-node.is-true-goal {
+    color: ${palette.accentFav};
+    font-weight: 600;
+  }
+  .nyp-fate-path-sep {
+    font-size: 12px;
+    color: rgba(${accentGoldRgb}, 0.45);
+  }
+  .nyp-fate-path-empty {
+    text-align: center;
+    font-size: 12px;
+    color: #9EB5B0;
+    padding: 4px 6px;
+  }
+  .nyp-fate-preview-box {
+    padding: 7px 8px;
+    border-radius: 7px;
+    border: 1px solid rgba(${accentFavRgb}, 0.3);
+    background: rgba(7, 17, 16, 0.84);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 12px;
+    color: #C7D8D3;
     word-break: break-word;
   }
-  .nyp-fate-grid2 {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
+  .nyp-fate-preview-line strong {
+    color: ${palette.accentFav};
+  }
+  .nyp-fate-preview-sub strong {
+    color: ${palette.goldText};
+    font-variant-numeric: tabular-nums;
+  }
+  .nyp-fate-core-cta-wrap {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
   }
   .nyp-fate-list {
     display: flex;
     flex-direction: column;
     gap: 6px;
-    max-height: 240px;
+    max-height: 292px;
     overflow-y: auto;
+    overflow-x: hidden;
     padding-right: 2px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(${accentGoldRgb}, 0.34) transparent;
   }
-  .nyp-fate-target-item,
-  .nyp-fate-fodder-item {
+  .nyp-fate-list.is-compact-list {
+    max-height: 176px;
+  }
+  .nyp-fate-target-item {
     display: flex;
     flex-direction: column;
-    gap: 3px;
-    padding: 8px 10px;
-    border-radius: 5px;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    background: rgba(255, 255, 255, 0.03);
-    color: var(--nyp-ink);
+    padding: 7px 9px;
+    border-radius: 7px;
+    border: 1px solid rgba(${accentGoldRgb}, 0.18);
+    background: #0b1816 var(--nyp-img-dc-normal) center / 100% 100% no-repeat;
+    color: #EEF2EC;
     font-size: 12px;
     text-align: left;
     cursor: pointer;
-    transition: border-color 150ms ease-out, background 150ms ease-out;
+    min-width: 0;
+    transition: border-color 150ms ease-out, filter 150ms ease-out;
   }
-  .nyp-fate-target-item:hover:not(:disabled),
-  .nyp-fate-fodder-item:hover {
-    border-color: rgba(${accentGoldRgb}, 0.44);
-    background: rgba(${accentGoldRgb}, 0.08);
+  .nyp-fate-target-item:hover:not(:disabled) {
+    border-color: rgba(${accentGoldRgb}, 0.54);
+    filter: brightness(1.06);
   }
-  .nyp-fate-target-item.is-selected,
-  .nyp-fate-fodder-item.is-selected {
-    border-color: rgba(${accentGoldRgb}, 0.72);
-    background: rgba(${accentGoldRgb}, 0.16);
+  .nyp-fate-target-item.is-selected {
+    border-color: rgba(${accentGoldRgb}, 0.82);
+    box-shadow: inset 3px 0 0 ${palette.accentGold}, 0 0 12px rgba(${accentGoldRgb}, 0.18);
   }
   .nyp-fate-target-item.is-locked {
     opacity: 0.62;
     cursor: not-allowed;
     border-style: dashed;
   }
-  .nyp-fate-fodder-item.is-plugin-locked {
-    border-color: rgba(${accentJadeRgb}, 0.36);
+  .nyp-fate-target-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0;
+  }
+  .nyp-fate-target-main {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
   .nyp-fate-item-top {
     display: flex;
@@ -2421,122 +2995,516 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     gap: 6px;
     font-size: 12.5px;
     font-weight: 600;
+    min-width: 0;
+  }
+  .nyp-fate-item-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+    color: #EEF2EC;
   }
   .nyp-fate-item-sub {
     font-size: 12px;
-    color: var(--nyp-ink-2);
+    color: #B4C8C3;
     line-height: 1.4;
+    word-break: break-word;
   }
-  .nyp-fate-tag {
+  .nyp-fate-fodder-item {
+    display: flex;
+    align-items: center;
+    min-height: 36px;
+    padding: 5px 9px;
+    border-radius: 7px;
+    border: 1px solid rgba(${accentGoldRgb}, 0.16);
+    background: #0b1816 var(--nyp-img-sub-strip) center / 100% 100% no-repeat;
+    color: #EEF2EC;
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+    min-width: 0;
+    transition: border-color 150ms ease-out, filter 150ms ease-out;
+  }
+  .nyp-fate-fodder-item:hover {
+    border-color: rgba(${accentGoldRgb}, 0.54);
+    filter: brightness(1.07);
+  }
+  .nyp-fate-fodder-item.is-selected {
+    border-color: rgba(${accentGoldRgb}, 0.84);
+    box-shadow: inset 3px 0 0 ${palette.accentGold};
+  }
+  .nyp-fate-fodder-item.is-plugin-locked {
+    border-color: rgba(${accentLustRgb}, 0.44);
+  }
+  .nyp-fate-fodder-row {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+  }
+  .nyp-fate-fodder-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  .nyp-fate-chk {
+    color: ${palette.goldText};
+    font-size: 13px;
+    flex-shrink: 0;
+  }
+  .nyp-fate-fodder-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+    font-weight: 600;
+  }
+  .nyp-fate-fodder-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .nyp-fate-core-lock {
     display: inline-flex;
     align-items: center;
     padding: 1px 6px;
     border-radius: 4px;
     font-size: 12px;
     font-weight: 600;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    background: rgba(255, 255, 255, 0.06);
-    color: var(--nyp-ink-2);
-    font-variant-numeric: tabular-nums;
+    background: rgba(${accentLustRgb}, 0.18);
+    border: 1px solid rgba(${accentLustRgb}, 0.5);
+    color: #FFD9E2;
     white-space: nowrap;
   }
-  .nyp-fate-tag.is-gold {
-    border-color: rgba(${accentGoldRgb}, 0.48);
-    background: rgba(${accentGoldRgb}, 0.14);
-    color: var(--nyp-gold);
+
+  /* 页签三：红鸾心印（境界成算尺 + 绛红合卺牒 + 互斥卡 + 单行立契补录） */
+  .nyp-fate-seal-scale {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    padding: 7px 10px;
+    border-radius: 7px;
+    border: 1px solid rgba(${accentLustRgb}, 0.34);
+    background: linear-gradient(90deg, rgba(44, 17, 25, 0.72), rgba(10, 19, 18, 0.86));
   }
-  .nyp-fate-tag.is-jade {
-    border-color: rgba(${accentJadeRgb}, 0.48);
-    background: rgba(${accentJadeRgb}, 0.14);
-    color: var(--nyp-jade);
+  .nyp-fate-seal-scale-hd {
+    font-family: "Noto Serif SC", "Songti SC", serif;
+    font-size: 12px;
+    font-weight: 700;
+    color: #FFD2DE;
+    white-space: nowrap;
   }
-  .nyp-fate-tag.is-seal {
-    border-color: rgba(${accentFavRgb}, 0.48);
-    background: rgba(${accentFavRgb}, 0.14);
-    color: var(--nyp-fav);
+  .nyp-fate-seal-scale-steps {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    font-size: 12px;
+    color: #B4C8C3;
+    font-variant-numeric: tabular-nums;
+  }
+  .nyp-fate-scale-step {
+    padding: 1px 5px;
+    border-radius: 4px;
+    white-space: nowrap;
+  }
+  .nyp-fate-scale-step.is-active {
+    background: rgba(${accentLustRgb}, 0.24);
+    border: 1px solid rgba(${accentLustRgb}, 0.62);
+    color: #FFE8EE;
+    font-weight: 700;
+  }
+  .nyp-fate-scale-dot {
+    opacity: 0.45;
+  }
+  .nyp-fate-seal-plaque {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(${accentLustRgb}, 0.32);
+    background: #1a1012 var(--nyp-img-mark-plaque) center / 100% 100% no-repeat;
+    color: #EEF2EC;
+    text-align: left;
+    cursor: pointer;
+    min-width: 0;
+    transition: border-color 150ms ease-out, filter 150ms ease-out;
+  }
+  .nyp-fate-seal-plaque:hover {
+    filter: brightness(1.07);
+    border-color: rgba(${accentLustRgb}, 0.66);
+  }
+  .nyp-fate-seal-plaque.is-selected {
+    border-color: rgba(${accentLustRgb}, 0.88);
+    box-shadow: inset 3px 0 0 ${palette.accentLust}, 0 0 12px rgba(${accentLustRgb}, 0.2);
+  }
+  .nyp-fate-seal-plaque-main {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
   }
   .nyp-fate-mutex-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
+    min-width: 0;
   }
   .nyp-fate-mutex-opt {
     display: flex;
     flex-direction: column;
     gap: 4px;
     padding: 9px 10px;
-    border-radius: 6px;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    background: rgba(0, 0, 0, 0.28);
-    color: var(--nyp-ink);
+    border-radius: 7px;
+    border: 1px solid rgba(${accentGoldRgb}, 0.24);
+    background: #0c1817 var(--nyp-img-dc-normal) center / 100% 100% no-repeat;
+    color: #EEF2EC;
     text-align: left;
     cursor: pointer;
     font-size: 12px;
+    min-width: 0;
+    transition: border-color 150ms ease-out, filter 150ms ease-out;
   }
   .nyp-fate-mutex-opt.is-selected {
-    border-color: rgba(${accentFavRgb}, 0.72);
-    background: rgba(${accentFavRgb}, 0.16);
+    border-color: rgba(${accentLustRgb}, 0.82);
+    box-shadow: inset 3px 0 0 ${palette.accentLust};
+    background: #1a1116 var(--nyp-img-mark-plaque) center / 100% 100% no-repeat;
   }
   .nyp-fate-mutex-opt:disabled {
-    opacity: 0.46;
+    opacity: 0.48;
     cursor: not-allowed;
   }
-  .nyp-fate-result-banner {
-    padding: 9px 11px;
-    border-radius: 6px;
-    border: 1px solid rgba(${accentJadeRgb}, 0.42);
-    background: rgba(${accentJadeRgb}, 0.12);
-    color: var(--nyp-ink);
-    font-size: 12.5px;
-    line-height: 1.5;
+  .nyp-fate-seal-cta-wrap {
+    width: 100%;
+    display: flex;
   }
-  .nyp-fate-result-banner.is-warn {
-    border-color: rgba(${accentGoldRgb}, 0.46);
-    background: rgba(${accentGoldRgb}, 0.12);
-  }
-  .nyp-fate-result-banner.is-error {
-    border-color: rgba(232, 131, 120, 0.5);
-    background: rgba(232, 131, 120, 0.14);
-  }
-  .nyp-fate-input-row {
+  .nyp-fate-claim-chips {
     display: flex;
     align-items: center;
     gap: 6px;
     flex-wrap: wrap;
   }
-  .nyp-fate-inp,
-  .nyp-fate-sel {
-    flex: 1 1 130px;
-    min-height: 34px;
-    padding: 5px 9px;
-    border-radius: 5px;
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    background: rgba(0, 0, 0, 0.36);
-    color: var(--nyp-ink);
+  .nyp-fate-claim-chip {
+    min-height: 30px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(${accentLustRgb}, 0.44);
+    background: rgba(${accentLustRgb}, 0.14);
+    color: #FFE4EC;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .nyp-fate-claim-chip:hover {
+    background: rgba(${accentLustRgb}, 0.26);
+  }
+  .nyp-fate-input-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: nowrap;
+    min-width: 0;
+  }
+  .nyp-fate-inp {
+    flex: 1 1 160px;
+    min-width: 0;
+    min-height: 36px;
+    padding: 5px 10px;
+    border-radius: 6px;
+    border: 1px solid rgba(${accentGoldRgb}, 0.34);
+    background: rgba(5, 12, 11, 0.82);
+    color: #EEF2EC;
     font-size: 12.5px;
+    outline: none;
+  }
+  .nyp-fate-sel {
+    flex: 0 1 154px;
+    min-width: 0;
+    min-height: 36px;
+    padding: 5px 8px;
+    border-radius: 6px;
+    border: 1px solid rgba(${accentGoldRgb}, 0.34);
+    background: rgba(5, 12, 11, 0.86);
+    color: #EEF2EC;
+    font-size: 12.5px;
+    outline: none;
+  }
+  .nyp-fate-inp:focus,
+  .nyp-fate-sel:focus {
+    border-color: ${palette.accentGold};
+  }
+  .nyp-fate-btn.is-claim-btn {
+    flex-shrink: 0;
+    min-height: 36px;
+    padding: 5px 14px;
+    white-space: nowrap;
   }
   .nyp-fate-empty {
     padding: 12px;
-    border-radius: 6px;
-    border: 1px dashed rgba(255, 255, 255, 0.14);
+    border-radius: 7px;
+    border: 1px dashed rgba(${accentGoldRgb}, 0.24);
     text-align: center;
     font-size: 12px;
-    color: var(--nyp-ink-2);
+    color: #B4C8C3;
+  }
+
+  /* ==================== 手机端物理隔离规则（兼容 255px-360px 极窄视口 · 零毛玻璃 · 零裸媒体查询） ==================== */
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-stele-grid,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-stele-grid {
+    gap: 4px;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-stele-desk,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-stele-desk {
+    display: none;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-stele-mob,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-stele-mob {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 6px 2px;
+    text-align: center;
+    min-width: 0;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-stele-m-name,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-stele-m-name {
+    font-family: "Noto Serif SC", "Songti SC", serif;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #F6E3B4;
+    line-height: 1.2;
+    white-space: nowrap;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-stele.is-hard .nyp-fate-stele-m-name,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-stele.is-hard .nyp-fate-stele-m-name {
+    color: #FFD6E0;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-stele-m-rate,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-stele-m-rate {
+    font-size: 12px;
+    color: #C7D8D3;
+    line-height: 1.2;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-stele-m-state,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-stele-m-state {
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.2;
+    white-space: nowrap;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-stele-m-state.is-current,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-stele-m-state.is-current {
+    color: ${palette.goldText};
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-stele-m-state.is-up,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-stele-m-state.is-up {
+    color: ${palette.accentFav};
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-stele-m-state.is-passed,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-stele-m-state.is-passed {
+    color: #8CA29D;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-stele-mob-rule,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-stele-mob-rule {
+    display: block;
+    font-size: 12px;
+    color: #B4C8C3;
+    text-align: center;
+    padding: 3px 6px;
+    border-radius: 5px;
+    background: rgba(6, 14, 13, 0.72);
+    border: 1px solid rgba(${accentGoldRgb}, 0.16);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* 手机端三页签上下双行居中叠放（255px 每列 ~72px 绝不折成单字竖条） */
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-tabs,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-tabs {
+    gap: 4px;
+    padding-bottom: 5px;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-tab,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-tab {
+    flex-direction: column;
+    gap: 1px;
+    padding: 5px 2px;
+    min-height: 44px;
+    font-size: 12px;
+    line-height: 1.2;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-tab-num,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-tab-num,
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-tab-paren,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-tab-paren {
+    display: none;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-tab-main,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-tab-main {
+    font-size: 12px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-tab-count,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-tab-count,
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-tab-count.is-mob-only,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-tab-count.is-mob-only {
+    display: block;
+    font-size: 12px;
+    line-height: 1.18;
+    white-space: nowrap;
+  }
+
+  /* 手机端破境问道、乾坤淬命顶置八卦盘 + 双段切换、红鸾心印自适应折叠 */
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-card,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-card {
+    padding: 8px 9px;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-draw-btns,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-draw-btns {
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-draw-btns .nyp-fate-btn,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-draw-btns .nyp-fate-btn {
+    width: 100%;
   }
   .nyp-hud-scroll.is-mobile-mode .nyp-fate-choice-grid,
   .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-choice-grid,
-  .nyp-hud-scroll.is-mobile-mode .nyp-fate-grid2,
-  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-grid2,
   .nyp-hud-scroll.is-mobile-mode .nyp-fate-mutex-grid,
   .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-mutex-grid {
     grid-template-columns: 1fr;
   }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-furnace-layout,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-furnace-layout {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-col-core,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-col-core {
+    order: 1;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-mob-furnace-switch,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-mob-furnace-switch {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px;
+    order: 2;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-seg-btn,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-seg-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1px;
+    min-height: 44px;
+    padding: 5px 6px;
+    border-radius: 7px;
+    border: 1px solid rgba(${accentGoldRgb}, 0.24);
+    background: rgba(8, 18, 16, 0.8);
+    color: #B7C8C4;
+    font-size: 12px;
+    cursor: pointer;
+    min-width: 0;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-seg-btn.is-active,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-seg-btn.is-active {
+    border-color: rgba(${accentGoldRgb}, 0.72);
+    background: rgba(${accentGoldRgb}, 0.16);
+    color: ${palette.goldText};
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-seg-title,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-seg-title {
+    font-family: "Noto Serif SC", "Songti SC", serif;
+    font-size: 12px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-seg-sub,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-seg-sub {
+    font-size: 12px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-col-target,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-col-target {
+    order: 3;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-col-fodder,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-col-fodder {
+    order: 4;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-furnace-layout[data-mobile-pane="target"] .nyp-fate-col-fodder,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-furnace-layout[data-mobile-pane="target"] .nyp-fate-col-fodder {
+    display: none;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-furnace-layout[data-mobile-pane="fodder"] .nyp-fate-col-target,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-furnace-layout[data-mobile-pane="fodder"] .nyp-fate-col-target {
+    display: none;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-core-top,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-core-top {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-bagua-dial,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-bagua-dial {
+    width: 112px;
+    height: 112px;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-bagua-pct,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-bagua-pct {
+    font-size: 17px;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-core-meta,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-core-meta {
+    flex: 1 1 130px;
+    min-width: 0;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-list,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-list {
+    max-height: 220px;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-input-row,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-input-row {
+    flex-wrap: wrap;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-inp,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-inp,
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-sel,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-sel {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-fate-btn.is-claim-btn,
+  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-btn.is-claim-btn {
+    width: 100%;
+  }
   .nyp-hud-scroll.is-mobile-mode .nyp-fate-btn,
   .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-btn,
-  .nyp-hud-scroll.is-mobile-mode .nyp-fate-diff-btn,
-  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-diff-btn,
-  .nyp-hud-scroll.is-mobile-mode .nyp-fate-tab,
-  .nyp-widget-submodal-mask.is-mobile-mode .nyp-fate-tab,
   .nyp-wrap.is-mobile-mode .nyp-fate-open-btn {
     min-height: 40px;
   }
