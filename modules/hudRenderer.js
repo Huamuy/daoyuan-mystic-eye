@@ -5262,7 +5262,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         (uiMem.leftL1PresenceFilter === 'present' && presenceKind !== 'present') ||
         (uiMem.leftL1PresenceFilter === 'away' && presenceKind !== 'away');
 
-      l1CharRowsHtml.push(`<button type="button" class="nyp-char-row${hasRealArt ? '' : ' is-no-art'}${hideByPresence ? ' is-presence-hidden' : ''}" data-char-key="${escapeHtml(c.key)}" data-char-name="${escapeHtml(c.name)}" data-presence="${presenceKind}" aria-label="${escapeHtml(c.name)} · ${escapeHtml(c.rolePlain)}">
+      const isGoldFocus = Boolean(c.isDaolv || isActChar || (typeof c.bondVal === 'number' && c.bondVal >= 85));
+      l1CharRowsHtml.push(`<button type="button" class="nyp-char-row${hasRealArt ? '' : ' is-no-art'}${isGoldFocus ? ' is-gold-card' : ''}${hideByPresence ? ' is-presence-hidden' : ''}" data-char-key="${escapeHtml(c.key)}" data-char-name="${escapeHtml(c.name)}" data-presence="${presenceKind}" aria-label="${escapeHtml(c.name)} · ${escapeHtml(c.rolePlain)}">
         <div class="nyp-char-art-box">${
           hasRealArt
             ? `<img class="nyp-char-art-img" src="${escapeHtml(pInfo.url)}" data-fallback-src="${escapeHtml(pInfo.fallbackUrl)}" data-char-name="${escapeHtml(c.name)}" alt="${escapeHtml(c.name)}" decoding="async" referrerpolicy="no-referrer"><div class="nyp-char-art-mask"></div>`
@@ -5270,7 +5271,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         }</div>
         <div class="nyp-char-row-top">
           <div class="nyp-char-id-line">
-            <span class="nyp-seal" title="${escapeHtml(c.name)} · ${escapeHtml(c.rolePlain)}">${escapeHtml(sealChar)}</span>
+            <span class="nyp-seal${isGoldFocus ? ' is-gold-seal' : ''}" title="${escapeHtml(c.name)} · ${escapeHtml(c.rolePlain)}">${escapeHtml(sealChar)}</span>
             <span class="nyp-char-row-name" title="${escapeHtml(c.name)}">${escapeHtml(c.name)}</span>
             <span class="nyp-char-role" title="${escapeHtml(c.name)} · ${escapeHtml(c.rolePlain)}">${escapeHtml(c.rolePlain)}</span>
           </div>
@@ -5662,7 +5663,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           <div class="nyp-hud-row2" title="${escapeHtml(`${compactMobileFloor} · ${metaTitlePlain}`)}"><span class="nyp-hud-floor-tag is-row2-floor" data-no-drag="1" title="已自动锁定最新有效楼层状态">${escapeHtml(compactMobileFloor)}</span><span class="nyp-meta-sep">·</span>${metaSegmentsHtml}</div>
         </div>`
       : `<div class="nyp-hud-bar is-desktop-bar" data-role="hud-drag-bar">
-          <div class="nyp-hud-title"><span class="nyp-hud-title-brand">◈ 道渊·魔眼视界</span><span class="nyp-hud-meta" title="${escapeHtml(metaTitlePlain)}">${metaSegmentsHtml}</span></div>
+          <div class="nyp-hud-title"><span class="nyp-hud-title-brand">道渊·魔眼视界</span><span class="nyp-hud-meta" title="${escapeHtml(metaTitlePlain)}">${metaSegmentsHtml}</span></div>
           <div class="nyp-hud-ops">
             <span class="nyp-hud-floor-tag" data-no-drag="1" title="已自动锁定最新有效楼层状态">${escapeHtml(floorTag)}</span>
             ${outputModeBtnHtml}
@@ -5731,6 +5732,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                       <button type="button" class="nyp-vrail-btn" data-rail-dir="down" title="向下滚动">▼</button>
                     </div>
                     <div class="nyp-left-l1-wrap" data-visible-chars="${initialVisibleCharsAttr}">${leftEmptyHtml}</div>
+                    <div class="nyp-left-l1-mist" aria-hidden="true"></div>
                   </div>
                   <div class="nyp-layer-l2 is-left-l2" data-nyp-hydrated="0">
                     <template class="nyp-l2-tpl" data-nyp-tpl="left">
@@ -5757,13 +5759,28 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                       </div>
                       <div class="nyp-user-l1-fade" aria-hidden="true"></div>
                       <div class="nyp-user-l1-badge-top"><span>✦ 生效气运 ${activeQiyun.length} 项</span></div>
+                      <div class="nyp-user-vname" aria-hidden="true">
+                        <span class="nyp-user-vname-txt">${escapeHtml(heroName)}</span>
+                        <span class="nyp-user-vname-stamp">${escapeHtml(extractSealChar(heroName, '道'))}</span>
+                      </div>
                       <div class="nyp-user-l1-summary">
-                        <div class="nyp-user-sum-head">
-                          <span class="nyp-user-sum-title">道躯法相 · ${escapeHtml(heroName)}</span>
-                          <span class="nyp-user-sum-dc">${dcChunksHtml}</span>
-                        </div>
-                        <div class="nyp-user-sum-metrics">
-                          ${summaryMetrics.map((m) => `<span class="nyp-metric-item">${escapeHtml(m)}</span>`).join('')}
+                        <div class="nyp-user-sum-glass">
+                          <div class="nyp-user-sum-head">
+                            <div class="nyp-user-sum-id">
+                              <span class="nyp-user-sum-seal is-gold-seal" aria-hidden="true">${escapeHtml(extractSealChar(heroName, '道'))}</span>
+                              <div class="nyp-user-sum-titles">
+                                <span class="nyp-user-sum-title">道躯法相 · ${escapeHtml(heroName)}</span>
+                                <span class="nyp-user-sum-sub">${escapeHtml(heroRealmShort)}</span>
+                              </div>
+                            </div>
+                            <span class="nyp-user-sum-dc">${dcChunksHtml}</span>
+                          </div>
+                          <div class="nyp-user-sum-lower">
+                            <div class="nyp-user-sum-metrics">
+                              ${summaryMetrics.map((m) => `<span class="nyp-metric-item">${escapeHtml(m)}</span>`).join('')}
+                            </div>
+                            <span class="nyp-user-l1-cta" aria-hidden="true">详单</span>
+                          </div>
                         </div>
                       </div>
                     </div>
