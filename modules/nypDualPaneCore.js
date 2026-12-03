@@ -454,7 +454,7 @@ export function renderCharStarOrbitInstrument(opts, esc = escapeNypHtml) {
 
 export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
   const gold = '#F4D795';
-  const jade = '#6BE8CF';
+  const jade = '#6FE8CD';
   const hd = opts.heavenlyDao || null;
   const baseDc = Number.isFinite(hd?.baseDc) ? hd.baseDc : (Number(opts.baseDc) || 0);
   const manualBonus = Number.isFinite(hd?.manualBonus) ? hd.manualBonus : 0;
@@ -492,10 +492,10 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
       ? Math.min(0.90, Math.max(0.22, Math.sqrt(rawCrossDelta / 55)))
       : 0.18;
 
-  const cx = 124;
-  const cy = 69;
-  const rMax = 31;
-  const refR = +(rMax * 0.52).toFixed(1);
+  const cx = 114;
+  const cy = 104;
+  const rMax = 23;
+  const refR = 17.5;
   const topY = +(cy - powerNorm * rMax).toFixed(1);
   const rightX = +(cx + slotNorm * rMax).toFixed(1);
   const bottomY = +(cy + cultNorm * rMax).toFixed(1);
@@ -561,95 +561,113 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
         </div>
       </div>
       <div class="nyp-astrolabe-svg-wrap" title="四维天道星盘：${esc(powerStr)} · ${esc(slotStr)} · ${esc(cultStr)} · ${esc(antiLabel)}">
-        <svg class="nyp-astrolabe-svg" viewBox="0 0 248 138" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+        <svg class="nyp-astrolabe-svg" viewBox="0 0 228 208" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
           <defs>
             <radialGradient id="${idPfx}-sky" cx="50%" cy="50%" r="52%">
-              <stop offset="0%" stop-color="#0B1328" stop-opacity="0.88"/>
-              <stop offset="62%" stop-color="#0A1224" stop-opacity="0.54"/>
-              <stop offset="100%" stop-color="#080E1A" stop-opacity="0"/>
+              <stop offset="0%" stop-color="#091126" stop-opacity="0.90"/>
+              <stop offset="60%" stop-color="#081022" stop-opacity="0.54"/>
+              <stop offset="100%" stop-color="#070C18" stop-opacity="0"/>
             </radialGradient>
-            <linearGradient id="${idPfx}-c-outer" x1="12%" y1="10%" x2="88%" y2="90%">
-              <stop offset="0%" stop-color="#FFF2C4" stop-opacity="0.44"/>
-              <stop offset="38%" stop-color="#E8BF6E" stop-opacity="0.22"/>
-              <stop offset="72%" stop-color="#B98D46" stop-opacity="0.08"/>
-              <stop offset="100%" stop-color="#E2C285" stop-opacity="0.02"/>
+            <linearGradient id="${idPfx}-c-halo" x1="10%" y1="8%" x2="88%" y2="92%">
+              <stop offset="0%" stop-color="#FFFBE6" stop-opacity="0.96"/>
+              <stop offset="38%" stop-color="#F6D080" stop-opacity="0.74"/>
+              <stop offset="72%" stop-color="#DEA952" stop-opacity="0.56"/>
+              <stop offset="100%" stop-color="#D09A44" stop-opacity="0.48"/>
             </linearGradient>
-            <linearGradient id="${idPfx}-c-mid" x1="10%" y1="8%" x2="88%" y2="92%">
-              <stop offset="0%" stop-color="#FFF7DC" stop-opacity="0.98"/>
-              <stop offset="34%" stop-color="#F2C978" stop-opacity="0.88"/>
-              <stop offset="68%" stop-color="#C79A52" stop-opacity="0.34"/>
-              <stop offset="100%" stop-color="#E2C285" stop-opacity="0.09"/>
+            <linearGradient id="${idPfx}-c-core" x1="12%" y1="10%" x2="86%" y2="90%">
+              <stop offset="0%" stop-color="#FFFFFF" stop-opacity="1"/>
+              <stop offset="26%" stop-color="#FFF0C2" stop-opacity="0.99"/>
+              <stop offset="64%" stop-color="#EBC06E" stop-opacity="0.90"/>
+              <stop offset="100%" stop-color="#DDA954" stop-opacity="0.80"/>
             </linearGradient>
-            <linearGradient id="${idPfx}-c-arc" x1="12%" y1="10%" x2="72%" y2="66%">
-              <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.96"/>
-              <stop offset="46%" stop-color="#FFE9B0" stop-opacity="0.72"/>
-              <stop offset="100%" stop-color="#F2C978" stop-opacity="0"/>
+            <linearGradient id="${idPfx}-c-arc" x1="10%" y1="14%" x2="72%" y2="48%">
+              <stop offset="0%" stop-color="#FFFFFF" stop-opacity="1"/>
+              <stop offset="48%" stop-color="#FFF4CE" stop-opacity="0.84"/>
+              <stop offset="100%" stop-color="#F6D080" stop-opacity="0"/>
             </linearGradient>
-            <radialGradient id="${idPfx}-ziwei" cx="50%" cy="46%" r="58%">
-              <stop offset="0%" stop-color="#1A2046" stop-opacity="0.96"/>
-              <stop offset="62%" stop-color="#232D66" stop-opacity="0.92"/>
-              <stop offset="100%" stop-color="#35418C" stop-opacity="0.84"/>
+            <radialGradient id="${idPfx}-ziwei" cx="50%" cy="50%" r="54%">
+              <stop offset="0%" stop-color="#0D1229" stop-opacity="0.97"/>
+              <stop offset="46%" stop-color="#141D44" stop-opacity="0.96"/>
+              <stop offset="76%" stop-color="#29358A" stop-opacity="0.93"/>
+              <stop offset="93%" stop-color="#5260D8" stop-opacity="0.92"/>
+              <stop offset="100%" stop-color="#8C9AFF" stop-opacity="0.95"/>
             </radialGradient>
             <linearGradient id="${idPfx}-radar" x1="18%" y1="10%" x2="82%" y2="90%">
-              <stop offset="0%" stop-color="#FCE7AE" stop-opacity="0.38"/>
-              <stop offset="56%" stop-color="#E2C285" stop-opacity="0.22"/>
-              <stop offset="100%" stop-color="#6BE8CF" stop-opacity="0.18"/>
+              <stop offset="0%" stop-color="#FCE9B6" stop-opacity="0.36"/>
+              <stop offset="54%" stop-color="#E2C285" stop-opacity="0.22"/>
+              <stop offset="100%" stop-color="#6FE8CD" stop-opacity="0.20"/>
             </linearGradient>
           </defs>
           <g class="nyp-astro-l1-outer">
-            <ellipse cx="${cx}" cy="${cy}" rx="86" ry="66" fill="url(#${idPfx}-sky)"/>
-            <circle cx="${cx}" cy="${cy}" r="61" fill="none" stroke="rgba(226,194,133,0.24)" stroke-width="0.75" stroke-dasharray="2 3"/>
-            <circle cx="${cx}" cy="${cy}" r="58.2" fill="none" stroke="rgba(226,194,133,0.16)" stroke-width="0.6"/>
-            <line x1="${cx}" y1="3" x2="${cx}" y2="11" stroke="rgba(244,215,149,0.58)" stroke-width="0.9"/>
-            <line x1="${cx}" y1="127" x2="${cx}" y2="135" stroke="rgba(244,215,149,0.58)" stroke-width="0.9"/>
-            <line x1="52" y1="${cy}" x2="62" y2="${cy}" stroke="rgba(244,215,149,0.52)" stroke-width="0.9"/>
-            <line x1="186" y1="${cy}" x2="196" y2="${cy}" stroke="rgba(244,215,149,0.52)" stroke-width="0.9"/>
-            <path class="nyp-astro-star is-s1" d="M54 18 L55.4 21.6 L59 23 L55.4 24.4 L54 28 L52.6 24.4 L49 23 L52.6 21.6 Z" fill="#F6E3B4"/>
-            <path class="nyp-astro-star is-s2" d="M196 20 L197.1 22.9 L200 24 L197.1 25.1 L196 28 L194.9 25.1 L192 24 L194.9 22.9 Z" fill="#E8C988"/>
-            <path class="nyp-astro-star is-s3" d="M50 110 L51.1 112.9 L54 114 L51.1 115.1 L50 118 L48.9 115.1 L46 114 L48.9 112.9 Z" fill="#7CECD6"/>
-            <path class="nyp-astro-star is-s4" d="M194 109 L195.4 112.6 L199 114 L195.4 115.4 L194 119 L192.6 115.4 L189 114 L192.6 112.6 Z" fill="#F6E3B4"/>
+            <circle cx="${cx}" cy="${cy}" r="92" fill="url(#${idPfx}-sky)"/>
+            <circle cx="${cx}" cy="${cy}" r="94" fill="none" stroke="rgba(226,194,133,0.32)" stroke-width="0.65"/>
+            <circle cx="${cx}" cy="${cy}" r="86" fill="none" stroke="rgba(226,194,133,0.13)" stroke-width="0.5"/>
+            <line x1="${cx}" y1="2" x2="${cx}" y2="34" stroke="rgba(244,215,149,0.54)" stroke-width="0.75"/>
+            <line x1="${cx}" y1="174" x2="${cx}" y2="206" stroke="rgba(244,215,149,0.54)" stroke-width="0.75"/>
+            <line x1="6" y1="${cy}" x2="44" y2="${cy}" stroke="rgba(244,215,149,0.50)" stroke-width="0.75"/>
+            <line x1="184" y1="${cy}" x2="222" y2="${cy}" stroke="rgba(244,215,149,0.50)" stroke-width="0.75"/>
+            <path class="nyp-astro-star is-s1" d="M114 5.8 L115.2 9.0 L118.4 10 L115.2 11.0 L114 14.2 L112.8 11.0 L109.6 10 L112.8 9.0 Z" fill="#FFF3C8"/>
+            <path class="nyp-astro-star is-s2" d="M208 100.0 L209.1 103.0 L212.2 104 L209.1 105.0 L208 108.0 L206.9 105.0 L203.8 104 L206.9 103.0 Z" fill="#F6E3B4"/>
+            <path class="nyp-astro-star is-s3" d="M114 193.8 L115.2 197.0 L118.4 198 L115.2 199.0 L114 202.2 L112.8 199.0 L109.6 198 L112.8 197.0 Z" fill="#F6E3B4"/>
+            <path class="nyp-astro-star is-s4" d="M20 100.0 L21.1 103.0 L24.2 104 L21.1 105.0 L20 108.0 L18.9 105.0 L15.8 104 L18.9 103.0 Z" fill="#7CECD6"/>
+            <circle cx="48" cy="38" r="1.25" fill="#F6E3B4" opacity="0.76"/>
+            <circle cx="180" cy="38" r="1.15" fill="#E8C988" opacity="0.68"/>
+            <circle cx="180" cy="170" r="1.15" fill="#F6E3B4" opacity="0.64"/>
+            <circle cx="48" cy="170" r="1.15" fill="#6FE8CD" opacity="0.68"/>
           </g>
           <g class="nyp-astro-l2-orbits">
-            <g transform="translate(${cx} ${cy}) rotate(-24) scale(1 0.50)">
+            <g transform="translate(${cx} ${cy}) rotate(-24) scale(1 0.56)">
               <g class="nyp-astro-orbit-spin is-orbit-a">
-                <circle cx="0" cy="0" r="76" fill="none" stroke="rgba(236,204,142,0.36)" stroke-width="0.85" vector-effect="non-scaling-stroke"/>
-                <circle cx="76" cy="0" r="2.2" fill="#FFF3C8" opacity="0.92"/>
-                <circle cx="-76" cy="0" r="1.4" fill="#E2C285" opacity="0.68"/>
+                <circle cx="0" cy="0" r="88" fill="none" stroke="rgba(236,204,142,0.34)" stroke-width="0.6" vector-effect="non-scaling-stroke"/>
+                <circle cx="88" cy="0" r="2.1" fill="#FFF3C8" opacity="0.92"/>
+                <circle cx="-88" cy="0" r="1.4" fill="#E2C285" opacity="0.68"/>
               </g>
             </g>
-            <g transform="translate(${cx} ${cy}) rotate(26) scale(1 0.46)">
+            <g transform="translate(${cx} ${cy}) rotate(28) scale(1 0.56)">
               <g class="nyp-astro-orbit-spin is-orbit-b">
-                <circle cx="0" cy="0" r="82" fill="none" stroke="rgba(218,186,126,0.26)" stroke-width="0.75" stroke-dasharray="3 2.5" vector-effect="non-scaling-stroke"/>
-                <circle cx="-82" cy="0" r="2.0" fill="#F6E3B4" opacity="0.88"/>
-                <circle cx="41" cy="71" r="1.3" fill="#6BE8CF" opacity="0.65"/>
+                <circle cx="0" cy="0" r="91" fill="none" stroke="rgba(226,194,133,0.26)" stroke-width="0.6" vector-effect="non-scaling-stroke"/>
+                <circle cx="-91" cy="0" r="1.9" fill="#F6E3B4" opacity="0.88"/>
+                <circle cx="45.5" cy="78.8" r="1.4" fill="#6FE8CD" opacity="0.72"/>
               </g>
             </g>
           </g>
           <g class="nyp-astro-l3-corona nyp-astro-corona-group">
-            <circle cx="${cx}" cy="${cy}" r="52" fill="none" stroke="url(#${idPfx}-c-outer)" stroke-width="7.2"/>
-            <circle cx="${cx}" cy="${cy}" r="52" fill="none" stroke="url(#${idPfx}-c-mid)" stroke-width="2.3"/>
-            <path d="M 74.3 79.6 A 50.8 50.8 0 0 1 143.0 21.9" fill="none" stroke="url(#${idPfx}-c-arc)" stroke-width="1.35" stroke-linecap="round"/>
-            <circle cx="88.1" cy="33.1" r="1.8" fill="#FFFDF2" opacity="0.94"/>
+            <circle cx="${cx}" cy="${cy}" r="68" fill="none" stroke="url(#${idPfx}-c-halo)" stroke-width="24" opacity="0.14"/>
+            <circle cx="${cx}" cy="${cy}" r="68" fill="none" stroke="url(#${idPfx}-c-halo)" stroke-width="14" opacity="0.28"/>
+            <circle cx="${cx}" cy="${cy}" r="68" fill="none" stroke="url(#${idPfx}-c-core)" stroke-width="7.2" opacity="0.54"/>
+            <circle cx="${cx}" cy="${cy}" r="68" fill="none" stroke="url(#${idPfx}-c-core)" stroke-width="3.2"/>
+            <path d="M 49.3 125.0 A 68 68 0 0 1 148.0 45.1" fill="none" stroke="url(#${idPfx}-c-arc)" stroke-width="1.8" stroke-linecap="round"/>
+            <circle cx="65.9" cy="55.9" r="2.2" fill="#FFFFFF" opacity="0.98"/>
           </g>
           <g class="nyp-astro-l4-ziwei">
-            <polygon class="nyp-astro-ziwei-bg" points="${cx},19 174,${cy} ${cx},119 74,${cy}" fill="url(#${idPfx}-ziwei)" stroke="#5C67D6" stroke-width="1.15" stroke-linejoin="round"/>
-            <polygon points="${cx},23 170,${cy} ${cx},115 78,${cy}" fill="none" stroke="rgba(136,152,246,0.22)" stroke-width="0.6" stroke-linejoin="round"/>
-            <line x1="${cx}" y1="22" x2="${cx}" y2="116" stroke="rgba(226,194,133,0.26)" stroke-width="0.7"/>
-            <line x1="77" y1="${cy}" x2="171" y2="${cy}" stroke="rgba(226,194,133,0.26)" stroke-width="0.7"/>
-            <circle cx="${cx}" cy="${cy}" r="${rMax}" fill="none" stroke="rgba(226,194,133,0.22)" stroke-width="0.65" stroke-dasharray="2 2.5"/>
-            <polygon class="nyp-astro-ref-diamond" points="${cx},${+(cy - refR).toFixed(1)} ${+(cx + refR).toFixed(1)},${cy} ${cx},${+(cy + refR).toFixed(1)} ${+(cx - refR).toFixed(1)},${cy}" fill="rgba(92,103,214,0.14)" stroke="rgba(246,227,180,0.44)" stroke-width="0.8" stroke-linejoin="round"/>
+            <polygon class="nyp-astro-ziwei-bg" points="${cx},34.5 183.5,${cy} ${cx},173.5 44.5,${cy}" fill="url(#${idPfx}-ziwei)" stroke="#7684F4" stroke-width="1.35" stroke-linejoin="round"/>
+            <polygon points="${cx},34.5 123,51 ${cx},47 105,51" fill="#8C9AFF" opacity="0.48"/>
+            <polygon points="183.5,${cy} 167,113 171,${cy} 167,95" fill="#8C9AFF" opacity="0.44"/>
+            <polygon points="${cx},173.5 123,157 ${cx},161 105,157" fill="#8C9AFF" opacity="0.46"/>
+            <polygon points="44.5,${cy} 61,113 57,${cy} 61,95" fill="#8C9AFF" opacity="0.44"/>
+            <polygon points="${cx},38.5 179.5,${cy} ${cx},169.5 48.5,${cy}" fill="none" stroke="rgba(140,154,255,0.28)" stroke-width="0.65" stroke-linejoin="round"/>
           </g>
           <g class="nyp-astro-l5-data">
+            <circle class="nyp-astro-inner-ring" cx="${cx}" cy="${cy}" r="56" fill="none" stroke="rgba(232,202,140,0.34)" stroke-width="0.65"/>
+            <circle class="nyp-astro-inner-ring" cx="${cx}" cy="${cy}" r="45" fill="none" stroke="rgba(226,194,133,0.26)" stroke-width="0.55"/>
+            <circle cx="74.4" cy="64.4" r="1.15" fill="#F6E3B4" opacity="0.72"/>
+            <circle cx="153.6" cy="64.4" r="1.15" fill="#F6E3B4" opacity="0.72"/>
+            <circle cx="153.6" cy="143.6" r="1.15" fill="#F6E3B4" opacity="0.68"/>
+            <circle cx="74.4" cy="143.6" r="1.15" fill="#6FE8CD" opacity="0.68"/>
+            <line x1="${cx}" y1="39" x2="${cx}" y2="169" stroke="rgba(226,194,133,0.24)" stroke-width="0.65"/>
+            <line x1="49" y1="${cy}" x2="179" y2="${cy}" stroke="rgba(226,194,133,0.24)" stroke-width="0.65"/>
+            <circle cx="${cx}" cy="${cy}" r="${rMax}" fill="none" stroke="rgba(226,194,133,0.26)" stroke-width="0.6"/>
+            <polygon class="nyp-astro-ref-diamond" points="${cx},${+(cy - refR).toFixed(1)} ${+(cx + refR).toFixed(1)},${cy} ${cx},${+(cy + refR).toFixed(1)} ${+(cx - refR).toFixed(1)},${cy}" fill="rgba(92,103,214,0.16)" stroke="rgba(246,227,180,0.40)" stroke-width="0.7" stroke-linejoin="round"/>
             <polygon class="nyp-astro-data-poly" points="${cx},${topY} ${rightX},${cy} ${cx},${bottomY} ${leftX},${cy}" fill="url(#${idPfx}-radar)" stroke="${gold}" stroke-width="1.45" stroke-linejoin="round"/>
-            <circle cx="${cx}" cy="${topY}" r="3.6" fill="${gold}" opacity="0.26"/>
-            <circle cx="${rightX}" cy="${cy}" r="3.6" fill="${gold}" opacity="0.26"/>
-            <circle cx="${cx}" cy="${bottomY}" r="3.6" fill="${jade}" opacity="0.26"/>
-            <circle cx="${leftX}" cy="${cy}" r="3.6" fill="${jade}" opacity="0.26"/>
-            <circle cx="${cx}" cy="${topY}" r="2.2" fill="#FFF3C8" stroke="#141B38" stroke-width="0.65"/>
-            <circle cx="${rightX}" cy="${cy}" r="2.2" fill="#FFF3C8" stroke="#141B38" stroke-width="0.65"/>
-            <circle cx="${cx}" cy="${bottomY}" r="2.2" fill="${jade}" stroke="#141B38" stroke-width="0.65"/>
-            <circle cx="${leftX}" cy="${cy}" r="2.2" fill="${jade}" stroke="#141B38" stroke-width="0.65"/>
-            <circle cx="${cx}" cy="${cy}" r="2.0" fill="#FFF5D4"/>
+            <circle cx="${cx}" cy="${topY}" r="3.2" fill="${gold}" opacity="0.26"/>
+            <circle cx="${rightX}" cy="${cy}" r="3.2" fill="${gold}" opacity="0.26"/>
+            <circle cx="${cx}" cy="${bottomY}" r="3.2" fill="${jade}" opacity="0.26"/>
+            <circle cx="${leftX}" cy="${cy}" r="3.2" fill="${jade}" opacity="0.26"/>
+            <circle cx="${cx}" cy="${topY}" r="2.0" fill="#FFF3C8" stroke="#141B38" stroke-width="0.65"/>
+            <circle cx="${rightX}" cy="${cy}" r="2.0" fill="#FFF3C8" stroke="#141B38" stroke-width="0.65"/>
+            <circle cx="${cx}" cy="${bottomY}" r="2.0" fill="${jade}" stroke="#141B38" stroke-width="0.65"/>
+            <circle cx="${leftX}" cy="${cy}" r="2.0" fill="${jade}" stroke="#141B38" stroke-width="0.65"/>
+            <circle cx="${cx}" cy="${cy}" r="1.9" fill="#FFF5D4"/>
           </g>
         </svg>
         <span class="nyp-astro-plaque is-top">${esc(powerStr)}</span>
