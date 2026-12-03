@@ -343,15 +343,20 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
   const maxMultDisplay = Number.isInteger(maxMultVal) ? String(maxMultVal) : String(Number(maxMultVal.toFixed(1)));
   const activeCountNum = Math.max(0, Math.round(Number(opts.activeCount) || 0));
 
-  const powerNorm = Math.min(1, Math.max(0.24, (maxCapEffectiveDc + 8) / 115));
+  const powerNorm = Math.min(1, Math.max(0.22, Math.sqrt(Math.max(0.02, (maxCapEffectiveDc + 2) / 140))));
   const slotRatio = ((normalExternalBonus / 3) * 0.5 + (fortuneSlotBonus > 0 ? 0.5 : 0));
-  const slotNorm = Math.min(1, Math.max(0.24, 0.24 + slotRatio * 0.72));
-  const cultNorm = Math.min(1, Math.max(0.22, (Math.max(0, opts.cultivationPct || 0) + activeCountNum * 8) / 160));
-  const antiNorm = opts.ignoreSuppression ? 0.96 : (opts.crossRealmDelta || 0) > 0 ? Math.min(0.88, Math.max(0.32, (opts.crossRealmDelta || 0) / 60)) : 0.28;
+  const slotNorm = Math.min(1, Math.max(0.20, 0.20 + slotRatio * 0.78));
+  const cultNorm = Math.min(1, Math.max(0.18, Math.sqrt(Math.max(0.02, (Math.max(0, opts.cultivationPct || 0) + activeCountNum * 6) / 220))));
+  const antiNorm = opts.ignoreSuppression
+    ? 0.96
+    : (opts.crossRealmDelta || 0) > 0
+      ? Math.min(0.90, Math.max(0.22, Math.sqrt((opts.crossRealmDelta || 0) / 55)))
+      : 0.18;
 
-  const cx = 118;
+  const cx = 124;
   const cy = 69;
   const rMax = 31;
+  const refR = +(rMax * 0.52).toFixed(1);
   const topY = +(cy - powerNorm * rMax).toFixed(1);
   const rightX = +(cx + slotNorm * rMax).toFixed(1);
   const bottomY = +(cy + cultNorm * rMax).toFixed(1);
@@ -370,14 +375,10 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
 
   const formulaParts = [
     `<span class="nyp-hd-fpart"><em>境界</em><b>${baseDc}</b></span>`,
-    `<span class="nyp-hd-fop">+</span>`,
-    `<span class="nyp-hd-fpart"><em>功法</em><b>${manualBonus}</b></span>`,
-    `<span class="nyp-hd-fop">+</span>`,
-    `<span class="nyp-hd-fpart"><em>灵根</em><b>${spiritRootBonus}</b></span>`,
-    `<span class="nyp-hd-fop">+</span>`,
-    `<span class="nyp-hd-fpart"><em>外物</em><b>${normalExternalBonus}/3</b></span>`,
-    `<span class="nyp-hd-fop">+</span>`,
-    `<span class="nyp-hd-fpart is-slot"><em>气运槽</em><b>+${fortuneSlotBonus}</b></span>`,
+    `<span class="nyp-hd-fgroup"><span class="nyp-hd-fop">+</span><span class="nyp-hd-fpart"><em>功法</em><b>${manualBonus}</b></span></span>`,
+    `<span class="nyp-hd-fgroup"><span class="nyp-hd-fop">+</span><span class="nyp-hd-fpart"><em>灵根</em><b>${spiritRootBonus}</b></span></span>`,
+    `<span class="nyp-hd-fgroup"><span class="nyp-hd-fop">+</span><span class="nyp-hd-fpart"><em>外物</em><b>${normalExternalBonus}/3</b></span></span>`,
+    `<span class="nyp-hd-fgroup"><span class="nyp-hd-fop">+</span><span class="nyp-hd-fpart is-slot"><em>气运槽</em><b>+${fortuneSlotBonus}</b></span></span>`,
   ].join('');
 
   const burstNotes = [
@@ -411,16 +412,17 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
       </div>
       <div class="nyp-astrolabe-svg-wrap" title="四维天道星盘：${esc(powerStr)} · ${esc(slotStr)} · ${esc(cultStr)} · ${esc(antiLabel)}">
         <svg class="nyp-astrolabe-svg" viewBox="0 0 248 138" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
-          <polygon points="${cx},${topY} ${rightX},${cy} ${cx},${bottomY} ${leftX},${cy}" fill="${jade}" fill-opacity="0.24" stroke="${jade}" stroke-width="1.45" stroke-linejoin="round"/>
+          <polygon class="nyp-astro-ref-diamond" points="${cx},${+(cy - refR).toFixed(1)} ${+(cx + refR).toFixed(1)},${cy} ${cx},${+(cy + refR).toFixed(1)} ${+(cx - refR).toFixed(1)},${cy}" fill="rgba(90,210,186,0.10)" stroke="rgba(246,227,180,0.46)" stroke-width="0.85" stroke-linejoin="round"/>
+          <polygon class="nyp-astro-data-poly" points="${cx},${topY} ${rightX},${cy} ${cx},${bottomY} ${leftX},${cy}" fill="${jade}" fill-opacity="0.26" stroke="${jade}" stroke-width="1.45" stroke-linejoin="round"/>
           <circle cx="${cx}" cy="${topY}" r="2.3" fill="${gold}" stroke="#081211" stroke-width="0.6"/>
           <circle cx="${rightX}" cy="${cy}" r="2.3" fill="${gold}" stroke="#081211" stroke-width="0.6"/>
           <circle cx="${cx}" cy="${bottomY}" r="2.3" fill="${gold}" stroke="#081211" stroke-width="0.6"/>
           <circle cx="${leftX}" cy="${cy}" r="2.3" fill="${jade}" stroke="#081211" stroke-width="0.6"/>
           <circle cx="${cx}" cy="${cy}" r="2.1" fill="#F6E3B4"/>
-          <text x="${cx}" y="16" text-anchor="middle" fill="#EEF2EC" font-size="12" font-weight="600">${esc(powerStr)}</text>
-          <text x="167" y="73" text-anchor="start" fill="#F0D49E" font-size="12" font-weight="600">${esc(slotStr)}</text>
-          <text x="${cx}" y="129" text-anchor="middle" fill="#B7C8C4" font-size="12" font-weight="600">${esc(cultStr)}</text>
-          <text x="69" y="73" text-anchor="end" fill="#5AD2BA" font-size="12" font-weight="600">${esc(antiLabel)}</text>
+          <text x="${cx}" y="15" text-anchor="middle" fill="#EEF2EC" font-size="12" font-weight="600">${esc(powerStr)}</text>
+          <text x="180" y="73" text-anchor="start" fill="#F0D49E" font-size="12" font-weight="600">${esc(slotStr)}</text>
+          <text x="${cx}" y="131" text-anchor="middle" fill="#B7C8C4" font-size="12" font-weight="600">${esc(cultStr)}</text>
+          <text x="68" y="73" text-anchor="end" fill="#5AD2BA" font-size="12" font-weight="600">${esc(antiLabel)}</text>
         </svg>
       </div>
     </div>
