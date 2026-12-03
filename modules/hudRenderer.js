@@ -5333,6 +5333,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       const orbitNote = c.appearance || c.heartVoice || (!isGenericStatusPlaceholder(c.status) ? c.status : c.beautyLore || '');
       const starOrbitHtml = renderCharStarOrbitInstrument(
         {
+          charKey: c.key,
+          charName: c.name,
           favInfo,
           favDisplay: c.bondVal ?? 0,
           hasEmotionHud,

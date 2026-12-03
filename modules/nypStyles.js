@@ -1078,12 +1078,48 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-orbit-art-scrim { position: absolute; inset: 0; z-index: 1; pointer-events: none; background: linear-gradient(90deg, rgba(9,19,18,0.96) 0%, rgba(9,19,18,0.84) 38%, rgba(9,19,18,0.46) 68%, rgba(9,19,18,0.24) 100%), linear-gradient(180deg, rgba(9,19,18,0.16) 0%, transparent 45%, rgba(9,19,18,0.52) 100%); }
   .nyp-orbit-sup-row { position: relative; z-index: 2; display: flex; align-items: center; gap: 7px; font-size: 12px; color: #F5B5AD; font-weight: 600; }
   .nyp-orbit-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
-  .nyp-orbit-dial { position: relative; z-index: 2; width: 80px; height: 80px; min-width: 80px; min-height: 80px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; background-image: var(--nyp-img-armillary); background-size: 100% 100%; background-position: center; background-repeat: no-repeat; }
-  .nyp-orbit-svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-  .nyp-orbit-center { position: relative; z-index: 2; display: flex; align-items: center; justify-content: center; margin-top: -5px; pointer-events: none; }
-  .nyp-orbit-num { font-size: 20px; font-weight: 700; color: #F6E3B4; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; line-height: 1; text-shadow: 0 1px 6px rgba(4,10,9,0.9); }
+  @keyframes nypOrbitRuneSpin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+  @keyframes nypOrbitStarTwinkle {
+    0%, 100% { opacity: 0.28; }
+    50% { opacity: 0.92; }
+  }
+  @keyframes nypOrbitOuterBreath {
+    0%, 100% { opacity: 0.74; }
+    50% { opacity: 0.98; }
+  }
+  @keyframes nypOrbitInnerBreath {
+    0%, 100% { opacity: 0.68; }
+    50% { opacity: 1; }
+  }
+  @keyframes nypOrbitCrownBreath {
+    0%, 100% { opacity: 0.82; }
+    50% { opacity: 1; }
+  }
+  .nyp-orbit-dial { position: relative; z-index: 2; width: 80px; height: 80px; min-width: 80px; min-height: 80px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; overflow: visible; }
+  .nyp-orbit-svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; overflow: visible; }
+  .nyp-orbit-rune-spin { transform-box: fill-box; transform-origin: center; animation: nypOrbitRuneSpin 60s linear infinite; will-change: transform; }
+  .nyp-orbit-star { animation: nypOrbitStarTwinkle 4.5s ease-in-out infinite; }
+  .nyp-orbit-star.is-s1 { animation-delay: 0s; }
+  .nyp-orbit-star.is-s2 { animation-delay: -0.9s; }
+  .nyp-orbit-star.is-s3 { animation-delay: -1.8s; }
+  .nyp-orbit-star.is-s4 { animation-delay: -2.6s; }
+  .nyp-orbit-star.is-s5 { animation-delay: -3.3s; }
+  .nyp-orbit-star.is-s6 { animation-delay: -4.0s; }
+  .nyp-orbit-outer-breath { animation: nypOrbitOuterBreath 5s ease-in-out infinite; }
+  .nyp-orbit-inner-breath { animation: nypOrbitInnerBreath 5s ease-in-out infinite; }
+  .nyp-orbit-inner-breath.is-high-lust { animation: nypOrbitInnerBreath 2.4s ease-in-out infinite; }
+  .nyp-orbit-inner-tip { animation: nypOrbitInnerBreath 5s ease-in-out infinite; }
+  .nyp-orbit-inner-tip.is-high-lust { animation: nypOrbitInnerBreath 2.4s ease-in-out infinite; }
+  .nyp-orbit-crown-needle.is-crown-lit { animation: nypOrbitCrownBreath 3.6s ease-in-out infinite; }
+  .nyp-orbit-crown-needle.is-crown-neg { opacity: 0.62; }
+  .nyp-orbit-center { position: relative; z-index: 2; display: flex; align-items: center; justify-content: center; margin-top: -4px; pointer-events: none; }
+  .nyp-orbit-num { font-size: 19px; font-weight: 700; color: #F6E3B4; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; line-height: 1; text-shadow: 0 1px 6px rgba(4,10,9,0.94); }
+  .nyp-orbit-num.is-long { font-size: 17px; letter-spacing: -0.04em; }
   .nyp-orbit-num.is-neg { color: #F2988F; }
-  .nyp-orbit-cap { position: absolute; bottom: 2px; left: 50%; transform: translateX(-50%); font-size: 11.5px; color: #B7C8C4; line-height: 1; white-space: nowrap; pointer-events: none; text-shadow: 0 1px 4px rgba(4,10,9,0.92); }
+  .nyp-orbit-cap { position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); z-index: 3; padding: 1px 6px; border-radius: 999px; background: radial-gradient(ellipse at center, rgba(9,20,19,0.92) 0%, rgba(9,20,19,0.62) 64%, transparent 100%); font-size: 11.5px; color: #C5D6D2; line-height: 1; white-space: nowrap; pointer-events: none; text-shadow: 0 1px 4px rgba(4,10,9,0.96); }
   .nyp-orbit-cap.is-neg { color: #F2988F; }
   .nyp-orbit-side { position: relative; z-index: 2; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
   .nyp-orbit-top-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
@@ -1685,7 +1721,9 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-mobile-mode .nyp-orbit-tiers { display: none; }
   .nyp-wrap.is-mobile-mode .nyp-star-orbit { padding: 8px 8px; gap: 7px; }
   .nyp-wrap.is-mobile-mode .nyp-orbit-dial { width: 66px; height: 66px; min-width: 66px; min-height: 66px; }
-  .nyp-wrap.is-mobile-mode .nyp-orbit-num { font-size: 17px; }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-num { font-size: 16.5px; }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-num.is-long { font-size: 14.5px; }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-cap { bottom: -1px; padding: 1px 4px; }
   .nyp-wrap.is-mobile-mode .nyp-orbit-top-row { flex-direction: column; align-items: flex-start; gap: 2px; }
   .nyp-wrap.is-mobile-mode .nyp-orbit-art-bleed img { opacity: 0.28; }
   .nyp-wrap.is-mobile-mode .nyp-sub-seg.is-slim-strip { flex-wrap: wrap; align-items: flex-start; gap: 5px 7px; padding: 6px 8px; }
@@ -3762,7 +3800,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     .nyp-wrap.is-mobile-mode .nyp-rail-item { width: 40px; height: 60px; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .nyp-char-row, .nyp-char-row-top, .nyp-char-row-foot, .nyp-l1-filter-bar, .nyp-user-l1-summary, .nyp-user-l1-badge-top, .nyp-layer-l1, .nyp-layer-l2, .nyp-left-l2-lower, .nyp-user-l2-tabs, .nyp-user-l2-body-wrap, .nyp-char-l2-meta, .nyp-user-l2-meta, .nyp-head-art-layer, .nyp-drawer-backdrop, .nyp-char-art-img, .nyp-user-l1-img, .nyp-head-art-img, .nyp-circle-avatar-btn, .nyp-circle-avatar-img, .nyp-char-detail-view, .nyp-char-l2-head, .nyp-vision-panel, .nyp-sys-panel, .nyp-flip-morph-stage, .nyp-flip-morph-img, .nyp-flip-morph-unmasked, .nyp-flip-morph, .nyp-flip-morph-ring, .nyp-widget-submodal-card, .nyp-astro-orbit-spin, .nyp-astro-corona-group, .nyp-astro-star { transition: none !important; animation: none !important; }
+    .nyp-char-row, .nyp-char-row-top, .nyp-char-row-foot, .nyp-l1-filter-bar, .nyp-user-l1-summary, .nyp-user-l1-badge-top, .nyp-layer-l1, .nyp-layer-l2, .nyp-left-l2-lower, .nyp-user-l2-tabs, .nyp-user-l2-body-wrap, .nyp-char-l2-meta, .nyp-user-l2-meta, .nyp-head-art-layer, .nyp-drawer-backdrop, .nyp-char-art-img, .nyp-user-l1-img, .nyp-head-art-img, .nyp-circle-avatar-btn, .nyp-circle-avatar-img, .nyp-char-detail-view, .nyp-char-l2-head, .nyp-vision-panel, .nyp-sys-panel, .nyp-flip-morph-stage, .nyp-flip-morph-img, .nyp-flip-morph-unmasked, .nyp-flip-morph, .nyp-flip-morph-ring, .nyp-widget-submodal-card, .nyp-astro-orbit-spin, .nyp-astro-corona-group, .nyp-astro-star, .nyp-orbit-rune-spin, .nyp-orbit-star, .nyp-orbit-outer-breath, .nyp-orbit-inner-breath, .nyp-orbit-inner-tip, .nyp-orbit-crown-needle { transition: none !important; animation: none !important; }
     .nyp-char-art-img, .nyp-user-l1-img, .nyp-circle-avatar-img, .nyp-flip-morph-stage, .nyp-flip-morph-img { filter: none !important; }
   }
   `;

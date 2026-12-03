@@ -246,10 +246,13 @@ export function renderCharStarOrbitInstrument(opts, esc = escapeNypHtml) {
     if (!noteClean) return '';
     return `<div class="nyp-orbit-quote-only" title="点击展开完整描述">${esc(noteClean)}</div>`;
   }
-  const gold = '#E2C285';
+  const gold = '#E8CA88';
   const coral = '#E88378';
-  const outerColor = opts.favInfo?.isNegative ? coral : gold;
-  const outerPct = opts.favInfo?.hasValue ? Math.max(0, Math.min(100, Math.abs(opts.favDisplay || 0))) : 0;
+  const rose = '#E87A88';
+  const isNeg = Boolean(opts.favInfo?.isNegative);
+  const hasVal = Boolean(opts.favInfo?.hasValue);
+  const outerColor = isNeg ? coral : gold;
+  const outerPct = hasVal ? Math.max(0, Math.min(100, Math.abs(opts.favDisplay || 0))) : 0;
   const hasRealLust =
     opts.lustVal !== null &&
     opts.lustVal !== undefined &&
@@ -257,34 +260,167 @@ export function renderCharStarOrbitInstrument(opts, esc = escapeNypHtml) {
     Number.isFinite(Number(opts.lustVal));
   const innerAllowed = Boolean(opts.hasEmotionHud && opts.showArousal && !opts.isTactic && hasRealLust);
   const innerPct = innerAllowed ? Math.max(0, Math.min(100, Math.round(Number(opts.lustVal)))) : 0;
+  const isHighLust = innerAllowed && innerPct >= 70;
+  const centerNum = opts.favInfo?.displayText || '—';
+  const isLongNum = String(centerNum).length >= 4;
+  const openCaption = isNeg ? '敌视' : opts.isPet ? '亲密度' : opts.isDaolv ? '亲密' : '好感';
+  const stageTitle = String(opts.stagePlain || '').trim() || (opts.isDaolv ? '同心共鸣' : '初识');
+  const crownLit = !isNeg && (Boolean(opts.isDaolv) || (hasVal && Number(opts.favInfo?.numeric) >= 90));
+
+  const rawIdSeed = String(opts.instanceId || opts.charKey || opts.charName || opts.portraitUrl || '').trim();
+  const sigSeed = `${rawIdSeed}|${centerNum}|${outerPct}|${innerPct}|${isNeg ? 1 : 0}|${stageTitle}`;
+  let h = 2166136261;
+  for (let i = 0; i < sigSeed.length; i++) {
+    h ^= sigSeed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const uid = `nyp-orb-${(h >>> 0).toString(36)}`;
+
   const outerPath = 'M 21.01 78.99 A 41 41 0 1 1 78.99 78.99';
   const innerPath = 'M 28.08 71.92 A 31 31 0 1 1 71.92 71.92';
-  const milestones = [[21.01, 78.99, 0], [12.12, 34.31, 25], [50.0, 9.0, 50], [87.88, 34.31, 75], [78.99, 78.99, 100]];
-  const svgParts = [];
-  if (opts.favInfo?.hasValue && outerPct > 0) {
-    svgParts.push(
-      `<path d="${outerPath}" fill="none" stroke="${outerColor}" stroke-opacity="0.24" stroke-width="5.2" stroke-linecap="round" pathLength="100" stroke-dasharray="${outerPct} 100"/>`,
-      `<path d="${outerPath}" fill="none" stroke="${outerColor}" stroke-width="2.8" stroke-linecap="round" pathLength="100" stroke-dasharray="${outerPct} 100"/>`
-    );
-  }
-  for (const [mx, my, threshold] of milestones) {
-    const lit = opts.favInfo?.hasValue && outerPct >= threshold && (threshold > 0 || outerPct > 0);
-    svgParts.push(`<circle cx="${mx}" cy="${my}" r="${lit ? 2.2 : 1.5}" fill="${lit ? outerColor : 'rgba(226,194,133,0.34)'}" stroke="#081211" stroke-width="0.7"/>`);
-  }
+  const outerHaloStopA = isNeg ? '#B84C44' : '#D4AA5F';
+  const outerHaloStopB = isNeg ? '#E88378' : '#F6E3B4';
+  const outerHaloStopC = isNeg ? '#F5B1A9' : '#FFF2CC';
+  const outerHaloStopD = isNeg ? '#D66B62' : '#DFBA74';
+  const crownStopA = isNeg ? '#C88A82' : '#FFF8DF';
+  const crownStopB = isNeg ? '#9E5A54' : '#F5DC9F';
+  const crownStopC = isNeg ? '#743D38' : '#CFA255';
+  const ringTone = isNeg ? 'rgba(232,131,120,0.22)' : 'rgba(226,194,133,0.24)';
+  const ringToneOuter = isNeg ? 'rgba(232,131,120,0.14)' : 'rgba(226,194,133,0.15)';
+  const runeStroke = isNeg ? 'rgba(232,131,120,0.28)' : 'rgba(230,200,142,0.34)';
+  const runeSubStroke = isNeg ? 'rgba(232,131,120,0.18)' : 'rgba(226,194,133,0.22)';
+  const starFill = isNeg ? '#F2988F' : '#FCE8B6';
+
+  const notchBreaks = [
+    [189, 20],
+    [243, 40],
+    [297, 60],
+    [351, 80],
+  ];
+  const notchesHtml = notchBreaks
+    .map(([deg, threshold]) => {
+      const rad = (deg * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const tx = -sin;
+      const ty = cos;
+      const cx1 = (50 + 36.2 * cos).toFixed(2);
+      const cy1 = (50 + 36.2 * sin).toFixed(2);
+      const cx2 = (50 + 45.8 * cos).toFixed(2);
+      const cy2 = (50 + 45.8 * sin).toFixed(2);
+      const reached = hasVal && outerPct >= threshold;
+      const bevelStroke = reached
+        ? (isNeg ? 'rgba(242,152,143,0.62)' : 'rgba(246,227,180,0.66)')
+        : (isNeg ? 'rgba(232,131,120,0.18)' : 'rgba(226,194,133,0.18)');
+      const off = 1.55;
+      const bx1a = (50 + 38.4 * cos - tx * off).toFixed(2);
+      const by1a = (50 + 38.4 * sin - ty * off).toFixed(2);
+      const bx2a = (50 + 43.6 * cos - tx * off).toFixed(2);
+      const by2a = (50 + 43.6 * sin - ty * off).toFixed(2);
+      const bx1b = (50 + 38.4 * cos + tx * off).toFixed(2);
+      const by1b = (50 + 38.4 * sin + ty * off).toFixed(2);
+      const bx2b = (50 + 43.6 * cos + tx * off).toFixed(2);
+      const by2b = (50 + 43.6 * sin + ty * off).toFixed(2);
+      return `<g class="nyp-orbit-notch${reached ? ' is-lit' : ''}">` +
+        `<line x1="${cx1}" y1="${cy1}" x2="${cx2}" y2="${cy2}" stroke="#091413" stroke-width="3.2" stroke-linecap="butt"/>` +
+        `<line x1="${bx1a}" y1="${by1a}" x2="${bx2a}" y2="${by2a}" stroke="${bevelStroke}" stroke-width="0.65" stroke-linecap="round"/>` +
+        `<line x1="${bx1b}" y1="${by1b}" x2="${bx2b}" y2="${by2b}" stroke="${bevelStroke}" stroke-width="0.65" stroke-linecap="round"/>` +
+      `</g>`;
+    })
+    .join('');
+
+  const outerProgressHtml =
+    hasVal && outerPct > 0
+      ? `<path class="nyp-orbit-outer-breath" d="${outerPath}" fill="none" stroke="${outerColor}" stroke-opacity="0.26" stroke-width="8.4" stroke-linecap="round" pathLength="100" stroke-dasharray="${outerPct} 100"/>` +
+        `<path class="nyp-orbit-outer-fill" d="${outerPath}" fill="none" stroke="url(#${uid}-outer)" stroke-width="4.6" stroke-linecap="round" pathLength="100" stroke-dasharray="${outerPct} 100"/>` +
+        `<path d="${outerPath}" fill="none" stroke="${isNeg ? '#F7C2BC' : '#FFF6DC'}" stroke-opacity="0.58" stroke-width="2.8" stroke-linecap="round" pathLength="100" stroke-dasharray="${outerPct} 100"/>`
+      : '';
+
+  let innerLayerHtml = '';
   if (innerAllowed) {
-    svgParts.push(
-      `<path d="${innerPath}" fill="none" stroke="rgba(232,131,120,0.14)" stroke-width="2.0" stroke-linecap="round" pathLength="100"/>`,
-      `<path d="${innerPath}" fill="none" stroke="${coral}" stroke-opacity="0.22" stroke-width="4.8" stroke-linecap="round" pathLength="100" stroke-dasharray="${innerPct} 100"/>`,
-      `<path d="${innerPath}" fill="none" stroke="${coral}" stroke-width="2.4" stroke-linecap="round" pathLength="100" stroke-dasharray="${innerPct} 100"/>`
-    );
+    let innerProgressHtml = '';
+    if (innerPct > 0) {
+      const tipRad = ((135 + 2.7 * innerPct) * Math.PI) / 180;
+      const tipX = (50 + 31 * Math.cos(tipRad)).toFixed(2);
+      const tipY = (50 + 31 * Math.sin(tipRad)).toFixed(2);
+      const lustCls = isHighLust ? ' is-high-lust' : '';
+      innerProgressHtml =
+        `<path class="nyp-orbit-inner-breath${lustCls}" d="${innerPath}" fill="none" stroke="${rose}" stroke-opacity="0.26" stroke-width="6.2" stroke-linecap="round" pathLength="100" stroke-dasharray="${innerPct} 100"/>` +
+        `<path class="nyp-orbit-inner-fill" d="${innerPath}" fill="none" stroke="url(#${uid}-inner)" stroke-width="3.0" stroke-linecap="round" pathLength="100" stroke-dasharray="${innerPct} 100"/>` +
+        `<path d="${innerPath}" fill="none" stroke="#F7A8B2" stroke-opacity="0.52" stroke-width="2.4" stroke-linecap="round" pathLength="100" stroke-dasharray="${innerPct} 100"/>` +
+        `<circle class="nyp-orbit-inner-tip${lustCls}" cx="${tipX}" cy="${tipY}" r="2.7" fill="#F7A8B2" fill-opacity="0.36"/>` +
+        `<circle class="nyp-orbit-inner-pearl" cx="${tipX}" cy="${tipY}" r="1.45" fill="#FFF0F2" stroke="${rose}" stroke-width="0.6"/>`;
+    }
+    innerLayerHtml = `<g class="nyp-orbit-l4-inner-track">` +
+      `<path d="${innerPath}" fill="none" stroke="rgba(4,10,10,0.82)" stroke-width="4.4" stroke-linecap="round" pathLength="100"/>` +
+      `<path d="${innerPath}" fill="none" stroke="rgba(232,122,136,0.16)" stroke-width="2.6" stroke-linecap="round" pathLength="100"/>` +
+      innerProgressHtml +
+    `</g>`;
   }
-  const centerNum = opts.favInfo?.displayText || '—';
-  const openCaption = opts.favInfo?.isNegative ? '敌视' : opts.isPet ? '亲密度' : opts.isDaolv ? '亲密' : '好感';
-  const stageTitle = String(opts.stagePlain || '').trim() || (opts.isDaolv ? '同心共鸣' : '初识');
+
+  const svgContent =
+    `<defs>` +
+      `<radialGradient id="${uid}-core" cx="50%" cy="48%" r="54%">` +
+        `<stop offset="0%" stop-color="#112623"/>` +
+        `<stop offset="68%" stop-color="#0B1817"/>` +
+        `<stop offset="100%" stop-color="#091413"/>` +
+      `</radialGradient>` +
+      `<linearGradient id="${uid}-outer" x1="14%" y1="86%" x2="86%" y2="14%">` +
+        `<stop offset="0%" stop-color="${outerHaloStopA}"/>` +
+        `<stop offset="48%" stop-color="${outerHaloStopB}"/>` +
+        `<stop offset="74%" stop-color="${outerHaloStopC}"/>` +
+        `<stop offset="100%" stop-color="${outerHaloStopD}"/>` +
+      `</linearGradient>` +
+      `<linearGradient id="${uid}-inner" x1="18%" y1="82%" x2="82%" y2="18%">` +
+        `<stop offset="0%" stop-color="#D96474"/>` +
+        `<stop offset="52%" stop-color="#E87A88"/>` +
+        `<stop offset="100%" stop-color="#F7A8B2"/>` +
+      `</linearGradient>` +
+      `<linearGradient id="${uid}-crown" x1="50%" y1="0%" x2="50%" y2="100%">` +
+        `<stop offset="0%" stop-color="${crownStopA}"/>` +
+        `<stop offset="56%" stop-color="${crownStopB}"/>` +
+        `<stop offset="100%" stop-color="${crownStopC}"/>` +
+      `</linearGradient>` +
+      `<radialGradient id="${uid}-scrim" cx="50%" cy="50%" r="50%">` +
+        `<stop offset="0%" stop-color="#091413" stop-opacity="0.98"/>` +
+        `<stop offset="62%" stop-color="#091413" stop-opacity="0.88"/>` +
+        `<stop offset="100%" stop-color="#091413" stop-opacity="0"/>` +
+      `</radialGradient>` +
+    `</defs>` +
+    `<g class="nyp-orbit-l1-outer">` +
+      `<circle class="nyp-orbit-core-disc" cx="50" cy="50" r="45.2" fill="url(#${uid}-core)" stroke="rgba(226,194,133,0.12)" stroke-width="0.6"/>` +
+      `<path d="M 20.26 90.94 A 50.6 50.6 0 1 1 79.74 90.94" fill="none" stroke="${ringTone}" stroke-width="0.72" stroke-linecap="round"/>` +
+      `<path d="M 18.02 94.01 A 54.4 54.4 0 1 1 81.98 94.01" fill="none" stroke="${ringToneOuter}" stroke-width="0.58" stroke-linecap="round"/>` +
+      `<g class="nyp-orbit-star is-s1"><circle cx="11.5" cy="11.5" r="3.4" fill="${starFill}" fill-opacity="0.2"/><circle cx="11.5" cy="11.5" r="1.45" fill="${starFill}"/></g>` +
+      `<g class="nyp-orbit-star is-s2"><circle cx="88.5" cy="11.5" r="3.4" fill="${starFill}" fill-opacity="0.2"/><circle cx="88.5" cy="11.5" r="1.45" fill="${starFill}"/></g>` +
+      `<g class="nyp-orbit-star is-s3"><circle cx="-4.6" cy="52" r="2.4" fill="${starFill}" fill-opacity="0.18"/><circle cx="-4.6" cy="52" r="1.05" fill="${starFill}"/></g>` +
+      `<g class="nyp-orbit-star is-s4"><circle cx="104.4" cy="50" r="2.3" fill="${starFill}" fill-opacity="0.18"/><circle cx="104.4" cy="50" r="1.0" fill="${starFill}"/></g>` +
+      `<g class="nyp-orbit-star is-s5"><circle cx="10.5" cy="89.5" r="2.7" fill="${starFill}" fill-opacity="0.18"/><circle cx="10.5" cy="89.5" r="1.2" fill="${starFill}"/></g>` +
+      `<g class="nyp-orbit-star is-s6"><circle cx="89.5" cy="89.5" r="2.7" fill="${starFill}" fill-opacity="0.18"/><circle cx="89.5" cy="89.5" r="1.2" fill="${starFill}"/></g>` +
+      `<g class="nyp-orbit-crown-needle${crownLit ? ' is-crown-lit' : isNeg ? ' is-crown-neg' : ''}">` +
+        `<circle cx="50" cy="-2.1" r="4.5" fill="${isNeg ? '#B8564F' : '#F6DC9D'}" fill-opacity="${crownLit ? '0.28' : isNeg ? '0.08' : '0.14'}"/>` +
+        `<path d="M 44.6 0.4 Q 47.4 -0.9 49.4 0.8 M 55.4 0.4 Q 52.6 -0.9 50.6 0.8" fill="none" stroke="${crownStopB}" stroke-width="0.85" stroke-linecap="round" stroke-opacity="${isNeg ? '0.45' : '0.82'}"/>` +
+        `<path d="M 50 -8.8 C 51.2 -5.8 53.5 -3.6 53.5 -1.4 C 53.5 0.6 51.9 1.9 50 1.9 C 48.1 1.9 46.5 0.6 46.5 -1.4 C 46.5 -3.6 48.8 -5.8 50 -8.8 Z" fill="url(#${uid}-crown)" stroke="#091413" stroke-width="0.55"/>` +
+        `<circle cx="50" cy="-1.6" r="1.2" fill="${isNeg ? '#D49A94' : '#FFF9E6'}" fill-opacity="${isNeg ? '0.55' : '0.94'}"/>` +
+      `</g>` +
+    `</g>` +
+    `<g class="nyp-orbit-l2-runes">` +
+      `<circle class="nyp-orbit-rune-spin" cx="50" cy="50" r="46.4" fill="none" stroke="${runeStroke}" stroke-width="2.0" stroke-dasharray="1.3 1.9 2.6 1.5 0.9 2.1 2.2 1.7"/>` +
+      `<circle class="nyp-orbit-rune-spin" cx="50" cy="50" r="48.2" fill="none" stroke="${runeSubStroke}" stroke-width="0.7" stroke-dasharray="0.8 3.6 1.8 4.2"/>` +
+      `<ellipse class="nyp-orbit-cap-veil" cx="50" cy="96.5" rx="26" ry="12.5" fill="url(#${uid}-scrim)"/>` +
+    `</g>` +
+    `<g class="nyp-orbit-l3-outer-track">` +
+      `<path d="${outerPath}" fill="none" stroke="rgba(5,12,11,0.88)" stroke-width="6.2" stroke-linecap="round" pathLength="100"/>` +
+      `<path d="${outerPath}" fill="none" stroke="${isNeg ? 'rgba(232,131,120,0.18)' : 'rgba(226,194,133,0.18)'}" stroke-width="4.2" stroke-linecap="round" pathLength="100"/>` +
+      outerProgressHtml +
+      notchesHtml +
+    `</g>` +
+    innerLayerHtml;
+
   const tiers = ['陌路', '熟稔', '倾心', '痴恋', '同心'];
   let activeTierIdx = 0;
-  if (opts.favInfo?.isNegative) activeTierIdx = -1;
-  else if (opts.favInfo?.hasValue) {
+  if (isNeg) activeTierIdx = -1;
+  else if (hasVal) {
     const v = opts.favInfo.numeric;
     if (v >= 90 || /同心|挚爱|道侣|生死/.test(stageTitle)) activeTierIdx = 4;
     else if (v >= 70 || /痴恋|深爱|情定/.test(stageTitle)) activeTierIdx = 3;
@@ -301,12 +437,12 @@ export function renderCharStarOrbitInstrument(opts, esc = escapeNypHtml) {
     ? `<div class="nyp-orbit-art-bleed" aria-hidden="true"><img src="${esc(rawPortrait)}" alt="" decoding="async" referrerpolicy="no-referrer"></div><div class="nyp-orbit-art-scrim" aria-hidden="true"></div>`
     : '';
 
-  return `<div class="nyp-star-orbit${opts.favInfo?.isNegative ? ' is-hostile' : ''}${hasRealPortraitBleed ? ' has-art-bleed' : ''}">
+  return `<div class="nyp-star-orbit${isNeg ? ' is-hostile' : ''}${hasRealPortraitBleed ? ' has-art-bleed' : ''}">
     ${bleedHtml}
     <div class="nyp-orbit-dial" title="${esc(openCaption)} ${esc(centerNum)}${innerAllowed ? ` · 情潮 ${innerPct}%` : ''}">
-      <svg class="nyp-orbit-svg" viewBox="0 0 100 100" aria-hidden="true">${svgParts.join('')}</svg>
-      <div class="nyp-orbit-center"><span class="nyp-orbit-num${opts.favInfo?.isNegative ? ' is-neg' : ''}">${esc(centerNum)}</span></div>
-      <span class="nyp-orbit-cap${opts.favInfo?.isNegative ? ' is-neg' : ''}">${esc(openCaption)}</span>
+      <svg class="nyp-orbit-svg" viewBox="-9 -11 118 118" aria-hidden="true">${svgContent}</svg>
+      <div class="nyp-orbit-center"><span class="nyp-orbit-num${isNeg ? ' is-neg' : ''}${isLongNum ? ' is-long' : ''}">${esc(centerNum)}</span></div>
+      <span class="nyp-orbit-cap${isNeg ? ' is-neg' : ''}">${esc(openCaption)}</span>
     </div>
     <div class="nyp-orbit-side">
       <div class="nyp-orbit-top-row"><strong class="nyp-orbit-stage-title">${esc(stageTitle)}</strong>${lustRightHtml}</div>
