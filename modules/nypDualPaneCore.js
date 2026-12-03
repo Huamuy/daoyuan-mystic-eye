@@ -317,8 +317,8 @@ export function renderCharStarOrbitInstrument(opts, esc = escapeNypHtml) {
 }
 
 export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
-  const gold = '#E2C285';
-  const jade = '#5AD2BA';
+  const gold = '#F4D795';
+  const jade = '#6BE8CF';
   const hd = opts.heavenlyDao || null;
   const baseDc = Number.isFinite(hd?.baseDc) ? hd.baseDc : (Number(opts.baseDc) || 0);
   const manualBonus = Number.isFinite(hd?.manualBonus) ? hd.manualBonus : 0;
@@ -365,6 +365,13 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
   const bottomY = +(cy + cultNorm * rMax).toFixed(1);
   const leftX = +(cx - antiNorm * rMax).toFixed(1);
 
+  const rawInst = typeof opts.instanceId === 'string'
+    ? opts.instanceId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24)
+    : '';
+  const idPfx = rawInst
+    ? `nyp-ast-${rawInst}`
+    : `nyp-ast-${Math.max(0, Math.round(normalEffectiveDc))}-${Math.max(0, Math.round(maxCapEffectiveDc))}-${Math.max(0, Math.round(normalExternalBonus))}-${Math.max(0, Math.round(fortuneSlotBonus))}-${cultPctNum}-${isIgnoreSup ? 'i' : rawCrossDelta}-${activeCountNum}`;
+
   const powerStr = `战力 DC:${normalEffectiveDc}`;
   const slotVal =
     activeCountNum === 0 && normalExternalBonus === 0 && fortuneSlotBonus === 0
@@ -373,16 +380,12 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
   const slotStr = `槽位 ${slotVal}`;
   const cultVal = `+${cultPctNum}%`;
   const cultStr = `修炼${cultVal}`;
-  const visionVal = isIgnoreSup
-    ? '无视压制'
-    : rawCrossDelta > 0
-      ? `Δ+${rawCrossDelta}`
-      : '受制';
-  const antiLabel = isIgnoreSup
-    ? '视界无视压制'
+  const visionText = isIgnoreSup
+    ? '视界无视'
     : rawCrossDelta > 0
       ? `视界Δ+${rawCrossDelta}`
       : '视界受制';
+  const antiLabel = visionText;
 
   const formulaParts = [
     `<span class="nyp-hd-fpart"><em>境界</em><b>${baseDc}</b></span>`,
@@ -423,18 +426,100 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
       </div>
       <div class="nyp-astrolabe-svg-wrap" title="四维天道星盘：${esc(powerStr)} · ${esc(slotStr)} · ${esc(cultStr)} · ${esc(antiLabel)}">
         <svg class="nyp-astrolabe-svg" viewBox="0 0 248 138" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
-          <polygon class="nyp-astro-ref-diamond" points="${cx},${+(cy - refR).toFixed(1)} ${+(cx + refR).toFixed(1)},${cy} ${cx},${+(cy + refR).toFixed(1)} ${+(cx - refR).toFixed(1)},${cy}" fill="rgba(90,210,186,0.10)" stroke="rgba(246,227,180,0.46)" stroke-width="0.85" stroke-linejoin="round"/>
-          <polygon class="nyp-astro-data-poly" points="${cx},${topY} ${rightX},${cy} ${cx},${bottomY} ${leftX},${cy}" fill="${jade}" fill-opacity="0.26" stroke="${jade}" stroke-width="1.45" stroke-linejoin="round"/>
-          <circle cx="${cx}" cy="${topY}" r="2.3" fill="${gold}" stroke="#081211" stroke-width="0.6"/>
-          <circle cx="${rightX}" cy="${cy}" r="2.3" fill="${gold}" stroke="#081211" stroke-width="0.6"/>
-          <circle cx="${cx}" cy="${bottomY}" r="2.3" fill="${gold}" stroke="#081211" stroke-width="0.6"/>
-          <circle cx="${leftX}" cy="${cy}" r="2.3" fill="${jade}" stroke="#081211" stroke-width="0.6"/>
-          <circle cx="${cx}" cy="${cy}" r="2.1" fill="#F6E3B4"/>
+          <defs>
+            <radialGradient id="${idPfx}-sky" cx="50%" cy="50%" r="52%">
+              <stop offset="0%" stop-color="#0B1328" stop-opacity="0.88"/>
+              <stop offset="62%" stop-color="#0A1224" stop-opacity="0.54"/>
+              <stop offset="100%" stop-color="#080E1A" stop-opacity="0"/>
+            </radialGradient>
+            <linearGradient id="${idPfx}-c-outer" x1="12%" y1="10%" x2="88%" y2="90%">
+              <stop offset="0%" stop-color="#FFF2C4" stop-opacity="0.44"/>
+              <stop offset="38%" stop-color="#E8BF6E" stop-opacity="0.22"/>
+              <stop offset="72%" stop-color="#B98D46" stop-opacity="0.08"/>
+              <stop offset="100%" stop-color="#E2C285" stop-opacity="0.02"/>
+            </linearGradient>
+            <linearGradient id="${idPfx}-c-mid" x1="10%" y1="8%" x2="88%" y2="92%">
+              <stop offset="0%" stop-color="#FFF7DC" stop-opacity="0.98"/>
+              <stop offset="34%" stop-color="#F2C978" stop-opacity="0.88"/>
+              <stop offset="68%" stop-color="#C79A52" stop-opacity="0.34"/>
+              <stop offset="100%" stop-color="#E2C285" stop-opacity="0.09"/>
+            </linearGradient>
+            <linearGradient id="${idPfx}-c-arc" x1="12%" y1="10%" x2="72%" y2="66%">
+              <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.96"/>
+              <stop offset="46%" stop-color="#FFE9B0" stop-opacity="0.72"/>
+              <stop offset="100%" stop-color="#F2C978" stop-opacity="0"/>
+            </linearGradient>
+            <radialGradient id="${idPfx}-ziwei" cx="50%" cy="46%" r="58%">
+              <stop offset="0%" stop-color="#1A2046" stop-opacity="0.96"/>
+              <stop offset="62%" stop-color="#232D66" stop-opacity="0.92"/>
+              <stop offset="100%" stop-color="#35418C" stop-opacity="0.84"/>
+            </radialGradient>
+            <linearGradient id="${idPfx}-radar" x1="18%" y1="10%" x2="82%" y2="90%">
+              <stop offset="0%" stop-color="#FCE7AE" stop-opacity="0.38"/>
+              <stop offset="56%" stop-color="#E2C285" stop-opacity="0.22"/>
+              <stop offset="100%" stop-color="#6BE8CF" stop-opacity="0.18"/>
+            </linearGradient>
+          </defs>
+          <g class="nyp-astro-l1-outer">
+            <ellipse cx="${cx}" cy="${cy}" rx="86" ry="66" fill="url(#${idPfx}-sky)"/>
+            <circle cx="${cx}" cy="${cy}" r="61" fill="none" stroke="rgba(226,194,133,0.24)" stroke-width="0.75" stroke-dasharray="2 3"/>
+            <circle cx="${cx}" cy="${cy}" r="58.2" fill="none" stroke="rgba(226,194,133,0.16)" stroke-width="0.6"/>
+            <line x1="${cx}" y1="3" x2="${cx}" y2="11" stroke="rgba(244,215,149,0.58)" stroke-width="0.9"/>
+            <line x1="${cx}" y1="127" x2="${cx}" y2="135" stroke="rgba(244,215,149,0.58)" stroke-width="0.9"/>
+            <line x1="52" y1="${cy}" x2="62" y2="${cy}" stroke="rgba(244,215,149,0.52)" stroke-width="0.9"/>
+            <line x1="186" y1="${cy}" x2="196" y2="${cy}" stroke="rgba(244,215,149,0.52)" stroke-width="0.9"/>
+            <path class="nyp-astro-star is-s1" d="M54 18 L55.4 21.6 L59 23 L55.4 24.4 L54 28 L52.6 24.4 L49 23 L52.6 21.6 Z" fill="#F6E3B4"/>
+            <path class="nyp-astro-star is-s2" d="M196 20 L197.1 22.9 L200 24 L197.1 25.1 L196 28 L194.9 25.1 L192 24 L194.9 22.9 Z" fill="#E8C988"/>
+            <path class="nyp-astro-star is-s3" d="M50 110 L51.1 112.9 L54 114 L51.1 115.1 L50 118 L48.9 115.1 L46 114 L48.9 112.9 Z" fill="#7CECD6"/>
+            <path class="nyp-astro-star is-s4" d="M194 109 L195.4 112.6 L199 114 L195.4 115.4 L194 119 L192.6 115.4 L189 114 L192.6 112.6 Z" fill="#F6E3B4"/>
+          </g>
+          <g class="nyp-astro-l2-orbits">
+            <g transform="translate(${cx} ${cy}) rotate(-24) scale(1 0.50)">
+              <g class="nyp-astro-orbit-spin is-orbit-a">
+                <circle cx="0" cy="0" r="76" fill="none" stroke="rgba(236,204,142,0.36)" stroke-width="0.85" vector-effect="non-scaling-stroke"/>
+                <circle cx="76" cy="0" r="2.2" fill="#FFF3C8" opacity="0.92"/>
+                <circle cx="-76" cy="0" r="1.4" fill="#E2C285" opacity="0.68"/>
+              </g>
+            </g>
+            <g transform="translate(${cx} ${cy}) rotate(26) scale(1 0.46)">
+              <g class="nyp-astro-orbit-spin is-orbit-b">
+                <circle cx="0" cy="0" r="82" fill="none" stroke="rgba(218,186,126,0.26)" stroke-width="0.75" stroke-dasharray="3 2.5" vector-effect="non-scaling-stroke"/>
+                <circle cx="-82" cy="0" r="2.0" fill="#F6E3B4" opacity="0.88"/>
+                <circle cx="41" cy="71" r="1.3" fill="#6BE8CF" opacity="0.65"/>
+              </g>
+            </g>
+          </g>
+          <g class="nyp-astro-l3-corona nyp-astro-corona-group">
+            <circle cx="${cx}" cy="${cy}" r="52" fill="none" stroke="url(#${idPfx}-c-outer)" stroke-width="7.2"/>
+            <circle cx="${cx}" cy="${cy}" r="52" fill="none" stroke="url(#${idPfx}-c-mid)" stroke-width="2.3"/>
+            <path d="M 74.3 79.6 A 50.8 50.8 0 0 1 143.0 21.9" fill="none" stroke="url(#${idPfx}-c-arc)" stroke-width="1.35" stroke-linecap="round"/>
+            <circle cx="88.1" cy="33.1" r="1.8" fill="#FFFDF2" opacity="0.94"/>
+          </g>
+          <g class="nyp-astro-l4-ziwei">
+            <polygon class="nyp-astro-ziwei-bg" points="${cx},19 174,${cy} ${cx},119 74,${cy}" fill="url(#${idPfx}-ziwei)" stroke="#5C67D6" stroke-width="1.15" stroke-linejoin="round"/>
+            <polygon points="${cx},23 170,${cy} ${cx},115 78,${cy}" fill="none" stroke="rgba(136,152,246,0.22)" stroke-width="0.6" stroke-linejoin="round"/>
+            <line x1="${cx}" y1="22" x2="${cx}" y2="116" stroke="rgba(226,194,133,0.26)" stroke-width="0.7"/>
+            <line x1="77" y1="${cy}" x2="171" y2="${cy}" stroke="rgba(226,194,133,0.26)" stroke-width="0.7"/>
+            <circle cx="${cx}" cy="${cy}" r="${rMax}" fill="none" stroke="rgba(226,194,133,0.22)" stroke-width="0.65" stroke-dasharray="2 2.5"/>
+            <polygon class="nyp-astro-ref-diamond" points="${cx},${+(cy - refR).toFixed(1)} ${+(cx + refR).toFixed(1)},${cy} ${cx},${+(cy + refR).toFixed(1)} ${+(cx - refR).toFixed(1)},${cy}" fill="rgba(92,103,214,0.14)" stroke="rgba(246,227,180,0.44)" stroke-width="0.8" stroke-linejoin="round"/>
+          </g>
+          <g class="nyp-astro-l5-data">
+            <polygon class="nyp-astro-data-poly" points="${cx},${topY} ${rightX},${cy} ${cx},${bottomY} ${leftX},${cy}" fill="url(#${idPfx}-radar)" stroke="${gold}" stroke-width="1.45" stroke-linejoin="round"/>
+            <circle cx="${cx}" cy="${topY}" r="3.6" fill="${gold}" opacity="0.26"/>
+            <circle cx="${rightX}" cy="${cy}" r="3.6" fill="${gold}" opacity="0.26"/>
+            <circle cx="${cx}" cy="${bottomY}" r="3.6" fill="${jade}" opacity="0.26"/>
+            <circle cx="${leftX}" cy="${cy}" r="3.6" fill="${jade}" opacity="0.26"/>
+            <circle cx="${cx}" cy="${topY}" r="2.2" fill="#FFF3C8" stroke="#141B38" stroke-width="0.65"/>
+            <circle cx="${rightX}" cy="${cy}" r="2.2" fill="#FFF3C8" stroke="#141B38" stroke-width="0.65"/>
+            <circle cx="${cx}" cy="${bottomY}" r="2.2" fill="${jade}" stroke="#141B38" stroke-width="0.65"/>
+            <circle cx="${leftX}" cy="${cy}" r="2.2" fill="${jade}" stroke="#141B38" stroke-width="0.65"/>
+            <circle cx="${cx}" cy="${cy}" r="2.0" fill="#FFF5D4"/>
+          </g>
         </svg>
-        <span class="nyp-astro-plaque is-top"><span class="nyp-astro-plaque-k">战力</span><i class="nyp-astro-plaque-sep" aria-hidden="true"></i><b class="nyp-astro-plaque-v">DC ${normalEffectiveDc}</b></span>
-        <span class="nyp-astro-plaque is-left${isIgnoreSup || rawCrossDelta > 0 ? ' is-vision-on' : ' is-vision-off'}"><span class="nyp-astro-plaque-k">视界</span><i class="nyp-astro-plaque-sep" aria-hidden="true"></i><b class="nyp-astro-plaque-v">${esc(visionVal)}</b></span>
-        <span class="nyp-astro-plaque is-right"><span class="nyp-astro-plaque-k">槽位</span><i class="nyp-astro-plaque-sep" aria-hidden="true"></i><b class="nyp-astro-plaque-v">${esc(slotVal)}</b></span>
-        <span class="nyp-astro-plaque is-bottom"><span class="nyp-astro-plaque-k">修炼</span><i class="nyp-astro-plaque-sep" aria-hidden="true"></i><b class="nyp-astro-plaque-v">${esc(cultVal)}</b></span>
+        <span class="nyp-astro-plaque is-top">${esc(powerStr)}</span>
+        <span class="nyp-astro-plaque is-left${isIgnoreSup || rawCrossDelta > 0 ? ' is-vision-on' : ' is-vision-off'}">${esc(visionText)}</span>
+        <span class="nyp-astro-plaque is-right">${esc(slotStr)}</span>
+        <span class="nyp-astro-plaque is-bottom">${esc(cultStr)}</span>
       </div>
     </div>
     <div class="nyp-astro-formula-line" title="天道有效 DC 五段拆解：境界 + 功法(最高非未入门) + 灵根(品阶优先) + 同阶外物(上限+3) + 主动气运槽(+15封顶)">
