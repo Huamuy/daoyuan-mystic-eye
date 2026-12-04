@@ -564,10 +564,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       : Math.max(760, rawMaxDeskW);
     const hudW = isMob
       ? Math.max(300, Math.round(vw * 0.94))
-      : Math.min(Math.round(vw * (embedded ? 0.94 : 0.88)), maxDeskW);
+      : Math.min(Math.round(vw * 0.95), maxDeskW);
     const maxH = isMob
       ? Math.min(Math.round(vh * (embedded ? 0.92 : 0.80)), 620)
-      : Math.min(Math.round(vh * (embedded ? 0.90 : 0.84)), 760);
+      : Math.min(Math.round(vh * (embedded ? 0.92 : 0.88)), Math.round(hudW / 1.48), 774);
     return { hudW, maxH, isMob };
   }
 
@@ -5308,7 +5308,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         <div class="nyp-char-row-foot">
           <div class="nyp-char-foot-left">
             <div class="nyp-fav-box${favInfo.isNegative ? ' is-neg' : ''}">${favChipText}</div>
-            <span class="nyp-char-foot-meta">${c.inSidecar ? '✦ 在场' : '◇ 远游'} · ${escapeHtml(realmShortL1)}</span>
+            <span class="nyp-char-foot-meta">${c.inSidecar ? '◇ 在场' : '◇ 远游'} · ${escapeHtml(realmShortL1)}</span>
           </div>
           <span class="nyp-char-foot-cta">详情 →</span>
         </div>

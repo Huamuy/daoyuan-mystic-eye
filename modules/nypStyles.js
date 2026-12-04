@@ -3831,13 +3831,21 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   }
 
   /* ==================== v2.2 L1 翡翠仙门全组件无损换装与 1:1 母版像素精校 ==================== */
+  .nyp-wrap.is-desktop-mode .nyp-stage {
+    grid-template-columns: minmax(0, 0.94fr) 1px minmax(0, 1.06fr);
+  }
+  .nyp-wrap.is-desktop-mode .nyp-split-divider {
+    z-index: 4;
+    background: linear-gradient(180deg, rgba(226, 194, 133, 0.12) 0%, rgba(226, 194, 133, 0.50) 16%, rgba(226, 194, 133, 0.44) 76%, rgba(226, 194, 133, 0.06) 90%, transparent 94%);
+  }
+
   .nyp-hud-bar.is-desktop-bar {
     position: relative;
     min-height: 48px;
     padding: 5px 0;
     border-bottom: none;
-    background: linear-gradient(180deg, rgba(10, 22, 20, 0.96) 0%, rgba(12, 25, 22, 0.92) 100%);
-    box-shadow: 0 3px 16px rgba(0, 0, 0, 0.44);
+    background: transparent;
+    box-shadow: none;
   }
   /* titleBarBg 原图 1600×100：左铭牌含右枪尖 0..392px、右流云收口 1460..1600px(140px)，锁死左 266px / 右 66px */
   .nyp-hud-bar.is-desktop-bar::before {
@@ -3878,116 +3886,159 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     content: none;
   }
   .nyp-hud-bar.is-desktop-bar .nyp-hud-meta {
-    margin-left: 14px;
+    margin-left: 10px;
+    gap: 6px;
+    font-size: 12px;
+    color: #d5e3df;
+  }
+  .nyp-hud-bar.is-desktop-bar .nyp-meta-loc {
+    flex: 0 1 auto;
+    min-width: 4em;
+  }
+  .nyp-hud-bar.is-desktop-bar .nyp-meta-time {
+    flex: 0 0 auto;
+    flex-shrink: 0;
+    color: #dce8e4;
+  }
+  .nyp-hud-bar.is-desktop-bar .nyp-meta-crisis {
+    flex: 0 0 auto;
+    flex-shrink: 0;
+    color: #dfc58f;
   }
   .nyp-hud-bar.is-desktop-bar .nyp-hud-ops {
-    padding-right: 14px;
+    padding-right: 20px;
     gap: 6px;
   }
+  /* 顶栏右侧 4 枚胶囊采用横向三段切片锁死半圆端帽，padding-inline 收紧至 4px~5px 防撑胖挤压中段信息 */
   .nyp-hud-bar.is-desktop-bar .nyp-hud-floor-tag {
-    min-height: 30px;
-    padding: 2px 14px;
-    border: none;
-    border-radius: 999px;
-    background: transparent var(--nyp-l1-topbar-jade) center / 100% 100% no-repeat;
-    color: ${isLatestFloor ? '#a8f2e4' : '#f6dfb5'};
+    position: relative;
+    z-index: 0;
+    min-height: 29px;
+    padding: 2px 4px;
+    border-style: solid;
+    border-color: transparent;
+    border-width: 0 13px;
+    border-image-source: var(--nyp-l1-topbar-jade);
+    border-image-slice: 0 46 0 46 fill;
+    border-image-repeat: stretch;
+    border-radius: 0;
+    background: none;
+    color: ${isLatestFloor ? '#a6ebdd' : '#f4dcb0'};
     font-size: 12px;
-    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.86);
   }
   .nyp-hud-bar.is-desktop-bar .nyp-hud-btn {
+    position: relative;
+    z-index: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 4px;
-    min-height: 30px;
-    padding: 2px 15px;
-    border-radius: 999px;
-    border: none;
-    background: transparent var(--nyp-l1-topbar-dark) center / 100% 100% no-repeat;
-    color: #f0ebe0;
+    min-height: 29px;
+    padding: 2px 4px;
+    border-style: solid;
+    border-color: transparent;
+    border-width: 0 13px;
+    border-image-source: var(--nyp-l1-topbar-dark);
+    border-image-slice: 0 46 0 46 fill;
+    border-image-repeat: stretch;
+    border-radius: 0;
+    background: none;
+    color: #ede6d8;
     font-size: 12px;
     font-weight: 600;
-    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.86);
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.88);
   }
   .nyp-hud-bar.is-desktop-bar .nyp-output-mode-btn {
-    background-image: var(--nyp-l1-topbar-gold);
-    color: #fff8e4;
-    font-weight: 700;
-    text-shadow: 0 1px 3px rgba(20, 12, 3, 0.94), 0 0 6px rgba(20, 12, 3, 0.72);
+    border-image-source: none;
+    color: #f6e9ce;
+    font-weight: 600;
+    text-shadow: 0 1px 3px rgba(18, 10, 2, 0.94);
+  }
+  .nyp-hud-bar.is-desktop-bar .nyp-output-mode-btn::before {
+    content: "";
+    position: absolute;
+    inset: 0 -13px;
+    z-index: -1;
+    pointer-events: none;
+    border-style: solid;
+    border-color: transparent;
+    border-width: 0 13px;
+    border-image-source: var(--nyp-l1-topbar-gold);
+    border-image-slice: 0 46 0 46 fill;
+    border-image-repeat: stretch;
+    filter: brightness(0.80) saturate(0.74) contrast(1.05);
   }
   .nyp-hud-bar.is-desktop-bar .nyp-api-hub-btn {
-    background-image: var(--nyp-l1-topbar-hub);
-    padding: 0 14px 0 28px;
-    color: #f2e8d2;
+    padding: 2px 5px;
+    color: #ede6d8;
   }
   .nyp-hud-bar.is-desktop-bar .nyp-api-hub-btn .nyp-mob-only-ico {
     display: none;
   }
   .nyp-hud-bar.is-desktop-bar .nyp-api-hub-btn.is-api-active {
-    background-image: var(--nyp-l1-topbar-jade);
-    padding: 0 13px 0 11px;
-    color: #95f6e3;
-  }
-  .nyp-hud-bar.is-desktop-bar .nyp-api-hub-btn.is-api-active::before {
-    content: "";
-    width: 15px;
-    height: 15px;
-    flex-shrink: 0;
-    background: var(--nyp-l1-hub-gear) center / contain no-repeat;
+    border-image-source: var(--nyp-l1-topbar-jade);
+    color: #9ef2df;
   }
   .nyp-hud-bar.is-desktop-bar .nyp-output-mode-btn.is-api-active {
-    background-image: var(--nyp-l1-topbar-jade);
-    color: #95f6e3;
+    color: #9ef2df;
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.88);
   }
+  .nyp-hud-bar.is-desktop-bar .nyp-output-mode-btn.is-api-active::before {
+    border-image-source: var(--nyp-l1-topbar-jade);
+    filter: none;
+  }
   .nyp-hud-bar.is-desktop-bar .nyp-hud-btn:hover:not([disabled]) {
+    background: none;
+    border-color: transparent;
     filter: brightness(1.12);
     color: #fff8e4;
   }
 
-  /* 左栏最左侧剑脊翻页条（齐平首卡顶边 / 底留 44px / 16×18 冠坠 / repeat-y 双金线轨道 / 纵向三段切片发光剑脊） */
+  /* 左栏最左侧剑脊翻页条（72px 原画布统一 1/3 等比缩至 24px 宽，4px 双金线清晰锐利，裁除顶坠剑尖重影，底留 57px 悬于祥云之上） */
   .nyp-wrap.is-desktop-mode .nyp-vrail-left {
-    width: 20px;
+    width: 24px;
     height: auto;
     align-self: stretch;
-    margin: 12px 0 44px 4px;
-    opacity: 0.94;
+    margin: 11px 0 57px 3px;
+    opacity: 0.95;
   }
   .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-left-l1:has(.nyp-l1-filter-bar) .nyp-vrail-left {
-    margin-top: 59px;
+    margin-top: 55px;
   }
   .nyp-wrap.is-desktop-mode .nyp-vrail-left:hover {
     opacity: 1;
   }
   .nyp-wrap.is-desktop-mode .nyp-vrail-left .nyp-vrail-btn {
-    width: 16px;
-    height: 18px;
+    width: 24px;
     font-size: 0;
     color: transparent;
-    background: transparent center / contain no-repeat;
+    padding: 0;
   }
   .nyp-wrap.is-desktop-mode .nyp-vrail-left .nyp-vrail-btn[data-rail-dir="up"] {
-    width: 16px;
-    height: 18px;
-    background-image: var(--nyp-l1-scroll-top);
+    width: 24px;
+    height: 10px;
+    background: transparent var(--nyp-l1-scroll-top) center top / 24px auto no-repeat;
+    clip-path: inset(0 0 1px 0);
   }
   .nyp-wrap.is-desktop-mode .nyp-vrail-left .nyp-vrail-btn[data-rail-dir="down"] {
-    width: 16px;
-    height: 18px;
-    background-image: var(--nyp-l1-scroll-bottom);
+    width: 24px;
+    height: 24px;
+    background: transparent var(--nyp-l1-scroll-bottom) center top / 24px auto no-repeat;
   }
   .nyp-wrap.is-desktop-mode .nyp-vrail-left .nyp-vrail-track {
-    margin: -1px 0;
+    width: 24px;
+    margin: 0;
   }
   .nyp-wrap.is-desktop-mode .nyp-vrail-left .nyp-vrail-track::before {
-    width: 16px;
+    width: 24px;
     border: none;
     border-radius: 0;
-    background: var(--nyp-l1-scroll-track) center top / 100% auto repeat-y;
+    background: var(--nyp-l1-scroll-track) center top / 24px auto repeat-y;
   }
-  /* scrollThumbGlow 原图 72×300，20px 显示宽缩放比 3.6×，上下 16px 剑尖对应原图 58px 切片 */
+  /* scrollThumbGlow 原图 72×300，24px 显示宽精确 1/3 等比缩放，上下 19px 剑尖对应原图 57px 切片 */
   .nyp-wrap.is-desktop-mode .nyp-vrail-left .nyp-vrail-thumb {
-    width: 20px;
+    width: 24px;
     min-height: 40px;
     box-sizing: border-box;
     border-radius: 0;
@@ -3995,24 +4046,24 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     background: none;
     border-style: solid;
     border-color: transparent;
-    border-width: 16px 0;
+    border-width: 19px 0;
     border-image-source: var(--nyp-l1-scroll-thumb);
-    border-image-slice: 58 0 58 0 fill;
+    border-image-slice: 57 0 57 0 fill;
     border-image-repeat: stretch;
   }
   .nyp-wrap.is-desktop-mode .nyp-vrail-left .nyp-vrail-thumb:active,
   .nyp-wrap.is-desktop-mode .nyp-vrail-left.is-dragging .nyp-vrail-thumb {
-    width: 20px;
+    width: 24px;
     filter: brightness(1.14);
   }
 
-  /* 左栏筛选胶囊（32px 饱满胶囊 + 92×28 星芒尾饰，无多余前缀符号） */
-  .nyp-l1-filter-bar { gap: 9px; padding: 2px 2px 6px; }
+  /* 左栏筛选胶囊（32px 胶囊 + 紧随「远游 X」右侧 9px 的星芒尾饰） */
+  .nyp-l1-filter-bar { gap: 8px; padding: 1px 2px 4px; }
   .nyp-wrap.is-desktop-mode .nyp-l1-filter-bar::after {
     content: "";
-    width: 92px;
-    height: 28px;
-    margin-left: 4px;
+    width: 88px;
+    height: 26px;
+    margin-left: 9px;
     flex-shrink: 0;
     pointer-events: none;
     background: var(--nyp-l1-star-flare) left center / contain no-repeat;
@@ -4037,20 +4088,30 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     text-shadow: 0 1px 4px rgba(24, 14, 4, 0.92);
   }
 
-  /* 人物卡 9-Slice 九宫格无损边框（常态暗金细线，仅 .is-selected / :hover / :focus-visible 亮鎏金缠枝框与单字金章） */
+  /* 人物卡双态独立 9-Slice 九宫格边框 + 松烟墨翠左护盾遮罩 + 右侧立绘满高通透（4 张完整卡 + 第 5 卡「姬昊天」露头） */
   .nyp-wrap.is-desktop-mode .nyp-char-row {
-    min-height: 138px;
+    min-height: 118px;
     border-color: transparent;
-    border-radius: 10px;
-    padding: 14px 18px 13px 18px;
-    background: #101c1a;
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.34);
+    border-radius: 9px;
+    padding: 10px 16px 9px 16px;
+    background: #122320;
+    box-shadow: 0 5px 16px rgba(0, 0, 0, 0.32);
   }
-  .nyp-wrap.is-desktop-mode .nyp-char-art-mask {
-    background:
-      linear-gradient(90deg, #101c1a 0%, #101c1a 12%, rgba(16, 28, 26, 0.86) 28%, rgba(16, 28, 26, 0.24) 48%, rgba(16, 28, 26, 0) 62%),
-      linear-gradient(180deg, rgba(16, 28, 26, 0.14) 0%, transparent 28%, transparent 72%, rgba(16, 28, 26, 0.50) 100%);
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap:not([data-visible-chars="1"]) .nyp-char-art-box {
+    width: 65%;
+    -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.14) 14%, rgba(0, 0, 0, 0.72) 36%, #000 54%, #000 100%);
+    mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.14) 14%, rgba(0, 0, 0, 0.72) 36%, #000 54%, #000 100%);
   }
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap:not([data-visible-chars="1"]) .nyp-char-art-img,
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="left"] .nyp-flip-morph-img-feathered {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap:not([data-visible-chars="1"]) .nyp-char-art-mask {
+    display: block;
+    background: linear-gradient(90deg, #122320 0%, #122320 26%, rgba(18, 35, 32, 0.88) 42%, rgba(18, 35, 32, 0.24) 56%, rgba(18, 35, 32, 0) 68%);
+  }
+  /* 未选中态 charCardIdleFrame (1160×292，四角细回纹 44×38) 独立切片 */
   .nyp-char-row::after,
   .nyp-wrap.is-desktop-mode .nyp-char-row::after {
     display: block;
@@ -4061,21 +4122,21 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     pointer-events: none;
     border-style: solid;
     border-color: transparent;
-    border-width: 21px 22px;
+    border-width: 22px 26px;
     border-image-source: var(--nyp-l1-card-idle);
-    border-image-slice: 46 48 46 48 fill;
+    border-image-slice: 60 72 60 72 fill;
     border-image-repeat: stretch;
-    opacity: 0.95;
+    opacity: 0.96;
     transition: opacity 0.18s ease, filter 0.18s ease;
   }
-  /* charCardGoldFrame 原图 1160×312，四角缠枝范围 TL(285,50) TR(303,118) BL(117,86) BR(293,77)，0.40× 等比切割锁死四角不拉长 */
+  /* 选中/悬停态 charCardGoldFrame (1160×312，四角缠枝纹 TL 285×50 / TR 303×118 / BL 117×86 / BR 293×77) 独立切片 */
   .nyp-char-row.is-selected::after,
   .nyp-char-row:hover::after,
   .nyp-char-row:focus-visible::after,
   .nyp-wrap.is-desktop-mode .nyp-char-row.is-selected::after,
   .nyp-wrap.is-desktop-mode .nyp-char-row:hover::after,
   .nyp-wrap.is-desktop-mode .nyp-char-row:focus-visible::after {
-    border-width: 48px 122px 38px 116px;
+    border-width: 38px 96px 30px 92px;
     border-image-source: var(--nyp-l1-card-gold);
     border-image-slice: 120 304 94 290 fill;
     opacity: 1;
@@ -4086,8 +4147,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     box-shadow: 0 10px 24px rgba(0, 0, 0, 0.48), 0 0 16px rgba(230, 203, 148, 0.16);
   }
   .nyp-char-row .nyp-seal {
-    width: 44px;
-    height: 44px;
+    width: 38px;
+    height: 38px;
     margin: 0;
     padding: 0;
     flex-shrink: 0;
@@ -4095,8 +4156,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     border-radius: 0;
     box-shadow: none;
     background: transparent var(--nyp-l1-seal-idle) center / 100% 100% no-repeat;
-    color: #e8f4f1;
-    font-size: 17px;
+    color: #f2ead8;
+    font-size: 16px;
     font-weight: 700;
     line-height: 1;
     text-shadow: 0 1px 4px rgba(4, 10, 9, 0.95);
@@ -4110,11 +4171,11 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   }
   .nyp-wrap.is-desktop-mode .nyp-char-id-line { gap: 9px; }
   .nyp-wrap.is-desktop-mode .nyp-char-row-name { font-size: 16px; color: #f4efe4; }
-  .nyp-wrap.is-desktop-mode .nyp-char-role { font-size: 12.5px; color: #aebeb9; }
-  .nyp-wrap.is-desktop-mode .nyp-c-quote { font-size: 12.5px; font-weight: 400; color: #dfdacf; line-height: 1.48; }
-  .nyp-char-row-foot { border-top-color: rgba(212, 184, 126, 0.14); }
+  .nyp-wrap.is-desktop-mode .nyp-char-role { font-size: 12.5px; color: #b5c6c1; }
+  .nyp-wrap.is-desktop-mode .nyp-c-quote { font-size: 12.5px; font-weight: 400; color: #e1dcd1; line-height: 1.44; }
+  .nyp-char-row-foot { border-top: none; margin-top: 3px; padding-top: 0; }
   .nyp-fav-box {
-    min-height: 26px;
+    min-height: 25px;
     padding: 2px 11px;
     border-radius: 999px;
     border: none;
@@ -4127,7 +4188,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-height: 26px;
+    min-height: 25px;
     padding: 2px 12px;
     border-radius: 999px;
     background: transparent var(--nyp-l1-card-detail-pill) center / 100% 100% no-repeat;
@@ -4144,12 +4205,13 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     transform: translateX(1px);
   }
 
-  /* 横跨左右双栏底部的宋韵青绿勾金祥云底边栏（左半 .nyp-stage-bottom-cloud z:6 轻覆左栏列表底沿；右半 .nyp-user-l1::after z:3 垫于主角资料舱 z:5 之后，1600/162 像素无缝拼接且绝不遮挡「详情」大钮） */
+  /* 横跨双栏底部的深墨翠勾金祥云底边栏（0.94fr : 1.06fr 精确 47%/53% 无缝拼接，压低高度露出第 5 卡名章与左轨底坠） */
   .nyp-stage-bottom-cloud {
     display: none;
   }
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap {
-    padding-bottom: 52px;
+    padding: 9px 12px 46px 4px;
+    gap: 9px;
   }
   .nyp-wrap.is-desktop-mode .nyp-stage-bottom-cloud {
     display: block;
@@ -4158,12 +4220,13 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     right: 0;
     bottom: 0;
     width: 100%;
-    aspect-ratio: 1600 / 162;
+    aspect-ratio: 1600 / 108;
     height: auto;
     z-index: 6;
     pointer-events: none;
-    background: var(--nyp-l1-bottom-cloud) bottom center / 100% auto no-repeat;
-    clip-path: inset(0 50% 0 0);
+    background: var(--nyp-l1-bottom-cloud) bottom center / 100% 100% no-repeat;
+    clip-path: inset(0 calc(53% - 1px) 0 0);
+    filter: brightness(0.62) contrast(1.14) saturate(0.84);
     opacity: 1;
     transform: translate3d(0, 0, 0);
     transition: opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1) 0.095s;
@@ -4171,14 +4234,16 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-desktop-mode .nyp-user-l1::after {
     content: "";
     position: absolute;
-    left: calc(-100% - 1px);
+    left: auto;
+    right: 0;
     bottom: 0;
-    width: calc(200% + 1px);
-    aspect-ratio: 1600 / 162;
+    width: calc(100% * 100 / 53 + 1px);
+    aspect-ratio: 1600 / 108;
     height: auto;
     z-index: 3;
     pointer-events: none;
-    background: var(--nyp-l1-bottom-cloud) bottom center / 100% auto no-repeat;
+    background: var(--nyp-l1-bottom-cloud) bottom center / 100% 100% no-repeat;
+    filter: brightness(0.62) contrast(1.14) saturate(0.84);
     opacity: 1;
     transform: translate3d(0, 0, 0);
     transition: opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1) 0.095s;
@@ -4215,30 +4280,44 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-user-vname,
   .nyp-wrap.is-desktop-mode .nyp-user-vname { display: none !important; }
 
-  /* 右栏主角水墨阶梯资料舱（外层 .nyp-pane-right 声明 inline-size 容器查询防塌陷 + 3列×2行常驻六维 + 142×50 详情大钮） */
+  /* 右栏主角 100% 满高立绘 + 零灰边宋韵青绿勾金祥云 S 阶梯金框资料舱 */
   .nyp-wrap.is-desktop-mode .nyp-pane-right {
     container-type: inline-size;
   }
-  .nyp-wrap.is-desktop-mode .nyp-user-l1-art-wrap {
-    height: 94%;
-    -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 62%, rgba(0,0,0,0.88) 78%, rgba(0,0,0,0.40) 92%, transparent 100%);
-    mask-image: linear-gradient(180deg, #000 0%, #000 62%, rgba(0,0,0,0.88) 78%, rgba(0,0,0,0.40) 92%, transparent 100%);
+  .nyp-wrap.is-desktop-mode .nyp-user-l1-art-wrap,
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="right"] .nyp-flip-morph-feathered {
+    height: 100%;
+    -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 74%, rgba(0, 0, 0, 0.45) 86%, transparent 94%);
+    mask-image: linear-gradient(180deg, #000 0%, #000 74%, rgba(0, 0, 0, 0.45) 86%, transparent 94%);
   }
   .nyp-wrap.is-desktop-mode .nyp-user-l1-summary {
     position: relative;
     z-index: 5;
     height: auto;
     min-height: 0;
-    margin: 0 18px 22px 16px;
-    padding: 20px 22px 16px 22px;
+    margin: 0 16px 20px 16px;
+    padding: 28px 20px 15px 20px;
     border: none;
-    background: transparent var(--nyp-l1-cabin-bg) center bottom / 100% 100% no-repeat;
+    background: none;
     display: flex;
     flex-direction: column;
     justify-content: flex-end;
-    gap: 9px;
+    gap: 8px;
   }
-  /* 右肩阶梯落座：align-items: flex-end 使 28px 高 DC 胶囊与第 2 行境界底线齐平，稳落右阶梯金线内侧 */
+  /* rightSummaryCabinBg 原图 1120×400 (2x Retina)：0.5x 切片锁死右阶梯金线于 y=43px，与 y=52px DC 胶囊留出精准 9px 墨玉内边距 */
+  .nyp-wrap.is-desktop-mode .nyp-user-l1-summary::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    border-style: solid;
+    border-color: transparent;
+    border-width: 66px 42px 34px 250px;
+    border-image-source: var(--nyp-l1-cabin-bg);
+    border-image-slice: 132 84 68 500 fill;
+    border-image-repeat: stretch;
+  }
   .nyp-wrap.is-desktop-mode .nyp-user-sum-head {
     display: flex;
     flex-wrap: nowrap;
@@ -4285,11 +4364,11 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     text-overflow: ellipsis;
   }
   .nyp-wrap.is-desktop-mode .nyp-user-sum-dc {
-    height: 28px;
-    min-height: 28px;
-    max-height: 28px;
-    padding: 0 14px;
-    margin-bottom: 1px;
+    height: 26px;
+    min-height: 26px;
+    max-height: 26px;
+    padding: 0 13px;
+    margin-bottom: 0;
     border: none;
     border-radius: 999px;
     background: transparent var(--nyp-l1-dc-pill) center / 100% 100% no-repeat;
@@ -4300,7 +4379,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     align-items: center;
     justify-content: center;
     gap: 5px;
-    font-size: 12.5px;
+    font-size: 12px;
     font-weight: 500;
     line-height: 1;
     letter-spacing: 0;
@@ -4324,15 +4403,16 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 14px;
+    gap: 12px;
     min-width: 0;
   }
+  /* 非均分 3 列网格 (0.88fr / 0.88fr / 1.24fr)，保障第 3 列「同阶外物 X/3」「修炼 +XXX%」完整不断字 */
   .nyp-wrap.is-desktop-mode .nyp-user-sum-metrics {
     flex: 1 1 auto;
     min-width: 0;
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 8px 14px;
+    grid-template-columns: minmax(0, 0.88fr) minmax(0, 0.88fr) minmax(0, 1.24fr);
+    gap: 8px 10px;
     padding-bottom: 0;
   }
   .nyp-wrap.is-desktop-mode .nyp-user-sum-metrics .nyp-metric-item {
@@ -4379,31 +4459,37 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     transform: translateY(-1px);
     filter: brightness(1.1);
   }
-  /* 右栏窄窗自适应保护（挂于 .nyp-pane-right 的 inline-size 容器查询，严格守住 3列×2行不折行） */
-  @container (max-width: 510px) {
+  /* 极窄分屏自适应保护（阈值下探至 455px，常规桌面及 150% DPI 缩放下 100% 保持母版全尺寸） */
+  @container (max-width: 455px) {
     .nyp-wrap.is-desktop-mode .nyp-user-l1-summary {
-      margin: 0 12px 20px 10px;
-      padding: 18px 16px 14px 16px;
-      gap: 7px;
+      margin: 0 10px 18px 10px;
+      padding: 23px 14px 13px 14px;
+      gap: 6px;
+    }
+    .nyp-wrap.is-desktop-mode .nyp-user-l1-summary::before {
+      border-width: 54px 32px 28px 195px;
     }
     .nyp-wrap.is-desktop-mode .nyp-user-sum-id { gap: 8px; }
     .nyp-wrap.is-desktop-mode .nyp-user-sum-seal { width: 42px; height: 42px; font-size: 17px; }
     .nyp-wrap.is-desktop-mode .nyp-user-sum-title { font-size: 17px; }
     .nyp-wrap.is-desktop-mode .nyp-user-sum-sub { font-size: 12px; }
-    .nyp-wrap.is-desktop-mode .nyp-user-sum-dc { height: 26px; min-height: 26px; max-height: 26px; padding: 0 10px; font-size: 11.5px; }
+    .nyp-wrap.is-desktop-mode .nyp-user-sum-dc { height: 24px; min-height: 24px; max-height: 24px; padding: 0 10px; font-size: 11.5px; }
     .nyp-wrap.is-desktop-mode .nyp-user-sum-quote { font-size: 12px; }
-    .nyp-wrap.is-desktop-mode .nyp-user-sum-lower { gap: 10px; }
-    .nyp-wrap.is-desktop-mode .nyp-user-sum-metrics { gap: 6px 8px; }
+    .nyp-wrap.is-desktop-mode .nyp-user-sum-lower { gap: 8px; }
+    .nyp-wrap.is-desktop-mode .nyp-user-sum-metrics { gap: 6px 6px; }
     .nyp-wrap.is-desktop-mode .nyp-user-sum-metrics .nyp-metric-item { font-size: 11.5px; letter-spacing: -0.02em; }
     .nyp-wrap.is-desktop-mode .nyp-user-sum-metrics .nyp-metric-item::before,
     .nyp-wrap.is-desktop-mode .nyp-user-sum-metrics .nyp-metric-item + .nyp-metric-item::before { width: 12px; height: 12px; margin-right: 3px; }
-    .nyp-wrap.is-desktop-mode .nyp-user-l1-cta { width: 110px; height: 40px; font-size: 15px; }
+    .nyp-wrap.is-desktop-mode .nyp-user-l1-cta { width: 108px; height: 38px; font-size: 15px; }
   }
-  @container (max-width: 410px) {
+  @container (max-width: 390px) {
     .nyp-wrap.is-desktop-mode .nyp-user-l1-summary {
-      margin: 0 8px 18px 8px;
-      padding: 16px 12px 12px 12px;
-      gap: 6px;
+      margin: 0 8px 16px 8px;
+      padding: 20px 11px 11px 11px;
+      gap: 5px;
+    }
+    .nyp-wrap.is-desktop-mode .nyp-user-l1-summary::before {
+      border-width: 46px 26px 24px 165px;
     }
     .nyp-wrap.is-desktop-mode .nyp-user-sum-id { gap: 6px; }
     .nyp-wrap.is-desktop-mode .nyp-user-sum-seal { width: 36px; height: 36px; font-size: 15px; }
