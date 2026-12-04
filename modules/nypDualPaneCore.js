@@ -1114,16 +1114,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     return 'center top';
   };
 
-  const isLeftRowFullPoster = (rowEl) => {
-    if (!rowEl) return false;
-    const wrapEl = rowEl.closest?.('.nyp-left-l1-wrap');
-    if (wrapEl?.getAttribute('data-visible-chars') === '1') return true;
-    try {
-      const artBox = rowEl.querySelector?.('.nyp-char-art-box');
-      if (artBox && rowEl.offsetWidth > 0 && artBox.offsetWidth >= rowEl.offsetWidth * 0.9) return true;
-    } catch {}
-    return false;
-  };
+  const isLeftRowFullPoster = () => false;
 
   const resolveLeftRowRightRadius = (rowEl) => {
     const fullPoster = isLeftRowFullPoster(rowEl);
@@ -1478,16 +1469,17 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       const isIdle = maxScroll <= 2;
       railEl.classList.toggle('is-idle', isIdle);
       if (isLeftRail) {
-        railEl.classList.toggle('is-rail-hidden', isIdle);
-        scrollEl.classList.toggle('is-rail-hidden', isIdle);
-        leftL1?.classList.toggle('is-rail-hidden', isIdle);
+        const hideLeftRail = isNarrowMobile();
+        railEl.classList.toggle('is-rail-hidden', hideLeftRail);
+        scrollEl.classList.toggle('is-rail-hidden', hideLeftRail);
+        leftL1?.classList.toggle('is-rail-hidden', hideLeftRail);
       }
       if (isIdle) {
-        thumb.style.height = `${Math.max(28, Math.round(trackH * 0.45))}px`;
+        thumb.style.height = `${Math.max(40, Math.round(trackH * 0.36))}px`;
         thumb.style.transform = 'translate3d(0,0,0)';
         return;
       }
-      const thumbH = Math.max(26, Math.min(trackH - 8, Math.round(trackH * (scrollEl.clientHeight / Math.max(1, scrollEl.scrollHeight)))));
+      const thumbH = Math.max(40, Math.min(trackH - 8, Math.round(trackH * (scrollEl.clientHeight / Math.max(1, scrollEl.scrollHeight)))));
       const travel = Math.max(1, trackH - thumbH);
       thumb.style.height = `${thumbH}px`;
       thumb.style.transform = `translate3d(0,${Math.round((scrollEl.scrollTop / maxScroll) * travel)}px,0)`;
@@ -2109,7 +2101,12 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       stickyWidgetId = String(rawWid || '').trim();
     }
 
-    leftPane.setAttribute('data-active-char', charKey);
+    const syncLeftL1ActiveMeta = (nextCharKey) => {
+      if (!leftPane || !nextCharKey) return;
+      leftPane.setAttribute('data-active-char', nextCharKey);
+    };
+
+    syncLeftL1ActiveMeta(charKey);
     leftL2.querySelectorAll('.nyp-char-l2-head').forEach((head) => {
       const match = head.getAttribute('data-char-key') === charKey;
       head.classList.toggle('is-active', match);
@@ -2284,7 +2281,23 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     }
   };
 
+  let charPressTimer = null;
+  let charPressRow = null;
+  let charPressStartX = 0;
+  let charPressStartY = 0;
+  const clearAllCharPressStates = () => {
+    if (charPressTimer !== null) {
+      clearTimeout(charPressTimer);
+      charPressTimer = null;
+    }
+    charPressRow = null;
+    leftPane?.querySelectorAll('.nyp-char-row.is-pressing').forEach((r) => {
+      r.classList.remove('is-pressing');
+    });
+  };
+
   const openLeftChar = (charKey, sourceRowEl, opts = {}) => {
+    clearAllCharPressStates();
     if (!leftPane || !leftL2) return;
     const key = charKey || getDefaultCharKey();
     if (!key) return;
@@ -2473,21 +2486,79 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
   };
 
   bindAvatarAndImgEvents(stage);
+  const leftL1ScrollContainer = leftPane?.querySelector('.nyp-left-l1-wrap');
+  if (leftL1ScrollContainer) {
+    leftL1ScrollContainer.addEventListener('scroll', clearAllCharPressStates, { passive: true });
+  }
   leftPane?.querySelectorAll('.nyp-char-row[data-char-key]').forEach((row) => {
-    row.addEventListener('click', () => openLeftChar(row.getAttribute('data-char-key') || '', row));
+    row.addEventListener('pointerdown', (ev) => {
+      if (ev.pointerType === 'mouse' && ev.button && ev.button !== 0) return;
+      clearAllCharPressStates();
+      charPressRow = row;
+      charPressStartX = Number(ev.clientX) || 0;
+      charPressStartY = Number(ev.clientY) || 0;
+      if (ev.pointerType === 'mouse' && !isNarrowMobile()) {
+        row.classList.add('is-pressing');
+        return;
+      }
+      charPressTimer = setTimeout(() => {
+        charPressTimer = null;
+        if (charPressRow === row) {
+          row.classList.add('is-pressing');
+        }
+      }, 60);
+    });
+    row.addEventListener('pointermove', (ev) => {
+      if (charPressRow !== row) return;
+      const dx = (Number(ev.clientX) || 0) - charPressStartX;
+      const dy = (Number(ev.clientY) || 0) - charPressStartY;
+      if (Math.hypot(dx, dy) > 6) {
+        clearAllCharPressStates();
+      }
+    });
+    row.addEventListener('pointerup', clearAllCharPressStates);
+    row.addEventListener('pointercancel', clearAllCharPressStates);
+    row.addEventListener('pointerleave', clearAllCharPressStates);
+    row.addEventListener('touchend', clearAllCharPressStates, { passive: true });
+    row.addEventListener('touchcancel', clearAllCharPressStates, { passive: true });
+    row.addEventListener('click', () => {
+      clearAllCharPressStates();
+      openLeftChar(row.getAttribute('data-char-key') || '', row);
+    });
   });
   const applyLeftL1PresenceFilter = (mode) => {
+    clearAllCharPressStates();
     const nextMode = mode === 'present' || mode === 'away' ? mode : 'all';
     leftPane?.querySelectorAll('.nyp-l1-filter-btn[data-l1-presence]').forEach((btn) => {
       btn.classList.toggle('is-active', btn.getAttribute('data-l1-presence') === nextMode);
     });
     let visibleCount = 0;
-    leftPane?.querySelectorAll('.nyp-char-row[data-presence]').forEach((row) => {
+    let firstVisibleRow = null;
+    const allRows = Array.from(leftPane?.querySelectorAll('.nyp-char-row[data-presence]') || []);
+    allRows.forEach((row) => {
       const p = row.getAttribute('data-presence') || 'away';
       const show = nextMode === 'all' || p === nextMode;
       row.classList.toggle('is-presence-hidden', !show);
-      if (show) visibleCount += 1;
+      if (show) {
+        if (!firstVisibleRow) firstVisibleRow = row;
+        visibleCount += 1;
+      }
     });
+    const currentActiveKey = leftPane?.getAttribute('data-active-char') || '';
+    const currentActiveRow =
+      allRows.find((r) => r.getAttribute('data-char-key') === currentActiveKey) || null;
+    if (firstVisibleRow && (!currentActiveRow || currentActiveRow.classList.contains('is-presence-hidden'))) {
+      const nextKey = firstVisibleRow.getAttribute('data-char-key') || '';
+      const nextName = firstVisibleRow.getAttribute('data-char-name') || '';
+      if (nextKey) {
+        leftPane?.setAttribute('data-active-char', nextKey);
+        if (leftL2 && leftL2.getAttribute('data-nyp-hydrated') === '1') {
+          activateCharNodes(nextKey, false);
+        } else {
+          callbacks.onCharActiveChange?.(nextName, nextKey, { charActivated: false, fromFilter: true });
+        }
+      }
+    }
     const emptyEl = leftPane?.querySelector('.nyp-l1-filter-empty');
     if (emptyEl) emptyEl.style.display = visibleCount === 0 ? '' : 'none';
     const leftScroll = leftPane?.querySelector('.nyp-left-l1-wrap');
@@ -2552,6 +2623,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       else { clearFlip('left'); clearFlip('right'); }
     };
     wrap.__nypDestroy = () => {
+      clearAllCharPressStates();
       clearFlip('left');
       clearFlip('right');
       clearAllLeftSwitchClasses();
@@ -2564,7 +2636,11 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       }
       pendingObserverRafs.clear();
       for (const ro of railObservers) {
-        try { ro.disconnect(); } catch {}
+        try {
+          ro.disconnect();
+        } catch (disconnectErr) {
+          void disconnectErr;
+        }
       }
       railObservers.length = 0;
     };
