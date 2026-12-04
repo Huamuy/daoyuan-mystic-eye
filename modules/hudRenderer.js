@@ -1410,19 +1410,24 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                   </div>`
                 : '';
 
+            const silentZeroDrawHintHtml =
+              (fate.availableBreakthroughDraws || 0) <= 0 && choices.length === 0
+                ? '<div class="nyp-fate-silent-hint">◈ 此境天命已尽数纳取，待道友破入下一大境自当再启天机</div>'
+                : '';
+
             tabPanelHtml = `<div class="nyp-fate-card nyp-fate-draw-card">
               <div class="nyp-fate-card-head">
-                <span class="nyp-fate-card-title">玄天 · 仙界十五大境破境星轨</span>
+                <span class="nyp-fate-card-title">玄天 · 仙界十六大境破境星轨</span>
                 <span class="nyp-fate-jewel-pill is-gold">余 ${fate.availableBreakthroughDraws || 0} 次赐命</span>
               </div>
-              <div class="nyp-fate-realm-scroll" role="region" aria-label="十五大境星轨">
+              <div class="nyp-fate-realm-scroll" role="region" aria-label="十六大境星轨">
                 <div class="nyp-fate-realm-rail">${realmNodesHtml}</div>
               </div>
               <div class="nyp-fate-draw-action-bar">
                 <div class="nyp-fate-stat-row">
                   <span>当前：<strong>${escapeHtml(fate.realmInfo?.name || '凡人')}</strong>（${escapeHtml(fate.realmInfo?.world || '玄天界')}）</span>
                   <span class="nyp-fate-stat-dot">·</span>
-                  <span>下境「${escapeHtml(fate.nextRealmName || '道祖')}」：<strong>+${fate.nextRealmDraws || 0} 次</strong></span>
+                  <span>下境「${escapeHtml(fate.nextRealmName || '超脱')}」：<strong>+${fate.nextRealmDraws || 0} 次</strong></span>
                   <span class="nyp-fate-stat-dot">·</span>
                   <span>真命出率：<strong>${Math.round((diffProfile.trueRate || 0.12) * 100)}%</strong></span>
                   <span class="nyp-fate-stat-dot">·</span>
@@ -1433,6 +1438,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                   <button type="button" class="nyp-fate-btn is-oct-compact is-alt" data-fate-act="draw-triple"${busyAction || fate.availableBreakthroughDraws <= 0 ? ' disabled' : ''}>◈ 三生卜筮 · 择一纳命</button>
                 </div>
               </div>
+              ${silentZeroDrawHintHtml}
             </div>${tripleHtml}`;
           } else if (activeTab === 'strengthen') {
             const fodderRateInfo = computeFodderSuccessRate(Array.from(selectedFodders));
@@ -1503,11 +1509,11 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                       return `<button type="button" class="nyp-fate-fodder-item${checked ? ' is-selected' : ''}${isPluginCore ? ' is-plugin-locked' : ''}" data-fate-fodder="${escapeHtml(f.name)}">
                         <div class="nyp-fate-fodder-row">
                           <span class="nyp-fate-fodder-left">
-                            <span class="nyp-fate-chk" aria-hidden="true">${checked ? '☑' : '☐'}</span>
+                            <span class="nyp-fate-chk${checked ? ' is-checked' : ''}" aria-hidden="true"></span>
                             <span class="nyp-fate-fodder-name">${escapeHtml(f.name)}</span>
                           </span>
                           <span class="nyp-fate-fodder-right">
-                            ${isPluginCore ? '<span class="nyp-fate-core-lock">🔒 视界核心</span>' : ''}
+                            ${isPluginCore ? '<span class="nyp-fate-core-lock" title="此词条驱动魔眼核心视界仪或独立面板，献祭前将二次确认">🔒核心</span>' : ''}
                             <span class="nyp-fate-jewel-pill ${isTrue ? 'is-violet' : 'is-jade'}">${isTrue ? '真命 +15%' : '凡命 +5%'}</span>
                           </span>
                         </div>
@@ -1535,7 +1541,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                           : idx === 3
                             ? 'is-true-goal'
                             : '';
-                    return `<span class="nyp-fate-path-node ${cls}">${escapeHtml(lbl)}</span>${idx < steps.length - 1 ? '<span class="nyp-fate-path-sep" aria-hidden="true">➔</span>' : ''}`;
+                    return `<span class="nyp-fate-path-node ${cls}" title="${escapeHtml(lbl)}">${escapeHtml(lbl)}</span>${idx < steps.length - 1 ? '<span class="nyp-fate-path-sep" aria-hidden="true">➔</span>' : ''}`;
                   })
                   .join('')}</div>`;
               }
@@ -1545,7 +1551,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
               return `<div class="nyp-fate-path-track">${steps
                 .map((lbl, idx) => {
                   const cls = idx === curLv ? 'is-current' : idx < curLv ? 'is-passed' : '';
-                  return `<span class="nyp-fate-path-node ${cls}">${escapeHtml(lbl)}</span>${idx < steps.length - 1 ? '<span class="nyp-fate-path-sep" aria-hidden="true">➔</span>' : ''}`;
+                  return `<span class="nyp-fate-path-node ${cls}" title="${escapeHtml(lbl)}">${escapeHtml(lbl)}</span>${idx < steps.length - 1 ? '<span class="nyp-fate-path-sep" aria-hidden="true">➔</span>' : ''}`;
                 })
                 .join('')}</div>`;
             })();
@@ -1768,16 +1774,26 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             ${tabPanelHtml}
           </div>`;
 
-          // Auto-center current major realm inside internal scroll container (never scrollIntoView!)
+          // Auto-center current major realm inside internal scroll container smoothly (never scrollIntoView!)
           if (activeTab === 'draw') {
-            const scrollEl = bodyEl.querySelector('.nyp-fate-realm-scroll');
-            const curNode = scrollEl?.querySelector?.('.nyp-fate-realm-node.is-current');
-            if (scrollEl && curNode) {
+            const centerRealmRail = () => {
+              const scrollEl = bodyEl.querySelector('.nyp-fate-realm-scroll');
+              const curNode = scrollEl?.querySelector?.('.nyp-fate-realm-node.is-current');
+              if (!scrollEl || !curNode) return;
               const targetLeft = Math.max(
                 0,
                 curNode.offsetLeft - Math.max(0, (scrollEl.clientWidth - curNode.offsetWidth) / 2)
               );
-              scrollEl.scrollLeft = targetLeft;
+              if (typeof scrollEl.scrollTo === 'function') {
+                scrollEl.scrollTo({ left: targetLeft, behavior: 'smooth' });
+              } else {
+                scrollEl.scrollLeft = targetLeft;
+              }
+            };
+            if (typeof requestAnimationFrame === 'function') {
+              requestAnimationFrame(centerRealmRail);
+            } else {
+              centerRealmRail();
             }
           }
         };
@@ -5263,7 +5279,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         (uiMem.leftL1PresenceFilter === 'away' && presenceKind !== 'away');
 
       const isGoldFocus = Boolean(c.isDaolv || isActChar || (typeof c.bondVal === 'number' && c.bondVal >= 85));
-      l1CharRowsHtml.push(`<button type="button" class="nyp-char-row${hasRealArt ? '' : ' is-no-art'}${isGoldFocus ? ' is-gold-card' : ''}${hideByPresence ? ' is-presence-hidden' : ''}" data-char-key="${escapeHtml(c.key)}" data-char-name="${escapeHtml(c.name)}" data-presence="${presenceKind}" aria-label="${escapeHtml(c.name)} · ${escapeHtml(c.rolePlain)}">
+
+      l1CharRowsHtml.push(`<button type="button" class="nyp-char-row${isGoldFocus ? ' is-gold-card' : ''}${hasRealArt ? '' : ' is-no-art'}${hideByPresence ? ' is-presence-hidden' : ''}" data-char-key="${escapeHtml(c.key)}" data-char-name="${escapeHtml(c.name)}" data-presence="${presenceKind}" aria-label="${escapeHtml(c.name)} · ${escapeHtml(c.rolePlain)}">
         <div class="nyp-char-art-box">${
           hasRealArt
             ? `<img class="nyp-char-art-img" src="${escapeHtml(pInfo.url)}" data-fallback-src="${escapeHtml(pInfo.fallbackUrl)}" data-char-name="${escapeHtml(c.name)}" alt="${escapeHtml(c.name)}" decoding="async" referrerpolicy="no-referrer"><div class="nyp-char-art-mask"></div>`
@@ -5307,6 +5324,14 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       const markPlaqueHtml = !suppressed && allowEroticMark && explicitMark
         ? renderMarkPlaqueHtml(explicitMark, escapeHtml)
         : '';
+      const hasEngravedMark = Boolean(markPlaqueHtml && !markPlaqueHtml.includes('is-unmarked'));
+      const useOrbitHeadlineHeader = Boolean(hasEmotionHud && !suppressed);
+      const realmShort = c.realm.replace(/[（(][^）)]*[）)]/g, '').trim() || c.realm;
+      const dcInline = curTargetDc > 0 ? ` (DC:${curTargetDc})` : '';
+      const dcTight = curTargetDc > 0 ? `(DC:${curTargetDc})` : '';
+      const orbitHeadline = useOrbitHeadlineHeader
+        ? [c.name, c.relation || c.rolePlain, `${realmShort}${dcTight}`].filter(Boolean).join(' · ')
+        : '';
 
       const realLustVal = allowEroticMark ? parseRealBoundedPct(c.sidecar?.唤醒) : null;
       const showArousal =
@@ -5318,6 +5343,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       const orbitNote = c.appearance || c.heartVoice || (!isGenericStatusPlaceholder(c.status) ? c.status : c.beautyLore || '');
       const starOrbitHtml = renderCharStarOrbitInstrument(
         {
+          charKey: c.key,
+          charName: c.name,
           favInfo,
           favDisplay: c.bondVal ?? 0,
           hasEmotionHud,
@@ -5329,8 +5356,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           suppressed,
           supThreshold,
           stagePlain: c.relation,
+          headlineText: orbitHeadline,
           noteText: orbitNote,
           portraitUrl: hasRealArt ? pInfo.url : '',
+          markPlaqueHtml: '',
         },
         escapeHtml
       );
@@ -5381,8 +5410,6 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           </div>`
         : '';
 
-      const realmShort = c.realm.replace(/[（(][^）)]*[）)]/g, '').trim() || c.realm;
-      const dcInline = curTargetDc > 0 ? ` (DC:${curTargetDc})` : '';
       const headFavPill = hasEmotionHud && !suppressed
         ? `<span class="nyp-head-fav-pill${favInfo.isNegative ? ' is-neg' : ''}">${escapeHtml(c.bondLabel)} ${escapeHtml(favInfo.displayText)}${c.bondDeltaHtml}</span>`
         : '';
@@ -5392,17 +5419,20 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       const charHeadArt = hasRealArt
         ? `<div class="nyp-head-art-layer is-left" aria-hidden="true"><img class="nyp-head-art-img" src="${escapeHtml(pInfo.url)}" data-char-name="${escapeHtml(c.name)}" alt="" decoding="async" referrerpolicy="no-referrer"><div class="nyp-head-art-scrim"></div></div>`
         : '';
-
-      l2CharHeadsHtml.push(`<div class="nyp-char-l2-head${isActChar ? ' is-active' : ''}" data-char-key="${escapeHtml(c.key)}">
-        ${charHeadArt}
-        <button type="button" class="nyp-l2-back-btn" data-nyp-left-back title="返回角色总览">← 返回</button>
-        <div class="nyp-char-l2-meta">
+      const charHeadMidHtml = useOrbitHeadlineHeader
+        ? `<div class="nyp-char-l2-head-mark">${hasEngravedMark ? markPlaqueHtml : ''}</div>`
+        : `<div class="nyp-char-l2-meta">
           <div class="nyp-char-l2-row1">
             <span class="nyp-name" data-char-name="${escapeHtml(c.name)}">${escapeHtml(c.name)}</span>
             ${headFavPill}
           </div>
           <div class="nyp-char-l2-row2">${charHeadRow2}</div>
-        </div>
+        </div>`;
+
+      l2CharHeadsHtml.push(`<div class="nyp-char-l2-head${isActChar ? ' is-active' : ''}${useOrbitHeadlineHeader ? ' is-orbit-header' : ''}" data-char-key="${escapeHtml(c.key)}">
+        ${charHeadArt}
+        <button type="button" class="nyp-l2-back-btn" data-nyp-left-back title="返回角色总览">← 返回</button>
+        ${charHeadMidHtml}
         <button type="button" class="nyp-circle-avatar-btn nyp-avatar-btn" data-char-name="${escapeHtml(c.name)}" data-portrait-url="${escapeHtml(pInfo.url)}" data-fallback-url="${escapeHtml(pInfo.fallbackUrl)}" data-portrait-source="${escapeHtml(pInfo.sourceLabel || '')}" data-char-title="${escapeHtml(c.name)}" data-char-sub="${escapeHtml(c.rolePlain)} · ${escapeHtml(c.realm)}" data-char-lore="${escapeHtml((c.beautyLore || c.appearance || '').slice(0, 120))}" title="点击放大查看与管理「${escapeHtml(c.name)}」立绘">
           <img class="nyp-circle-avatar-img" src="${escapeHtml(pInfo.url)}" data-fallback-src="${escapeHtml(pInfo.fallbackUrl)}" data-char-name="${escapeHtml(c.name)}" alt="${escapeHtml(c.name)}" decoding="async" referrerpolicy="no-referrer">
           <span class="nyp-avatar-zoom">⤢</span>
@@ -5411,7 +5441,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
       l2CharViewsHtml.push(`<div class="nyp-char-detail-view${isActChar ? ' is-active' : ''}" data-char-key="${escapeHtml(c.key)}" data-char-name="${escapeHtml(c.name)}" data-char-mode="${charMode}" data-vision-count="${visionCount}">
         <div class="nyp-char-l2-body">
-          ${markPlaqueHtml}${starOrbitHtml}${visionHtml}${pureBasicBlock}
+          ${useOrbitHeadlineHeader ? '' : markPlaqueHtml}${starOrbitHtml}${visionHtml}${pureBasicBlock}
         </div>
       </div>`);
     });
@@ -5759,10 +5789,6 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                       </div>
                       <div class="nyp-user-l1-fade" aria-hidden="true"></div>
                       <div class="nyp-user-l1-badge-top"><span>✦ 生效气运 ${activeQiyun.length} 项</span></div>
-                      <div class="nyp-user-vname" aria-hidden="true">
-                        <span class="nyp-user-vname-txt">${escapeHtml(heroName)}</span>
-                        <span class="nyp-user-vname-stamp">${escapeHtml(extractSealChar(heroName, '道'))}</span>
-                      </div>
                       <div class="nyp-user-l1-summary">
                         <div class="nyp-user-sum-head">
                           <div class="nyp-user-sum-id">

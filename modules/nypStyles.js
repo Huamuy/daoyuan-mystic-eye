@@ -669,6 +669,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   *, *::before, *::after { box-sizing: border-box; }
   :host { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; position: relative; --nyp-ink: #EEF2EC; --nyp-ink-2: #B7C8C4; --nyp-ivory: #EEF2EC; --nyp-gold: ${palette.goldText}; --nyp-accent: ${palette.accentGold}; --nyp-jade: ${palette.accentFav}; --nyp-fav: ${palette.accentFav}; --nyp-coral: ${palette.accentLust}; --nyp-lust: ${palette.accentLust}; --nyp-violet: ${palette.accentWeak}; --nyp-muted: #9EB5B0; --nyp-bg1: ${palette.bgStart}; --nyp-bg2: ${palette.bgEnd}; --nyp-border: ${palette.borderMain}; --nyp-img-eclipse: url("${NYP_L2_UI_ASSETS.astrolabeRing}"); --nyp-img-astro-card: url("${NYP_L2_UI_ASSETS.astrolabeCardFrame}"); --nyp-img-dc-normal: url("${NYP_L2_UI_ASSETS.dcCellNormalBg}"); --nyp-img-dc-max: url("${NYP_L2_UI_ASSETS.dcCellMaxBg}"); --nyp-img-bonus-pill: url("${NYP_L2_UI_ASSETS.bonusPillBg}"); --nyp-img-fate-btn: url("${NYP_L2_UI_ASSETS.fateBtnWideBg}"); --nyp-img-fate-compact: url("${NYP_L2_UI_ASSETS.fateBtnCompactBg}"); --nyp-img-fate-rose: url("${NYP_L2_UI_ASSETS.fateBtnRoseBg}"); --nyp-img-bagua-dial: url("${NYP_L2_UI_ASSETS.baguaDizhiDial}"); --nyp-img-daobody: url("${NYP_L2_UI_ASSETS.daoBodyCardBg}"); --nyp-img-tab-flare: url("${NYP_L2_UI_ASSETS.tabStarFlare}"); --nyp-img-chat-ico: url("${NYP_L2_UI_ASSETS.chatPrismIcon}"); --nyp-img-true-strip: url("${NYP_L2_UI_ASSETS.trueTierStrip}"); --nyp-img-pill-jade: url("${NYP_L2_UI_ASSETS.pillJewelJade}"); --nyp-img-pill-violet: url("${NYP_L2_UI_ASSETS.pillJewelViolet}"); --nyp-img-armillary: url("${NYP_L2_UI_ASSETS.armillaryRing}"); --nyp-img-mark-plaque: url("${NYP_L2_UI_ASSETS.markPlaqueBg}"); --nyp-img-sub-strip: url("${NYP_L2_UI_ASSETS.subStripBg}"); --nyp-img-seal-crimson: url("${NYP_L2_UI_ASSETS.sealCrimsonBg}"); --nyp-img-seal-gold: url("${NYP_L2_UI_ASSETS.sealGoldBg}"); --nyp-img-seal-violet: url("${NYP_L2_UI_ASSETS.sealVioletBg}"); --nyp-l1-cloud-left: url("${NYP_L1_UI_ASSETS.brandCloudLeft}"); --nyp-l1-cloud-right: url("${NYP_L1_UI_ASSETS.brandCloudRight}"); --nyp-l1-topbar-jade: url("${NYP_L1_UI_ASSETS.topbarJadePillBg}"); --nyp-l1-topbar-gold: url("${NYP_L1_UI_ASSETS.topbarGoldBtnBg}"); --nyp-l1-topbar-dark: url("${NYP_L1_UI_ASSETS.topbarDarkBtnBg}"); --nyp-l1-filter-active: url("${NYP_L1_UI_ASSETS.filterPillActiveBg}"); --nyp-l1-filter-idle: url("${NYP_L1_UI_ASSETS.filterPillIdleBg}"); --nyp-l1-star-flare: url("${NYP_L1_UI_ASSETS.starDividerFlare}"); --nyp-l1-card-gold: url("${NYP_L1_UI_ASSETS.charCardGoldFrame}"); --nyp-l1-card-jade: url("${NYP_L1_UI_ASSETS.charCardJadeFrame}"); --nyp-l1-seal-gold: url("${NYP_L1_UI_ASSETS.roundLotusSealGold}"); --nyp-l1-seal-silver: url("${NYP_L1_UI_ASSETS.roundLotusSealSilver}"); --nyp-l1-fav-pill: url("${NYP_L1_UI_ASSETS.favCapsuleBg}"); --nyp-l1-bottom-mist: url("${NYP_L1_UI_ASSETS.leftBottomCloudMist}"); --nyp-l1-fortune-badge: url("${NYP_L1_UI_ASSETS.rightFortuneBadgeBg}"); --nyp-l1-vname-scroll: url("${NYP_L1_UI_ASSETS.verticalNameplateScroll}"); --nyp-l1-cinnabar-stamp: url("${NYP_L1_UI_ASSETS.cinnabarSealStamp}"); --nyp-l1-cabin-bg: url("${NYP_L1_UI_ASSETS.rightSummaryCabinBg}"); --nyp-l1-crest-seal: url("${NYP_L1_UI_ASSETS.rightSummaryCrestSeal}"); --nyp-l1-top-pill: url("${NYP_L1_UI_ASSETS.rightSummaryTopPillBg}"); --nyp-l1-track-cta: url("${NYP_L1_UI_ASSETS.rightTrackCtaBtnBg}"); --nyp-l1-metric-star: url("${NYP_L1_UI_ASSETS.metricFloralStar}"); --nyp-l1-metric-cloud: url("${NYP_L1_UI_ASSETS.metricCloudDiamond}"); }
   :host(:not(.is-open)), :host(:not(.is-open)) * { pointer-events: none !important; }
+  :host(#nyp-mvu-floating-drawer:not(.is-open)) *, .nyp-wrap.is-hibernating *, .nyp-layer-l2:not(.is-active) *, .nyp-char-detail-view:not(.is-active) *, .nyp-vision-panel:not(.is-active) *, .nyp-sys-panel:not(.is-active) *, .nyp-user-l2-qiyun-wrap.is-folded * { animation-play-state: paused !important; }
 
   /* HUD 顶栏、独立 API 枢机配置浮层与内嵌预览外壳 */
   .nyp-hud-shell { position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; background: linear-gradient(168deg, ${palette.bgStart} 0%, ${palette.bgEnd} 100%); border-radius: inherit; overflow: hidden; }
@@ -956,7 +957,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
 
   .nyp-left-l2-head-stack { position: relative; height: var(--nyp-top-h); width: 100%; flex-shrink: 0; border-bottom: 1px solid rgba(226,194,133,0.24); background: var(--nyp-head-bg, #0E1C1A); overflow: hidden; }
   .nyp-left-l2-head-stack::before { content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 0; background: radial-gradient(ellipse 58% 98% at 28% 40%, rgba(90,210,186,0.35) 0%, rgba(226,194,133,0.20) 42%, rgba(var(--nyp-head-scrim-rgb), 0) 76%); }
-  .nyp-char-l2-head { position: relative; z-index: 1; display: none; width: 100%; height: 100%; padding: 0 12px; align-items: center; justify-content: space-between; gap: 10px; overflow: hidden; }
+  .nyp-char-l2-head { position: relative; z-index: 1; display: none; width: 100%; height: 100%; padding: 0 12px; align-items: center; justify-content: space-between; gap: 8px; overflow: hidden; }
   .nyp-char-l2-head.is-active { display: flex; }
   .nyp-char-l2-head.is-switching { animation: nypCharSwitch 0.15s cubic-bezier(0.22, 1, 0.36, 1) both; }
 
@@ -966,6 +967,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-head-art-img { width: 100%; height: 100%; object-fit: cover; object-position: var(--nyp-art-focus, center top); opacity: 0.62; filter: brightness(1.04) contrast(1.02); display: block; transition: opacity 0.22s cubic-bezier(0.16, 1, 0.3, 1); }
   .nyp-head-art-scrim { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(180deg, rgba(var(--nyp-head-scrim-rgb), 0.14) 0%, rgba(var(--nyp-head-scrim-rgb), 0.42) 100%); }
 
+  .nyp-char-l2-head-mark { position: relative; z-index: 3; flex: 1 1 auto; min-width: 0; display: flex; align-items: center; justify-content: flex-end; overflow: hidden; }
+  .nyp-char-l2-head .nyp-mark-plaque { margin-bottom: 0; flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; padding: 3.5px 10px 3.5px 6px; background: linear-gradient(90deg, rgba(12,24,23,0.90) 0%, rgba(18,32,29,0.82) 100%); backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px); }
   .nyp-char-l2-meta { position: relative; z-index: 3; flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 4px; text-align: right; text-shadow: 0 1px 6px rgba(5,11,10,0.95), 0 0 2px rgba(5,11,10,0.98); }
   .nyp-char-l2-row1 { display: flex; align-items: center; justify-content: flex-end; gap: 6px; max-width: 100%; overflow: hidden; }
   .nyp-char-l2-row2 { display: flex; align-items: center; justify-content: flex-end; gap: 5px; max-width: 100%; font-size: 12px; color: #c8dcd7; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; }
@@ -1054,53 +1057,92 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-user-l2-scroll { flex: 1; min-width: 0; height: 100%; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; contain: layout paint style; padding: 9px 26px 18px 10px; scrollbar-width: none; }
   .nyp-user-l2-scroll::-webkit-scrollbar { display: none; }
 
-  .nyp-mark-plaque { display: flex; align-items: flex-start; gap: 7px; margin-bottom: 8px; padding: 6px 9px; border-radius: 8px; background: rgba(232,131,120,0.09); border: 1px solid rgba(232,131,120,0.34); font-size: 12px; line-height: 1.42; color: #EEF2EC; min-width: 0; max-width: 100%; }
-  .nyp-mark-plaque.is-engraved { background: #1a1012 var(--nyp-img-mark-plaque) center / 100% 100% no-repeat; border: none; color: #EEF2EC; }
-  .nyp-mark-plaque.is-unmarked { align-items: center; background: rgba(17,33,31,0.58); border-style: dashed; border-color: rgba(158,181,176,0.3); color: #9EB5B0; }
-  .nyp-mark-stamp { width: 22px; height: 22px; flex-shrink: 0; border-radius: 4px; border: 1px solid rgba(232,131,120,0.72); background: rgba(232,131,120,0.18); color: #E88378; font-family: "Noto Serif SC", serif; font-size: 12.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; line-height: 1; margin-top: 1px; }
-  .nyp-mark-stamp:not(.is-empty) { background: transparent var(--nyp-img-seal-crimson) center / 100% 100% no-repeat; border: none; color: #FFD9D4; text-shadow: 0 1px 2px rgba(8,4,4,0.82); }
-  .nyp-mark-stamp.is-empty { border-color: rgba(158,181,176,0.42); background: rgba(158,181,176,0.1); color: #9EB5B0; margin-top: 0; }
-  .nyp-mark-text { flex: 1; min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-  .nyp-mark-title { font-family: "Noto Serif SC", serif; font-weight: 700; color: #EEF2EC; }
+  .nyp-mark-plaque { position: relative; z-index: 2; display: inline-flex; align-items: center; gap: 7px; width: fit-content; max-width: 100%; margin-bottom: 8px; padding: 4px 12px 4px 7px; border-radius: 999px; background: linear-gradient(90deg, rgba(16,28,27,0.88) 0%, rgba(19,34,31,0.78) 100%); border: 1px solid rgba(226,194,133,0.44); box-shadow: inset 0 1px 0 rgba(255,244,212,0.16), 0 3px 10px rgba(3,8,7,0.36); font-size: 12px; line-height: 1.3; color: #EEF2EC; min-width: 0; }
+  .nyp-star-orbit .nyp-mark-plaque { margin-bottom: 2px; }
+  .nyp-mark-plaque.is-engraved { background: linear-gradient(90deg, rgba(17,29,27,0.90) 0%, rgba(22,36,33,0.76) 100%); border: 1px solid rgba(226,194,133,0.48); color: #EEF2EC; }
+  .nyp-mark-plaque.is-unmarked { background: rgba(17,33,31,0.58); border-style: dashed; border-color: rgba(158,181,176,0.34); color: #9EB5B0; }
+  .nyp-mark-stamp { width: 20px; height: 20px; flex-shrink: 0; border-radius: 5px; border: 1px solid rgba(212,172,102,0.74); background: linear-gradient(145deg, rgba(108,74,40,0.92), rgba(56,36,22,0.96)); color: #F4DAA2; font-family: "Noto Serif SC", "Songti SC", serif; font-size: 11.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; line-height: 1; text-shadow: 0 1px 2px rgba(8,4,4,0.86); box-shadow: inset 0 1px 0 rgba(255,242,208,0.28); }
+  .nyp-mark-stamp.is-empty { border-color: rgba(158,181,176,0.42); background: rgba(158,181,176,0.12); color: #9EB5B0; box-shadow: none; text-shadow: none; }
+  .nyp-mark-text { display: inline-flex; align-items: baseline; gap: 5px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .nyp-mark-title { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 12.5px; font-weight: 700; color: #E6C98F; letter-spacing: 0.02em; overflow: hidden; text-overflow: ellipsis; }
   .nyp-mark-plaque.is-unmarked .nyp-mark-title { color: #9EB5B0; font-weight: 500; }
-  .nyp-mark-desc { color: #d9c8c6; font-size: 11.5px; }
-  .nyp-mark-pills { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; flex-shrink: 0; max-width: 48%; }
-  .nyp-mark-pill { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .nyp-mark-pill.is-coral { background: rgba(232,131,120,0.2); border: 1px solid rgba(232,131,120,0.48); color: #E88378; }
-  .nyp-mark-pill.is-gold { background: rgba(226,194,133,0.18); border: 1px solid rgba(226,194,133,0.48); color: #E2C285; }
-  .nyp-mark-pill.is-jade { background: rgba(90,210,186,0.16); border: 1px solid rgba(90,210,186,0.44); color: #5AD2BA; }
-  .nyp-mark-pill.is-muted { background: rgba(158,181,176,0.12); border: 1px solid rgba(158,181,176,0.3); color: #9EB5B0; }
+  .nyp-mark-sep { color: rgba(230,201,143,0.58); font-size: 11.5px; flex-shrink: 0; }
+  .nyp-mark-status { font-size: 12px; font-weight: 600; color: #5FD4B8; white-space: nowrap; flex-shrink: 0; }
+  .nyp-mark-status.is-muted { color: #9EB5B0; font-weight: 500; }
 
   /* 钟表级星冕立绘漫射仪（深墨底场 + 显式亮色前景锁，宣纸浅色主题零黑底黑字） */
-  .nyp-star-orbit { position: relative; overflow: hidden; display: flex; align-items: center; gap: 10px; margin-bottom: 9px; padding: 10px 11px; border-radius: 10px; background: linear-gradient(135deg, #0b1817 0%, #10221f 58%, #0a1615 100%); border: 1px solid rgba(226,194,133,0.28); box-shadow: inset 0 1px 0 rgba(246,227,180,0.12), 0 6px 18px rgba(3,8,7,0.34); color: #EEF2EC; min-width: 0; max-width: 100%; }
+  .nyp-star-orbit { position: relative; overflow: hidden; display: flex; flex-direction: column; align-items: stretch; gap: 7px; margin-bottom: 9px; padding: 10px 12px 11px; border-radius: 10px; background: linear-gradient(135deg, #0b1817 0%, #0f201e 58%, #091514 100%); border: 1px solid rgba(226,194,133,0.22); box-shadow: inset 0 1px 0 rgba(246,227,180,0.10), 0 6px 18px rgba(3,8,7,0.34); color: #EEF2EC; min-width: 0; max-width: 100%; container-type: inline-size; }
+  .nyp-star-orbit.has-mark-plaque { padding-top: 9px; }
   .nyp-star-orbit.is-suppressed { flex-direction: column; align-items: stretch; gap: 6px; background: linear-gradient(135deg, rgba(36,15,15,0.92), rgba(18,12,13,0.96)); border-color: rgba(232,131,120,0.42); }
-  .nyp-orbit-art-bleed { position: absolute; top: 0; right: 0; bottom: 0; width: 64%; z-index: 0; pointer-events: none; overflow: hidden; }
-  .nyp-orbit-art-bleed img { width: 100%; height: 100%; object-fit: cover; object-position: var(--nyp-art-focus, center top); opacity: 0.34; display: block; -webkit-mask-image: linear-gradient(270deg, rgba(0,0,0,0.94) 0%, rgba(0,0,0,0.58) 54%, rgba(0,0,0,0) 96%); mask-image: linear-gradient(270deg, rgba(0,0,0,0.94) 0%, rgba(0,0,0,0.58) 54%, rgba(0,0,0,0) 96%); }
-  .nyp-orbit-art-scrim { position: absolute; inset: 0; z-index: 1; pointer-events: none; background: linear-gradient(90deg, rgba(9,19,18,0.96) 0%, rgba(9,19,18,0.84) 38%, rgba(9,19,18,0.46) 68%, rgba(9,19,18,0.24) 100%), linear-gradient(180deg, rgba(9,19,18,0.16) 0%, transparent 45%, rgba(9,19,18,0.52) 100%); }
+  .nyp-orbit-headline { position: relative; z-index: 2; width: 100%; font-family: "Noto Serif SC", "Songti SC", Georgia, serif; font-size: 17.5px; font-weight: 700; color: #F7ECDA; letter-spacing: 0.03em; line-height: 1.24; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 6px rgba(4,10,9,0.96), 0 0 2px rgba(4,10,9,0.98); }
+  .nyp-orbit-main-row { position: relative; z-index: 2; display: flex; align-items: center; gap: 11px; min-width: 0; width: 100%; }
+  .nyp-orbit-art-bleed { position: absolute; top: 0; right: 0; bottom: 0; width: 72%; z-index: 0; pointer-events: none; overflow: hidden; }
+  .nyp-orbit-art-bleed img { width: 100%; height: 100%; object-fit: cover; object-position: var(--nyp-art-focus, center 20%); opacity: 0.86; display: block; -webkit-mask-image: linear-gradient(270deg, rgba(0,0,0,0.98) 0%, rgba(0,0,0,0.92) 56%, rgba(0,0,0,0.34) 84%, rgba(0,0,0,0) 100%); mask-image: linear-gradient(270deg, rgba(0,0,0,0.98) 0%, rgba(0,0,0,0.92) 56%, rgba(0,0,0,0.34) 84%, rgba(0,0,0,0) 100%); }
+  .nyp-orbit-art-scrim { position: absolute; inset: 0; z-index: 1; pointer-events: none; background: linear-gradient(90deg, rgba(8,18,17,0.96) 0%, rgba(8,18,17,0.88) 38%, rgba(8,18,17,0.36) 52%, rgba(8,18,17,0.06) 68%, rgba(8,18,17,0) 100%); }
   .nyp-orbit-sup-row { position: relative; z-index: 2; display: flex; align-items: center; gap: 7px; font-size: 12px; color: #F5B5AD; font-weight: 600; }
   .nyp-orbit-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
-  .nyp-orbit-dial { position: relative; z-index: 2; width: 80px; height: 80px; min-width: 80px; min-height: 80px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; background-image: var(--nyp-img-armillary); background-size: 100% 100%; background-position: center; background-repeat: no-repeat; }
-  .nyp-orbit-svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-  .nyp-orbit-center { position: relative; z-index: 2; display: flex; align-items: center; justify-content: center; margin-top: -5px; pointer-events: none; }
-  .nyp-orbit-num { font-size: 20px; font-weight: 700; color: #F6E3B4; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; line-height: 1; text-shadow: 0 1px 6px rgba(4,10,9,0.9); }
+  @keyframes nypOrbitRuneSpin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+  @keyframes nypOrbitStarTwinkle {
+    0%, 100% { opacity: 0.28; }
+    50% { opacity: 0.92; }
+  }
+  @keyframes nypOrbitOuterBreath {
+    0%, 100% { opacity: 0.74; }
+    50% { opacity: 0.98; }
+  }
+  @keyframes nypOrbitInnerBreath {
+    0%, 100% { opacity: 0.68; }
+    50% { opacity: 1; }
+  }
+  @keyframes nypOrbitCrownBreath {
+    0%, 100% { opacity: 0.82; }
+    50% { opacity: 1; }
+  }
+  .nyp-orbit-dial { position: relative; z-index: 2; width: 104px; height: 104px; min-width: 104px; min-height: 104px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; overflow: visible; }
+  .nyp-orbit-svg { position: absolute; left: 50%; top: 50%; width: 120px; height: 120px; transform: translate(-50%, -50%); display: block; overflow: visible; pointer-events: none; }
+  .nyp-orbit-rune-spin { transform-box: fill-box; transform-origin: center; animation: nypOrbitRuneSpin 60s linear infinite; will-change: transform; }
+  .nyp-orbit-star { animation: nypOrbitStarTwinkle 4.5s ease-in-out infinite; }
+  .nyp-orbit-star.is-s1 { animation-delay: 0s; }
+  .nyp-orbit-star.is-s2 { animation-delay: -0.9s; }
+  .nyp-orbit-star.is-s3 { animation-delay: -1.8s; }
+  .nyp-orbit-star.is-s4 { animation-delay: -2.6s; }
+  .nyp-orbit-star.is-s5 { animation-delay: -3.3s; }
+  .nyp-orbit-star.is-s6 { animation-delay: -4.0s; }
+  .nyp-orbit-outer-breath { animation: nypOrbitOuterBreath 5s ease-in-out infinite; }
+  .nyp-orbit-inner-breath { animation: nypOrbitInnerBreath 5s ease-in-out infinite; }
+  .nyp-orbit-inner-breath.is-high-lust { animation: nypOrbitInnerBreath 2.4s ease-in-out infinite; }
+  .nyp-orbit-crown-needle.is-crown-lit { animation: nypOrbitCrownBreath 3.6s ease-in-out infinite; }
+  .nyp-orbit-crown-needle.is-crown-neg { opacity: 0.62; }
+  .nyp-orbit-center { position: relative; z-index: 2; display: flex; align-items: center; justify-content: center; margin-top: -8px; pointer-events: none; }
+  .nyp-orbit-num { font-family: "Noto Serif SC", "Songti SC", Georgia, serif; font-size: 25px; font-weight: 700; color: #FAF2E1; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; line-height: 1; text-shadow: 0 1px 7px rgba(4,10,9,0.96); }
+  .nyp-orbit-num.is-long { font-size: 19px; letter-spacing: -0.04em; }
   .nyp-orbit-num.is-neg { color: #F2988F; }
-  .nyp-orbit-cap { position: absolute; bottom: 2px; left: 50%; transform: translateX(-50%); font-size: 11.5px; color: #B7C8C4; line-height: 1; white-space: nowrap; pointer-events: none; text-shadow: 0 1px 4px rgba(4,10,9,0.92); }
+  .nyp-orbit-cap { position: absolute; bottom: 11px; left: 50%; transform: translateX(-50%); z-index: 3; padding: 1px 6px; border-radius: 999px; background: radial-gradient(ellipse at center, rgba(9,20,19,0.92) 0%, rgba(9,20,19,0.62) 64%, transparent 100%); font-size: 11.5px; color: #C5D6D2; line-height: 1; white-space: nowrap; pointer-events: none; text-shadow: 0 1px 4px rgba(4,10,9,0.96); }
   .nyp-orbit-cap.is-neg { color: #F2988F; }
-  .nyp-orbit-side { position: relative; z-index: 2; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
-  .nyp-orbit-top-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
-  .nyp-orbit-stage-title { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 14px; font-weight: 700; color: #EEF2EC; white-space: nowrap; text-shadow: 0 1px 4px rgba(4,10,9,0.88); }
-  .nyp-orbit-lust-read { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: #F2988F; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .nyp-orbit-lust-read strong { font-weight: 700; color: #FFADA4; }
-  .nyp-orbit-lust-track { display: inline-block; width: 44px; height: 3px; border-radius: 999px; background: rgba(232,131,120,0.22); overflow: hidden; flex-shrink: 0; }
-  .nyp-orbit-lust-track > i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #E88378 0%, #FFB0A6 100%); }
-  .nyp-orbit-tiers { display: flex; align-items: center; gap: 3px; flex-wrap: nowrap; overflow: hidden; }
-  .nyp-orbit-tier { padding: 1px 4px; border-radius: 4px; font-size: 11.5px; line-height: 1.22; color: #9EB5B0; background: rgba(9,18,16,0.64); border: 1px solid rgba(158,181,176,0.2); white-space: nowrap; flex-shrink: 0; }
-  .nyp-orbit-tier.is-passed { color: #CFE0DC; border-color: rgba(226,194,133,0.3); }
-  .nyp-orbit-tier.is-current { background: rgba(226,194,133,0.22); border-color: #E2C285; color: #F6E3B4; font-weight: 700; }
-  .nyp-orbit-quote { border-left: 2px solid rgba(226,194,133,0.46); padding-left: 7px; font-size: 11.5px; color: #C2D4D0; line-height: 1.46; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; touch-action: manipulation; text-shadow: 0 1px 3px rgba(4,10,9,0.82); }
+  .nyp-orbit-side { position: relative; z-index: 2; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+  .nyp-orbit-head-group { width: 100%; max-width: none; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+  .nyp-orbit-top-row { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; width: 100%; flex-wrap: nowrap; min-width: 0; }
+  .nyp-orbit-top-row.is-compact-lust { justify-content: flex-start; }
+  .nyp-orbit-stage-title { font-family: "Noto Serif SC", "Songti SC", Georgia, serif; font-size: 16.5px; font-weight: 700; color: #F5EAD2; letter-spacing: 0.03em; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 5px rgba(4,10,9,0.92); }
+  .nyp-orbit-lust-read { display: inline-flex; align-items: baseline; gap: 4px; font-size: 12px; color: #D4E2DE; font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; text-shadow: 0 1px 4px rgba(4,10,9,0.96); }
+  .nyp-orbit-lust-read strong { font-weight: 700; color: #F6ECE0; }
+  .nyp-orbit-lust-track { display: block; width: 100%; max-width: 244px; height: 6px; border-radius: 999px; background: rgba(7,17,16,0.78); border: 1px solid rgba(196,210,206,0.16); box-shadow: inset 0 1px 2px rgba(0,0,0,0.55); overflow: hidden; }
+  .nyp-orbit-lust-track > i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #F3D9A6 0%, #EC9989 54%, #F27C8A 100%); }
+  .nyp-orbit-tiers { display: flex; align-items: center; justify-content: space-between; gap: 3px; width: 100%; max-width: 244px; flex-wrap: nowrap; overflow: visible; }
+  .nyp-orbit-tier { padding: 1.5px 4px; border-radius: 4px; font-size: 11.5px; line-height: 1.2; color: #B4C8C3; background: rgba(8,18,17,0.76); border: 1px solid rgba(158,181,176,0.24); white-space: nowrap; flex-shrink: 0; }
+  .nyp-orbit-tier.is-passed { color: #D4E4E0; border-color: rgba(226,194,133,0.34); }
+  .nyp-orbit-tier.is-current { background: rgba(226,194,133,0.20); border-color: #E2C285; color: #F7E4B6; font-weight: 700; box-shadow: inset 0 0 6px rgba(226,194,133,0.18); }
+  .nyp-orbit-quote { border-left: 2px solid rgba(226,194,133,0.56); padding-left: 8px; font-size: 11.5px; color: #DDE8E4; line-height: 1.48; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; touch-action: manipulation; text-shadow: 0 1px 5px rgba(4,10,9,0.96), 0 0 8px rgba(4,10,9,0.88); }
   .nyp-orbit-quote.is-expanded { display: block; -webkit-line-clamp: unset; overflow: visible; color: #EEF2EC; }
   .nyp-orbit-quote-only { margin-bottom: 9px; border-left: 2px solid rgba(226,194,133,0.36); padding: 2px 2px 2px 8px; font-size: 12px; color: #9EB5B0; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; touch-action: manipulation; }
   .nyp-orbit-quote-only.is-expanded { display: block; -webkit-line-clamp: unset; overflow: visible; color: #EEF2EC; }
+  @container (max-width: 280px) {
+    .nyp-wrap.is-desktop-mode .nyp-orbit-tiers { flex-wrap: wrap; justify-content: flex-start; gap: 3px; }
+    .nyp-wrap.is-desktop-mode .nyp-orbit-tier { flex: 0 0 auto; padding: 1.5px 3.5px; }
+  }
 
   /* 无框通透底线 + 1.5px 香槟金发光游标视界页签 */
   .nyp-vision-tabs-shell { position: relative; display: flex; align-items: center; gap: 3px; width: 100%; min-width: 0; max-width: 100%; margin-bottom: 8px; padding: 0 2px; border-radius: 0; background: transparent; border: none; border-bottom: 1px solid rgba(226,194,133,0.18); }
@@ -1167,10 +1209,22 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-delta-up { font-size: 11.5px; color: #5AD2BA; margin-left: 3px; font-weight: 700; }
   .nyp-delta-down { font-size: 11.5px; color: #E88378; margin-left: 3px; font-weight: 700; }
 
-  /* 偏心流金日蚀天道星盘（深墨仪器底场 + 显式亮色前景锁） */
-  .nyp-astrolabe-cabin { display: flex; flex-direction: column; gap: 7px; margin-bottom: 8px; padding: 10px 11px; border-radius: 10px; background: #091312 var(--nyp-img-astro-card) center / 100% 100% no-repeat; border: none; box-shadow: 0 6px 20px rgba(3,8,7,0.36); color: #EEF2EC; min-width: 0; max-width: 100%; overflow: hidden; }
-  .nyp-astro-top-row { display: flex; flex-direction: column; align-items: stretch; gap: 7px; min-width: 0; width: 100%; }
-  .nyp-astro-dc-stack { flex: 0 0 auto; width: 100%; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+  /* 浑天日珥微光四维天道星盘（纯原生五层矢量 SVG + 深空观星衬底 + 无框径向暗衬仙篆字） */
+  @keyframes nypAstroOrbitSpin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+  @keyframes nypAstroCoronaBreath {
+    0%, 100% { opacity: 0.78; }
+    50% { opacity: 0.96; }
+  }
+  @keyframes nypAstroStarBreath {
+    0%, 100% { opacity: 0.34; }
+    50% { opacity: 0.94; }
+  }
+  .nyp-astrolabe-cabin { position: relative; display: flex; flex-direction: column; gap: 7px; margin-top: 11px; margin-bottom: 8px; padding: 13px 15px; border-radius: 10px; background: #091312 var(--nyp-img-astro-card) center / 100% 100% no-repeat; border: none; box-shadow: 0 6px 20px rgba(3,8,7,0.36); color: #EEF2EC; min-width: 0; max-width: 100%; overflow: visible; }
+  .nyp-astro-top-row { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 7px; min-width: 0; width: 100%; }
+  .nyp-astro-dc-stack { position: relative; z-index: 3; flex: 0 0 auto; width: 100%; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
   .nyp-astro-dual-track { display: grid; grid-template-columns: 1fr; gap: 5px; font-variant-numeric: tabular-nums; }
   .nyp-astro-track-cell { display: flex; flex-direction: row; align-items: baseline; justify-content: space-between; gap: 8px; padding: 5px 9px; border-radius: 7px; border: 1px solid rgba(226,194,133,0.28); background: rgba(9,18,16,0.78); min-width: 0; }
   .nyp-astro-track-cell.is-normal { border: none; background: #0b1816 var(--nyp-img-dc-normal) center / 100% 100% no-repeat; }
@@ -1179,19 +1233,36 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-astro-track-cell.is-normal .nyp-astro-track-lbl { color: #7EE2CE; }
   .nyp-astro-track-cell.is-max .nyp-astro-track-lbl { color: #F0D49E; }
   .nyp-astro-track-num { font-size: 17px; font-weight: 700; color: #EEF2EC; line-height: 1.1; font-variant-numeric: tabular-nums; flex-shrink: 0; }
-  .nyp-astro-bonus-pill { display: flex; align-items: center; justify-content: center; gap: 5px; padding: 4px 12px; border-radius: 999px; background: transparent var(--nyp-img-bonus-pill) center / 100% 100% no-repeat; border: none; font-size: 11.5px; color: #B7C8C4; line-height: 1.25; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .nyp-astro-bonus-pill { display: flex; align-items: center; justify-content: center; gap: 5px; width: 100%; padding: 4px 8px; border-radius: 999px; background: rgba(10,20,18,0.84); border: 1px solid rgba(226,194,133,0.34); box-shadow: inset 0 1px 0 rgba(246,227,180,0.08); font-size: 11.5px; color: #B7C8C4; line-height: 1.25; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .nyp-astro-bonus-pill b { color: #F6E3B4; font-weight: 700; }
   .nyp-astro-bonus-sep { color: rgba(226,194,133,0.46); }
-  .nyp-astro-formula-line { width: 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 6px; padding: 6px 9px; border-radius: 7px; background: rgba(7,15,14,0.74); border: 1px solid rgba(226,194,133,0.18); font-variant-numeric: tabular-nums; }
+  .nyp-astro-formula-line { position: relative; z-index: 3; width: 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 6px; padding: 6px 9px; border-radius: 7px; background: rgba(7,15,14,0.74); border: 1px solid rgba(226,194,133,0.18); font-variant-numeric: tabular-nums; }
   .nyp-hd-fpart { display: inline-flex; align-items: baseline; gap: 3px; white-space: nowrap; }
   .nyp-hd-fpart em { font-style: normal; font-size: 12px; color: #B7C8C4; }
   .nyp-hd-fpart b { font-size: 12px; font-weight: 700; color: #EEF2EC; }
   .nyp-hd-fpart.is-slot b { color: #F6E3B4; }
   .nyp-hd-fop { font-size: 12px; font-weight: 700; color: rgba(226,194,133,0.72); }
-  .nyp-hd-fgroup { display: inline-flex; align-items: baseline; gap: 5px; white-space: nowrap; }
-  .nyp-astrolabe-svg-wrap { position: relative; flex: 0 0 auto; width: 100%; min-width: 0; min-height: 128px; display: flex; align-items: center; justify-content: center; overflow: hidden; border-radius: 8px; background-image: var(--nyp-img-eclipse); background-repeat: no-repeat; background-position: center center; background-size: 138px 138px; }
-  .nyp-astrolabe-svg { position: relative; z-index: 2; width: 100%; max-width: 256px; height: 128px; min-height: 124px; display: block; overflow: visible; }
-  .nyp-astro-rule-bar { display: flex; flex-direction: column; gap: 2px; padding-top: 6px; border-top: 1px solid rgba(226,194,133,0.18); font-size: 11.5px; line-height: 1.42; font-variant-numeric: tabular-nums; }
+  .nyp-hd-fgroup { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .nyp-astrolabe-svg-wrap { position: relative; z-index: 3; flex: 0 0 auto; width: 100%; min-width: 0; height: 158px; min-height: 158px; display: flex; align-items: center; justify-content: center; overflow: visible; contain: style; --nyp-astro-cx: 50%; --nyp-astro-cy: 50%; --nyp-astro-vy: 40px; --nyp-astro-hx: 18px; }
+  .nyp-astrolabe-svg-wrap::before { content: ""; position: absolute; left: var(--nyp-astro-cx, 50%); top: var(--nyp-astro-cy, 50%); width: 186px; height: 186px; transform: translate(-50%, -50%); border-radius: 50%; pointer-events: none; z-index: 1; background: radial-gradient(circle at 50% 50%, rgba(8, 14, 28, 0.74) 0%, rgba(8, 14, 28, 0.36) 54%, rgba(8, 14, 28, 0) 78%); }
+  .nyp-astrolabe-svg { position: absolute; left: var(--nyp-astro-cx, 50%); top: var(--nyp-astro-cy, 50%); transform: translate(-50%, -50%); z-index: 2; width: 214px; height: 195px; max-width: none; display: block; overflow: visible; pointer-events: none; }
+  .nyp-astro-orbit-spin { transform-origin: 0px 0px; will-change: transform; }
+  .nyp-astro-orbit-spin.is-orbit-a { animation: nypAstroOrbitSpin 42s linear infinite; }
+  .nyp-astro-orbit-spin.is-orbit-b { animation: nypAstroOrbitSpin 56s linear infinite reverse; }
+  .nyp-astro-corona-group { animation: nypAstroCoronaBreath 5s ease-in-out infinite; will-change: opacity; }
+  .nyp-astro-star { animation: nypAstroStarBreath 6s ease-in-out infinite; will-change: opacity; }
+  .nyp-astro-star.is-s1 { animation-delay: 0s; }
+  .nyp-astro-star.is-s2 { animation-delay: -1.5s; }
+  .nyp-astro-star.is-s3 { animation-delay: -3.1s; }
+  .nyp-astro-star.is-s4 { animation-delay: -4.6s; }
+  .nyp-astro-plaque { position: absolute; z-index: 4; display: inline-flex; align-items: center; justify-content: center; padding: 1px 5px; border: none; border-radius: 999px; background: radial-gradient(ellipse at center, rgba(8, 14, 26, 0.56) 0%, rgba(8, 14, 26, 0) 78%); font-family: "Noto Serif SC", "Songti SC", "STKaiti", serif; font-size: 11.5px; font-weight: 700; letter-spacing: 0.015em; line-height: 1.22; white-space: nowrap; font-variant-numeric: tabular-nums; pointer-events: none; color: #F6E3B4; text-shadow: 0 1px 3px rgba(4, 9, 18, 0.98), 0 0 8px rgba(4, 9, 18, 0.92); }
+  .nyp-astro-plaque.is-top { top: calc(var(--nyp-astro-cy, 50%) - var(--nyp-astro-vy, 40px)); left: var(--nyp-astro-cx, 50%); transform: translate(-50%, -50%); color: #F6E3B4; }
+  .nyp-astro-plaque.is-bottom { top: calc(var(--nyp-astro-cy, 50%) + var(--nyp-astro-vy, 40px)); left: var(--nyp-astro-cx, 50%); transform: translate(-50%, -50%); color: #6FE8CD; }
+  .nyp-astro-plaque.is-left { right: calc(100% - var(--nyp-astro-cx, 50%) + var(--nyp-astro-hx, 18px)); top: var(--nyp-astro-cy, 50%); transform: translateY(-50%); padding: 2px 5px; background: radial-gradient(ellipse at center, rgba(8, 14, 26, 0.62) 0%, rgba(8, 14, 26, 0) 80%); }
+  .nyp-astro-plaque.is-left.is-vision-on { color: #6FE8CD; }
+  .nyp-astro-plaque.is-left.is-vision-off { color: #A8C4BE; }
+  .nyp-astro-plaque.is-right { left: calc(var(--nyp-astro-cx, 50%) + var(--nyp-astro-hx-r, var(--nyp-astro-hx, 18px))); top: var(--nyp-astro-cy, 50%); transform: translateY(-50%); padding: 2px 4px; background: radial-gradient(ellipse at center, rgba(8, 14, 26, 0.62) 0%, rgba(8, 14, 26, 0) 80%); color: #F6E3B4; }
+  .nyp-astro-rule-bar { position: relative; z-index: 3; display: flex; flex-direction: column; gap: 2px; padding-top: 6px; border-top: 1px solid rgba(226,194,133,0.18); font-size: 11.5px; line-height: 1.42; font-variant-numeric: tabular-nums; }
   .nyp-astro-rule-ladder { color: #D8E6E2; overflow-wrap: anywhere; }
   .nyp-astro-rule-burst { color: #EFD6A0; opacity: 0.94; overflow-wrap: anywhere; }
 
@@ -1420,16 +1491,19 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-desktop-mode .nyp-left-l2-lower,
   .nyp-wrap.is-desktop-mode .nyp-user-l2-tabs,
   .nyp-wrap.is-desktop-mode .nyp-user-l2-body-wrap,
+  .nyp-wrap.is-desktop-mode .nyp-char-l2-head-mark,
   .nyp-wrap.is-desktop-mode .nyp-char-l2-meta,
   .nyp-wrap.is-desktop-mode .nyp-user-l2-meta { opacity: 1; transform: translate3d(0, 0, 0); transition: opacity 0.17s cubic-bezier(0.22, 1, 0.36, 1) 0.095s, transform 0.19s cubic-bezier(0.16, 1, 0.3, 1) 0.095s; }
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-left-l2-lower,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-user-l2-tabs,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-user-l2-body-wrap,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-char-l2-head-mark,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-char-l2-meta,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-user-l2-meta { opacity: 0; transform: translate3d(0, 5px, 0); transition: none !important; }
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-left-l2-lower,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-user-l2-tabs,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-user-l2-body-wrap,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-char-l2-head-mark,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-char-l2-meta,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-user-l2-meta { opacity: 0; transform: translate3d(0, 0, 0); transition: opacity 0.085s ease-out 0s; }
   .nyp-wrap.is-desktop-mode .nyp-layer-l1 .nyp-char-row-top,
@@ -1524,17 +1598,34 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-desktop-mode .nyp-char-l2-head.is-switching .nyp-head-art-img { animation: nypRailHeadArtFocus 0.2s cubic-bezier(0.22, 1, 0.36, 1) both; will-change: filter, transform, opacity; }
   .nyp-wrap.is-mobile-mode .nyp-flip-morph,
   .nyp-wrap.is-mobile-mode .nyp-flip-morph-ring { display: none !important; }
-  /* 桌面端右栏 User L2 天道有效 DC 星盘舱：上排左双 DC 磁贴 + 倍率胶囊，右偏心日蚀四维星盘并排，中排 100% 全宽公式通栏 */
-  .nyp-wrap.is-desktop-mode .nyp-astro-top-row { display: grid; grid-template-columns: minmax(126px, 148px) minmax(0, 1fr); align-items: center; gap: 8px; }
-  .nyp-wrap.is-desktop-mode .nyp-astro-dc-stack { width: 100%; justify-content: center; gap: 6px; }
+  /* 桌面端左栏 L2 满幅无缝贴合双轨灵犀仪（弱化内缩方盒感，通透无框衔接顶幅与二级视界页签） */
+  .nyp-wrap.is-desktop-mode .nyp-char-l2-body { padding: 0 8px 16px; }
+  .nyp-wrap.is-desktop-mode .nyp-star-orbit { margin: 0 -8px 7px; padding: 10px 12px 11px; border-radius: 0 0 10px 10px; border-top: none; border-left: none; border-right: none; max-width: none; }
+  /* 桌面端右栏 User L2 天道有效 DC 星盘舱：-28px 错层上移消除顶空 + 右盘舒展破框 + 四向文字稳落金环内侧 */
+  .nyp-wrap.is-desktop-mode .nyp-astrolabe-cabin { padding: 10px 10px 11px; margin-top: 0; overflow: visible; container-type: inline-size; }
+  .nyp-wrap.is-desktop-mode .nyp-astro-top-row { display: grid; grid-template-columns: minmax(152px, 40%) minmax(0, 1fr); align-items: center; gap: 6px; }
+  .nyp-wrap.is-desktop-mode .nyp-astro-dc-stack { position: relative; z-index: 2; width: 100%; justify-content: center; gap: 6px; }
   .nyp-wrap.is-desktop-mode .nyp-astro-dual-track { display: flex; flex-direction: column; gap: 6px; width: 100%; }
   .nyp-wrap.is-desktop-mode .nyp-astro-track-cell { width: 100%; padding: 5px 8px; gap: 4px; }
-  .nyp-wrap.is-desktop-mode .nyp-astrolabe-svg-wrap { width: 100%; height: 140px; min-height: 136px; background-size: 144px 144px; }
-  .nyp-wrap.is-desktop-mode .nyp-astrolabe-svg { height: 136px; min-height: 132px; max-width: 256px; }
+  .nyp-wrap.is-desktop-mode .nyp-astro-bonus-pill { padding: 4px 6px; gap: 4px; }
+  .nyp-wrap.is-desktop-mode .nyp-astrolabe-svg-wrap { width: 100%; height: 142px; min-height: 142px; overflow: visible; --nyp-astro-cx: 52%; --nyp-astro-cy: 46%; --nyp-astro-vy: 30.5px; --nyp-astro-hx: 11.5px; --nyp-astro-hx-r: 6px; }
+  .nyp-wrap.is-desktop-mode .nyp-astrolabe-svg { width: clamp(206px, 122%, 234px); height: auto; aspect-ratio: 228 / 208; max-width: none; }
+  .nyp-wrap.is-desktop-mode .nyp-astro-plaque { padding: 1px 3px; letter-spacing: -0.01em; }
   .nyp-wrap.is-desktop-mode .nyp-astro-formula-line { width: 100%; justify-content: space-between; padding: 6px 10px; gap: 4px 6px; }
-  .nyp-wrap.is-desktop-mode .nyp-user-l2-scroll { padding: 10px 24px 16px 10px; }
+  .nyp-wrap.is-desktop-mode .nyp-user-l2-scroll { padding: 6px 16px 16px 10px; }
+  .nyp-wrap.is-desktop-mode .nyp-user-l2-tabs + .nyp-user-l2-body-wrap { margin-top: -28px; }
+  .nyp-wrap.is-desktop-mode .nyp-user-l2-tabs + .nyp-user-l2-body-wrap .nyp-user-l2-scroll { padding-top: 33px; }
+  @container (max-width: 332px) {
+    .nyp-wrap.is-desktop-mode .nyp-astro-top-row { grid-template-columns: minmax(146px, 44%) minmax(0, 1fr); gap: 3px; }
+    .nyp-wrap.is-desktop-mode .nyp-astro-track-cell { padding: 4px 6px; }
+    .nyp-wrap.is-desktop-mode .nyp-astro-bonus-pill { padding: 3px 4px; gap: 2px; letter-spacing: -0.025em; }
+    .nyp-wrap.is-desktop-mode .nyp-astrolabe-svg-wrap { height: 134px; min-height: 134px; --nyp-astro-cx: 48%; --nyp-astro-cy: 46%; --nyp-astro-vy: 26.5px; --nyp-astro-hx: 4px; --nyp-astro-hx-r: 4px; }
+    .nyp-wrap.is-desktop-mode .nyp-astrolabe-svg { width: clamp(184px, 128%, 206px); }
+    .nyp-wrap.is-desktop-mode .nyp-astro-plaque { padding: 1px 2px; letter-spacing: -0.02em; }
+  }
   @media (max-width: 740px) {
-    .nyp-wrap.is-desktop-mode .nyp-orbit-tiers { display: none; }
+    .nyp-wrap.is-desktop-mode .nyp-orbit-tiers { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 3px; }
+    .nyp-wrap.is-desktop-mode .nyp-orbit-tier { flex: 0 0 auto; padding: 1.5px 3.5px; }
   }
 
   /* 手机端专属物理隔离样式 (.nyp-wrap.is-mobile-mode，~260px L2 极限防溢出保护) */
@@ -1635,6 +1726,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-mobile-mode .nyp-head-art-layer .nyp-head-art-scrim { position: absolute; inset: 0; background: linear-gradient(180deg, transparent 0%, rgba(var(--nyp-head-scrim-rgb), 0.34) 58%, rgba(var(--nyp-head-scrim-rgb), 0.78) 100%); }
   .nyp-wrap.is-mobile-mode .nyp-char-l2-head { padding: 0 10px; gap: 8px; }
   .nyp-wrap.is-mobile-mode .nyp-char-l2-head .nyp-l2-back-btn { position: absolute; top: 6px; left: 6px; padding: 2px 8px; min-height: 24px; }
+  .nyp-wrap.is-mobile-mode .nyp-char-l2-head-mark { padding-left: 58px; }
+  .nyp-wrap.is-mobile-mode .nyp-char-l2-head .nyp-mark-plaque { backdrop-filter: none; -webkit-backdrop-filter: none; }
   .nyp-wrap.is-mobile-mode .nyp-char-l2-meta { align-items: flex-end; gap: 3px; }
   .nyp-wrap.is-mobile-mode .nyp-char-l2-row1 { padding-left: 58px; }
   .nyp-wrap.is-mobile-mode .nyp-char-l2-row2 { padding-left: 0; max-width: 100%; }
@@ -1645,14 +1738,21 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-mobile-mode .nyp-user-ring-box { width: calc(var(--nyp-avatar-sz) + 6px); height: calc(var(--nyp-avatar-sz) + 6px); }
 
   .nyp-wrap.is-mobile-mode .nyp-char-l2-body { padding: 7px 7px 16px; }
-  .nyp-wrap.is-mobile-mode .nyp-mark-plaque { flex-wrap: wrap; gap: 4px 6px; padding: 6px 7px; }
-  .nyp-wrap.is-mobile-mode .nyp-mark-pills { max-width: 100%; justify-content: flex-start; padding-left: 28px; }
+  .nyp-wrap.is-mobile-mode .nyp-mark-plaque { padding: 3.5px 9px 3.5px 6px; gap: 5px; }
   .nyp-wrap.is-mobile-mode .nyp-orbit-tiers { display: none; }
-  .nyp-wrap.is-mobile-mode .nyp-star-orbit { padding: 8px 8px; gap: 7px; }
-  .nyp-wrap.is-mobile-mode .nyp-orbit-dial { width: 66px; height: 66px; min-width: 66px; min-height: 66px; }
-  .nyp-wrap.is-mobile-mode .nyp-orbit-num { font-size: 17px; }
-  .nyp-wrap.is-mobile-mode .nyp-orbit-top-row { flex-direction: column; align-items: flex-start; gap: 2px; }
-  .nyp-wrap.is-mobile-mode .nyp-orbit-art-bleed img { opacity: 0.28; }
+  .nyp-wrap.is-mobile-mode .nyp-star-orbit { margin: 0 0 9px; padding: 8px 8px 9px; gap: 6px; border-radius: 10px; border: 1px solid rgba(226,194,133,0.22); }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-headline { font-size: 14.5px; }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-main-row { gap: 8px; }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-dial { width: 74px; height: 74px; min-width: 74px; min-height: 74px; }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-svg { width: 82px; height: 82px; }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-center { margin-top: -6px; }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-num { font-size: 18px; }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-num.is-long { font-size: 15px; }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-cap { bottom: 9px; padding: 1px 4px; }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-head-group { max-width: 100%; gap: 4px; }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-stage-title { font-size: 14.5px; }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-top-row { flex-wrap: wrap; gap: 2px 6px; }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-art-bleed img { opacity: 0.36; }
   .nyp-wrap.is-mobile-mode .nyp-sub-seg.is-slim-strip { flex-wrap: wrap; align-items: flex-start; gap: 5px 7px; padding: 6px 8px; }
   .nyp-wrap.is-mobile-mode .nyp-sub-seg.is-slim-strip .nyp-sub-sep { display: none; }
   .nyp-wrap.is-mobile-mode .nyp-sub-seg.is-slim-strip .nyp-sub-meta { flex-basis: 100%; white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.44; overflow-wrap: anywhere; }
@@ -1664,16 +1764,17 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-mobile-mode .nyp-perm-matrix { grid-template-columns: 1fr; }
   .nyp-wrap.is-mobile-mode .nyp-remote-gears { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
-  .nyp-wrap.is-mobile-mode .nyp-astrolabe-cabin { flex-direction: column; align-items: stretch; gap: 6px; padding: 8px; }
+  .nyp-wrap.is-mobile-mode .nyp-astrolabe-cabin { flex-direction: column; align-items: stretch; gap: 7px; padding: 12px 11px; margin-top: 8px; overflow-x: clip; overflow-y: visible; }
   .nyp-wrap.is-mobile-mode .nyp-astro-top-row { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
   .nyp-wrap.is-mobile-mode .nyp-astro-dc-stack { width: 100%; flex: 0 0 auto; gap: 5px; }
   .nyp-wrap.is-mobile-mode .nyp-astro-dual-track { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
   .nyp-wrap.is-mobile-mode .nyp-astro-track-cell { flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; padding: 5px 8px; min-width: 0; }
   .nyp-wrap.is-mobile-mode .nyp-astro-track-lbl { font-size: 11.5px; }
   .nyp-wrap.is-mobile-mode .nyp-astro-track-num { font-size: 17px; }
-  .nyp-wrap.is-mobile-mode .nyp-astro-formula-line { width: 100%; justify-content: center; padding: 5px 7px; gap: 4px 8px; }
-  .nyp-wrap.is-mobile-mode .nyp-astrolabe-svg-wrap { flex: 0 0 auto; width: 100%; min-width: 0; min-height: 148px; background-size: 152px 152px; }
-  .nyp-wrap.is-mobile-mode .nyp-astrolabe-svg { height: 148px; min-height: 144px; max-width: 268px; }
+  .nyp-wrap.is-mobile-mode .nyp-astro-formula-line { width: 100%; justify-content: center; flex-wrap: wrap; padding: 5px 7px; gap: 4px 8px; }
+  .nyp-wrap.is-mobile-mode .nyp-hd-fgroup { display: inline-flex; align-items: center; white-space: nowrap; }
+  .nyp-wrap.is-mobile-mode .nyp-astrolabe-svg-wrap { flex: 0 0 auto; width: 100%; min-width: 0; height: 158px; min-height: 158px; margin: 18px 0 12px; padding: 0; overflow: visible; --nyp-astro-cx: 50%; --nyp-astro-vy: 33px; --nyp-astro-hx: 11px; --nyp-astro-hx-r: 6px; }
+  .nyp-wrap.is-mobile-mode .nyp-astrolabe-svg { width: 212px; height: 193px; max-width: none; }
   .nyp-wrap.is-mobile-mode .nyp-qianyuan-sum,
   .nyp-wrap.is-mobile-mode .nyp-kunze-sum,
   .nyp-wrap.is-mobile-mode .nyp-sys-sum { flex-wrap: wrap; align-items: flex-start; gap: 2px 6px; padding: 6px 8px; }
@@ -1705,34 +1806,50 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-mobile-mode .nyp-metric-item { justify-content: center; text-align: center; padding: 1px 2px; border-radius: 6px; border: 1px solid rgba(226,194,133,0.22); background: rgba(14,28,25,0.78); color: #d6e6e1; font-size: 11.5px; letter-spacing: -0.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .nyp-wrap.is-mobile-mode .nyp-metric-item + .nyp-metric-item::before { content: none; margin-right: 0; }
 
-  /* ==================== L2Widget Dynamic Slot Bar (通透底线 + 1.5px 香槟金发光游标 + 星棱图标) ==================== */
+  /* ==================== L2Widget Dynamic Slot Bar (独立药丸页签 + 左半渐隐防叠字衬底 + 右半全透明防切星针) ==================== */
   .nyp-user-l2-tabs {
-    flex: 0 0 36px;
-    height: 36px;
-    min-height: 36px;
+    flex: 0 0 34px;
+    height: 34px;
+    min-height: 34px;
     display: flex;
     align-items: center;
     flex-wrap: nowrap;
     gap: 6px;
-    padding: 0 10px;
+    padding: 6px 10px 0;
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
-    background: rgba(8, 16, 15, 0.56);
-    border-bottom: 1px solid rgba(226, 194, 133, 0.18);
+    background: transparent;
+    border-bottom: none;
     position: relative;
-    z-index: 4;
+    z-index: 6;
+    pointer-events: none;
+  }
+  .nyp-user-l2-tabs::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 54%;
+    pointer-events: none;
+    z-index: 0;
+    background: linear-gradient(180deg, rgba(var(--nyp-head-scrim-rgb), 0.94) 0%, rgba(var(--nyp-head-scrim-rgb), 0.78) 72%, rgba(var(--nyp-head-scrim-rgb), 0) 100%);
+    -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 62%, rgba(0,0,0,0.40) 84%, transparent 100%);
+    mask-image: linear-gradient(90deg, #000 0%, #000 62%, rgba(0,0,0,0.40) 84%, transparent 100%);
   }
   .nyp-user-l2-tabs::-webkit-scrollbar { display: none; }
   .nyp-user-l2-tab {
     position: relative;
+    z-index: 1;
+    pointer-events: auto;
     flex: 0 0 auto;
-    height: 34px;
-    padding: 0 9px;
-    border-radius: 4px 4px 0 0;
-    border: none;
-    background: transparent;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 7px;
+    border: 1px solid rgba(226, 194, 133, 0.28);
+    background: rgba(11, 22, 20, 0.85);
     color: var(--nyp-text-muted, #9EB5B0);
     font-size: 12px;
     font-weight: 600;
@@ -1742,34 +1859,24 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     gap: 5px;
     white-space: nowrap;
     cursor: pointer;
-    transition: background 150ms ease-out, color 150ms ease-out;
+    transition: background 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out, box-shadow 150ms ease-out;
   }
   .nyp-user-l2-tab::after {
-    content: "";
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: -1px;
-    height: 11px;
-    border-radius: 0;
-    background: var(--nyp-img-tab-flare) center / 100% 100% no-repeat;
-    box-shadow: none;
-    opacity: 0;
-    transform: scaleX(0.45);
-    transition: opacity 160ms ease-out, transform 180ms ease-out;
-    pointer-events: none;
+    display: none;
   }
   .nyp-user-l2-tab:hover {
     color: var(--nyp-text-main, #EEF2EC);
-    background: rgba(226, 194, 133, 0.06);
+    background: rgba(18, 34, 31, 0.92);
+    border-color: rgba(226, 194, 133, 0.52);
   }
   .nyp-user-l2-tab.is-active {
-    background: transparent;
+    background: rgba(18, 34, 31, 0.94);
+    border-color: #E2C285;
     color: #F6E3B4;
+    box-shadow: 0 0 10px rgba(226, 194, 133, 0.16), inset 0 1px 0 rgba(255, 244, 212, 0.14);
   }
   .nyp-user-l2-tab.is-active::after {
-    opacity: 1;
-    transform: scaleX(1);
+    display: none;
   }
   .nyp-l2-tab-ico {
     font-size: 12px;
@@ -1942,8 +2049,9 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     font-size: 12.5px;
     line-height: 1.55;
   }
-  .nyp-wrap.is-mobile-mode .nyp-user-l2-tabs { padding: 0 8px; gap: 3px; }
-  .nyp-wrap.is-mobile-mode .nyp-user-l2-tab { font-size: 11.5px; padding: 0 8px; }
+  .nyp-wrap.is-mobile-mode .nyp-user-l2-tabs { padding: 4px 8px; gap: 4px; pointer-events: auto; background: rgba(8, 16, 15, 0.72); border-bottom: 1px solid rgba(226, 194, 133, 0.16); }
+  .nyp-wrap.is-mobile-mode .nyp-user-l2-tabs::before { display: none; }
+  .nyp-wrap.is-mobile-mode .nyp-user-l2-tab { font-size: 11.5px; padding: 0 8px; height: 26px; }
   .nyp-hud-scroll.is-mobile-mode .nyp-widget-submodal-mask,
   .nyp-hud-scroll.is-mobile-mode .nyp-widget-submodal-mask.is-stacked,
   .nyp-wrap.is-mobile-mode .nyp-widget-submodal-mask,
@@ -2149,34 +2257,72 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   }
 
   /* ==================== 天命造化台 · 20切图墨玉细金天道枢机样式（全字号 >=12px · 零毛玻璃 · 双端物理隔离） ==================== */
+  .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] {
+    padding: 6px;
+  }
   .nyp-hud-scroll.is-desktop-mode .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-card,
   .nyp-widget-submodal-mask.is-desktop-mode[data-widget-submodal="fate-progression"] .nyp-widget-submodal-card {
-    width: min(96%, 900px);
+    width: min(98%, 900px);
     max-width: 900px;
-    max-height: 88%;
-    background: #091312 var(--nyp-img-astro-card) center / 100% 100% no-repeat;
+    max-height: 94%;
+    background: linear-gradient(168deg, #0b1816, #07100f);
     border: 1px solid rgba(${accentGoldRgb}, 0.44);
-    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.76), 0 0 0 1px rgba(${accentGoldRgb}, 0.16) inset;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.76), inset 0 0 0 3px #07100f, inset 0 0 0 4px rgba(${accentGoldRgb}, 0.16);
     color: #EEF2EC;
   }
   .nyp-hud-scroll.is-mobile-mode .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-card,
   .nyp-widget-submodal-mask.is-mobile-mode[data-widget-submodal="fate-progression"] .nyp-widget-submodal-card {
     width: 96%;
     max-width: 520px;
-    max-height: 90%;
-    background: linear-gradient(168deg, rgba(${cardRgb}, 0.98), rgba(${scrimRgb}, 0.99));
+    max-height: 92%;
+    background: linear-gradient(168deg, #0b1816, #07100f);
     border: 1px solid rgba(${accentGoldRgb}, 0.44);
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.72), inset 0 0 0 2px #07100f, inset 0 0 0 3px rgba(${accentGoldRgb}, 0.16);
     color: #EEF2EC;
   }
   .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-head {
-    background: linear-gradient(90deg, rgba(${accentGoldRgb}, 0.14), rgba(9, 19, 18, 0.88) 54%, rgba(${accentLustRgb}, 0.1));
+    min-height: 36px;
+    padding: 7px 14px 7px 18px;
+    background: #091413;
     border-bottom: 1px solid rgba(${accentGoldRgb}, 0.28);
+  }
+  .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-body {
+    padding: 8px 10px 10px;
   }
   .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-title {
     font-family: "Noto Serif SC", "Songti SC", serif;
     font-size: 14px;
     letter-spacing: 0.04em;
     color: ${palette.goldText};
+  }
+  .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-body,
+  .nyp-fate-list,
+  .nyp-fate-realm-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(${accentGoldRgb}, 0.35) rgba(6, 13, 12, 0.6);
+  }
+  .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-body::-webkit-scrollbar,
+  .nyp-fate-list::-webkit-scrollbar,
+  .nyp-fate-realm-scroll::-webkit-scrollbar {
+    width: 4px;
+    height: 4px;
+  }
+  .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-body::-webkit-scrollbar-track,
+  .nyp-fate-list::-webkit-scrollbar-track,
+  .nyp-fate-realm-scroll::-webkit-scrollbar-track {
+    background: rgba(6, 13, 12, 0.6);
+    border-radius: 999px;
+  }
+  .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-body::-webkit-scrollbar-thumb,
+  .nyp-fate-list::-webkit-scrollbar-thumb,
+  .nyp-fate-realm-scroll::-webkit-scrollbar-thumb {
+    background: rgba(${accentGoldRgb}, 0.35);
+    border-radius: 999px;
+  }
+  .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-body::-webkit-scrollbar-thumb:hover,
+  .nyp-fate-list::-webkit-scrollbar-thumb:hover,
+  .nyp-fate-realm-scroll::-webkit-scrollbar-thumb:hover {
+    background: rgba(${accentGoldRgb}, 0.6);
   }
   .nyp-widget-submodal-mask.is-mobile-mode[data-widget-submodal="fate-progression"] .nyp-widget-submodal-body,
   .nyp-hud-scroll.is-mobile-mode .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-body {
@@ -2321,8 +2467,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-fate-stele-desk {
     display: flex;
     align-items: flex-start;
-    gap: 8px;
-    padding: 7px 9px;
+    gap: 6px;
+    padding: 5px 8px;
     min-width: 0;
   }
   .nyp-fate-stele-body {
@@ -2440,13 +2586,13 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     color: #FFE4E8;
   }
 
-  /* 三大古雅十字四芒星游标页签 */
+  /* 三大古雅无框轻盈文本页签 + 底部四芒星鎏金游标 */
   .nyp-fate-tabs {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 8px;
-    border-bottom: 1px solid rgba(${accentGoldRgb}, 0.24);
-    padding-bottom: 6px;
+    border-bottom: 1px solid rgba(${accentGoldRgb}, 0.22);
+    padding-bottom: 4px;
     min-width: 0;
   }
   .nyp-fate-tab {
@@ -2456,28 +2602,28 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     align-items: center;
     justify-content: center;
     gap: 5px;
-    padding: 7px 10px;
-    min-height: 38px;
+    padding: 6px 10px;
+    min-height: 36px;
     min-width: 0;
-    border-radius: 7px;
-    border: 1px solid rgba(${accentGoldRgb}, 0.18);
-    background: rgba(8, 17, 16, 0.72);
-    color: #B4C7C2;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #A6BDB8;
     font-family: "Noto Serif SC", "Songti SC", serif;
     font-size: 13px;
     font-weight: 600;
     cursor: pointer;
     font-variant-numeric: tabular-nums;
     touch-action: manipulation;
-    transition: background 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out;
+    transition: background 150ms ease-out, color 150ms ease-out;
   }
   .nyp-fate-tab::after {
     content: "";
     position: absolute;
-    left: 6%;
-    right: 6%;
-    bottom: -6px;
-    height: 11px;
+    left: 8%;
+    right: 8%;
+    bottom: -5px;
+    height: 10px;
     background: var(--nyp-img-tab-flare) center / 100% 100% no-repeat;
     opacity: 0;
     transform: scaleX(0.45);
@@ -2485,12 +2631,12 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     pointer-events: none;
   }
   .nyp-fate-tab:hover {
-    background: rgba(${accentGoldRgb}, 0.1);
+    background: rgba(${accentGoldRgb}, 0.08);
     color: #EEF2EC;
   }
   .nyp-fate-tab.is-active {
-    background: linear-gradient(180deg, rgba(${accentGoldRgb}, 0.2), rgba(10, 21, 19, 0.92));
-    border-color: rgba(${accentGoldRgb}, 0.64);
+    background: linear-gradient(180deg, rgba(${accentGoldRgb}, 0.12), transparent);
+    border-color: transparent;
     color: ${palette.goldText};
   }
   .nyp-fate-tab.is-active::after {
@@ -2636,7 +2782,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     filter: grayscale(0.35);
   }
 
-  /* 页签一：十五大境仙门星轨轴 + 三生命牒 */
+  /* 页签一：十六大境仙门星轨轴 + 三生命牒 */
   .nyp-fate-realm-scroll {
     width: 100%;
     max-width: 100%;
@@ -2646,8 +2792,6 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     border-radius: 7px;
     border: 1px solid rgba(${accentGoldRgb}, 0.22);
     background: rgba(5, 12, 11, 0.72);
-    scrollbar-width: thin;
-    scrollbar-color: rgba(${accentGoldRgb}, 0.4) transparent;
   }
   .nyp-fate-realm-rail {
     display: inline-flex;
@@ -2657,6 +2801,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     min-width: max-content;
   }
   .nyp-fate-realm-node {
+    flex: 0 0 auto;
     display: inline-flex;
     align-items: center;
     gap: 4px;
@@ -2666,6 +2811,17 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     color: #8CA5A0;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
+  }
+  .nyp-fate-silent-hint {
+    margin-top: 2px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: 1px dashed rgba(${accentGoldRgb}, 0.22);
+    background: rgba(6, 14, 13, 0.56);
+    color: #9FB5B0;
+    font-size: 12px;
+    text-align: center;
+    line-height: 1.45;
   }
   .nyp-fate-realm-node.is-passed {
     color: #C7B284;
@@ -2784,7 +2940,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   /* 页签二：乾坤淬命三栏黄金祭炼枢 */
   .nyp-fate-furnace-layout {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 216px minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) 244px minmax(0, 1fr);
     gap: 9px;
     align-items: stretch;
     min-width: 0;
@@ -2806,20 +2962,20 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
     min-width: 0;
   }
   .nyp-fate-core-meta {
     width: 100%;
     display: flex;
     flex-direction: column;
-    gap: 7px;
+    gap: 6px;
     min-width: 0;
   }
   .nyp-fate-bagua-dial {
     position: relative;
-    width: 156px;
-    height: 156px;
+    width: 124px;
+    height: 124px;
     flex-shrink: 0;
     display: flex;
     align-items: center;
@@ -2858,7 +3014,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   }
   .nyp-fate-bagua-pct {
     font-family: "Noto Serif SC", "Songti SC", serif;
-    font-size: 22px;
+    font-size: 19px;
     font-weight: 700;
     color: ${palette.goldText};
     font-variant-numeric: tabular-nums;
@@ -2873,14 +3029,17 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     display: flex;
     align-items: center;
     justify-content: center;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    overflow: hidden;
     gap: 3px;
     padding: 5px 6px;
     border-radius: 6px;
     background: rgba(5, 13, 12, 0.78);
     border: 1px solid rgba(${accentGoldRgb}, 0.2);
+    min-width: 0;
   }
   .nyp-fate-path-node {
+    flex-shrink: 0;
     font-size: 12px;
     color: #8CA5A0;
     padding: 1px 4px;
@@ -2897,10 +3056,15 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     font-weight: 700;
   }
   .nyp-fate-path-node.is-true-goal {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     color: ${palette.accentFav};
     font-weight: 600;
   }
   .nyp-fate-path-sep {
+    flex-shrink: 0;
     font-size: 12px;
     color: rgba(${accentGoldRgb}, 0.45);
   }
@@ -2939,12 +3103,10 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     display: flex;
     flex-direction: column;
     gap: 6px;
-    max-height: 292px;
+    max-height: 280px;
     overflow-y: auto;
     overflow-x: hidden;
     padding-right: 2px;
-    scrollbar-width: thin;
-    scrollbar-color: rgba(${accentGoldRgb}, 0.34) transparent;
   }
   .nyp-fate-list.is-compact-list {
     max-height: 176px;
@@ -2993,12 +3155,14 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
+    flex-wrap: wrap;
+    gap: 3px 6px;
     font-size: 12.5px;
     font-weight: 600;
     min-width: 0;
   }
   .nyp-fate-item-name {
+    flex: 1 1 78px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -3015,7 +3179,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     display: flex;
     align-items: center;
     min-height: 36px;
-    padding: 5px 9px;
+    padding: 5px 8px;
     border-radius: 7px;
     border: 1px solid rgba(${accentGoldRgb}, 0.16);
     background: #0b1816 var(--nyp-img-sub-strip) center / 100% 100% no-repeat;
@@ -3042,20 +3206,34 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
+    flex-wrap: wrap;
+    gap: 3px 6px;
     min-width: 0;
   }
   .nyp-fate-fodder-left {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     min-width: 0;
-    flex: 1 1 auto;
+    flex: 1 1 92px;
   }
   .nyp-fate-chk {
-    color: ${palette.goldText};
-    font-size: 13px;
+    position: relative;
+    display: inline-block;
+    width: 13px;
+    height: 13px;
     flex-shrink: 0;
+    margin: 3px 4px 3px 3px;
+    border-radius: 2px;
+    border: 1.5px solid rgba(${accentGoldRgb}, 0.62);
+    background: rgba(6, 14, 13, 0.86);
+    transform: rotate(45deg);
+    transition: background 150ms ease-out, border-color 150ms ease-out, box-shadow 150ms ease-out;
+  }
+  .nyp-fate-chk.is-checked {
+    border-color: ${palette.accentFav};
+    background: ${palette.accentFav};
+    box-shadow: 0 0 8px rgba(${accentFavRgb}, 0.55), inset 0 0 0 2px rgba(6, 15, 14, 0.72);
   }
   .nyp-fate-fodder-name {
     overflow: hidden;
@@ -3069,6 +3247,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     align-items: center;
     gap: 4px;
     flex-shrink: 0;
+    margin-left: auto;
   }
   .nyp-fate-core-lock {
     display: inline-flex;
@@ -3650,11 +3829,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     .nyp-wrap.is-mobile-mode .nyp-char-rail-wrap { width: 46px; }
     .nyp-wrap.is-mobile-mode .nyp-rail-item { width: 40px; height: 60px; }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .nyp-char-row, .nyp-char-row-top, .nyp-char-row-foot, .nyp-l1-filter-bar, .nyp-user-l1-summary, .nyp-user-l1-badge-top, .nyp-layer-l1, .nyp-layer-l2, .nyp-left-l2-lower, .nyp-user-l2-tabs, .nyp-user-l2-body-wrap, .nyp-char-l2-meta, .nyp-user-l2-meta, .nyp-head-art-layer, .nyp-drawer-backdrop, .nyp-char-art-img, .nyp-user-l1-img, .nyp-head-art-img, .nyp-circle-avatar-btn, .nyp-circle-avatar-img, .nyp-char-detail-view, .nyp-char-l2-head, .nyp-vision-panel, .nyp-sys-panel, .nyp-flip-morph-stage, .nyp-flip-morph-img, .nyp-flip-morph-unmasked, .nyp-flip-morph, .nyp-flip-morph-ring, .nyp-widget-submodal-card { transition: none !important; animation: none !important; }
-    .nyp-char-art-img, .nyp-user-l1-img, .nyp-circle-avatar-img, .nyp-flip-morph-stage, .nyp-flip-morph-img { filter: none !important; }
-  }
-  
+
   /* ==================== v2.1 L1 国风仙卷精装版（9-Slice 九宫格框 + 异形阶梯水墨纱浪毛玻璃舱 #15 + 八芒星宫灯卷云金钮 #16） ==================== */
   .nyp-hud-bar.is-desktop-bar {
     padding: 7px 14px;
@@ -3751,7 +3926,9 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     padding: 10px 14px 9px;
     box-shadow: 0 6px 18px rgba(0, 0, 0, 0.34);
   }
-  .nyp-char-row::after {
+  .nyp-char-row::after,
+  .nyp-wrap.is-desktop-mode .nyp-char-row::after {
+    display: block;
     content: "";
     position: absolute;
     inset: 0;
@@ -3767,6 +3944,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   }
   .nyp-char-row.is-gold-card::after,
   .nyp-char-row:hover::after,
+  .nyp-wrap.is-desktop-mode .nyp-char-row.is-gold-card::after,
+  .nyp-wrap.is-desktop-mode .nyp-char-row:hover::after,
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row::after {
     border-width: 26px 28px;
     border-image-source: var(--nyp-l1-card-gold);
@@ -3819,7 +3998,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="many"] { padding-bottom: 42px; }
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="many"] + .nyp-left-l1-mist { display: block; }
 
-  /* #13 右上气运星牌 + #14 竖排书法名帖 */
+  /* #13 右上气运星牌（竖排书法名帖按指令移除） */
   .nyp-wrap.is-desktop-mode .nyp-user-l1-badge-top {
     top: 12px;
     right: 14px;
@@ -3833,50 +4012,10 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     font-weight: 600;
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.86);
   }
-  .nyp-user-vname { display: none; }
-  .nyp-wrap.is-desktop-mode .nyp-user-vname {
-    position: absolute;
-    top: 52px;
-    right: 14px;
-    z-index: 3;
-    width: 46px;
-    min-height: 132px;
-    padding: 18px 0 16px;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    pointer-events: none;
-    user-select: none;
-    background: var(--nyp-l1-vname-scroll) center / 100% 100% no-repeat;
-  }
-  .nyp-user-vname-txt {
-    writing-mode: vertical-rl;
-    text-orientation: upright;
-    font-family: "STKaiti", "Kaiti SC", "KaiTi", "Noto Serif SC", "Songti SC", serif;
-    font-size: 20px;
-    font-weight: 700;
-    letter-spacing: 0.16em;
-    line-height: 1.15;
-    color: #f4efe4;
-    text-shadow: 0 2px 8px rgba(4, 10, 9, 0.94), 0 0 2px rgba(0, 0, 0, 0.98);
-  }
-  .nyp-user-vname-stamp {
-    width: 22px;
-    height: 22px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    background: var(--nyp-l1-cinnabar-stamp) center / 100% 100% no-repeat;
-    color: #faece6;
-    font-family: "Noto Serif SC", "Songti SC", serif;
-    font-size: 11.5px;
-    font-weight: 700;
-    line-height: 1;
-  }
+  .nyp-user-vname,
+  .nyp-wrap.is-desktop-mode .nyp-user-vname { display: none !important; }
 
-  /* #15 1:1 原画级异形阶梯水墨纱浪毛玻璃资料舱 + #16 八芒星罗盘镂空祥云宫灯金钮 */
+  /* #15 1:1 异形阶梯水墨纱浪毛玻璃资料舱 + 极薄烟晶胶囊 + #16 八芒星宫灯卷云金钮 */
   .nyp-wrap.is-desktop-mode .nyp-user-l1-art-wrap {
     height: 94%;
     -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 62%, rgba(0,0,0,0.88) 78%, rgba(0,0,0,0.40) 92%, transparent 100%);
@@ -3887,7 +4026,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     z-index: 4;
     height: auto;
     min-height: 184px;
-    margin: 0 6px 6px;
+    margin: 0 8px 10px;
     padding: 34px 24px 22px 26px;
     border: none;
     background: transparent var(--nyp-l1-cabin-bg) center bottom / 100% 100% no-repeat;
@@ -3903,12 +4042,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     gap: 8px;
     min-width: 0;
   }
-  .nyp-user-sum-id {
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    min-width: 0;
-  }
+  .nyp-user-sum-id { display: flex; align-items: center; gap: 9px; min-width: 0; }
   .nyp-user-sum-seal {
     width: 44px;
     height: 52px;
@@ -3924,12 +4058,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     font-weight: 700;
     text-shadow: 0 1px 4px rgba(4, 10, 9, 0.95);
   }
-  .nyp-user-sum-titles {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-  }
+  .nyp-user-sum-titles { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .nyp-wrap.is-desktop-mode .nyp-user-sum-title {
     font-size: 16px;
     color: #f4efe4;
@@ -3958,12 +4087,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     color: #dadfd9;
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.88);
   }
-  .nyp-wrap.is-desktop-mode .nyp-user-sum-dc .nyp-dc-chunk.is-normal {
-    color: #dbe3df;
-  }
-  .nyp-wrap.is-desktop-mode .nyp-user-sum-dc .nyp-dc-chunk.is-max {
-    color: #efe0bb;
-  }
+  .nyp-wrap.is-desktop-mode .nyp-user-sum-dc .nyp-dc-chunk.is-normal { color: #dbe3df; }
+  .nyp-wrap.is-desktop-mode .nyp-user-sum-dc .nyp-dc-chunk.is-max { color: #efe0bb; }
   .nyp-user-sum-quote {
     font-size: 12px;
     color: #dce6e2;
@@ -3989,11 +4114,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     gap: 7px 8px;
     padding-bottom: 2px;
   }
+  .nyp-wrap.is-desktop-mode .nyp-user-sum-metrics .nyp-metric-item::before,
   .nyp-wrap.is-desktop-mode .nyp-user-sum-metrics .nyp-metric-item + .nyp-metric-item::before {
-    content: none;
-    margin: 0;
-  }
-  .nyp-wrap.is-desktop-mode .nyp-user-sum-metrics .nyp-metric-item::before {
     content: "";
     width: 14px;
     height: 14px;
@@ -4029,6 +4151,29 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     filter: brightness(1.08);
   }
 
+  /* L1↔L2 桌面端 85ms 错峰淡出同步（含九宫格边框 .nyp-char-row::after、左底云海 .nyp-left-l1-mist 与 .nyp-user-vname） */
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1 .nyp-left-l1-mist,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1 .nyp-user-vname {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+    transition: opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1) 0.095s, transform 0.18s cubic-bezier(0.16, 1, 0.3, 1) 0.095s;
+  }
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1 .nyp-char-row::after {
+    transition: opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1) 0.095s, filter 0.18s ease;
+  }
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-entering .nyp-left-l1-mist,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-entering .nyp-user-vname,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-entering .nyp-char-row::after {
+    opacity: 0 !important;
+    transition: none !important;
+  }
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-leaving .nyp-left-l1-mist,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-leaving .nyp-user-vname,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-leaving .nyp-char-row::after {
+    opacity: 0 !important;
+    transition: opacity 0.085s ease-out 0s;
+  }
+
   /* 手机端窄屏零溢出与 GPU 保护（严守红线 #5） */
   .nyp-wrap.is-mobile-mode .nyp-l1-filter-btn { height: 25px; padding: 0 9px; font-size: 11.5px; }
   .nyp-wrap.is-mobile-mode .nyp-char-row { min-height: 86px; padding: 8px 9px; }
@@ -4043,5 +4188,10 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     display: none !important;
   }
   .nyp-wrap.is-mobile-mode .nyp-user-sum-lower { display: block; }
-`;
+
+  @media (prefers-reduced-motion: reduce) {
+    .nyp-char-row, .nyp-char-row::after, .nyp-char-row-top, .nyp-char-row-foot, .nyp-l1-filter-bar, .nyp-left-l1-mist, .nyp-user-vname, .nyp-user-l1-summary, .nyp-user-l1-cta, .nyp-user-l1-badge-top, .nyp-layer-l1, .nyp-layer-l2, .nyp-left-l2-lower, .nyp-user-l2-tabs, .nyp-user-l2-body-wrap, .nyp-char-l2-meta, .nyp-char-l2-head-mark, .nyp-user-l2-meta, .nyp-head-art-layer, .nyp-drawer-backdrop, .nyp-char-art-img, .nyp-user-l1-img, .nyp-head-art-img, .nyp-circle-avatar-btn, .nyp-circle-avatar-img, .nyp-char-detail-view, .nyp-char-l2-head, .nyp-vision-panel, .nyp-sys-panel, .nyp-flip-morph-stage, .nyp-flip-morph-img, .nyp-flip-morph-unmasked, .nyp-flip-morph, .nyp-flip-morph-ring, .nyp-widget-submodal-card, .nyp-astro-orbit-spin, .nyp-astro-corona-group, .nyp-astro-star, .nyp-orbit-rune-spin, .nyp-orbit-star, .nyp-orbit-outer-breath, .nyp-orbit-inner-breath, .nyp-orbit-inner-tip, .nyp-orbit-crown-needle { transition: none !important; animation: none !important; }
+    .nyp-char-art-img, .nyp-user-l1-img, .nyp-circle-avatar-img, .nyp-flip-morph-stage, .nyp-flip-morph-img { filter: none !important; }
+  }
+  `;
 }
