@@ -4081,7 +4081,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-char-row-foot { border-top-color: rgba(212, 184, 126, 0.14); }
   .nyp-fav-box {
     min-height: 24px;
-    padding: 2px 11px;
+    padding: 2px 9px;
     border-radius: 999px;
     border: none;
     background: transparent var(--nyp-l1-fav-pill) center / 100% 100% no-repeat;
@@ -4093,7 +4093,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     align-items: center;
     justify-content: center;
     min-height: 24px;
-    padding: 1px 12px;
+    padding: 1px 10px;
     border-radius: 999px;
     background: transparent var(--nyp-l1-card-detail-pill) center / 100% 100% no-repeat;
     color: #f0e5ce;
@@ -4114,7 +4114,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     display: none;
   }
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap {
-    padding-bottom: 44px;
+    padding-bottom: 36px;
   }
   .nyp-wrap.is-desktop-mode .nyp-stage-bottom-cloud {
     display: block;
@@ -4122,7 +4122,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     left: 0;
     right: 0;
     bottom: 0;
-    height: 54px;
+    height: 40px;
     z-index: 6;
     pointer-events: none;
     background: var(--nyp-l1-bottom-cloud) center bottom / 100% 100% no-repeat;
@@ -4171,28 +4171,28 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     position: relative;
     z-index: 4;
     height: auto;
-    min-height: 178px;
-    margin: 0 8px 18px;
-    padding: 34px 22px 20px 24px;
+    min-height: 168px;
+    margin: 0 6px 28px;
+    padding: 28px 14px 14px 14px;
     border: none;
     background: transparent var(--nyp-l1-cabin-bg) center bottom / 100% 100% no-repeat;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    gap: 7px;
+    gap: 6px;
   }
   .nyp-wrap.is-desktop-mode .nyp-user-sum-head {
     display: flex;
     flex-wrap: nowrap;
-    align-items: flex-end;
+    align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 5px;
     min-width: 0;
   }
-  .nyp-user-sum-id { display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1 1 auto; }
+  .nyp-user-sum-id { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 auto; }
   .nyp-user-sum-seal {
-    width: 44px;
-    height: 44px;
+    width: 38px;
+    height: 38px;
     padding: 0;
     flex-shrink: 0;
     display: inline-flex;
@@ -4201,31 +4201,32 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     background: transparent var(--nyp-l1-seal-gold) center / 100% 100% no-repeat;
     color: #fae4b4;
     font-family: "Noto Serif SC", "Songti SC", serif;
-    font-size: 17px;
+    font-size: 16px;
     font-weight: 700;
     line-height: 1;
     text-shadow: 0 1px 4px rgba(4, 10, 9, 0.95);
   }
   .nyp-user-sum-titles { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow: hidden; }
   .nyp-wrap.is-desktop-mode .nyp-user-sum-title {
-    font-size: 16px;
+    font-size: 14.5px;
     color: #f4efe4;
-    letter-spacing: 0.04em;
+    letter-spacing: 0.03em;
+    line-height: 1.2;
     text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .nyp-user-sum-sub {
-    font-size: 12px;
+    font-size: 11.5px;
     color: #aabcb7;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .nyp-wrap.is-desktop-mode .nyp-user-sum-dc {
-    min-height: 28px;
-    padding: 3px 15px;
-    margin-bottom: 1px;
+    min-height: 25px;
+    padding: 2px 10px;
+    margin-bottom: 0;
     border: none;
     border-radius: 999px;
     background: transparent var(--nyp-l1-dc-pill) center / 100% 100% no-repeat;
@@ -4235,17 +4236,18 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     white-space: nowrap;
     align-items: center;
     justify-content: center;
-    gap: 5px;
+    gap: 3px;
     font-size: 11.5px;
+    letter-spacing: -0.02em;
     color: #dfe7e3;
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.88);
   }
   .nyp-wrap.is-desktop-mode .nyp-user-sum-dc .nyp-dc-chunk.is-normal { color: #dbe5e0; }
   .nyp-wrap.is-desktop-mode .nyp-user-sum-dc .nyp-dc-chunk.is-max { color: #f4e2bc; }
   .nyp-user-sum-quote {
-    font-size: 12px;
+    font-size: 11.5px;
     color: #dce6e2;
-    line-height: 1.4;
+    line-height: 1.38;
     padding-left: 2px;
     white-space: nowrap;
     overflow: hidden;
@@ -4256,37 +4258,39 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     display: flex;
     align-items: flex-end;
     justify-content: space-between;
-    gap: 8px;
+    gap: 6px;
     min-width: 0;
   }
   .nyp-wrap.is-desktop-mode .nyp-user-sum-metrics {
     flex: 1 1 auto;
     min-width: 0;
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 7px 6px;
-    padding-bottom: 2px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px 5px;
+    padding-bottom: 1px;
   }
   .nyp-wrap.is-desktop-mode .nyp-user-sum-metrics .nyp-metric-item {
     min-width: 0;
+    font-size: 11.5px;
+    letter-spacing: -0.02em;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .nyp-wrap.is-desktop-mode .nyp-user-sum-metrics .nyp-metric-item::before,
   .nyp-wrap.is-desktop-mode .nyp-user-sum-metrics .nyp-metric-item + .nyp-metric-item::before {
     content: "";
-    width: 14px;
-    height: 14px;
-    margin-right: 5px;
+    width: 12px;
+    height: 12px;
+    margin-right: 4px;
     flex-shrink: 0;
     background: var(--nyp-l1-entry-diamond) center / contain no-repeat;
   }
   .nyp-user-l1-cta { display: none; }
   .nyp-wrap.is-desktop-mode .nyp-user-l1-cta {
     position: relative;
-    width: 126px;
-    height: 46px;
-    margin: 0 -2px -6px 0;
+    width: 96px;
+    height: 36px;
+    margin: 0 -2px -2px 0;
     padding: 0;
     flex-shrink: 0;
     display: inline-flex;
@@ -4295,7 +4299,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     background: transparent var(--nyp-l1-detail-btn) center / 100% 100% no-repeat;
     color: #fcefd3;
     font-family: "Noto Serif SC", "Songti SC", serif;
-    font-size: 14.5px;
+    font-size: 13.5px;
     font-weight: 700;
     letter-spacing: 0.14em;
     text-indent: 0.14em;
