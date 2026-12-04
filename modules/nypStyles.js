@@ -1054,29 +1054,27 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-user-l2-scroll { flex: 1; min-width: 0; height: 100%; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; contain: layout paint style; padding: 9px 26px 18px 10px; scrollbar-width: none; }
   .nyp-user-l2-scroll::-webkit-scrollbar { display: none; }
 
-  .nyp-mark-plaque { display: flex; align-items: flex-start; gap: 7px; margin-bottom: 8px; padding: 6px 9px; border-radius: 8px; background: rgba(232,131,120,0.09); border: 1px solid rgba(232,131,120,0.34); font-size: 12px; line-height: 1.42; color: #EEF2EC; min-width: 0; max-width: 100%; }
-  .nyp-mark-plaque.is-engraved { background: #1a1012 var(--nyp-img-mark-plaque) center / 100% 100% no-repeat; border: none; color: #EEF2EC; }
-  .nyp-mark-plaque.is-unmarked { align-items: center; background: rgba(17,33,31,0.58); border-style: dashed; border-color: rgba(158,181,176,0.3); color: #9EB5B0; }
-  .nyp-mark-stamp { width: 22px; height: 22px; flex-shrink: 0; border-radius: 4px; border: 1px solid rgba(232,131,120,0.72); background: rgba(232,131,120,0.18); color: #E88378; font-family: "Noto Serif SC", serif; font-size: 12.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; line-height: 1; margin-top: 1px; }
-  .nyp-mark-stamp:not(.is-empty) { background: transparent var(--nyp-img-seal-crimson) center / 100% 100% no-repeat; border: none; color: #FFD9D4; text-shadow: 0 1px 2px rgba(8,4,4,0.82); }
-  .nyp-mark-stamp.is-empty { border-color: rgba(158,181,176,0.42); background: rgba(158,181,176,0.1); color: #9EB5B0; margin-top: 0; }
-  .nyp-mark-text { flex: 1; min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-  .nyp-mark-title { font-family: "Noto Serif SC", serif; font-weight: 700; color: #EEF2EC; }
+  .nyp-mark-plaque { position: relative; z-index: 2; display: inline-flex; align-items: center; gap: 7px; width: fit-content; max-width: 100%; margin-bottom: 8px; padding: 4px 12px 4px 7px; border-radius: 999px; background: linear-gradient(90deg, rgba(16,28,27,0.88) 0%, rgba(19,34,31,0.78) 100%); border: 1px solid rgba(226,194,133,0.44); box-shadow: inset 0 1px 0 rgba(255,244,212,0.16), 0 3px 10px rgba(3,8,7,0.36); font-size: 12px; line-height: 1.3; color: #EEF2EC; min-width: 0; }
+  .nyp-star-orbit .nyp-mark-plaque { margin-bottom: 2px; }
+  .nyp-mark-plaque.is-engraved { background: linear-gradient(90deg, rgba(17,29,27,0.90) 0%, rgba(22,36,33,0.76) 100%); border: 1px solid rgba(226,194,133,0.48); color: #EEF2EC; }
+  .nyp-mark-plaque.is-unmarked { background: rgba(17,33,31,0.58); border-style: dashed; border-color: rgba(158,181,176,0.34); color: #9EB5B0; }
+  .nyp-mark-stamp { width: 20px; height: 20px; flex-shrink: 0; border-radius: 5px; border: 1px solid rgba(212,172,102,0.74); background: linear-gradient(145deg, rgba(108,74,40,0.92), rgba(56,36,22,0.96)); color: #F4DAA2; font-family: "Noto Serif SC", "Songti SC", serif; font-size: 11.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; line-height: 1; text-shadow: 0 1px 2px rgba(8,4,4,0.86); box-shadow: inset 0 1px 0 rgba(255,242,208,0.28); }
+  .nyp-mark-stamp.is-empty { border-color: rgba(158,181,176,0.42); background: rgba(158,181,176,0.12); color: #9EB5B0; box-shadow: none; text-shadow: none; }
+  .nyp-mark-text { display: inline-flex; align-items: baseline; gap: 5px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .nyp-mark-title { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 12.5px; font-weight: 700; color: #E6C98F; letter-spacing: 0.02em; overflow: hidden; text-overflow: ellipsis; }
   .nyp-mark-plaque.is-unmarked .nyp-mark-title { color: #9EB5B0; font-weight: 500; }
-  .nyp-mark-desc { color: #d9c8c6; font-size: 11.5px; }
-  .nyp-mark-pills { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; flex-shrink: 0; max-width: 48%; }
-  .nyp-mark-pill { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .nyp-mark-pill.is-coral { background: rgba(232,131,120,0.2); border: 1px solid rgba(232,131,120,0.48); color: #E88378; }
-  .nyp-mark-pill.is-gold { background: rgba(226,194,133,0.18); border: 1px solid rgba(226,194,133,0.48); color: #E2C285; }
-  .nyp-mark-pill.is-jade { background: rgba(90,210,186,0.16); border: 1px solid rgba(90,210,186,0.44); color: #5AD2BA; }
-  .nyp-mark-pill.is-muted { background: rgba(158,181,176,0.12); border: 1px solid rgba(158,181,176,0.3); color: #9EB5B0; }
+  .nyp-mark-sep { color: rgba(230,201,143,0.58); font-size: 11.5px; flex-shrink: 0; }
+  .nyp-mark-status { font-size: 12px; font-weight: 600; color: #5FD4B8; white-space: nowrap; flex-shrink: 0; }
+  .nyp-mark-status.is-muted { color: #9EB5B0; font-weight: 500; }
 
   /* 钟表级星冕立绘漫射仪（深墨底场 + 显式亮色前景锁，宣纸浅色主题零黑底黑字） */
-  .nyp-star-orbit { position: relative; overflow: hidden; display: flex; align-items: center; gap: 10px; margin-bottom: 9px; padding: 10px 11px; border-radius: 10px; background: linear-gradient(135deg, #0b1817 0%, #10221f 58%, #0a1615 100%); border: 1px solid rgba(226,194,133,0.28); box-shadow: inset 0 1px 0 rgba(246,227,180,0.12), 0 6px 18px rgba(3,8,7,0.34); color: #EEF2EC; min-width: 0; max-width: 100%; }
+  .nyp-star-orbit { position: relative; overflow: hidden; display: flex; flex-direction: column; align-items: stretch; gap: 8px; margin-bottom: 9px; padding: 10px 11px 11px; border-radius: 10px; background: linear-gradient(135deg, #0b1817 0%, #0f201e 58%, #091514 100%); border: 1px solid rgba(226,194,133,0.22); box-shadow: inset 0 1px 0 rgba(246,227,180,0.10), 0 6px 18px rgba(3,8,7,0.34); color: #EEF2EC; min-width: 0; max-width: 100%; container-type: inline-size; }
+  .nyp-star-orbit.has-mark-plaque { padding-top: 9px; }
   .nyp-star-orbit.is-suppressed { flex-direction: column; align-items: stretch; gap: 6px; background: linear-gradient(135deg, rgba(36,15,15,0.92), rgba(18,12,13,0.96)); border-color: rgba(232,131,120,0.42); }
-  .nyp-orbit-art-bleed { position: absolute; top: 0; right: 0; bottom: 0; width: 64%; z-index: 0; pointer-events: none; overflow: hidden; }
-  .nyp-orbit-art-bleed img { width: 100%; height: 100%; object-fit: cover; object-position: var(--nyp-art-focus, center top); opacity: 0.34; display: block; -webkit-mask-image: linear-gradient(270deg, rgba(0,0,0,0.94) 0%, rgba(0,0,0,0.58) 54%, rgba(0,0,0,0) 96%); mask-image: linear-gradient(270deg, rgba(0,0,0,0.94) 0%, rgba(0,0,0,0.58) 54%, rgba(0,0,0,0) 96%); }
-  .nyp-orbit-art-scrim { position: absolute; inset: 0; z-index: 1; pointer-events: none; background: linear-gradient(90deg, rgba(9,19,18,0.96) 0%, rgba(9,19,18,0.84) 38%, rgba(9,19,18,0.46) 68%, rgba(9,19,18,0.24) 100%), linear-gradient(180deg, rgba(9,19,18,0.16) 0%, transparent 45%, rgba(9,19,18,0.52) 100%); }
+  .nyp-orbit-main-row { position: relative; z-index: 2; display: flex; align-items: center; gap: 10px; min-width: 0; width: 100%; }
+  .nyp-orbit-art-bleed { position: absolute; top: 0; right: 0; bottom: 0; width: 72%; z-index: 0; pointer-events: none; overflow: hidden; }
+  .nyp-orbit-art-bleed img { width: 100%; height: 100%; object-fit: cover; object-position: var(--nyp-art-focus, center top); opacity: 0.72; display: block; -webkit-mask-image: linear-gradient(270deg, rgba(0,0,0,0.96) 0%, rgba(0,0,0,0.82) 52%, rgba(0,0,0,0.24) 82%, rgba(0,0,0,0) 100%); mask-image: linear-gradient(270deg, rgba(0,0,0,0.96) 0%, rgba(0,0,0,0.82) 52%, rgba(0,0,0,0.24) 82%, rgba(0,0,0,0) 100%); }
+  .nyp-orbit-art-scrim { position: absolute; inset: 0; z-index: 1; pointer-events: none; background: linear-gradient(180deg, rgba(8,18,17,0) 36%, rgba(8,18,17,0.74) 70%, rgba(8,18,17,0.92) 100%), linear-gradient(90deg, rgba(8,18,17,0.96) 0%, rgba(8,18,17,0.88) 40%, rgba(8,18,17,0.44) 55%, rgba(8,18,17,0.08) 74%, rgba(8,18,17,0.04) 100%); }
   .nyp-orbit-sup-row { position: relative; z-index: 2; display: flex; align-items: center; gap: 7px; font-size: 12px; color: #F5B5AD; font-weight: 600; }
   .nyp-orbit-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
   @keyframes nypOrbitRuneSpin {
@@ -1099,8 +1097,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     0%, 100% { opacity: 0.82; }
     50% { opacity: 1; }
   }
-  .nyp-orbit-dial { position: relative; z-index: 2; width: 80px; height: 80px; min-width: 80px; min-height: 80px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; overflow: visible; }
-  .nyp-orbit-svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; overflow: visible; }
+  .nyp-orbit-dial { position: relative; z-index: 2; width: 96px; height: 96px; min-width: 96px; min-height: 96px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; overflow: visible; }
+  .nyp-orbit-svg { position: absolute; left: 50%; top: 50%; width: 112px; height: 112px; transform: translate(-50%, -50%); display: block; overflow: visible; pointer-events: none; }
   .nyp-orbit-rune-spin { transform-box: fill-box; transform-origin: center; animation: nypOrbitRuneSpin 60s linear infinite; will-change: transform; }
   .nyp-orbit-star { animation: nypOrbitStarTwinkle 4.5s ease-in-out infinite; }
   .nyp-orbit-star.is-s1 { animation-delay: 0s; }
@@ -1112,31 +1110,33 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-orbit-outer-breath { animation: nypOrbitOuterBreath 5s ease-in-out infinite; }
   .nyp-orbit-inner-breath { animation: nypOrbitInnerBreath 5s ease-in-out infinite; }
   .nyp-orbit-inner-breath.is-high-lust { animation: nypOrbitInnerBreath 2.4s ease-in-out infinite; }
-  .nyp-orbit-inner-tip { animation: nypOrbitInnerBreath 5s ease-in-out infinite; }
-  .nyp-orbit-inner-tip.is-high-lust { animation: nypOrbitInnerBreath 2.4s ease-in-out infinite; }
   .nyp-orbit-crown-needle.is-crown-lit { animation: nypOrbitCrownBreath 3.6s ease-in-out infinite; }
   .nyp-orbit-crown-needle.is-crown-neg { opacity: 0.62; }
-  .nyp-orbit-center { position: relative; z-index: 2; display: flex; align-items: center; justify-content: center; margin-top: -4px; pointer-events: none; }
-  .nyp-orbit-num { font-size: 19px; font-weight: 700; color: #F6E3B4; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; line-height: 1; text-shadow: 0 1px 6px rgba(4,10,9,0.94); }
-  .nyp-orbit-num.is-long { font-size: 17px; letter-spacing: -0.04em; }
+  .nyp-orbit-center { position: relative; z-index: 2; display: flex; align-items: center; justify-content: center; margin-top: -8px; pointer-events: none; }
+  .nyp-orbit-num { font-family: "Noto Serif SC", "Songti SC", Georgia, serif; font-size: 24px; font-weight: 700; color: #FAF2E1; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; line-height: 1; text-shadow: 0 1px 7px rgba(4,10,9,0.96); }
+  .nyp-orbit-num.is-long { font-size: 19px; letter-spacing: -0.04em; }
   .nyp-orbit-num.is-neg { color: #F2988F; }
-  .nyp-orbit-cap { position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); z-index: 3; padding: 1px 6px; border-radius: 999px; background: radial-gradient(ellipse at center, rgba(9,20,19,0.92) 0%, rgba(9,20,19,0.62) 64%, transparent 100%); font-size: 11.5px; color: #C5D6D2; line-height: 1; white-space: nowrap; pointer-events: none; text-shadow: 0 1px 4px rgba(4,10,9,0.96); }
+  .nyp-orbit-cap { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); z-index: 3; padding: 1px 6px; border-radius: 999px; background: radial-gradient(ellipse at center, rgba(9,20,19,0.92) 0%, rgba(9,20,19,0.62) 64%, transparent 100%); font-size: 11.5px; color: #C5D6D2; line-height: 1; white-space: nowrap; pointer-events: none; text-shadow: 0 1px 4px rgba(4,10,9,0.96); }
   .nyp-orbit-cap.is-neg { color: #F2988F; }
-  .nyp-orbit-side { position: relative; z-index: 2; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
-  .nyp-orbit-top-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
-  .nyp-orbit-stage-title { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 14px; font-weight: 700; color: #EEF2EC; white-space: nowrap; text-shadow: 0 1px 4px rgba(4,10,9,0.88); }
-  .nyp-orbit-lust-read { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: #F2988F; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .nyp-orbit-lust-read strong { font-weight: 700; color: #FFADA4; }
-  .nyp-orbit-lust-track { display: inline-block; width: 44px; height: 3px; border-radius: 999px; background: rgba(232,131,120,0.22); overflow: hidden; flex-shrink: 0; }
-  .nyp-orbit-lust-track > i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #E88378 0%, #FFB0A6 100%); }
-  .nyp-orbit-tiers { display: flex; align-items: center; gap: 3px; flex-wrap: nowrap; overflow: hidden; }
-  .nyp-orbit-tier { padding: 1px 4px; border-radius: 4px; font-size: 11.5px; line-height: 1.22; color: #9EB5B0; background: rgba(9,18,16,0.64); border: 1px solid rgba(158,181,176,0.2); white-space: nowrap; flex-shrink: 0; }
-  .nyp-orbit-tier.is-passed { color: #CFE0DC; border-color: rgba(226,194,133,0.3); }
-  .nyp-orbit-tier.is-current { background: rgba(226,194,133,0.22); border-color: #E2C285; color: #F6E3B4; font-weight: 700; }
-  .nyp-orbit-quote { border-left: 2px solid rgba(226,194,133,0.46); padding-left: 7px; font-size: 11.5px; color: #C2D4D0; line-height: 1.46; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; touch-action: manipulation; text-shadow: 0 1px 3px rgba(4,10,9,0.82); }
+  .nyp-orbit-side { position: relative; z-index: 2; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+  .nyp-orbit-head-group { width: 100%; max-width: 186px; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+  .nyp-orbit-top-row { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; width: 100%; flex-wrap: nowrap; min-width: 0; }
+  .nyp-orbit-stage-title { font-family: "Noto Serif SC", "Songti SC", Georgia, serif; font-size: 16.5px; font-weight: 700; color: #F5EAD2; letter-spacing: 0.03em; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 5px rgba(4,10,9,0.92); }
+  .nyp-orbit-lust-read { display: inline-flex; align-items: baseline; gap: 3px; font-size: 12px; color: #C4D2CE; font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; text-shadow: 0 1px 4px rgba(4,10,9,0.92); }
+  .nyp-orbit-lust-read strong { font-weight: 700; color: #DDE9E5; }
+  .nyp-orbit-lust-track { display: block; width: 100%; height: 5px; border-radius: 999px; background: rgba(7,17,16,0.74); border: 1px solid rgba(196,210,206,0.14); box-shadow: inset 0 1px 2px rgba(0,0,0,0.55); overflow: hidden; }
+  .nyp-orbit-lust-track > i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #EAB987 0%, #ED888B 58%, #F47A88 100%); }
+  .nyp-orbit-tiers { display: flex; align-items: center; justify-content: space-between; gap: 2px; width: 100%; flex-wrap: nowrap; overflow: visible; }
+  .nyp-orbit-tier { padding: 1.5px 3px; border-radius: 4px; font-size: 11.5px; line-height: 1.2; color: #A6BBB6; background: rgba(8,18,17,0.72); border: 1px solid rgba(158,181,176,0.22); white-space: nowrap; flex-shrink: 0; }
+  .nyp-orbit-tier.is-passed { color: #CFE0DC; border-color: rgba(226,194,133,0.32); }
+  .nyp-orbit-tier.is-current { background: rgba(226,194,133,0.18); border-color: #E2C285; color: #F7E4B6; font-weight: 700; box-shadow: inset 0 0 6px rgba(226,194,133,0.18); }
+  .nyp-orbit-quote { border-left: 2px solid rgba(226,194,133,0.52); padding-left: 8px; font-size: 11.5px; color: #CFDCD8; line-height: 1.48; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; touch-action: manipulation; text-shadow: 0 1px 4px rgba(4,10,9,0.92); }
   .nyp-orbit-quote.is-expanded { display: block; -webkit-line-clamp: unset; overflow: visible; color: #EEF2EC; }
   .nyp-orbit-quote-only { margin-bottom: 9px; border-left: 2px solid rgba(226,194,133,0.36); padding: 2px 2px 2px 8px; font-size: 12px; color: #9EB5B0; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; touch-action: manipulation; }
   .nyp-orbit-quote-only.is-expanded { display: block; -webkit-line-clamp: unset; overflow: visible; color: #EEF2EC; }
+  @container (max-width: 280px) {
+    .nyp-wrap.is-desktop-mode .nyp-orbit-tiers { flex-wrap: wrap; justify-content: flex-start; gap: 3px; }
+  }
 
   /* 无框通透底线 + 1.5px 香槟金发光游标视界页签 */
   .nyp-vision-tabs-shell { position: relative; display: flex; align-items: center; gap: 3px; width: 100%; min-width: 0; max-width: 100%; margin-bottom: 8px; padding: 0 2px; border-radius: 0; background: transparent; border: none; border-bottom: 1px solid rgba(226,194,133,0.18); }
@@ -1610,7 +1610,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     .nyp-wrap.is-desktop-mode .nyp-astro-plaque { padding: 1px 2px; letter-spacing: -0.015em; }
   }
   @media (max-width: 740px) {
-    .nyp-wrap.is-desktop-mode .nyp-orbit-tiers { display: none; }
+    .nyp-wrap.is-desktop-mode .nyp-orbit-tiers { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 3px; }
   }
 
   /* 手机端专属物理隔离样式 (.nyp-wrap.is-mobile-mode，~260px L2 极限防溢出保护) */
@@ -1721,16 +1721,20 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-mobile-mode .nyp-user-ring-box { width: calc(var(--nyp-avatar-sz) + 6px); height: calc(var(--nyp-avatar-sz) + 6px); }
 
   .nyp-wrap.is-mobile-mode .nyp-char-l2-body { padding: 7px 7px 16px; }
-  .nyp-wrap.is-mobile-mode .nyp-mark-plaque { flex-wrap: wrap; gap: 4px 6px; padding: 6px 7px; }
-  .nyp-wrap.is-mobile-mode .nyp-mark-pills { max-width: 100%; justify-content: flex-start; padding-left: 28px; }
+  .nyp-wrap.is-mobile-mode .nyp-mark-plaque { padding: 3.5px 9px 3.5px 6px; gap: 5px; }
   .nyp-wrap.is-mobile-mode .nyp-orbit-tiers { display: none; }
-  .nyp-wrap.is-mobile-mode .nyp-star-orbit { padding: 8px 8px; gap: 7px; }
-  .nyp-wrap.is-mobile-mode .nyp-orbit-dial { width: 66px; height: 66px; min-width: 66px; min-height: 66px; }
-  .nyp-wrap.is-mobile-mode .nyp-orbit-num { font-size: 16.5px; }
-  .nyp-wrap.is-mobile-mode .nyp-orbit-num.is-long { font-size: 14.5px; }
-  .nyp-wrap.is-mobile-mode .nyp-orbit-cap { bottom: -1px; padding: 1px 4px; }
-  .nyp-wrap.is-mobile-mode .nyp-orbit-top-row { flex-direction: column; align-items: flex-start; gap: 2px; }
-  .nyp-wrap.is-mobile-mode .nyp-orbit-art-bleed img { opacity: 0.28; }
+  .nyp-wrap.is-mobile-mode .nyp-star-orbit { padding: 8px 8px 9px; gap: 6px; }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-main-row { gap: 8px; }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-dial { width: 74px; height: 74px; min-width: 74px; min-height: 74px; }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-svg { width: 82px; height: 82px; }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-center { margin-top: -6px; }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-num { font-size: 18px; }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-num.is-long { font-size: 15px; }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-cap { bottom: 9px; padding: 1px 4px; }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-head-group { max-width: 100%; gap: 4px; }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-stage-title { font-size: 14.5px; }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-top-row { flex-wrap: wrap; gap: 2px 6px; }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-art-bleed img { opacity: 0.36; }
   .nyp-wrap.is-mobile-mode .nyp-sub-seg.is-slim-strip { flex-wrap: wrap; align-items: flex-start; gap: 5px 7px; padding: 6px 8px; }
   .nyp-wrap.is-mobile-mode .nyp-sub-seg.is-slim-strip .nyp-sub-sep { display: none; }
   .nyp-wrap.is-mobile-mode .nyp-sub-seg.is-slim-strip .nyp-sub-meta { flex-basis: 100%; white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.44; overflow-wrap: anywhere; }

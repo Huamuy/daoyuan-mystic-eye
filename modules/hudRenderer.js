@@ -5322,6 +5322,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       const markPlaqueHtml = !suppressed && allowEroticMark && explicitMark
         ? renderMarkPlaqueHtml(explicitMark, escapeHtml)
         : '';
+      const embedMarkInOrbit = Boolean(markPlaqueHtml && hasEmotionHud && !suppressed);
 
       const realLustVal = allowEroticMark ? parseRealBoundedPct(c.sidecar?.唤醒) : null;
       const showArousal =
@@ -5348,6 +5349,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           stagePlain: c.relation,
           noteText: orbitNote,
           portraitUrl: hasRealArt ? pInfo.url : '',
+          markPlaqueHtml: embedMarkInOrbit ? markPlaqueHtml : '',
         },
         escapeHtml
       );
@@ -5428,7 +5430,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
       l2CharViewsHtml.push(`<div class="nyp-char-detail-view${isActChar ? ' is-active' : ''}" data-char-key="${escapeHtml(c.key)}" data-char-name="${escapeHtml(c.name)}" data-char-mode="${charMode}" data-vision-count="${visionCount}">
         <div class="nyp-char-l2-body">
-          ${markPlaqueHtml}${starOrbitHtml}${visionHtml}${pureBasicBlock}
+          ${embedMarkInOrbit ? '' : markPlaqueHtml}${starOrbitHtml}${visionHtml}${pureBasicBlock}
         </div>
       </div>`);
     });

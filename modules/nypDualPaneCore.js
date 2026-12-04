@@ -198,38 +198,29 @@ export function renderMarkPlaqueHtml(rawMark, esc = escapeNypHtml) {
   if (isUnmarked) {
     return `<div class="nyp-mark-plaque is-unmarked" title="${esc(cleaned)}">
       <span class="nyp-mark-stamp is-empty" aria-hidden="true">空</span>
-      <span class="nyp-mark-text"><strong class="nyp-mark-title">灵印未镌</strong></span>
-      <span class="nyp-mark-pills"><span class="nyp-mark-pill is-muted">未镌刻</span></span>
+      <span class="nyp-mark-text"><strong class="nyp-mark-title">灵印未镌</strong><span class="nyp-mark-sep" aria-hidden="true">·</span><span class="nyp-mark-status is-muted">未镌刻</span></span>
     </div>`;
   }
-  const pills = [];
+  let statusText = '';
   let coreText = cleaned.replace(/[（(]([^（）()]+)[）)]/g, (_full, inner) => {
     const segs = String(inner || '').split(/[、，,;；·｜|]/).map((x) => x.trim()).filter(Boolean);
-    const keep = [];
     for (const seg of segs) {
-      if (/(?:抗性|DC|定力|削减|压制|[-−]\d+)/i.test(seg)) pills.push({ text: seg, tone: 'coral' });
-      else if (/(?:生效|激活|常驻|稳固|共鸣|加深)/.test(seg)) pills.push({ text: seg, tone: 'gold' });
-      else if (/(?:[×x]\d|\+\d+%?)/.test(seg)) pills.push({ text: seg, tone: 'jade' });
-      else keep.push(seg);
+      if (!statusText && /(?:生效|激活|常驻|稳固|共鸣|加深)/.test(seg)) {
+        statusText = seg;
+      }
     }
-    return keep.length > 0 ? `（${keep.join('·')}）` : '';
+    return '';
   });
-  if (!pills.some((p) => /DC/i.test(p.text))) {
-    const dcMatch = coreText.match(/((?:抗性|定力|心防)?\s*DC\s*[+−-]\s*\d+)/i);
-    if (dcMatch) {
-      pills.unshift({ text: dcMatch[1].replace(/\s+/g, ' ').trim(), tone: 'coral' });
-      coreText = coreText.replace(dcMatch[0], '').replace(/[·｜|：:]\s*$/, '').trim();
-    }
-  }
-  if (!pills.some((p) => p.tone === 'gold')) pills.push({ text: '生效中', tone: 'gold' });
-  const segs = coreText.replace(/\s*[·｜|]\s*$/, '').split(/[：:｜|]/).map((x) => x.trim()).filter(Boolean);
-  const titlePart = segs.length > 0 ? segs[0] : cleaned;
-  const bodyPart = segs.length > 1 ? segs.slice(1).join(' · ') : '';
-  const pillsHtml = pills.slice(0, 3).map((p) => `<span class="nyp-mark-pill is-${p.tone}">${esc(p.text)}</span>`).join('');
+  coreText = coreText
+    .replace(/((?:抗性|定力|心防)?\s*DC\s*[+−-]\s*\d+)/gi, '')
+    .replace(/\s*[·｜|：:]\s*$/, '')
+    .trim();
+  if (!statusText) statusText = '生效中';
+  const segs = coreText.split(/[：:｜|]/).map((x) => x.trim()).filter(Boolean);
+  const titlePart = (segs.length > 0 ? segs[0] : cleaned).replace(/[·•・]+$/, '').trim() || cleaned;
   return `<div class="nyp-mark-plaque is-engraved" title="${esc(cleaned)}">
     <span class="nyp-mark-stamp" aria-hidden="true">印</span>
-    <span class="nyp-mark-text"><strong class="nyp-mark-title">${esc(titlePart)}</strong>${bodyPart ? `<span class="nyp-mark-desc"> · ${esc(bodyPart)}</span>` : ''}</span>
-    <span class="nyp-mark-pills">${pillsHtml}</span>
+    <span class="nyp-mark-text"><strong class="nyp-mark-title">${esc(titlePart)}</strong><span class="nyp-mark-sep" aria-hidden="true">·</span><span class="nyp-mark-status">${esc(statusText)}</span></span>
   </div>`;
 }
 
@@ -248,7 +239,7 @@ export function renderCharStarOrbitInstrument(opts, esc = escapeNypHtml) {
   }
   const gold = '#E8CA88';
   const coral = '#E88378';
-  const rose = '#E87A88';
+  const rose = '#EA7B8B';
   const isNeg = Boolean(opts.favInfo?.isNegative);
   const hasVal = Boolean(opts.favInfo?.hasValue);
   const outerColor = isNeg ? coral : gold;
@@ -276,84 +267,83 @@ export function renderCharStarOrbitInstrument(opts, esc = escapeNypHtml) {
   }
   const uid = `nyp-orb-${(h >>> 0).toString(36)}`;
 
-  const outerPath = 'M 21.01 78.99 A 41 41 0 1 1 78.99 78.99';
-  const innerPath = 'M 28.08 71.92 A 31 31 0 1 1 71.92 71.92';
-  const outerHaloStopA = isNeg ? '#B84C44' : '#D4AA5F';
-  const outerHaloStopB = isNeg ? '#E88378' : '#F6E3B4';
-  const outerHaloStopC = isNeg ? '#F5B1A9' : '#FFF2CC';
-  const outerHaloStopD = isNeg ? '#D66B62' : '#DFBA74';
-  const crownStopA = isNeg ? '#C88A82' : '#FFF8DF';
-  const crownStopB = isNeg ? '#9E5A54' : '#F5DC9F';
-  const crownStopC = isNeg ? '#743D38' : '#CFA255';
-  const ringTone = isNeg ? 'rgba(232,131,120,0.22)' : 'rgba(226,194,133,0.24)';
-  const ringToneOuter = isNeg ? 'rgba(232,131,120,0.14)' : 'rgba(226,194,133,0.15)';
-  const runeStroke = isNeg ? 'rgba(232,131,120,0.28)' : 'rgba(230,200,142,0.34)';
-  const runeSubStroke = isNeg ? 'rgba(232,131,120,0.18)' : 'rgba(226,194,133,0.22)';
+  const outerPath = 'M 22.42 77.58 A 39 39 0 1 1 77.58 77.58';
+  const innerPath = 'M 28.43 71.57 A 30.5 30.5 0 1 1 71.57 71.57';
+  const outerHaloStopA = isNeg ? '#B64942' : '#CFA254';
+  const outerHaloStopB = isNeg ? '#E88378' : '#F4DEA9';
+  const outerHaloStopC = isNeg ? '#F7B7AF' : '#FFF4D4';
+  const outerHaloStopD = isNeg ? '#D66960' : '#DCB46C';
+  const crownStopA = isNeg ? '#C88A82' : '#FFFBEF';
+  const crownStopB = isNeg ? '#9E5A54' : '#F4D896';
+  const crownStopC = isNeg ? '#743D38' : '#C89849';
+  const ringTone = isNeg ? 'rgba(232,131,120,0.34)' : 'rgba(232,202,136,0.40)';
+  const celestialTone = isNeg ? 'rgba(232,131,120,0.16)' : 'rgba(226,194,133,0.16)';
+  const gossamerTone = isNeg ? 'rgba(232,131,120,0.15)' : 'rgba(226,194,133,0.15)';
+  const needleRayTone = isNeg ? 'rgba(232,131,120,0.17)' : 'rgba(230,202,144,0.17)';
+  const guideRingTone = isNeg ? 'rgba(232,131,120,0.22)' : 'rgba(226,194,133,0.24)';
+  const runeTickStroke = isNeg ? 'rgba(232,131,120,0.26)' : 'rgba(230,200,142,0.30)';
+  const runeStroke = isNeg ? 'rgba(232,131,120,0.34)' : 'rgba(236,208,150,0.40)';
+  const runeSubStroke = isNeg ? 'rgba(232,131,120,0.20)' : 'rgba(226,194,133,0.24)';
   const starFill = isNeg ? '#F2988F' : '#FCE8B6';
+  const starCore = isNeg ? '#FFE8E4' : '#FFFDF2';
 
-  const notchBreaks = [
-    [189, 20],
-    [243, 40],
-    [297, 60],
-    [351, 80],
-  ];
-  const notchesHtml = notchBreaks
-    .map(([deg, threshold]) => {
+  // 5 mirror-symmetric double-line notches with 270° dead-center under 12 o'clock lotus-flame crown
+  const notchAngles = [174, 218, 270, 322, 6];
+  const notchesHtml = notchAngles
+    .map((deg) => {
+      const sweepDeg = (deg - 135 + 360) % 360;
+      const threshold = sweepDeg / 2.7;
       const rad = (deg * Math.PI) / 180;
       const cos = Math.cos(rad);
       const sin = Math.sin(rad);
       const tx = -sin;
       const ty = cos;
-      const cx1 = (50 + 36.2 * cos).toFixed(2);
-      const cy1 = (50 + 36.2 * sin).toFixed(2);
-      const cx2 = (50 + 45.8 * cos).toFixed(2);
-      const cy2 = (50 + 45.8 * sin).toFixed(2);
+      const cx1 = (50 + 36.0 * cos).toFixed(2);
+      const cy1 = (50 + 36.0 * sin).toFixed(2);
+      const cx2 = (50 + 42.0 * cos).toFixed(2);
+      const cy2 = (50 + 42.0 * sin).toFixed(2);
       const reached = hasVal && outerPct >= threshold;
       const bevelStroke = reached
-        ? (isNeg ? 'rgba(242,152,143,0.62)' : 'rgba(246,227,180,0.66)')
-        : (isNeg ? 'rgba(232,131,120,0.18)' : 'rgba(226,194,133,0.18)');
-      const off = 1.55;
-      const bx1a = (50 + 38.4 * cos - tx * off).toFixed(2);
-      const by1a = (50 + 38.4 * sin - ty * off).toFixed(2);
-      const bx2a = (50 + 43.6 * cos - tx * off).toFixed(2);
-      const by2a = (50 + 43.6 * sin - ty * off).toFixed(2);
-      const bx1b = (50 + 38.4 * cos + tx * off).toFixed(2);
-      const by1b = (50 + 38.4 * sin + ty * off).toFixed(2);
-      const bx2b = (50 + 43.6 * cos + tx * off).toFixed(2);
-      const by2b = (50 + 43.6 * sin + ty * off).toFixed(2);
-      return `<g class="nyp-orbit-notch${reached ? ' is-lit' : ''}">` +
-        `<line x1="${cx1}" y1="${cy1}" x2="${cx2}" y2="${cy2}" stroke="#091413" stroke-width="3.2" stroke-linecap="butt"/>` +
-        `<line x1="${bx1a}" y1="${by1a}" x2="${bx2a}" y2="${by2a}" stroke="${bevelStroke}" stroke-width="0.65" stroke-linecap="round"/>` +
-        `<line x1="${bx1b}" y1="${by1b}" x2="${bx2b}" y2="${by2b}" stroke="${bevelStroke}" stroke-width="0.65" stroke-linecap="round"/>` +
+        ? (isNeg ? 'rgba(247,178,170,0.72)' : 'rgba(255,244,212,0.78)')
+        : (isNeg ? 'rgba(232,131,120,0.20)' : 'rgba(226,194,133,0.20)');
+      const off = 1.35;
+      const bx1a = (50 + 36.6 * cos - tx * off).toFixed(2);
+      const by1a = (50 + 36.6 * sin - ty * off).toFixed(2);
+      const bx2a = (50 + 41.4 * cos - tx * off).toFixed(2);
+      const by2a = (50 + 41.4 * sin - ty * off).toFixed(2);
+      const bx1b = (50 + 36.6 * cos + tx * off).toFixed(2);
+      const by1b = (50 + 36.6 * sin + ty * off).toFixed(2);
+      const bx2b = (50 + 41.4 * cos + tx * off).toFixed(2);
+      const by2b = (50 + 41.4 * sin + ty * off).toFixed(2);
+      return `<g class="nyp-orbit-notch${reached ? ' is-lit' : ''}" data-deg="${deg}">` +
+        `<line x1="${cx1}" y1="${cy1}" x2="${cx2}" y2="${cy2}" stroke="#091413" stroke-width="2.6" stroke-linecap="butt"/>` +
+        `<line x1="${bx1a}" y1="${by1a}" x2="${bx2a}" y2="${by2a}" stroke="${bevelStroke}" stroke-width="0.62" stroke-linecap="round"/>` +
+        `<line x1="${bx1b}" y1="${by1b}" x2="${bx2b}" y2="${by2b}" stroke="${bevelStroke}" stroke-width="0.62" stroke-linecap="round"/>` +
       `</g>`;
     })
     .join('');
 
   const outerProgressHtml =
     hasVal && outerPct > 0
-      ? `<path class="nyp-orbit-outer-breath" d="${outerPath}" fill="none" stroke="${outerColor}" stroke-opacity="0.26" stroke-width="8.4" stroke-linecap="round" pathLength="100" stroke-dasharray="${outerPct} 100"/>` +
-        `<path class="nyp-orbit-outer-fill" d="${outerPath}" fill="none" stroke="url(#${uid}-outer)" stroke-width="4.6" stroke-linecap="round" pathLength="100" stroke-dasharray="${outerPct} 100"/>` +
-        `<path d="${outerPath}" fill="none" stroke="${isNeg ? '#F7C2BC' : '#FFF6DC'}" stroke-opacity="0.58" stroke-width="2.8" stroke-linecap="round" pathLength="100" stroke-dasharray="${outerPct} 100"/>`
+      ? `<path class="nyp-orbit-outer-breath" d="${outerPath}" fill="none" stroke="${outerColor}" stroke-opacity="0.26" stroke-width="9.6" stroke-linecap="round" pathLength="100" stroke-dasharray="${outerPct} 100"/>` +
+        `<path class="nyp-orbit-outer-fill" d="${outerPath}" fill="none" stroke="url(#${uid}-outer)" stroke-width="5.2" stroke-linecap="round" pathLength="100" stroke-dasharray="${outerPct} 100"/>` +
+        `<path class="nyp-orbit-outer-core" d="${outerPath}" fill="none" stroke="${isNeg ? '#F9C8C2' : '#FFF8E2'}" stroke-opacity="0.72" stroke-width="2.2" stroke-linecap="round" pathLength="100" stroke-dasharray="${outerPct} 100"/>`
       : '';
 
   let innerLayerHtml = '';
   if (innerAllowed) {
     let innerProgressHtml = '';
     if (innerPct > 0) {
-      const tipRad = ((135 + 2.7 * innerPct) * Math.PI) / 180;
-      const tipX = (50 + 31 * Math.cos(tipRad)).toFixed(2);
-      const tipY = (50 + 31 * Math.sin(tipRad)).toFixed(2);
       const lustCls = isHighLust ? ' is-high-lust' : '';
       innerProgressHtml =
         `<path class="nyp-orbit-inner-breath${lustCls}" d="${innerPath}" fill="none" stroke="${rose}" stroke-opacity="0.26" stroke-width="6.2" stroke-linecap="round" pathLength="100" stroke-dasharray="${innerPct} 100"/>` +
-        `<path class="nyp-orbit-inner-fill" d="${innerPath}" fill="none" stroke="url(#${uid}-inner)" stroke-width="3.0" stroke-linecap="round" pathLength="100" stroke-dasharray="${innerPct} 100"/>` +
-        `<path d="${innerPath}" fill="none" stroke="#F7A8B2" stroke-opacity="0.52" stroke-width="2.4" stroke-linecap="round" pathLength="100" stroke-dasharray="${innerPct} 100"/>` +
-        `<circle class="nyp-orbit-inner-tip${lustCls}" cx="${tipX}" cy="${tipY}" r="2.7" fill="#F7A8B2" fill-opacity="0.36"/>` +
-        `<circle class="nyp-orbit-inner-pearl" cx="${tipX}" cy="${tipY}" r="1.45" fill="#FFF0F2" stroke="${rose}" stroke-width="0.6"/>`;
+        `<path class="nyp-orbit-inner-fill" d="${innerPath}" fill="none" stroke="url(#${uid}-inner)" stroke-width="3.4" stroke-linecap="round" pathLength="100" stroke-dasharray="${innerPct} 100"/>` +
+        `<path d="${innerPath}" fill="none" stroke="#FAC2CA" stroke-opacity="0.46" stroke-width="1.6" stroke-linecap="round" pathLength="100" stroke-dasharray="${innerPct} 100"/>`;
     }
     innerLayerHtml = `<g class="nyp-orbit-l4-inner-track">` +
-      `<path d="${innerPath}" fill="none" stroke="rgba(4,10,10,0.82)" stroke-width="4.4" stroke-linecap="round" pathLength="100"/>` +
-      `<path d="${innerPath}" fill="none" stroke="rgba(232,122,136,0.16)" stroke-width="2.6" stroke-linecap="round" pathLength="100"/>` +
+      `<path d="${innerPath}" fill="none" stroke="rgba(6,14,14,0.88)" stroke-width="5.0" stroke-linecap="round" pathLength="100"/>` +
+      `<path class="nyp-orbit-inner-frosted" d="${innerPath}" fill="none" stroke="#243335" stroke-width="3.6" stroke-linecap="round" pathLength="100"/>` +
+      `<path d="${innerPath}" fill="none" stroke="rgba(165,198,196,0.14)" stroke-width="2.0" stroke-linecap="round" pathLength="100"/>` +
       innerProgressHtml +
     `</g>`;
   }
@@ -361,26 +351,32 @@ export function renderCharStarOrbitInstrument(opts, esc = escapeNypHtml) {
   const svgContent =
     `<defs>` +
       `<radialGradient id="${uid}-core" cx="50%" cy="48%" r="54%">` +
-        `<stop offset="0%" stop-color="#112623"/>` +
+        `<stop offset="0%" stop-color="#112724"/>` +
         `<stop offset="68%" stop-color="#0B1817"/>` +
         `<stop offset="100%" stop-color="#091413"/>` +
       `</radialGradient>` +
       `<linearGradient id="${uid}-outer" x1="14%" y1="86%" x2="86%" y2="14%">` +
         `<stop offset="0%" stop-color="${outerHaloStopA}"/>` +
-        `<stop offset="48%" stop-color="${outerHaloStopB}"/>` +
+        `<stop offset="46%" stop-color="${outerHaloStopB}"/>` +
         `<stop offset="74%" stop-color="${outerHaloStopC}"/>` +
         `<stop offset="100%" stop-color="${outerHaloStopD}"/>` +
       `</linearGradient>` +
       `<linearGradient id="${uid}-inner" x1="18%" y1="82%" x2="82%" y2="18%">` +
-        `<stop offset="0%" stop-color="#D96474"/>` +
-        `<stop offset="52%" stop-color="#E87A88"/>` +
-        `<stop offset="100%" stop-color="#F7A8B2"/>` +
+        `<stop offset="0%" stop-color="#DC6A7A"/>` +
+        `<stop offset="54%" stop-color="#EE8593"/>` +
+        `<stop offset="100%" stop-color="#FAB8C0"/>` +
       `</linearGradient>` +
       `<linearGradient id="${uid}-crown" x1="50%" y1="0%" x2="50%" y2="100%">` +
         `<stop offset="0%" stop-color="${crownStopA}"/>` +
         `<stop offset="56%" stop-color="${crownStopB}"/>` +
         `<stop offset="100%" stop-color="${crownStopC}"/>` +
       `</linearGradient>` +
+      `<radialGradient id="${uid}-star" cx="50%" cy="50%" r="50%">` +
+        `<stop offset="0%" stop-color="${starCore}" stop-opacity="1"/>` +
+        `<stop offset="32%" stop-color="${starFill}" stop-opacity="0.78"/>` +
+        `<stop offset="66%" stop-color="${starFill}" stop-opacity="0.22"/>` +
+        `<stop offset="100%" stop-color="${starFill}" stop-opacity="0"/>` +
+      `</radialGradient>` +
       `<radialGradient id="${uid}-scrim" cx="50%" cy="50%" r="50%">` +
         `<stop offset="0%" stop-color="#091413" stop-opacity="0.98"/>` +
         `<stop offset="62%" stop-color="#091413" stop-opacity="0.88"/>` +
@@ -388,30 +384,39 @@ export function renderCharStarOrbitInstrument(opts, esc = escapeNypHtml) {
       `</radialGradient>` +
     `</defs>` +
     `<g class="nyp-orbit-l1-outer">` +
-      `<circle class="nyp-orbit-core-disc" cx="50" cy="50" r="45.2" fill="url(#${uid}-core)" stroke="rgba(226,194,133,0.12)" stroke-width="0.6"/>` +
-      `<path d="M 20.26 90.94 A 50.6 50.6 0 1 1 79.74 90.94" fill="none" stroke="${ringTone}" stroke-width="0.72" stroke-linecap="round"/>` +
-      `<path d="M 18.02 94.01 A 54.4 54.4 0 1 1 81.98 94.01" fill="none" stroke="${ringToneOuter}" stroke-width="0.58" stroke-linecap="round"/>` +
-      `<g class="nyp-orbit-star is-s1"><circle cx="11.5" cy="11.5" r="3.4" fill="${starFill}" fill-opacity="0.2"/><circle cx="11.5" cy="11.5" r="1.45" fill="${starFill}"/></g>` +
-      `<g class="nyp-orbit-star is-s2"><circle cx="88.5" cy="11.5" r="3.4" fill="${starFill}" fill-opacity="0.2"/><circle cx="88.5" cy="11.5" r="1.45" fill="${starFill}"/></g>` +
-      `<g class="nyp-orbit-star is-s3"><circle cx="-4.6" cy="52" r="2.4" fill="${starFill}" fill-opacity="0.18"/><circle cx="-4.6" cy="52" r="1.05" fill="${starFill}"/></g>` +
-      `<g class="nyp-orbit-star is-s4"><circle cx="104.4" cy="50" r="2.3" fill="${starFill}" fill-opacity="0.18"/><circle cx="104.4" cy="50" r="1.0" fill="${starFill}"/></g>` +
-      `<g class="nyp-orbit-star is-s5"><circle cx="10.5" cy="89.5" r="2.7" fill="${starFill}" fill-opacity="0.18"/><circle cx="10.5" cy="89.5" r="1.2" fill="${starFill}"/></g>` +
-      `<g class="nyp-orbit-star is-s6"><circle cx="89.5" cy="89.5" r="2.7" fill="${starFill}" fill-opacity="0.18"/><circle cx="89.5" cy="89.5" r="1.2" fill="${starFill}"/></g>` +
+      `<circle class="nyp-orbit-celestial-arc" cx="50" cy="50" r="60" fill="none" stroke="${celestialTone}" stroke-width="0.55"/>` +
+      `<line x1="13.23" y1="13.23" x2="5.10" y2="5.10" stroke="${gossamerTone}" stroke-width="0.5" stroke-linecap="round"/>` +
+      `<line x1="86.77" y1="13.23" x2="94.90" y2="5.10" stroke="${gossamerTone}" stroke-width="0.5" stroke-linecap="round"/>` +
+      `<line x1="13.23" y1="86.77" x2="5.10" y2="94.90" stroke="${gossamerTone}" stroke-width="0.5" stroke-linecap="round"/>` +
+      `<line x1="86.77" y1="86.77" x2="94.90" y2="94.90" stroke="${gossamerTone}" stroke-width="0.5" stroke-linecap="round"/>` +
+      `<line x1="-12.5" y1="50" x2="-2.0" y2="50" stroke="${needleRayTone}" stroke-width="0.55" stroke-linecap="round"/>` +
+      `<line x1="102.0" y1="50" x2="112.5" y2="50" stroke="${needleRayTone}" stroke-width="0.55" stroke-linecap="round"/>` +
+      `<circle class="nyp-orbit-core-disc" cx="50" cy="50" r="43.2" fill="url(#${uid}-core)" stroke="rgba(226,194,133,0.12)" stroke-width="0.55"/>` +
+      `<circle class="nyp-orbit-closed-ring" cx="50" cy="50" r="51.5" fill="none" stroke="${ringTone}" stroke-width="0.82"/>` +
+      `<g class="nyp-orbit-star is-s1"><circle cx="11.8" cy="11.8" r="4.4" fill="url(#${uid}-star)"/><circle cx="11.8" cy="11.8" r="1.25" fill="${starCore}"/></g>` +
+      `<g class="nyp-orbit-star is-s2"><circle cx="88.2" cy="11.8" r="4.4" fill="url(#${uid}-star)"/><circle cx="88.2" cy="11.8" r="1.25" fill="${starCore}"/></g>` +
+      `<g class="nyp-orbit-star is-s3"><circle cx="-5.2" cy="50" r="3.4" fill="url(#${uid}-star)"/><circle cx="-5.2" cy="50" r="0.95" fill="${starCore}"/></g>` +
+      `<g class="nyp-orbit-star is-s4"><circle cx="105.2" cy="50" r="3.4" fill="url(#${uid}-star)"/><circle cx="105.2" cy="50" r="0.95" fill="${starCore}"/></g>` +
+      `<g class="nyp-orbit-star is-s5"><circle cx="11.4" cy="88.6" r="3.8" fill="url(#${uid}-star)"/><circle cx="11.4" cy="88.6" r="1.1" fill="${starCore}"/></g>` +
+      `<g class="nyp-orbit-star is-s6"><circle cx="88.6" cy="88.6" r="3.8" fill="url(#${uid}-star)"/><circle cx="88.6" cy="88.6" r="1.1" fill="${starCore}"/></g>` +
       `<g class="nyp-orbit-crown-needle${crownLit ? ' is-crown-lit' : isNeg ? ' is-crown-neg' : ''}">` +
-        `<circle cx="50" cy="-2.1" r="4.5" fill="${isNeg ? '#B8564F' : '#F6DC9D'}" fill-opacity="${crownLit ? '0.28' : isNeg ? '0.08' : '0.14'}"/>` +
-        `<path d="M 44.6 0.4 Q 47.4 -0.9 49.4 0.8 M 55.4 0.4 Q 52.6 -0.9 50.6 0.8" fill="none" stroke="${crownStopB}" stroke-width="0.85" stroke-linecap="round" stroke-opacity="${isNeg ? '0.45' : '0.82'}"/>` +
-        `<path d="M 50 -8.8 C 51.2 -5.8 53.5 -3.6 53.5 -1.4 C 53.5 0.6 51.9 1.9 50 1.9 C 48.1 1.9 46.5 0.6 46.5 -1.4 C 46.5 -3.6 48.8 -5.8 50 -8.8 Z" fill="url(#${uid}-crown)" stroke="#091413" stroke-width="0.55"/>` +
-        `<circle cx="50" cy="-1.6" r="1.2" fill="${isNeg ? '#D49A94' : '#FFF9E6'}" fill-opacity="${isNeg ? '0.55' : '0.94'}"/>` +
+        `<circle cx="50" cy="-1.8" r="6.4" fill="url(#${uid}-star)" fill-opacity="${crownLit ? '0.68' : isNeg ? '0.20' : '0.38'}"/>` +
+        `<path d="M 43.8 -0.6 Q 47.0 -2.1 49.3 -0.2 M 56.2 -0.6 Q 53.0 -2.1 50.7 -0.2" fill="none" stroke="${crownStopB}" stroke-width="0.9" stroke-linecap="round" stroke-opacity="${isNeg ? '0.45' : '0.88'}"/>` +
+        `<path d="M 50 -10.2 C 51.6 -6.5 54.0 -4.1 54.0 -1.5 C 54.0 0.8 52.2 2.4 50 2.4 C 47.8 2.4 46.0 0.8 46.0 -1.5 C 46.0 -4.1 48.4 -6.5 50 -10.2 Z" fill="url(#${uid}-crown)" stroke="#091413" stroke-width="0.55"/>` +
+        `<circle cx="50" cy="-1.7" r="1.25" fill="${isNeg ? '#D49A94' : '#FFFDF2'}" fill-opacity="${isNeg ? '0.55' : '0.96'}"/>` +
       `</g>` +
     `</g>` +
     `<g class="nyp-orbit-l2-runes">` +
-      `<circle class="nyp-orbit-rune-spin" cx="50" cy="50" r="46.4" fill="none" stroke="${runeStroke}" stroke-width="2.0" stroke-dasharray="1.3 1.9 2.6 1.5 0.9 2.1 2.2 1.7"/>` +
-      `<circle class="nyp-orbit-rune-spin" cx="50" cy="50" r="48.2" fill="none" stroke="${runeSubStroke}" stroke-width="0.7" stroke-dasharray="0.8 3.6 1.8 4.2"/>` +
-      `<ellipse class="nyp-orbit-cap-veil" cx="50" cy="96.5" rx="26" ry="12.5" fill="url(#${uid}-scrim)"/>` +
+      `<circle cx="50" cy="50" r="43.8" fill="none" stroke="${guideRingTone}" stroke-width="0.48"/>` +
+      `<circle cx="50" cy="50" r="49.6" fill="none" stroke="${guideRingTone}" stroke-width="0.48"/>` +
+      `<circle class="nyp-orbit-rune-spin" cx="50" cy="50" r="45.5" fill="none" stroke="${runeTickStroke}" stroke-width="2.1" stroke-dasharray="0.55 1.35"/>` +
+      `<circle class="nyp-orbit-rune-spin" cx="50" cy="50" r="47.8" fill="none" stroke="${runeStroke}" stroke-width="1.85" stroke-dasharray="1.1 1.4 2.8 1.2 0.7 1.6 2.1 1.3 1.5 1.8"/>` +
+      `<circle class="nyp-orbit-rune-spin" cx="50" cy="50" r="46.7" fill="none" stroke="${runeSubStroke}" stroke-width="0.7" stroke-dasharray="2.2 2.8 0.9 2.4"/>` +
+      `<ellipse class="nyp-orbit-cap-veil" cx="50" cy="95" rx="25" ry="11.5" fill="url(#${uid}-scrim)"/>` +
     `</g>` +
     `<g class="nyp-orbit-l3-outer-track">` +
-      `<path d="${outerPath}" fill="none" stroke="rgba(5,12,11,0.88)" stroke-width="6.2" stroke-linecap="round" pathLength="100"/>` +
-      `<path d="${outerPath}" fill="none" stroke="${isNeg ? 'rgba(232,131,120,0.18)' : 'rgba(226,194,133,0.18)'}" stroke-width="4.2" stroke-linecap="round" pathLength="100"/>` +
+      `<path d="${outerPath}" fill="none" stroke="rgba(5,12,11,0.9)" stroke-width="6.8" stroke-linecap="round" pathLength="100"/>` +
+      `<path d="${outerPath}" fill="none" stroke="${isNeg ? 'rgba(232,131,120,0.18)' : 'rgba(226,194,133,0.18)'}" stroke-width="4.8" stroke-linecap="round" pathLength="100"/>` +
       outerProgressHtml +
       notchesHtml +
     `</g>` +
@@ -428,26 +433,36 @@ export function renderCharStarOrbitInstrument(opts, esc = escapeNypHtml) {
     else if (v >= 20 || /熟稔|友善|相熟/.test(stageTitle)) activeTierIdx = 1;
   }
   const tiersHtml = tiers.map((lbl, i) => `<span class="nyp-orbit-tier${i === activeTierIdx ? ' is-current' : i < activeTierIdx ? ' is-passed' : ''}">${lbl}</span>`).join('');
-  const lustRightHtml = innerAllowed
-    ? `<span class="nyp-orbit-lust-read">情潮 <strong>${innerPct}%</strong><span class="nyp-orbit-lust-track" aria-hidden="true"><i style="width:${innerPct}%"></i></span></span>`
+  const lustReadHtml = innerAllowed
+    ? `<span class="nyp-orbit-lust-read">情潮 <strong>${innerPct}%</strong>${opts.lustDeltaBadge || ''}</span>`
+    : (opts.favDeltaBadge ? `<span class="nyp-orbit-lust-read">${opts.favDeltaBadge}</span>` : '');
+  const lustBarHtml = innerAllowed
+    ? `<div class="nyp-orbit-lust-track" aria-hidden="true"><i style="width:${innerPct}%"></i></div>`
     : '';
+  const markSlotHtml = opts.isPet ? '' : String(opts.markPlaqueHtml || '').trim();
   const rawPortrait = String(opts.portraitUrl || '').trim();
   const hasRealPortraitBleed = Boolean(rawPortrait && !rawPortrait.includes('nyp-crest-svg'));
   const bleedHtml = hasRealPortraitBleed
     ? `<div class="nyp-orbit-art-bleed" aria-hidden="true"><img src="${esc(rawPortrait)}" alt="" decoding="async" referrerpolicy="no-referrer"></div><div class="nyp-orbit-art-scrim" aria-hidden="true"></div>`
     : '';
 
-  return `<div class="nyp-star-orbit${isNeg ? ' is-hostile' : ''}${hasRealPortraitBleed ? ' has-art-bleed' : ''}">
+  return `<div class="nyp-star-orbit${isNeg ? ' is-hostile' : ''}${hasRealPortraitBleed ? ' has-art-bleed' : ''}${markSlotHtml ? ' has-mark-plaque' : ''}">
     ${bleedHtml}
-    <div class="nyp-orbit-dial" title="${esc(openCaption)} ${esc(centerNum)}${innerAllowed ? ` · 情潮 ${innerPct}%` : ''}">
-      <svg class="nyp-orbit-svg" viewBox="-9 -11 118 118" aria-hidden="true">${svgContent}</svg>
-      <div class="nyp-orbit-center"><span class="nyp-orbit-num${isNeg ? ' is-neg' : ''}${isLongNum ? ' is-long' : ''}">${esc(centerNum)}</span></div>
-      <span class="nyp-orbit-cap${isNeg ? ' is-neg' : ''}">${esc(openCaption)}</span>
-    </div>
-    <div class="nyp-orbit-side">
-      <div class="nyp-orbit-top-row"><strong class="nyp-orbit-stage-title">${esc(stageTitle)}</strong>${lustRightHtml}</div>
-      ${opts.isPet ? '' : `<div class="nyp-orbit-tiers" aria-label="关系五阶里程碑">${tiersHtml}</div>`}
-      ${noteClean ? `<div class="nyp-orbit-quote" title="点击展开或收起完整描述">${esc(noteClean)}</div>` : ''}
+    ${markSlotHtml}
+    <div class="nyp-orbit-main-row">
+      <div class="nyp-orbit-dial" title="${esc(openCaption)} ${esc(centerNum)}${innerAllowed ? ` · 情潮 ${innerPct}%` : ''}">
+        <svg class="nyp-orbit-svg" viewBox="-15 -15 130 130" aria-hidden="true">${svgContent}</svg>
+        <div class="nyp-orbit-center"><span class="nyp-orbit-num${isNeg ? ' is-neg' : ''}${isLongNum ? ' is-long' : ''}">${esc(centerNum)}</span></div>
+        <span class="nyp-orbit-cap${isNeg ? ' is-neg' : ''}">${esc(openCaption)}</span>
+      </div>
+      <div class="nyp-orbit-side">
+        <div class="nyp-orbit-head-group">
+          <div class="nyp-orbit-top-row"><strong class="nyp-orbit-stage-title">${esc(stageTitle)}</strong>${lustReadHtml}</div>
+          ${lustBarHtml}
+          ${opts.isPet ? '' : `<div class="nyp-orbit-tiers" aria-label="关系五阶里程碑">${tiersHtml}</div>`}
+        </div>
+        ${noteClean ? `<div class="nyp-orbit-quote" title="点击展开或收起完整描述">${esc(noteClean)}</div>` : ''}
+      </div>
     </div>
   </div>`;
 }
