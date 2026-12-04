@@ -5299,7 +5299,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             <div class="nyp-fav-box${favInfo.isNegative ? ' is-neg' : ''}">${favChipText}</div>
             <span class="nyp-char-foot-meta">${c.inSidecar ? '✦ 在场' : '◇ 远游'} · ${escapeHtml(realmShortL1)}</span>
           </div>
-          <span class="nyp-char-foot-cta">详单 →</span>
+          <span class="nyp-char-foot-cta">详情 →</span>
         </div>
       </button>`);
 
@@ -5678,7 +5678,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     const extraApiRunning = liveExtraStatus?.state === 'running';
     const outModeState = buildOutputModeBtnState(settings, liveExtraStatus, isMobile);
     const outputModeBtnHtml = `<button type="button" class="nyp-hud-btn nyp-output-mode-btn${outModeState.active ? ' is-api-active' : ''}${outModeState.running ? ' is-api-running' : ''}" data-hud-act="toggle-output-mode" data-output-mode="${outModeState.mode}" data-no-drag="1" aria-pressed="${outModeState.active ? 'true' : 'false'}" title="${escapeHtml(outModeState.title)}">${escapeHtml(outModeState.label)}</button>`;
-    const apiHubBtnHtml = `<button type="button" class="nyp-hud-btn${extraApiEnabled ? ' is-api-active' : ''}${extraApiRunning ? ' is-api-running' : ''}" data-hud-act="toggle-api" data-no-drag="1" title="独立模型解析 API 枢机配置">⚙ 枢机</button>`;
+    const apiHubBtnHtml = `<button type="button" class="nyp-hud-btn nyp-api-hub-btn${extraApiEnabled ? ' is-api-active' : ''}${extraApiRunning ? ' is-api-running' : ''}" data-hud-act="toggle-api" data-no-drag="1" title="独立模型解析 API 枢机配置"><span class="nyp-mob-only-ico">⚙ </span>枢机</button>`;
 
     const topBarHtml = isMobile
       ? `<div class="nyp-hud-bar is-mobile-bar" data-role="hud-drag-bar">
@@ -5762,7 +5762,6 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                       <button type="button" class="nyp-vrail-btn" data-rail-dir="down" title="向下滚动">▼</button>
                     </div>
                     <div class="nyp-left-l1-wrap" data-visible-chars="${initialVisibleCharsAttr}">${leftEmptyHtml}</div>
-                    <div class="nyp-left-l1-mist" aria-hidden="true"></div>
                   </div>
                   <div class="nyp-layer-l2 is-left-l2" data-nyp-hydrated="0">
                     <template class="nyp-l2-tpl" data-nyp-tpl="left">
@@ -5788,7 +5787,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                         <img class="nyp-user-l1-img" src="${escapeHtml(userPortrait.url)}" data-fallback-src="${escapeHtml(userPortrait.fallbackUrl)}" data-char-name="${escapeHtml(heroName)}" data-is-user="1" alt="${escapeHtml(heroName)}" decoding="async" referrerpolicy="no-referrer">
                       </div>
                       <div class="nyp-user-l1-fade" aria-hidden="true"></div>
-                      <div class="nyp-user-l1-badge-top"><span>✦ 生效气运 ${activeQiyun.length} 项</span></div>
+                      <div class="nyp-user-l1-badge-top"><span><span class="nyp-mob-only-ico">✦ </span>生效气运 ${activeQiyun.length} 项</span><span class="nyp-fortune-chev" aria-hidden="true">▾</span></div>
                       <div class="nyp-user-l1-summary">
                         <div class="nyp-user-sum-head">
                           <div class="nyp-user-sum-id">
@@ -5800,17 +5799,19 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                           </div>
                           <span class="nyp-user-sum-dc">${dcChunksHtml}</span>
                         </div>
-                        <div class="nyp-user-sum-quote">${escapeHtml(
-                          (spiritLines.length > 0 && String(spiritLines[spiritLines.length - 1] || '').trim()) ||
-                          (!isGenericStatusPlaceholder(safeVal(hero.状态)) && safeVal(hero.状态)) ||
-                          safeVal(world.当前地点) ||
-                          `道心澄明 · 当前共显化 ${activeQiyun.length} 项命格气运`
-                        )}</div>
+                        ${(() => {
+                          const realUserQuote = String(
+                            (spiritLines.length > 0 && String(spiritLines[spiritLines.length - 1] || '').trim()) ||
+                            (!isGenericStatusPlaceholder(safeVal(hero.状态)) && safeVal(hero.状态)) ||
+                            ''
+                          ).trim();
+                          return realUserQuote ? `<div class="nyp-user-sum-quote">${escapeHtml(realUserQuote)}</div>` : '';
+                        })()}
                         <div class="nyp-user-sum-lower">
                           <div class="nyp-user-sum-metrics">
                             ${summaryMetrics.map((m) => `<span class="nyp-metric-item">${escapeHtml(m)}</span>`).join('')}
                           </div>
-                          <span class="nyp-user-l1-cta" aria-hidden="true">详单</span>
+                          <span class="nyp-user-l1-cta" aria-hidden="true">详情</span>
                         </div>
                       </div>
                     </div>
@@ -5883,6 +5884,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                     </template>
                   </div>
                 </div>
+                <div class="nyp-stage-bottom-cloud" aria-hidden="true"></div>
               </div>
             </div>
           </div>
