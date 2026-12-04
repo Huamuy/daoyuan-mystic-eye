@@ -5289,9 +5289,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         (uiMem.leftL1PresenceFilter === 'present' && presenceKind !== 'present') ||
         (uiMem.leftL1PresenceFilter === 'away' && presenceKind !== 'away');
 
-      const isSelectedChar = Boolean(isActChar);
-
-      l1CharRowsHtml.push(`<button type="button" class="nyp-char-row${isSelectedChar ? ' is-selected' : ''}${hasRealArt ? '' : ' is-no-art'}${hideByPresence ? ' is-presence-hidden' : ''}" data-char-key="${escapeHtml(c.key)}" data-char-name="${escapeHtml(c.name)}" data-presence="${presenceKind}" aria-label="${escapeHtml(c.name)} · ${escapeHtml(c.rolePlain)}">
+      l1CharRowsHtml.push(`<button type="button" class="nyp-char-row${hasRealArt ? '' : ' is-no-art'}${hideByPresence ? ' is-presence-hidden' : ''}" data-char-key="${escapeHtml(c.key)}" data-char-name="${escapeHtml(c.name)}" data-presence="${presenceKind}" aria-label="${escapeHtml(c.name)} · ${escapeHtml(c.rolePlain)}">
         <div class="nyp-char-art-box">${
           hasRealArt
             ? `<img class="nyp-char-art-img" src="${escapeHtml(pInfo.url)}" data-fallback-src="${escapeHtml(pInfo.fallbackUrl)}" data-char-name="${escapeHtml(c.name)}" alt="${escapeHtml(c.name)}" decoding="async" referrerpolicy="no-referrer"><div class="nyp-char-art-mask"></div>`
@@ -5299,7 +5297,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         }</div>
         <div class="nyp-char-row-top">
           <div class="nyp-char-id-line">
-            <span class="nyp-seal${isSelectedChar ? ' is-gold-seal' : ''}" title="${escapeHtml(c.name)} · ${escapeHtml(c.rolePlain)}">${escapeHtml(sealChar)}</span>
+            <span class="nyp-seal" title="${escapeHtml(c.name)} · ${escapeHtml(c.rolePlain)}">${escapeHtml(sealChar)}</span>
             <span class="nyp-char-row-name" title="${escapeHtml(c.name)}">${escapeHtml(c.name)}</span>
             <span class="nyp-char-role" title="${escapeHtml(c.name)} · ${escapeHtml(c.rolePlain)}">${escapeHtml(c.rolePlain)}</span>
           </div>
@@ -5607,7 +5605,9 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           `功法+${hd.manualBonus}`,
           `灵根+${hd.spiritRootBonus}`,
           `外物${hd.normalExternalBonus}/3`,
-          hd.fortuneSlotBonus > 0 ? '气运+15' : '气运+0',
+          `气运+${hd.fortuneSlotBonus > 0 ? hd.fortuneSlotBonus : 0}`,
+          `倍率×${bonuses.maxMultiplier || 1}`,
+          `修炼+${bonuses.cultivationPct || 0}%`,
         ]
       : [
           `功法 +${hd.manualBonus}`,
@@ -5617,16 +5617,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           `倍率 ×${bonuses.maxMultiplier || 1}`,
           `修炼 +${bonuses.cultivationPct || 0}%`,
         ];
-    if (isMobile) {
-      if ((bonuses.maxMultiplier || 1) > 1) {
-        summaryMetrics.push(`倍率×${bonuses.maxMultiplier}`);
-      }
-      if ((bonuses.cultivationPct || 0) > 0) {
-        summaryMetrics.push(`修炼+${bonuses.cultivationPct}%`);
-      }
-    }
 
-    const dcChunksHtml = `<span class="nyp-dc-chunk is-normal">常态 DC ${hd.normalEffectiveDc}</span><span class="nyp-dc-chunk is-sep">·</span><span class="nyp-dc-chunk is-max">催动上限 ${hd.maxCapEffectiveDc}</span>`;
+    const dcChunksHtml = isMobile
+      ? `<span class="nyp-dc-chunk is-normal">常态DC ${hd.normalEffectiveDc}</span><span class="nyp-dc-chunk is-sep">·</span><span class="nyp-dc-chunk is-max">催动上限${hd.maxCapEffectiveDc}</span>`
+      : `<span class="nyp-dc-chunk is-normal">常态 DC ${hd.normalEffectiveDc}</span><span class="nyp-dc-chunk is-sep">·</span><span class="nyp-dc-chunk is-max">催动上限 ${hd.maxCapEffectiveDc}</span>`;
 
     const heroRealmShort = heroRealm.replace(/[（(][^）)]*[）)]/g, '').trim() || heroRealm;
     const heroHeadRow2Parts = [`<span class="nyp-char-l2-realm">${escapeHtml(heroRealmShort)}</span>`];
@@ -5665,8 +5659,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     const presenceFilterBarHtml = showPresenceBar
       ? `<div class="nyp-l1-filter-bar" role="group" aria-label="人物在场筛选">
           <button type="button" class="nyp-l1-filter-btn${uiMem.leftL1PresenceFilter === 'all' ? ' is-active' : ''}" data-l1-presence="all">全部 ${chars.length}</button>
-          <button type="button" class="nyp-l1-filter-btn${uiMem.leftL1PresenceFilter === 'present' ? ' is-active' : ''}" data-l1-presence="present">${isMobile ? '✦ ' : ''}在场 ${presentCharCount}</button>
-          <button type="button" class="nyp-l1-filter-btn${uiMem.leftL1PresenceFilter === 'away' ? ' is-active' : ''}" data-l1-presence="away">${isMobile ? '◇ ' : ''}远游 ${awayCharCount}</button>
+          <button type="button" class="nyp-l1-filter-btn${uiMem.leftL1PresenceFilter === 'present' ? ' is-active' : ''}" data-l1-presence="present">在场 ${presentCharCount}</button>
+          <button type="button" class="nyp-l1-filter-btn${uiMem.leftL1PresenceFilter === 'away' ? ' is-active' : ''}" data-l1-presence="away">远游 ${awayCharCount}</button>
         </div>`
       : '';
     const leftEmptyHtml = l1CharRowsHtml.length === 0
@@ -5809,7 +5803,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                             <span class="nyp-user-sum-seal" aria-hidden="true">${escapeHtml(extractSealChar(heroName, '道'))}</span>
                             <div class="nyp-user-sum-titles">
                               <span class="nyp-user-sum-title">${escapeHtml(heroName)}</span>
-                              <span class="nyp-user-sum-sub">${escapeHtml(heroRealmShort)}${safeVal(hero.身份) ? ` · ${escapeHtml(safeVal(hero.身份))}` : ''}</span>
+                              <span class="nyp-user-sum-sub">${escapeHtml(heroRealmShort)}${!isMobile && safeVal(hero.身份) ? ` · ${escapeHtml(safeVal(hero.身份))}` : ''}</span>
                             </div>
                           </div>
                           <span class="nyp-user-sum-dc">${dcChunksHtml}</span>
