@@ -3841,26 +3841,27 @@ export function buildNypShadowCss(themeKey, opts = {}) {
 
   .nyp-hud-bar.is-desktop-bar {
     position: relative;
-    min-height: 54px;
-    height: 54px;
+    min-height: 50px;
+    height: 50px;
     padding: 0;
-    border-bottom: 1px solid rgba(196, 168, 108, 0.24);
+    border-bottom: none;
+    border-radius: 12px 12px 0 0;
     background: #0c1a17;
     overflow: hidden;
     box-shadow: none;
   }
-  /* titleBarBg 原图 1600×100：左铭牌 0..392px 自然比例锁 260px 贴左缘，右收口 1540..1600px(60px) 锁 38px 拉通至最右端，内腔净高 ~33.6px 完整包住 25px 四胶囊 */
+  /* 等高一体式 titleBarBg 原图 1600×100：50px 高精确 1:2 HiDPI 三段定比切片（左 0~388px 锁 194px 防撞字变形，中 389~1515px 横向平铺，右 1516~1600px 锁 42px 圆角金线收口） */
   .nyp-hud-bar.is-desktop-bar::before {
     content: "";
     position: absolute;
-    inset: -7px -1px -5px -3px;
+    inset: 0;
     z-index: 0;
     pointer-events: none;
     border-style: solid;
     border-color: transparent;
-    border-width: 0 38px 0 260px;
+    border-width: 0 42px 0 194px;
     border-image-source: var(--nyp-l1-title-bar);
-    border-image-slice: 0 60 0 392 fill;
+    border-image-slice: 0 84 0 388 fill;
     border-image-repeat: stretch;
   }
   .nyp-hud-bar.is-desktop-bar > * {
@@ -3871,14 +3872,14 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 260px;
-    min-width: 256px;
-    padding: 0 52px 0 64px;
+    width: 194px;
+    min-width: 194px;
+    padding: 0 40px 0 36px;
     box-sizing: border-box;
     flex-shrink: 0;
-    font-size: 15px;
+    font-size: 14.5px;
     font-weight: 700;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.04em;
     color: #f6e7c4;
     text-shadow: 0 1px 6px rgba(0, 0, 0, 0.88);
   }
@@ -3888,8 +3889,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     content: none;
   }
   .nyp-hud-bar.is-desktop-bar .nyp-hud-meta {
-    margin-left: 8px;
-    margin-top: 5px;
+    margin-left: 6px;
+    margin-top: 0;
     gap: 6px;
     font-size: 12px;
     color: #d5e3df;
@@ -3909,17 +3910,17 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     color: #dfc58f;
   }
   .nyp-hud-bar.is-desktop-bar .nyp-hud-ops {
-    padding: 0 22px 0 8px;
-    margin-top: 6px;
+    padding: 0 14px 0 8px;
+    margin-top: 0;
     gap: 6px;
   }
-  /* 顶栏右侧 4 枚胶囊精敛至 25px 高、左右留足双金线内腔余量，稳稳收纳在右端收口框内 */
+  /* 顶栏右侧 4 枚胶囊（26px 高）在 50px 等高双金线内腔垂直居中，稳稳收纳于 42px 右圆角收口之内 */
   .nyp-hud-bar.is-desktop-bar .nyp-hud-floor-tag {
     position: relative;
     z-index: 0;
-    height: 25px;
-    min-height: 25px;
-    max-height: 25px;
+    height: 26px;
+    min-height: 26px;
+    max-height: 26px;
     padding: 0 5px;
     border-style: solid;
     border-color: transparent;
@@ -3941,9 +3942,9 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     align-items: center;
     justify-content: center;
     gap: 4px;
-    height: 25px;
-    min-height: 25px;
-    max-height: 25px;
+    height: 26px;
+    min-height: 26px;
+    max-height: 26px;
     padding: 0 5px;
     border-style: solid;
     border-color: transparent;
@@ -4139,8 +4140,13 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     bottom: 0;
     width: 65%;
     height: 100%;
-    -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.14) 14%, rgba(0, 0, 0, 0.72) 36%, #000 54%, #000 100%);
-    mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.14) 14%, rgba(0, 0, 0, 0.72) 36%, #000 54%, #000 100%);
+    filter: none;
+    -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.42) 14%, #000 28%, #000 100%);
+    mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.42) 14%, #000 28%, #000 100%);
+  }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="left"] .nyp-flip-morph-feathered {
+    -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.42) 14%, #000 28%, #000 100%);
+    mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.42) 14%, #000 28%, #000 100%);
   }
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap .nyp-char-art-img,
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-art-img,
@@ -4148,6 +4154,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="3"] .nyp-char-art-img,
   .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="left"] .nyp-flip-morph-img-feathered {
     object-position: var(--nyp-art-focus, center top);
+    filter: none;
+    opacity: 1;
     -webkit-mask-image: none;
     mask-image: none;
   }
@@ -4155,8 +4163,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-art-mask,
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-art-mask,
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="3"] .nyp-char-art-mask {
-    display: block;
-    background: linear-gradient(90deg, #122320 0%, #122320 26%, rgba(18, 35, 32, 0.88) 42%, rgba(18, 35, 32, 0.24) 56%, rgba(18, 35, 32, 0) 68%);
+    display: none !important;
+    background: none !important;
   }
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row-top,
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-row-top,
@@ -4270,9 +4278,10 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     color: #fce9be;
   }
   .nyp-wrap.is-desktop-mode .nyp-char-id-line { gap: 9px; }
-  .nyp-wrap.is-desktop-mode .nyp-char-row-name { font-size: 16px; color: #f4efe4; }
-  .nyp-wrap.is-desktop-mode .nyp-char-role { font-size: 12.5px; color: #b5c6c1; }
-  .nyp-wrap.is-desktop-mode .nyp-c-quote { font-size: 12.5px; font-weight: 400; color: #e1dcd1; line-height: 1.44; }
+  .nyp-wrap.is-desktop-mode .nyp-char-row-name { font-size: 16px; color: #f4efe4; text-shadow: 0 1px 4px rgba(4, 10, 9, 0.94), 0 0 8px rgba(6, 14, 12, 0.72); }
+  .nyp-wrap.is-desktop-mode .nyp-char-role { font-size: 12.5px; color: #b5c6c1; text-shadow: 0 1px 4px rgba(4, 10, 9, 0.94); }
+  .nyp-wrap.is-desktop-mode .nyp-c-quote { font-size: 12.5px; font-weight: 400; color: #e1dcd1; line-height: 1.44; text-shadow: 0 1px 4px rgba(4, 10, 9, 0.95), 0 0 7px rgba(6, 14, 12, 0.76); }
+  .nyp-wrap.is-desktop-mode .nyp-char-foot-meta { text-shadow: 0 1px 4px rgba(4, 10, 9, 0.94); }
   .nyp-char-row-foot { border-top: none; margin-top: 3px; padding-top: 0; }
   .nyp-fav-box {
     min-height: 25px;
@@ -4700,19 +4709,30 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     bottom: 0;
     width: 68%;
     height: 100%;
-    -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.18) 18%, rgba(0, 0, 0, 0.82) 48%, #000 72%, #000 100%);
-    mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.18) 18%, rgba(0, 0, 0, 0.82) 48%, #000 72%, #000 100%);
+    filter: none;
+    -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.42) 14%, #000 28%, #000 100%);
+    mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.42) 14%, #000 28%, #000 100%);
   }
   .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap .nyp-char-art-img,
-  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-art-img {
+  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-art-img,
+  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-art-img,
+  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="3"] .nyp-char-art-img {
     object-position: center top;
+    filter: none;
+    opacity: 1;
     -webkit-mask-image: none;
     mask-image: none;
   }
   .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap .nyp-char-art-mask,
-  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-art-mask {
-    display: block;
-    background: linear-gradient(90deg, #122320 0%, #122320 18%, rgba(18, 35, 32, 0.86) 42%, rgba(18, 35, 32, 0.28) 64%, transparent 84%);
+  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-art-mask,
+  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-art-mask,
+  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="3"] .nyp-char-art-mask {
+    display: none !important;
+    background: none !important;
+  }
+  .nyp-wrap.is-mobile-mode .nyp-char-row-name,
+  .nyp-wrap.is-mobile-mode .nyp-char-role {
+    text-shadow: 0 1px 4px rgba(4, 10, 9, 0.96), 0 0 7px rgba(6, 14, 12, 0.78);
   }
   .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap .nyp-char-row-top,
   .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row-top {
