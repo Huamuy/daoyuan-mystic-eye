@@ -198,38 +198,29 @@ export function renderMarkPlaqueHtml(rawMark, esc = escapeNypHtml) {
   if (isUnmarked) {
     return `<div class="nyp-mark-plaque is-unmarked" title="${esc(cleaned)}">
       <span class="nyp-mark-stamp is-empty" aria-hidden="true">空</span>
-      <span class="nyp-mark-text"><strong class="nyp-mark-title">灵印未镌</strong></span>
-      <span class="nyp-mark-pills"><span class="nyp-mark-pill is-muted">未镌刻</span></span>
+      <span class="nyp-mark-text"><strong class="nyp-mark-title">灵印未镌</strong><span class="nyp-mark-sep" aria-hidden="true">·</span><span class="nyp-mark-status is-muted">未镌刻</span></span>
     </div>`;
   }
-  const pills = [];
+  let statusText = '';
   let coreText = cleaned.replace(/[（(]([^（）()]+)[）)]/g, (_full, inner) => {
     const segs = String(inner || '').split(/[、，,;；·｜|]/).map((x) => x.trim()).filter(Boolean);
-    const keep = [];
     for (const seg of segs) {
-      if (/(?:抗性|DC|定力|削减|压制|[-−]\d+)/i.test(seg)) pills.push({ text: seg, tone: 'coral' });
-      else if (/(?:生效|激活|常驻|稳固|共鸣|加深)/.test(seg)) pills.push({ text: seg, tone: 'gold' });
-      else if (/(?:[×x]\d|\+\d+%?)/.test(seg)) pills.push({ text: seg, tone: 'jade' });
-      else keep.push(seg);
+      if (!statusText && /(?:生效|激活|常驻|稳固|共鸣|加深)/.test(seg)) {
+        statusText = seg;
+      }
     }
-    return keep.length > 0 ? `（${keep.join('·')}）` : '';
+    return '';
   });
-  if (!pills.some((p) => /DC/i.test(p.text))) {
-    const dcMatch = coreText.match(/((?:抗性|定力|心防)?\s*DC\s*[+−-]\s*\d+)/i);
-    if (dcMatch) {
-      pills.unshift({ text: dcMatch[1].replace(/\s+/g, ' ').trim(), tone: 'coral' });
-      coreText = coreText.replace(dcMatch[0], '').replace(/[·｜|：:]\s*$/, '').trim();
-    }
-  }
-  if (!pills.some((p) => p.tone === 'gold')) pills.push({ text: '生效中', tone: 'gold' });
-  const segs = coreText.replace(/\s*[·｜|]\s*$/, '').split(/[：:｜|]/).map((x) => x.trim()).filter(Boolean);
-  const titlePart = segs.length > 0 ? segs[0] : cleaned;
-  const bodyPart = segs.length > 1 ? segs.slice(1).join(' · ') : '';
-  const pillsHtml = pills.slice(0, 3).map((p) => `<span class="nyp-mark-pill is-${p.tone}">${esc(p.text)}</span>`).join('');
+  coreText = coreText
+    .replace(/((?:抗性|定力|心防)?\s*DC\s*[+−-]\s*\d+)/gi, '')
+    .replace(/\s*[·｜|：:]\s*$/, '')
+    .trim();
+  if (!statusText) statusText = '生效中';
+  const segs = coreText.split(/[：:｜|]/).map((x) => x.trim()).filter(Boolean);
+  const titlePart = (segs.length > 0 ? segs[0] : cleaned).replace(/[·•・]+$/, '').trim() || cleaned;
   return `<div class="nyp-mark-plaque is-engraved" title="${esc(cleaned)}">
     <span class="nyp-mark-stamp" aria-hidden="true">印</span>
-    <span class="nyp-mark-text"><strong class="nyp-mark-title">${esc(titlePart)}</strong>${bodyPart ? `<span class="nyp-mark-desc"> · ${esc(bodyPart)}</span>` : ''}</span>
-    <span class="nyp-mark-pills">${pillsHtml}</span>
+    <span class="nyp-mark-text"><strong class="nyp-mark-title">${esc(titlePart)}</strong><span class="nyp-mark-sep" aria-hidden="true">·</span><span class="nyp-mark-status">${esc(statusText)}</span></span>
   </div>`;
 }
 
@@ -246,10 +237,13 @@ export function renderCharStarOrbitInstrument(opts, esc = escapeNypHtml) {
     if (!noteClean) return '';
     return `<div class="nyp-orbit-quote-only" title="点击展开完整描述">${esc(noteClean)}</div>`;
   }
-  const gold = '#E2C285';
+  const gold = '#E8CA88';
   const coral = '#E88378';
-  const outerColor = opts.favInfo?.isNegative ? coral : gold;
-  const outerPct = opts.favInfo?.hasValue ? Math.max(0, Math.min(100, Math.abs(opts.favDisplay || 0))) : 0;
+  const rose = '#EA7B8B';
+  const isNeg = Boolean(opts.favInfo?.isNegative);
+  const hasVal = Boolean(opts.favInfo?.hasValue);
+  const outerColor = isNeg ? coral : gold;
+  const outerPct = hasVal ? Math.max(0, Math.min(100, Math.abs(opts.favDisplay || 0))) : 0;
   const hasRealLust =
     opts.lustVal !== null &&
     opts.lustVal !== undefined &&
@@ -257,34 +251,183 @@ export function renderCharStarOrbitInstrument(opts, esc = escapeNypHtml) {
     Number.isFinite(Number(opts.lustVal));
   const innerAllowed = Boolean(opts.hasEmotionHud && opts.showArousal && !opts.isTactic && hasRealLust);
   const innerPct = innerAllowed ? Math.max(0, Math.min(100, Math.round(Number(opts.lustVal)))) : 0;
-  const outerPath = 'M 21.01 78.99 A 41 41 0 1 1 78.99 78.99';
-  const innerPath = 'M 28.08 71.92 A 31 31 0 1 1 71.92 71.92';
-  const milestones = [[21.01, 78.99, 0], [12.12, 34.31, 25], [50.0, 9.0, 50], [87.88, 34.31, 75], [78.99, 78.99, 100]];
-  const svgParts = [];
-  if (opts.favInfo?.hasValue && outerPct > 0) {
-    svgParts.push(
-      `<path d="${outerPath}" fill="none" stroke="${outerColor}" stroke-opacity="0.24" stroke-width="5.2" stroke-linecap="round" pathLength="100" stroke-dasharray="${outerPct} 100"/>`,
-      `<path d="${outerPath}" fill="none" stroke="${outerColor}" stroke-width="2.8" stroke-linecap="round" pathLength="100" stroke-dasharray="${outerPct} 100"/>`
-    );
-  }
-  for (const [mx, my, threshold] of milestones) {
-    const lit = opts.favInfo?.hasValue && outerPct >= threshold && (threshold > 0 || outerPct > 0);
-    svgParts.push(`<circle cx="${mx}" cy="${my}" r="${lit ? 2.2 : 1.5}" fill="${lit ? outerColor : 'rgba(226,194,133,0.34)'}" stroke="#081211" stroke-width="0.7"/>`);
-  }
-  if (innerAllowed) {
-    svgParts.push(
-      `<path d="${innerPath}" fill="none" stroke="rgba(232,131,120,0.14)" stroke-width="2.0" stroke-linecap="round" pathLength="100"/>`,
-      `<path d="${innerPath}" fill="none" stroke="${coral}" stroke-opacity="0.22" stroke-width="4.8" stroke-linecap="round" pathLength="100" stroke-dasharray="${innerPct} 100"/>`,
-      `<path d="${innerPath}" fill="none" stroke="${coral}" stroke-width="2.4" stroke-linecap="round" pathLength="100" stroke-dasharray="${innerPct} 100"/>`
-    );
-  }
+  const isHighLust = innerAllowed && innerPct >= 70;
   const centerNum = opts.favInfo?.displayText || '—';
-  const openCaption = opts.favInfo?.isNegative ? '敌视' : opts.isPet ? '亲密度' : opts.isDaolv ? '亲密' : '好感';
+  const isLongNum = String(centerNum).length >= 4;
+  const openCaption = isNeg ? '敌视' : opts.isPet ? '亲密度' : opts.isDaolv ? '亲密' : '好感';
   const stageTitle = String(opts.stagePlain || '').trim() || (opts.isDaolv ? '同心共鸣' : '初识');
+  const crownLit = !isNeg && (Boolean(opts.isDaolv) || (hasVal && Number(opts.favInfo?.numeric) >= 90));
+
+  const rawIdSeed = String(opts.instanceId || opts.charKey || opts.charName || opts.portraitUrl || '').trim();
+  const sigSeed = `${rawIdSeed}|${centerNum}|${outerPct}|${innerPct}|${isNeg ? 1 : 0}|${stageTitle}`;
+  let h = 2166136261;
+  for (let i = 0; i < sigSeed.length; i++) {
+    h ^= sigSeed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const uid = `nyp-orb-${(h >>> 0).toString(36)}`;
+
+  const outerPath = 'M 22.42 77.58 A 39 39 0 1 1 77.58 77.58';
+  const innerPath = 'M 28.43 71.57 A 30.5 30.5 0 1 1 71.57 71.57';
+  const outerHaloStopA = isNeg ? '#B64942' : '#CFA254';
+  const outerHaloStopB = isNeg ? '#E88378' : '#F4DEA9';
+  const outerHaloStopC = isNeg ? '#F7B7AF' : '#FFF4D4';
+  const outerHaloStopD = isNeg ? '#D66960' : '#DCB46C';
+  const crownStopA = isNeg ? '#C88A82' : '#FFFBEF';
+  const crownStopB = isNeg ? '#9E5A54' : '#F4D896';
+  const crownStopC = isNeg ? '#743D38' : '#C89849';
+  const ringTone = isNeg ? 'rgba(232,131,120,0.34)' : 'rgba(232,202,136,0.40)';
+  const celestialTone = isNeg ? 'rgba(232,131,120,0.16)' : 'rgba(226,194,133,0.16)';
+  const gossamerTone = isNeg ? 'rgba(232,131,120,0.15)' : 'rgba(226,194,133,0.15)';
+  const needleRayTone = isNeg ? 'rgba(232,131,120,0.17)' : 'rgba(230,202,144,0.17)';
+  const guideRingTone = isNeg ? 'rgba(232,131,120,0.22)' : 'rgba(226,194,133,0.24)';
+  const runeTickStroke = isNeg ? 'rgba(232,131,120,0.26)' : 'rgba(230,200,142,0.30)';
+  const runeStroke = isNeg ? 'rgba(232,131,120,0.34)' : 'rgba(236,208,150,0.40)';
+  const runeSubStroke = isNeg ? 'rgba(232,131,120,0.20)' : 'rgba(226,194,133,0.24)';
+  const starFill = isNeg ? '#F2988F' : '#FCE8B6';
+  const starCore = isNeg ? '#FFE8E4' : '#FFFDF2';
+
+  // 5 mirror-symmetric double-line notches with 270° dead-center under 12 o'clock lotus-flame crown
+  const notchAngles = [174, 218, 270, 322, 6];
+  const notchesHtml = notchAngles
+    .map((deg) => {
+      const sweepDeg = (deg - 135 + 360) % 360;
+      const threshold = sweepDeg / 2.7;
+      const rad = (deg * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const tx = -sin;
+      const ty = cos;
+      const cx1 = (50 + 36.0 * cos).toFixed(2);
+      const cy1 = (50 + 36.0 * sin).toFixed(2);
+      const cx2 = (50 + 42.0 * cos).toFixed(2);
+      const cy2 = (50 + 42.0 * sin).toFixed(2);
+      const reached = hasVal && outerPct >= threshold;
+      const bevelStroke = reached
+        ? (isNeg ? 'rgba(247,178,170,0.72)' : 'rgba(255,244,212,0.78)')
+        : (isNeg ? 'rgba(232,131,120,0.20)' : 'rgba(226,194,133,0.20)');
+      const off = 1.35;
+      const bx1a = (50 + 36.6 * cos - tx * off).toFixed(2);
+      const by1a = (50 + 36.6 * sin - ty * off).toFixed(2);
+      const bx2a = (50 + 41.4 * cos - tx * off).toFixed(2);
+      const by2a = (50 + 41.4 * sin - ty * off).toFixed(2);
+      const bx1b = (50 + 36.6 * cos + tx * off).toFixed(2);
+      const by1b = (50 + 36.6 * sin + ty * off).toFixed(2);
+      const bx2b = (50 + 41.4 * cos + tx * off).toFixed(2);
+      const by2b = (50 + 41.4 * sin + ty * off).toFixed(2);
+      return `<g class="nyp-orbit-notch${reached ? ' is-lit' : ''}" data-deg="${deg}">` +
+        `<line x1="${cx1}" y1="${cy1}" x2="${cx2}" y2="${cy2}" stroke="#091413" stroke-width="2.6" stroke-linecap="butt"/>` +
+        `<line x1="${bx1a}" y1="${by1a}" x2="${bx2a}" y2="${by2a}" stroke="${bevelStroke}" stroke-width="0.62" stroke-linecap="round"/>` +
+        `<line x1="${bx1b}" y1="${by1b}" x2="${bx2b}" y2="${by2b}" stroke="${bevelStroke}" stroke-width="0.62" stroke-linecap="round"/>` +
+      `</g>`;
+    })
+    .join('');
+
+  const outerProgressHtml =
+    hasVal && outerPct > 0
+      ? `<path class="nyp-orbit-outer-breath" d="${outerPath}" fill="none" stroke="${outerColor}" stroke-opacity="0.26" stroke-width="9.6" stroke-linecap="round" pathLength="100" stroke-dasharray="${outerPct} 100"/>` +
+        `<path class="nyp-orbit-outer-fill" d="${outerPath}" fill="none" stroke="url(#${uid}-outer)" stroke-width="5.2" stroke-linecap="round" pathLength="100" stroke-dasharray="${outerPct} 100"/>` +
+        `<path class="nyp-orbit-outer-core" d="${outerPath}" fill="none" stroke="${isNeg ? '#F9C8C2' : '#FFF8E2'}" stroke-opacity="0.72" stroke-width="2.2" stroke-linecap="round" pathLength="100" stroke-dasharray="${outerPct} 100"/>`
+      : '';
+
+  let innerLayerHtml = '';
+  if (innerAllowed) {
+    let innerProgressHtml = '';
+    if (innerPct > 0) {
+      const lustCls = isHighLust ? ' is-high-lust' : '';
+      innerProgressHtml =
+        `<path class="nyp-orbit-inner-breath${lustCls}" d="${innerPath}" fill="none" stroke="${rose}" stroke-opacity="0.26" stroke-width="6.2" stroke-linecap="round" pathLength="100" stroke-dasharray="${innerPct} 100"/>` +
+        `<path class="nyp-orbit-inner-fill" d="${innerPath}" fill="none" stroke="url(#${uid}-inner)" stroke-width="3.4" stroke-linecap="round" pathLength="100" stroke-dasharray="${innerPct} 100"/>` +
+        `<path d="${innerPath}" fill="none" stroke="#FAC2CA" stroke-opacity="0.46" stroke-width="1.6" stroke-linecap="round" pathLength="100" stroke-dasharray="${innerPct} 100"/>`;
+    }
+    innerLayerHtml = `<g class="nyp-orbit-l4-inner-track">` +
+      `<path d="${innerPath}" fill="none" stroke="rgba(6,14,14,0.88)" stroke-width="5.0" stroke-linecap="round" pathLength="100"/>` +
+      `<path class="nyp-orbit-inner-frosted" d="${innerPath}" fill="none" stroke="#2C3E40" stroke-width="3.6" stroke-linecap="round" pathLength="100"/>` +
+      `<path d="${innerPath}" fill="none" stroke="rgba(176,210,208,0.18)" stroke-width="2.0" stroke-linecap="round" pathLength="100"/>` +
+      innerProgressHtml +
+    `</g>`;
+  }
+
+  const svgContent =
+    `<defs>` +
+      `<radialGradient id="${uid}-core" cx="50%" cy="48%" r="54%">` +
+        `<stop offset="0%" stop-color="#112724"/>` +
+        `<stop offset="68%" stop-color="#0B1817"/>` +
+        `<stop offset="100%" stop-color="#091413"/>` +
+      `</radialGradient>` +
+      `<linearGradient id="${uid}-outer" x1="14%" y1="86%" x2="86%" y2="14%">` +
+        `<stop offset="0%" stop-color="${outerHaloStopA}"/>` +
+        `<stop offset="46%" stop-color="${outerHaloStopB}"/>` +
+        `<stop offset="74%" stop-color="${outerHaloStopC}"/>` +
+        `<stop offset="100%" stop-color="${outerHaloStopD}"/>` +
+      `</linearGradient>` +
+      `<linearGradient id="${uid}-inner" x1="18%" y1="82%" x2="82%" y2="18%">` +
+        `<stop offset="0%" stop-color="#DC6A7A"/>` +
+        `<stop offset="54%" stop-color="#EE8593"/>` +
+        `<stop offset="100%" stop-color="#FAB8C0"/>` +
+      `</linearGradient>` +
+      `<linearGradient id="${uid}-crown" x1="50%" y1="0%" x2="50%" y2="100%">` +
+        `<stop offset="0%" stop-color="${crownStopA}"/>` +
+        `<stop offset="56%" stop-color="${crownStopB}"/>` +
+        `<stop offset="100%" stop-color="${crownStopC}"/>` +
+      `</linearGradient>` +
+      `<radialGradient id="${uid}-star" cx="50%" cy="50%" r="50%">` +
+        `<stop offset="0%" stop-color="${starCore}" stop-opacity="1"/>` +
+        `<stop offset="32%" stop-color="${starFill}" stop-opacity="0.78"/>` +
+        `<stop offset="66%" stop-color="${starFill}" stop-opacity="0.22"/>` +
+        `<stop offset="100%" stop-color="${starFill}" stop-opacity="0"/>` +
+      `</radialGradient>` +
+      `<radialGradient id="${uid}-scrim" cx="50%" cy="50%" r="50%">` +
+        `<stop offset="0%" stop-color="#091413" stop-opacity="0.98"/>` +
+        `<stop offset="62%" stop-color="#091413" stop-opacity="0.88"/>` +
+        `<stop offset="100%" stop-color="#091413" stop-opacity="0"/>` +
+      `</radialGradient>` +
+    `</defs>` +
+    `<g class="nyp-orbit-l1-outer">` +
+      `<path class="nyp-orbit-celestial-gossamer" d="M -18 50 A 68 68 0 0 1 78 -12" fill="none" stroke="${celestialTone}" stroke-opacity="0.78" stroke-width="0.52" stroke-linecap="round"/>` +
+      `<path class="nyp-orbit-celestial-gossamer" d="M -22 61 A 73 73 0 0 1 86 -14" fill="none" stroke="${celestialTone}" stroke-opacity="0.48" stroke-width="0.45" stroke-linecap="round"/>` +
+      `<circle class="nyp-orbit-celestial-arc" cx="50" cy="50" r="60" fill="none" stroke="${celestialTone}" stroke-width="0.55"/>` +
+      `<line x1="13.23" y1="13.23" x2="5.10" y2="5.10" stroke="${gossamerTone}" stroke-width="0.5" stroke-linecap="round"/>` +
+      `<line x1="86.77" y1="13.23" x2="94.90" y2="5.10" stroke="${gossamerTone}" stroke-width="0.5" stroke-linecap="round"/>` +
+      `<line x1="13.23" y1="86.77" x2="5.10" y2="94.90" stroke="${gossamerTone}" stroke-width="0.5" stroke-linecap="round"/>` +
+      `<line x1="86.77" y1="86.77" x2="94.90" y2="94.90" stroke="${gossamerTone}" stroke-width="0.5" stroke-linecap="round"/>` +
+      `<line x1="-12.5" y1="50" x2="-2.0" y2="50" stroke="${needleRayTone}" stroke-width="0.55" stroke-linecap="round"/>` +
+      `<line x1="102.0" y1="50" x2="112.5" y2="50" stroke="${needleRayTone}" stroke-width="0.55" stroke-linecap="round"/>` +
+      `<circle class="nyp-orbit-core-disc" cx="50" cy="50" r="43.2" fill="url(#${uid}-core)" stroke="rgba(226,194,133,0.12)" stroke-width="0.55"/>` +
+      `<circle class="nyp-orbit-closed-ring" cx="50" cy="50" r="51.5" fill="none" stroke="${ringTone}" stroke-width="0.82"/>` +
+      `<g class="nyp-orbit-star is-s1"><circle cx="11.8" cy="11.8" r="4.4" fill="url(#${uid}-star)"/><circle cx="11.8" cy="11.8" r="1.25" fill="${starCore}"/></g>` +
+      `<g class="nyp-orbit-star is-s2"><circle cx="88.2" cy="11.8" r="4.4" fill="url(#${uid}-star)"/><circle cx="88.2" cy="11.8" r="1.25" fill="${starCore}"/></g>` +
+      `<g class="nyp-orbit-star is-s3"><circle cx="-5.2" cy="50" r="3.4" fill="url(#${uid}-star)"/><circle cx="-5.2" cy="50" r="0.95" fill="${starCore}"/></g>` +
+      `<g class="nyp-orbit-star is-s4"><circle cx="105.2" cy="50" r="3.4" fill="url(#${uid}-star)"/><circle cx="105.2" cy="50" r="0.95" fill="${starCore}"/></g>` +
+      `<g class="nyp-orbit-star is-s5"><circle cx="11.4" cy="88.6" r="3.8" fill="url(#${uid}-star)"/><circle cx="11.4" cy="88.6" r="1.1" fill="${starCore}"/></g>` +
+      `<g class="nyp-orbit-star is-s6"><circle cx="88.6" cy="88.6" r="3.8" fill="url(#${uid}-star)"/><circle cx="88.6" cy="88.6" r="1.1" fill="${starCore}"/></g>` +
+      `<g class="nyp-orbit-crown-needle${crownLit ? ' is-crown-lit' : isNeg ? ' is-crown-neg' : ''}">` +
+        `<circle cx="50" cy="-1.8" r="6.4" fill="url(#${uid}-star)" fill-opacity="${crownLit ? '0.68' : isNeg ? '0.20' : '0.38'}"/>` +
+        `<path d="M 43.8 -0.6 Q 47.0 -2.1 49.3 -0.2 M 56.2 -0.6 Q 53.0 -2.1 50.7 -0.2" fill="none" stroke="${crownStopB}" stroke-width="0.9" stroke-linecap="round" stroke-opacity="${isNeg ? '0.45' : '0.88'}"/>` +
+        `<path d="M 50 -10.2 C 51.6 -6.5 54.0 -4.1 54.0 -1.5 C 54.0 0.8 52.2 2.4 50 2.4 C 47.8 2.4 46.0 0.8 46.0 -1.5 C 46.0 -4.1 48.4 -6.5 50 -10.2 Z" fill="url(#${uid}-crown)" stroke="#091413" stroke-width="0.55"/>` +
+        `<circle cx="50" cy="-1.7" r="1.25" fill="${isNeg ? '#D49A94' : '#FFFDF2'}" fill-opacity="${isNeg ? '0.55' : '0.96'}"/>` +
+      `</g>` +
+    `</g>` +
+    `<g class="nyp-orbit-l2-runes">` +
+      `<circle cx="50" cy="50" r="43.8" fill="none" stroke="${guideRingTone}" stroke-width="0.48"/>` +
+      `<circle cx="50" cy="50" r="49.6" fill="none" stroke="${guideRingTone}" stroke-width="0.48"/>` +
+      `<circle class="nyp-orbit-rune-spin" cx="50" cy="50" r="45.5" fill="none" stroke="${runeTickStroke}" stroke-width="2.1" stroke-dasharray="0.55 1.35"/>` +
+      `<circle class="nyp-orbit-rune-spin" cx="50" cy="50" r="47.8" fill="none" stroke="${runeStroke}" stroke-width="1.85" stroke-dasharray="1.1 1.4 2.8 1.2 0.7 1.6 2.1 1.3 1.5 1.8"/>` +
+      `<circle class="nyp-orbit-rune-spin" cx="50" cy="50" r="46.7" fill="none" stroke="${runeSubStroke}" stroke-width="0.7" stroke-dasharray="2.2 2.8 0.9 2.4"/>` +
+      `<ellipse class="nyp-orbit-cap-veil" cx="50" cy="95" rx="25" ry="11.5" fill="url(#${uid}-scrim)"/>` +
+    `</g>` +
+    `<g class="nyp-orbit-l3-outer-track">` +
+      `<path d="${outerPath}" fill="none" stroke="rgba(5,12,11,0.9)" stroke-width="6.8" stroke-linecap="round" pathLength="100"/>` +
+      `<path d="${outerPath}" fill="none" stroke="${isNeg ? 'rgba(232,131,120,0.18)' : 'rgba(226,194,133,0.18)'}" stroke-width="4.8" stroke-linecap="round" pathLength="100"/>` +
+      outerProgressHtml +
+      notchesHtml +
+    `</g>` +
+    innerLayerHtml;
+
   const tiers = ['陌路', '熟稔', '倾心', '痴恋', '同心'];
   let activeTierIdx = 0;
-  if (opts.favInfo?.isNegative) activeTierIdx = -1;
-  else if (opts.favInfo?.hasValue) {
+  if (isNeg) activeTierIdx = -1;
+  else if (hasVal) {
     const v = opts.favInfo.numeric;
     if (v >= 90 || /同心|挚爱|道侣|生死/.test(stageTitle)) activeTierIdx = 4;
     else if (v >= 70 || /痴恋|深爱|情定/.test(stageTitle)) activeTierIdx = 3;
@@ -292,33 +435,51 @@ export function renderCharStarOrbitInstrument(opts, esc = escapeNypHtml) {
     else if (v >= 20 || /熟稔|友善|相熟/.test(stageTitle)) activeTierIdx = 1;
   }
   const tiersHtml = tiers.map((lbl, i) => `<span class="nyp-orbit-tier${i === activeTierIdx ? ' is-current' : i < activeTierIdx ? ' is-passed' : ''}">${lbl}</span>`).join('');
-  const lustRightHtml = innerAllowed
-    ? `<span class="nyp-orbit-lust-read">情潮 <strong>${innerPct}%</strong><span class="nyp-orbit-lust-track" aria-hidden="true"><i style="width:${innerPct}%"></i></span></span>`
+  const lustReadHtml = innerAllowed
+    ? `<span class="nyp-orbit-lust-read">情潮 <strong>${innerPct}%</strong>${opts.lustDeltaBadge || ''}</span>`
+    : (opts.favDeltaBadge ? `<span class="nyp-orbit-lust-read">${opts.favDeltaBadge}</span>` : '');
+  const lustBarHtml = innerAllowed
+    ? `<div class="nyp-orbit-lust-track" aria-hidden="true"><i style="width:${innerPct}%"></i></div>`
     : '';
+  const markSlotHtml = opts.isPet ? '' : String(opts.markPlaqueHtml || '').trim();
+  const headlineClean = String(opts.headlineText || '').trim();
+  const headlineHtml = headlineClean
+    ? `<div class="nyp-orbit-headline" title="${esc(headlineClean)}">${esc(headlineClean)}</div>`
+    : '';
+  const topRowHtml = headlineClean
+    ? (lustReadHtml ? `<div class="nyp-orbit-top-row is-compact-lust">${lustReadHtml}</div>` : '')
+    : `<div class="nyp-orbit-top-row"><strong class="nyp-orbit-stage-title">${esc(stageTitle)}</strong>${lustReadHtml}</div>`;
   const rawPortrait = String(opts.portraitUrl || '').trim();
   const hasRealPortraitBleed = Boolean(rawPortrait && !rawPortrait.includes('nyp-crest-svg'));
   const bleedHtml = hasRealPortraitBleed
     ? `<div class="nyp-orbit-art-bleed" aria-hidden="true"><img src="${esc(rawPortrait)}" alt="" decoding="async" referrerpolicy="no-referrer"></div><div class="nyp-orbit-art-scrim" aria-hidden="true"></div>`
     : '';
 
-  return `<div class="nyp-star-orbit${opts.favInfo?.isNegative ? ' is-hostile' : ''}${hasRealPortraitBleed ? ' has-art-bleed' : ''}">
+  return `<div class="nyp-star-orbit${isNeg ? ' is-hostile' : ''}${hasRealPortraitBleed ? ' has-art-bleed' : ''}${markSlotHtml ? ' has-mark-plaque' : ''}${headlineClean ? ' has-headline' : ''}">
     ${bleedHtml}
-    <div class="nyp-orbit-dial" title="${esc(openCaption)} ${esc(centerNum)}${innerAllowed ? ` · 情潮 ${innerPct}%` : ''}">
-      <svg class="nyp-orbit-svg" viewBox="0 0 100 100" aria-hidden="true">${svgParts.join('')}</svg>
-      <div class="nyp-orbit-center"><span class="nyp-orbit-num${opts.favInfo?.isNegative ? ' is-neg' : ''}">${esc(centerNum)}</span></div>
-      <span class="nyp-orbit-cap${opts.favInfo?.isNegative ? ' is-neg' : ''}">${esc(openCaption)}</span>
-    </div>
-    <div class="nyp-orbit-side">
-      <div class="nyp-orbit-top-row"><strong class="nyp-orbit-stage-title">${esc(stageTitle)}</strong>${lustRightHtml}</div>
-      ${opts.isPet ? '' : `<div class="nyp-orbit-tiers" aria-label="关系五阶里程碑">${tiersHtml}</div>`}
-      ${noteClean ? `<div class="nyp-orbit-quote" title="点击展开或收起完整描述">${esc(noteClean)}</div>` : ''}
+    ${headlineHtml}
+    ${markSlotHtml}
+    <div class="nyp-orbit-main-row">
+      <div class="nyp-orbit-dial" title="${esc(openCaption)} ${esc(centerNum)}${innerAllowed ? ` · 情潮 ${innerPct}%` : ''}">
+        <svg class="nyp-orbit-svg" viewBox="-15 -15 130 130" aria-hidden="true">${svgContent}</svg>
+        <div class="nyp-orbit-center"><span class="nyp-orbit-num${isNeg ? ' is-neg' : ''}${isLongNum ? ' is-long' : ''}">${esc(centerNum)}</span></div>
+        <span class="nyp-orbit-cap${isNeg ? ' is-neg' : ''}">${esc(openCaption)}</span>
+      </div>
+      <div class="nyp-orbit-side">
+        <div class="nyp-orbit-head-group">
+          ${topRowHtml}
+          ${lustBarHtml}
+          ${opts.isPet ? '' : `<div class="nyp-orbit-tiers" aria-label="关系五阶里程碑">${tiersHtml}</div>`}
+        </div>
+        ${noteClean ? `<div class="nyp-orbit-quote" title="点击展开或收起完整描述">${esc(noteClean)}</div>` : ''}
+      </div>
     </div>
   </div>`;
 }
 
 export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
-  const gold = '#E2C285';
-  const jade = '#5AD2BA';
+  const gold = '#F4D795';
+  const jade = '#6FE8CD';
   const hd = opts.heavenlyDao || null;
   const baseDc = Number.isFinite(hd?.baseDc) ? hd.baseDc : (Number(opts.baseDc) || 0);
   const manualBonus = Number.isFinite(hd?.manualBonus) ? hd.manualBonus : 0;
@@ -343,35 +504,49 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
   const maxMultDisplay = Number.isInteger(maxMultVal) ? String(maxMultVal) : String(Number(maxMultVal.toFixed(1)));
   const activeCountNum = Math.max(0, Math.round(Number(opts.activeCount) || 0));
 
+  const isIgnoreSup = Boolean(opts.ignoreSuppression ?? opts.visionIgnoreSuppression);
+  const rawCrossDelta = Math.max(0, Math.round(Number(opts.crossRealmDelta) || 0));
   const powerNorm = Math.min(1, Math.max(0.22, Math.sqrt(Math.max(0.02, (maxCapEffectiveDc + 2) / 140))));
   const slotRatio = ((normalExternalBonus / 3) * 0.5 + (fortuneSlotBonus > 0 ? 0.5 : 0));
   const slotNorm = Math.min(1, Math.max(0.20, 0.20 + slotRatio * 0.78));
-  const cultNorm = Math.min(1, Math.max(0.18, Math.sqrt(Math.max(0.02, (Math.max(0, opts.cultivationPct || 0) + activeCountNum * 6) / 220))));
-  const antiNorm = opts.ignoreSuppression
+  const cultPctNum = Math.max(0, Math.round(opts.cultivationPct || 0));
+  const cultNorm = Math.min(1, Math.max(0.18, Math.sqrt(Math.max(0.02, (cultPctNum + activeCountNum * 6) / 220))));
+  const antiNorm = isIgnoreSup
     ? 0.96
-    : (opts.crossRealmDelta || 0) > 0
-      ? Math.min(0.90, Math.max(0.22, Math.sqrt((opts.crossRealmDelta || 0) / 55)))
+    : rawCrossDelta > 0
+      ? Math.min(0.90, Math.max(0.22, Math.sqrt(rawCrossDelta / 55)))
       : 0.18;
 
-  const cx = 124;
-  const cy = 69;
-  const rMax = 31;
-  const refR = +(rMax * 0.52).toFixed(1);
+  const cx = 114;
+  const cy = 104;
+  const rMax = 20;
+  const refR = 13.5;
   const topY = +(cy - powerNorm * rMax).toFixed(1);
   const rightX = +(cx + slotNorm * rMax).toFixed(1);
   const bottomY = +(cy + cultNorm * rMax).toFixed(1);
   const leftX = +(cx - antiNorm * rMax).toFixed(1);
 
+  const rawInst = typeof opts.instanceId === 'string'
+    ? opts.instanceId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24)
+    : '';
+  const idPfx = rawInst
+    ? `nyp-ast-${rawInst}`
+    : `nyp-ast-${Math.max(0, Math.round(normalEffectiveDc))}-${Math.max(0, Math.round(maxCapEffectiveDc))}-${Math.max(0, Math.round(normalExternalBonus))}-${Math.max(0, Math.round(fortuneSlotBonus))}-${cultPctNum}-${isIgnoreSup ? 'i' : rawCrossDelta}-${activeCountNum}`;
+
   const powerStr = `战力 DC:${normalEffectiveDc}`;
-  const slotStr = `槽位 ${normalExternalBonus}/3${fortuneSlotBonus > 0 ? '·+15' : ''}`;
-  const cultStr = `修炼+${Math.max(0, Math.round(opts.cultivationPct || 0))}%`;
-  const antiLabel = opts.ignoreSuppression
+  const slotVal =
+    activeCountNum === 0 && normalExternalBonus === 0 && fortuneSlotBonus === 0
+      ? '待启共鸣'
+      : `${normalExternalBonus}/3${fortuneSlotBonus > 0 ? `·+${fortuneSlotBonus}` : ''}`;
+  const slotStr = `槽位 ${slotVal}`;
+  const cultVal = `+${cultPctNum}%`;
+  const cultStr = `修炼${cultVal}`;
+  const visionText = isIgnoreSup
     ? '视界无视'
-    : (opts.crossRealmDelta || 0) > 0
-      ? `视界Δ${opts.crossRealmDelta}`
-      : activeCountNum <= 0
-        ? '待启共鸣'
-        : `共鸣×${activeCountNum}`;
+    : rawCrossDelta > 0
+      ? `视界Δ+${rawCrossDelta}`
+      : '视界受制';
+  const antiLabel = visionText;
 
   const formulaParts = [
     `<span class="nyp-hd-fpart"><em>境界</em><b>${baseDc}</b></span>`,
@@ -411,19 +586,125 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
         </div>
       </div>
       <div class="nyp-astrolabe-svg-wrap" title="四维天道星盘：${esc(powerStr)} · ${esc(slotStr)} · ${esc(cultStr)} · ${esc(antiLabel)}">
-        <svg class="nyp-astrolabe-svg" viewBox="0 0 248 138" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
-          <polygon class="nyp-astro-ref-diamond" points="${cx},${+(cy - refR).toFixed(1)} ${+(cx + refR).toFixed(1)},${cy} ${cx},${+(cy + refR).toFixed(1)} ${+(cx - refR).toFixed(1)},${cy}" fill="rgba(90,210,186,0.10)" stroke="rgba(246,227,180,0.46)" stroke-width="0.85" stroke-linejoin="round"/>
-          <polygon class="nyp-astro-data-poly" points="${cx},${topY} ${rightX},${cy} ${cx},${bottomY} ${leftX},${cy}" fill="${jade}" fill-opacity="0.26" stroke="${jade}" stroke-width="1.45" stroke-linejoin="round"/>
-          <circle cx="${cx}" cy="${topY}" r="2.3" fill="${gold}" stroke="#081211" stroke-width="0.6"/>
-          <circle cx="${rightX}" cy="${cy}" r="2.3" fill="${gold}" stroke="#081211" stroke-width="0.6"/>
-          <circle cx="${cx}" cy="${bottomY}" r="2.3" fill="${gold}" stroke="#081211" stroke-width="0.6"/>
-          <circle cx="${leftX}" cy="${cy}" r="2.3" fill="${jade}" stroke="#081211" stroke-width="0.6"/>
-          <circle cx="${cx}" cy="${cy}" r="2.1" fill="#F6E3B4"/>
-          <text x="${cx}" y="15" text-anchor="middle" fill="#EEF2EC" font-size="12" font-weight="600">${esc(powerStr)}</text>
-          <text x="180" y="73" text-anchor="start" fill="#F0D49E" font-size="12" font-weight="600">${esc(slotStr)}</text>
-          <text x="${cx}" y="131" text-anchor="middle" fill="#B7C8C4" font-size="12" font-weight="600">${esc(cultStr)}</text>
-          <text x="68" y="73" text-anchor="end" fill="#5AD2BA" font-size="12" font-weight="600">${esc(antiLabel)}</text>
+        <svg class="nyp-astrolabe-svg" viewBox="0 0 228 208" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+          <defs>
+            <radialGradient id="${idPfx}-sky" cx="50%" cy="50%" r="52%">
+              <stop offset="0%" stop-color="#091126" stop-opacity="0.90"/>
+              <stop offset="60%" stop-color="#081022" stop-opacity="0.54"/>
+              <stop offset="100%" stop-color="#070C18" stop-opacity="0"/>
+            </radialGradient>
+            <linearGradient id="${idPfx}-c-halo" x1="10%" y1="8%" x2="88%" y2="92%">
+              <stop offset="0%" stop-color="#FFF6D6" stop-opacity="0.94"/>
+              <stop offset="38%" stop-color="#F0C46E" stop-opacity="0.78"/>
+              <stop offset="72%" stop-color="#D6A04B" stop-opacity="0.58"/>
+              <stop offset="100%" stop-color="#C99642" stop-opacity="0.48"/>
+            </linearGradient>
+            <linearGradient id="${idPfx}-c-core" x1="12%" y1="10%" x2="86%" y2="90%">
+              <stop offset="0%" stop-color="#FFF6D6" stop-opacity="1"/>
+              <stop offset="30%" stop-color="#F5D68E" stop-opacity="0.98"/>
+              <stop offset="66%" stop-color="#F0C46E" stop-opacity="0.92"/>
+              <stop offset="100%" stop-color="#C99642" stop-opacity="0.82"/>
+            </linearGradient>
+            <linearGradient id="${idPfx}-c-arc" x1="10%" y1="14%" x2="72%" y2="48%">
+              <stop offset="0%" stop-color="#FFF6D6" stop-opacity="0.96"/>
+              <stop offset="48%" stop-color="#F0C46E" stop-opacity="0.78"/>
+              <stop offset="100%" stop-color="#C99642" stop-opacity="0"/>
+            </linearGradient>
+            <radialGradient id="${idPfx}-ziwei" cx="50%" cy="50%" r="54%">
+              <stop offset="0%" stop-color="#0D1229" stop-opacity="0.97"/>
+              <stop offset="46%" stop-color="#141D44" stop-opacity="0.96"/>
+              <stop offset="76%" stop-color="#29358A" stop-opacity="0.93"/>
+              <stop offset="93%" stop-color="#5260D8" stop-opacity="0.92"/>
+              <stop offset="100%" stop-color="#8C9AFF" stop-opacity="0.95"/>
+            </radialGradient>
+            <linearGradient id="${idPfx}-radar" x1="18%" y1="10%" x2="82%" y2="90%">
+              <stop offset="0%" stop-color="#FCE9B6" stop-opacity="0.36"/>
+              <stop offset="54%" stop-color="#E2C285" stop-opacity="0.22"/>
+              <stop offset="100%" stop-color="#6FE8CD" stop-opacity="0.20"/>
+            </linearGradient>
+          </defs>
+          <g class="nyp-astro-l1-outer">
+            <circle cx="${cx}" cy="${cy}" r="92" fill="url(#${idPfx}-sky)"/>
+            <circle cx="${cx}" cy="${cy}" r="94" fill="none" stroke="rgba(226,194,133,0.32)" stroke-width="0.65"/>
+            <circle cx="${cx}" cy="${cy}" r="86" fill="none" stroke="rgba(226,194,133,0.13)" stroke-width="0.5"/>
+            <line x1="${cx}" y1="2" x2="${cx}" y2="34" stroke="rgba(244,215,149,0.54)" stroke-width="0.75"/>
+            <line x1="${cx}" y1="174" x2="${cx}" y2="206" stroke="rgba(244,215,149,0.54)" stroke-width="0.75"/>
+            <line x1="6" y1="${cy}" x2="44" y2="${cy}" stroke="rgba(244,215,149,0.50)" stroke-width="0.75"/>
+            <line x1="184" y1="${cy}" x2="222" y2="${cy}" stroke="rgba(244,215,149,0.50)" stroke-width="0.75"/>
+            <path class="nyp-astro-star is-s1" d="M114 5.8 L115.2 9.0 L118.4 10 L115.2 11.0 L114 14.2 L112.8 11.0 L109.6 10 L112.8 9.0 Z" fill="#FFF3C8"/>
+            <path class="nyp-astro-star is-s2" d="M208 100.0 L209.1 103.0 L212.2 104 L209.1 105.0 L208 108.0 L206.9 105.0 L203.8 104 L206.9 103.0 Z" fill="#F6E3B4"/>
+            <path class="nyp-astro-star is-s3" d="M114 193.8 L115.2 197.0 L118.4 198 L115.2 199.0 L114 202.2 L112.8 199.0 L109.6 198 L112.8 197.0 Z" fill="#F6E3B4"/>
+            <path class="nyp-astro-star is-s4" d="M20 100.0 L21.1 103.0 L24.2 104 L21.1 105.0 L20 108.0 L18.9 105.0 L15.8 104 L18.9 103.0 Z" fill="#7CECD6"/>
+            <circle cx="48" cy="38" r="1.25" fill="#F6E3B4" opacity="0.76"/>
+            <circle cx="180" cy="38" r="1.15" fill="#E8C988" opacity="0.68"/>
+            <circle cx="180" cy="170" r="1.15" fill="#F6E3B4" opacity="0.64"/>
+            <circle cx="48" cy="170" r="1.15" fill="#6FE8CD" opacity="0.68"/>
+          </g>
+          <g class="nyp-astro-l2-orbits">
+            <g transform="translate(${cx} ${cy}) rotate(-24) scale(1 0.56)">
+              <g class="nyp-astro-orbit-spin is-orbit-a">
+                <circle cx="0" cy="0" r="88" fill="none" stroke="rgba(236,204,142,0.34)" stroke-width="0.6" vector-effect="non-scaling-stroke"/>
+                <circle cx="88" cy="0" r="2.1" fill="#FFF3C8" opacity="0.92"/>
+                <circle cx="-88" cy="0" r="1.4" fill="#E2C285" opacity="0.68"/>
+              </g>
+            </g>
+            <g transform="translate(${cx} ${cy}) rotate(28) scale(1 0.56)">
+              <g class="nyp-astro-orbit-spin is-orbit-b">
+                <circle cx="0" cy="0" r="91" fill="none" stroke="rgba(226,194,133,0.26)" stroke-width="0.6" vector-effect="non-scaling-stroke"/>
+                <circle cx="-91" cy="0" r="1.9" fill="#F6E3B4" opacity="0.88"/>
+                <circle cx="45.5" cy="78.8" r="1.4" fill="#6FE8CD" opacity="0.72"/>
+              </g>
+            </g>
+          </g>
+          <g class="nyp-astro-l3-corona nyp-astro-corona-group">
+            <circle cx="${cx}" cy="${cy}" r="68" fill="none" stroke="url(#${idPfx}-c-halo)" stroke-width="24" opacity="0.22"/>
+            <circle cx="${cx}" cy="${cy}" r="68" fill="none" stroke="url(#${idPfx}-c-halo)" stroke-width="14" opacity="0.38"/>
+            <circle cx="${cx}" cy="${cy}" r="68" fill="none" stroke="url(#${idPfx}-c-core)" stroke-width="7.2" opacity="0.58"/>
+            <circle cx="${cx}" cy="${cy}" r="68" fill="none" stroke="url(#${idPfx}-c-core)" stroke-width="3.2"/>
+            <path d="M 49.3 125.0 A 68 68 0 0 1 148.0 45.1" fill="none" stroke="url(#${idPfx}-c-arc)" stroke-width="1.8" stroke-linecap="round"/>
+            <circle cx="65.9" cy="55.9" r="2.2" fill="#FFF6D6" opacity="0.94"/>
+          </g>
+          <g class="nyp-astro-l3b-compass">
+            <circle cx="${cx}" cy="${cy}" r="66" fill="rgba(7,12,28,0.50)"/>
+            <circle class="nyp-astro-inner-ring" cx="${cx}" cy="${cy}" r="60" fill="none" stroke="rgba(232,202,140,0.40)" stroke-width="0.7"/>
+            <circle cx="${cx}" cy="${cy}" r="55.5" fill="none" stroke="rgba(232,202,140,0.22)" stroke-width="3.2" stroke-dasharray="0.6 3.76"/>
+            <circle class="nyp-astro-inner-ring" cx="${cx}" cy="${cy}" r="51" fill="none" stroke="rgba(226,194,133,0.32)" stroke-width="0.6"/>
+            <circle cx="74.8" cy="64.8" r="1.15" fill="#F6E3B4" opacity="0.72"/>
+            <circle cx="153.2" cy="64.8" r="1.15" fill="#F6E3B4" opacity="0.72"/>
+            <circle cx="153.2" cy="143.2" r="1.15" fill="#F6E3B4" opacity="0.68"/>
+            <circle cx="74.8" cy="143.2" r="1.15" fill="#6FE8CD" opacity="0.68"/>
+            <line x1="${cx}" y1="38" x2="${cx}" y2="170" stroke="rgba(226,194,133,0.20)" stroke-width="0.6"/>
+            <line x1="48" y1="${cy}" x2="180" y2="${cy}" stroke="rgba(226,194,133,0.20)" stroke-width="0.6"/>
+          </g>
+          <g class="nyp-astro-l4-ziwei">
+            <polygon class="nyp-astro-ziwei-bg" points="${cx},56 162,${cy} ${cx},152 66,${cy}" fill="url(#${idPfx}-ziwei)" stroke="#7684F4" stroke-width="1.35" stroke-linejoin="round"/>
+            <polygon points="${cx},56 120.2,67.4 ${cx},64.6 107.8,67.4" fill="#8C9AFF" opacity="0.48"/>
+            <polygon points="162,${cy} 150.6,110.2 153.4,${cy} 150.6,97.8" fill="#8C9AFF" opacity="0.44"/>
+            <polygon points="${cx},152 120.2,140.6 ${cx},143.4 107.8,140.6" fill="#8C9AFF" opacity="0.46"/>
+            <polygon points="66,${cy} 77.4,110.2 74.6,${cy} 77.4,97.8" fill="#8C9AFF" opacity="0.44"/>
+            <polygon points="${cx},59 159,${cy} ${cx},149 69,${cy}" fill="none" stroke="rgba(140,154,255,0.28)" stroke-width="0.65" stroke-linejoin="round"/>
+          </g>
+          <g class="nyp-astro-l5-data">
+            <line x1="${cx}" y1="59" x2="${cx}" y2="149" stroke="rgba(226,194,133,0.24)" stroke-width="0.65"/>
+            <line x1="69" y1="${cy}" x2="159" y2="${cy}" stroke="rgba(226,194,133,0.24)" stroke-width="0.65"/>
+            <circle cx="${cx}" cy="${cy}" r="${rMax}" fill="none" stroke="rgba(226,194,133,0.28)" stroke-width="0.6"/>
+            <polygon class="nyp-astro-ref-diamond" points="${cx},${+(cy - refR).toFixed(1)} ${+(cx + refR).toFixed(1)},${cy} ${cx},${+(cy + refR).toFixed(1)} ${+(cx - refR).toFixed(1)},${cy}" fill="rgba(92,103,214,0.16)" stroke="rgba(246,227,180,0.40)" stroke-width="0.7" stroke-linejoin="round"/>
+            <polygon class="nyp-astro-data-poly" points="${cx},${topY} ${rightX},${cy} ${cx},${bottomY} ${leftX},${cy}" fill="url(#${idPfx}-radar)" stroke="${gold}" stroke-width="1.45" stroke-linejoin="round"/>
+            <circle cx="${cx}" cy="${topY}" r="3.2" fill="${gold}" opacity="0.26"/>
+            <circle cx="${rightX}" cy="${cy}" r="3.2" fill="${gold}" opacity="0.26"/>
+            <circle cx="${cx}" cy="${bottomY}" r="3.2" fill="${jade}" opacity="0.26"/>
+            <circle cx="${leftX}" cy="${cy}" r="3.2" fill="${jade}" opacity="0.26"/>
+            <circle cx="${cx}" cy="${topY}" r="2.0" fill="#FFF3C8" stroke="#141B38" stroke-width="0.65"/>
+            <circle cx="${rightX}" cy="${cy}" r="2.0" fill="#FFF3C8" stroke="#141B38" stroke-width="0.65"/>
+            <circle cx="${cx}" cy="${bottomY}" r="2.0" fill="${jade}" stroke="#141B38" stroke-width="0.65"/>
+            <circle cx="${leftX}" cy="${cy}" r="2.0" fill="${jade}" stroke="#141B38" stroke-width="0.65"/>
+            <circle cx="${cx}" cy="${cy}" r="1.9" fill="#FFF5D4"/>
+          </g>
         </svg>
+        <span class="nyp-astro-plaque is-top">${esc(powerStr)}</span>
+        <span class="nyp-astro-plaque is-left${isIgnoreSup || rawCrossDelta > 0 ? ' is-vision-on' : ' is-vision-off'}">${esc(visionText)}</span>
+        <span class="nyp-astro-plaque is-right">${esc(slotStr)}</span>
+        <span class="nyp-astro-plaque is-bottom">${esc(cultStr)}</span>
       </div>
     </div>
     <div class="nyp-astro-formula-line" title="天道有效 DC 五段拆解：境界 + 功法(最高非未入门) + 灵根(品阶优先) + 同阶外物(上限+3) + 主动气运槽(+15封顶)">

@@ -84,24 +84,27 @@ export const DIFFICULTY_PROFILES = Object.freeze({
 });
 
 /**
- * Authentic 《道渊 5.5》 Major Realm Sequence (玄天界 0..9 + 仙界 10..14).
+ * Authentic 《道渊 5.5》 Major Realm Sequence (玄天界 0..9 + 仙界 10..15, 16 major realms).
+ * NOTE: Zero regex negative-lookbehind assertions for 100% mobile WebView compatibility;
+ * priority disambiguation (e.g. `半步超脱` vs `超脱`, `太乙/大罗` vs `金仙`) is handled in `parseMajorRealmInfo`.
  */
 export const CANONICAL_MAJOR_REALMS = Object.freeze([
-  Object.freeze({ index: 0, name: '凡人', world: '玄天界', sealBaseRate: 15, re: /凡人|凡胎|肉体凡胎|未入道/ }),
-  Object.freeze({ index: 1, name: '炼气', world: '玄天界', sealBaseRate: 25, re: /炼气|练气|引气/ }),
-  Object.freeze({ index: 2, name: '筑基', world: '玄天界', sealBaseRate: 38, re: /筑基/ }),
-  Object.freeze({ index: 3, name: '金丹', world: '玄天界', sealBaseRate: 52, re: /金丹|结丹/ }),
-  Object.freeze({ index: 4, name: '元婴', world: '玄天界', sealBaseRate: 66, re: /元婴/ }),
-  Object.freeze({ index: 5, name: '化神', world: '玄天界', sealBaseRate: 78, re: /化神/ }),
-  Object.freeze({ index: 6, name: '炼虚', world: '玄天界', sealBaseRate: 86, re: /炼虚|返虚/ }),
-  Object.freeze({ index: 7, name: '合体', world: '玄天界', sealBaseRate: 92, re: /合体/ }),
-  Object.freeze({ index: 8, name: '大乘', world: '玄天界', sealBaseRate: 96, re: /大乘/ }),
-  Object.freeze({ index: 9, name: '渡劫', world: '玄天界', sealBaseRate: 100, re: /渡劫|半仙/ }),
-  Object.freeze({ index: 10, name: '真仙', world: '仙界', sealBaseRate: 100, re: /真仙|人仙|地仙|天仙|玄仙/ }),
-  Object.freeze({ index: 11, name: '金仙', world: '仙界', sealBaseRate: 100, re: /(?<!太乙|大罗)金仙|仙王/ }),
-  Object.freeze({ index: 12, name: '太乙', world: '仙界', sealBaseRate: 100, re: /太乙/ }),
-  Object.freeze({ index: 13, name: '大罗', world: '仙界', sealBaseRate: 100, re: /大罗|仙帝|仙尊|准圣/ }),
-  Object.freeze({ index: 14, name: '道祖', world: '仙界', sealBaseRate: 100, re: /道祖|圣人|超脱/ }),
+  Object.freeze({ index: 0, name: '凡人', world: '玄天界', sealBaseRate: 15, baseDc: 0, breakthroughLabel: '凡人（DC:0）', re: /凡人|凡胎|肉体凡胎|未入道/ }),
+  Object.freeze({ index: 1, name: '炼气', world: '玄天界', sealBaseRate: 25, baseDc: 1, breakthroughLabel: '炼气一层（DC:1）', re: /炼气|练气|引气/ }),
+  Object.freeze({ index: 2, name: '筑基', world: '玄天界', sealBaseRate: 38, baseDc: 25, breakthroughLabel: '筑基初期（DC:25）', re: /筑基/ }),
+  Object.freeze({ index: 3, name: '金丹', world: '玄天界', sealBaseRate: 52, baseDc: 49, breakthroughLabel: '金丹初期（DC:49）', re: /金丹|结丹/ }),
+  Object.freeze({ index: 4, name: '元婴', world: '玄天界', sealBaseRate: 66, baseDc: 73, breakthroughLabel: '元婴初期（DC:73）', re: /元婴/ }),
+  Object.freeze({ index: 5, name: '化神', world: '玄天界', sealBaseRate: 78, baseDc: 97, breakthroughLabel: '化神初期（DC:97）', re: /化神/ }),
+  Object.freeze({ index: 6, name: '炼虚', world: '玄天界', sealBaseRate: 86, baseDc: 121, breakthroughLabel: '炼虚初期（DC:121）', re: /炼虚|返虚/ }),
+  Object.freeze({ index: 7, name: '合体', world: '玄天界', sealBaseRate: 92, baseDc: 145, breakthroughLabel: '合体初期（DC:145）', re: /合体/ }),
+  Object.freeze({ index: 8, name: '大乘', world: '玄天界', sealBaseRate: 96, baseDc: 169, breakthroughLabel: '大乘初期（DC:169）', re: /大乘/ }),
+  Object.freeze({ index: 9, name: '渡劫', world: '玄天界', sealBaseRate: 100, baseDc: 182, breakthroughLabel: '渡劫期（DC:182）', re: /渡劫|半仙/ }),
+  Object.freeze({ index: 10, name: '真仙', world: '仙界', sealBaseRate: 100, baseDc: 217, breakthroughLabel: '真仙境初期（DC:217）', re: /真仙|散仙|人仙|地仙|天仙/ }),
+  Object.freeze({ index: 11, name: '金仙', world: '仙界', sealBaseRate: 100, baseDc: 241, breakthroughLabel: '金仙境初期（DC:241）', re: /金仙|仙王/ }),
+  Object.freeze({ index: 12, name: '玄仙', world: '仙界', sealBaseRate: 100, baseDc: 265, breakthroughLabel: '玄仙境初期（DC:265）', re: /玄仙|太乙/ }),
+  Object.freeze({ index: 13, name: '仙帝', world: '仙界', sealBaseRate: 100, baseDc: 289, breakthroughLabel: '仙帝境初期（DC:289）', re: /仙帝|大罗|仙尊|准圣/ }),
+  Object.freeze({ index: 14, name: '半步超脱', world: '仙界', sealBaseRate: 100, baseDc: 666, breakthroughLabel: '半步超脱境（DC:666）', re: /半步超脱|混元/ }),
+  Object.freeze({ index: 15, name: '超脱', world: '仙界', sealBaseRate: 100, baseDc: 999, breakthroughLabel: '超脱境（DC:999）', re: /超脱|道祖|圣人/ }),
 ]);
 
 export const ENHANCE_PCT_BOOST_BY_LEVEL = Object.freeze([0, 30, 65, 100, 135, 175]);
@@ -142,7 +145,17 @@ export function getDifficultyProfile(diff) {
 }
 
 /**
- * Parses major realm index (`0..14`), canonical name, and minor stage bonus from a realm string.
+ * Formats canonical original-card breakthrough stage label for a given realm index (`0..15`).
+ * E.g. 1 -> `炼气一层（DC:1）`, 9 -> `渡劫期（DC:182）`, 10 -> `真仙境初期（DC:217）`, 14 -> `半步超脱境（DC:666）`, 15 -> `超脱境（DC:999）`.
+ */
+export function formatCanonicalBreakthroughRealm(realmIndex) {
+  const idx = Math.max(0, Math.min(CANONICAL_MAJOR_REALMS.length - 1, Math.floor(Number(realmIndex) || 0)));
+  return CANONICAL_MAJOR_REALMS[idx]?.breakthroughLabel || '凡人（DC:0）';
+}
+
+/**
+ * Parses major realm index (`0..15`), canonical name, and minor stage bonus from a realm string.
+ * Uses explicit priority branches instead of negative lookbehind regex for 100% WebView compatibility.
  */
 export function parseMajorRealmInfo(rawRealmStr) {
   const s = String(safeVal(rawRealmStr) || '').trim();
@@ -150,28 +163,49 @@ export function parseMajorRealmInfo(rawRealmStr) {
     return { index: 0, name: '凡人', world: '玄天界', minorBonus: 0, raw: '' };
   }
   let matched = null;
-  // Scan from highest to lowest so `大罗金仙` / `太乙金仙` never match plain `金仙` first
-  for (let i = CANONICAL_MAJOR_REALMS.length - 1; i >= 0; i -= 1) {
-    const r = CANONICAL_MAJOR_REALMS[i];
-    if (r.re.test(s)) {
-      matched = r;
-      break;
+  // Explicit priority order for Immortal realms & legacy saves (no negative lookbehind):
+  // 1) `半步超脱|混元` MUST precede `超脱`
+  // 2) `仙帝|大罗` & `玄仙|太乙` MUST precede plain `金仙`
+  if (/半步超脱|混元/.test(s)) {
+    matched = CANONICAL_MAJOR_REALMS[14];
+  } else if (/超脱|道祖|圣人/.test(s)) {
+    matched = CANONICAL_MAJOR_REALMS[15];
+  } else if (/仙帝|大罗|仙尊|准圣/.test(s)) {
+    matched = CANONICAL_MAJOR_REALMS[13];
+  } else if (/玄仙|太乙/.test(s)) {
+    matched = CANONICAL_MAJOR_REALMS[12];
+  } else if (/金仙|仙王/.test(s)) {
+    matched = CANONICAL_MAJOR_REALMS[11];
+  } else if (/真仙|散仙|人仙|地仙|天仙/.test(s)) {
+    matched = CANONICAL_MAJOR_REALMS[10];
+  } else {
+    for (let i = 9; i >= 0; i -= 1) {
+      const r = CANONICAL_MAJOR_REALMS[i];
+      if (r.re.test(s)) {
+        matched = r;
+        break;
+      }
     }
   }
   if (!matched) {
-    // Fallback by explicit DC number if realm text is unusual
+    // Fallback by explicit original-card DC benchmark table if realm text is unusual
     const dcM = s.match(/DC\s*[:：]?\s*(\d+)/i);
     if (dcM) {
       const dc = Number(dcM[1]);
-      if (dc >= 160) matched = CANONICAL_MAJOR_REALMS[10];
-      else if (dc >= 140) matched = CANONICAL_MAJOR_REALMS[9];
-      else if (dc >= 120) matched = CANONICAL_MAJOR_REALMS[8];
-      else if (dc >= 105) matched = CANONICAL_MAJOR_REALMS[7];
-      else if (dc >= 90) matched = CANONICAL_MAJOR_REALMS[6];
-      else if (dc >= 75) matched = CANONICAL_MAJOR_REALMS[5];
-      else if (dc >= 55) matched = CANONICAL_MAJOR_REALMS[4];
-      else if (dc >= 35) matched = CANONICAL_MAJOR_REALMS[3];
-      else if (dc >= 15) matched = CANONICAL_MAJOR_REALMS[2];
+      if (dc >= 999) matched = CANONICAL_MAJOR_REALMS[15];
+      else if (dc >= 666) matched = CANONICAL_MAJOR_REALMS[14];
+      else if (dc >= 289) matched = CANONICAL_MAJOR_REALMS[13];
+      else if (dc >= 265) matched = CANONICAL_MAJOR_REALMS[12];
+      else if (dc >= 241) matched = CANONICAL_MAJOR_REALMS[11];
+      else if (dc >= 217) matched = CANONICAL_MAJOR_REALMS[10];
+      else if (dc >= 182) matched = CANONICAL_MAJOR_REALMS[9];
+      else if (dc >= 169) matched = CANONICAL_MAJOR_REALMS[8];
+      else if (dc >= 145) matched = CANONICAL_MAJOR_REALMS[7];
+      else if (dc >= 121) matched = CANONICAL_MAJOR_REALMS[6];
+      else if (dc >= 97) matched = CANONICAL_MAJOR_REALMS[5];
+      else if (dc >= 73) matched = CANONICAL_MAJOR_REALMS[4];
+      else if (dc >= 49) matched = CANONICAL_MAJOR_REALMS[3];
+      else if (dc >= 25) matched = CANONICAL_MAJOR_REALMS[2];
       else if (dc >= 1) matched = CANONICAL_MAJOR_REALMS[1];
     }
   }
@@ -191,18 +225,21 @@ export function parseMajorRealmInfo(rawRealmStr) {
 }
 
 /**
- * Breakthrough draws granted for entering `realmIndex` (`1..14`).
- * Starts at 3 draws and adds +1 every 2 major realms, capped at 7.
+ * Breakthrough draws granted for entering `realmIndex` (`1..15`).
+ * Starts at 3 draws and adds +1 every 2 major realms, capped at 10 (超脱境):
  *  - 炼气(1), 筑基(2) -> 3
  *  - 金丹(3), 元婴(4) -> 4
  *  - 化神(5), 炼虚(6) -> 5
  *  - 合体(7), 大乘(8) -> 6
- *  - 渡劫(9)..道祖(14) -> 7
+ *  - 渡劫(9), 真仙(10) -> 7
+ *  - 金仙(11), 玄仙(12) -> 8
+ *  - 仙帝(13), 半步超脱(14) -> 9
+ *  - 超脱(15) -> 10
  */
 export function computeBreakthroughDrawsForRealm(realmIndex) {
   const idx = Number(realmIndex);
   if (!Number.isFinite(idx) || idx < 1) return 0;
-  return Math.min(7, 3 + Math.floor((idx - 1) / 2));
+  return Math.min(10, 3 + Math.floor((idx - 1) / 2));
 }
 
 /**

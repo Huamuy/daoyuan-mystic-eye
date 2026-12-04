@@ -5764,23 +5764,27 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                         <span class="nyp-user-vname-stamp">${escapeHtml(extractSealChar(heroName, '道'))}</span>
                       </div>
                       <div class="nyp-user-l1-summary">
-                        <div class="nyp-user-sum-glass">
-                          <div class="nyp-user-sum-head">
-                            <div class="nyp-user-sum-id">
-                              <span class="nyp-user-sum-seal is-gold-seal" aria-hidden="true">${escapeHtml(extractSealChar(heroName, '道'))}</span>
-                              <div class="nyp-user-sum-titles">
-                                <span class="nyp-user-sum-title">道躯法相 · ${escapeHtml(heroName)}</span>
-                                <span class="nyp-user-sum-sub">${escapeHtml(heroRealmShort)}</span>
-                              </div>
+                        <div class="nyp-user-sum-head">
+                          <div class="nyp-user-sum-id">
+                            <span class="nyp-user-sum-seal" aria-hidden="true">${escapeHtml(extractSealChar(heroName, '道'))}</span>
+                            <div class="nyp-user-sum-titles">
+                              <span class="nyp-user-sum-title">${escapeHtml(heroName)}</span>
+                              <span class="nyp-user-sum-sub">${escapeHtml(heroRealmShort)}${safeVal(hero.身份) ? ` · ${escapeHtml(safeVal(hero.身份))}` : ''}</span>
                             </div>
-                            <span class="nyp-user-sum-dc">${dcChunksHtml}</span>
                           </div>
-                          <div class="nyp-user-sum-lower">
-                            <div class="nyp-user-sum-metrics">
-                              ${summaryMetrics.map((m) => `<span class="nyp-metric-item">${escapeHtml(m)}</span>`).join('')}
-                            </div>
-                            <span class="nyp-user-l1-cta" aria-hidden="true">详单</span>
+                          <span class="nyp-user-sum-dc">${dcChunksHtml}</span>
+                        </div>
+                        <div class="nyp-user-sum-quote">${escapeHtml(
+                          (spiritLines.length > 0 && String(spiritLines[spiritLines.length - 1] || '').trim()) ||
+                          (!isGenericStatusPlaceholder(safeVal(hero.状态)) && safeVal(hero.状态)) ||
+                          safeVal(world.当前地点) ||
+                          `道心澄明 · 当前共显化 ${activeQiyun.length} 项命格气运`
+                        )}</div>
+                        <div class="nyp-user-sum-lower">
+                          <div class="nyp-user-sum-metrics">
+                            ${summaryMetrics.map((m) => `<span class="nyp-metric-item">${escapeHtml(m)}</span>`).join('')}
                           </div>
+                          <span class="nyp-user-l1-cta" aria-hidden="true">详单</span>
                         </div>
                       </div>
                     </div>
