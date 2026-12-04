@@ -5322,7 +5322,14 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       const markPlaqueHtml = !suppressed && allowEroticMark && explicitMark
         ? renderMarkPlaqueHtml(explicitMark, escapeHtml)
         : '';
-      const embedMarkInOrbit = Boolean(markPlaqueHtml && hasEmotionHud && !suppressed);
+      const hasEngravedMark = Boolean(markPlaqueHtml && !markPlaqueHtml.includes('is-unmarked'));
+      const useOrbitHeadlineHeader = Boolean(hasEmotionHud && !suppressed);
+      const realmShort = c.realm.replace(/[（(][^）)]*[）)]/g, '').trim() || c.realm;
+      const dcInline = curTargetDc > 0 ? ` (DC:${curTargetDc})` : '';
+      const dcTight = curTargetDc > 0 ? `(DC:${curTargetDc})` : '';
+      const orbitHeadline = useOrbitHeadlineHeader
+        ? [c.name, c.relation || c.rolePlain, `${realmShort}${dcTight}`].filter(Boolean).join(' · ')
+        : '';
 
       const realLustVal = allowEroticMark ? parseRealBoundedPct(c.sidecar?.唤醒) : null;
       const showArousal =
@@ -5347,9 +5354,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           suppressed,
           supThreshold,
           stagePlain: c.relation,
+          headlineText: orbitHeadline,
           noteText: orbitNote,
           portraitUrl: hasRealArt ? pInfo.url : '',
-          markPlaqueHtml: embedMarkInOrbit ? markPlaqueHtml : '',
+          markPlaqueHtml: '',
         },
         escapeHtml
       );
@@ -5400,8 +5408,6 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           </div>`
         : '';
 
-      const realmShort = c.realm.replace(/[（(][^）)]*[）)]/g, '').trim() || c.realm;
-      const dcInline = curTargetDc > 0 ? ` (DC:${curTargetDc})` : '';
       const headFavPill = hasEmotionHud && !suppressed
         ? `<span class="nyp-head-fav-pill${favInfo.isNegative ? ' is-neg' : ''}">${escapeHtml(c.bondLabel)} ${escapeHtml(favInfo.displayText)}${c.bondDeltaHtml}</span>`
         : '';
@@ -5411,17 +5417,20 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       const charHeadArt = hasRealArt
         ? `<div class="nyp-head-art-layer is-left" aria-hidden="true"><img class="nyp-head-art-img" src="${escapeHtml(pInfo.url)}" data-char-name="${escapeHtml(c.name)}" alt="" decoding="async" referrerpolicy="no-referrer"><div class="nyp-head-art-scrim"></div></div>`
         : '';
-
-      l2CharHeadsHtml.push(`<div class="nyp-char-l2-head${isActChar ? ' is-active' : ''}" data-char-key="${escapeHtml(c.key)}">
-        ${charHeadArt}
-        <button type="button" class="nyp-l2-back-btn" data-nyp-left-back title="返回角色总览">← 返回</button>
-        <div class="nyp-char-l2-meta">
+      const charHeadMidHtml = useOrbitHeadlineHeader
+        ? `<div class="nyp-char-l2-head-mark">${hasEngravedMark ? markPlaqueHtml : ''}</div>`
+        : `<div class="nyp-char-l2-meta">
           <div class="nyp-char-l2-row1">
             <span class="nyp-name" data-char-name="${escapeHtml(c.name)}">${escapeHtml(c.name)}</span>
             ${headFavPill}
           </div>
           <div class="nyp-char-l2-row2">${charHeadRow2}</div>
-        </div>
+        </div>`;
+
+      l2CharHeadsHtml.push(`<div class="nyp-char-l2-head${isActChar ? ' is-active' : ''}${useOrbitHeadlineHeader ? ' is-orbit-header' : ''}" data-char-key="${escapeHtml(c.key)}">
+        ${charHeadArt}
+        <button type="button" class="nyp-l2-back-btn" data-nyp-left-back title="返回角色总览">← 返回</button>
+        ${charHeadMidHtml}
         <button type="button" class="nyp-circle-avatar-btn nyp-avatar-btn" data-char-name="${escapeHtml(c.name)}" data-portrait-url="${escapeHtml(pInfo.url)}" data-fallback-url="${escapeHtml(pInfo.fallbackUrl)}" data-portrait-source="${escapeHtml(pInfo.sourceLabel || '')}" data-char-title="${escapeHtml(c.name)}" data-char-sub="${escapeHtml(c.rolePlain)} · ${escapeHtml(c.realm)}" data-char-lore="${escapeHtml((c.beautyLore || c.appearance || '').slice(0, 120))}" title="点击放大查看与管理「${escapeHtml(c.name)}」立绘">
           <img class="nyp-circle-avatar-img" src="${escapeHtml(pInfo.url)}" data-fallback-src="${escapeHtml(pInfo.fallbackUrl)}" data-char-name="${escapeHtml(c.name)}" alt="${escapeHtml(c.name)}" decoding="async" referrerpolicy="no-referrer">
           <span class="nyp-avatar-zoom">⤢</span>
@@ -5430,7 +5439,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
       l2CharViewsHtml.push(`<div class="nyp-char-detail-view${isActChar ? ' is-active' : ''}" data-char-key="${escapeHtml(c.key)}" data-char-name="${escapeHtml(c.name)}" data-char-mode="${charMode}" data-vision-count="${visionCount}">
         <div class="nyp-char-l2-body">
-          ${embedMarkInOrbit ? '' : markPlaqueHtml}${starOrbitHtml}${visionHtml}${pureBasicBlock}
+          ${useOrbitHeadlineHeader ? '' : markPlaqueHtml}${starOrbitHtml}${visionHtml}${pureBasicBlock}
         </div>
       </div>`);
     });

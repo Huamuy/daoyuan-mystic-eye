@@ -956,7 +956,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
 
   .nyp-left-l2-head-stack { position: relative; height: var(--nyp-top-h); width: 100%; flex-shrink: 0; border-bottom: 1px solid rgba(226,194,133,0.24); background: var(--nyp-head-bg, #0E1C1A); overflow: hidden; }
   .nyp-left-l2-head-stack::before { content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 0; background: radial-gradient(ellipse 58% 98% at 28% 40%, rgba(90,210,186,0.35) 0%, rgba(226,194,133,0.20) 42%, rgba(var(--nyp-head-scrim-rgb), 0) 76%); }
-  .nyp-char-l2-head { position: relative; z-index: 1; display: none; width: 100%; height: 100%; padding: 0 12px; align-items: center; justify-content: space-between; gap: 10px; overflow: hidden; }
+  .nyp-char-l2-head { position: relative; z-index: 1; display: none; width: 100%; height: 100%; padding: 0 12px; align-items: center; justify-content: space-between; gap: 8px; overflow: hidden; }
   .nyp-char-l2-head.is-active { display: flex; }
   .nyp-char-l2-head.is-switching { animation: nypCharSwitch 0.15s cubic-bezier(0.22, 1, 0.36, 1) both; }
 
@@ -966,6 +966,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-head-art-img { width: 100%; height: 100%; object-fit: cover; object-position: var(--nyp-art-focus, center top); opacity: 0.62; filter: brightness(1.04) contrast(1.02); display: block; transition: opacity 0.22s cubic-bezier(0.16, 1, 0.3, 1); }
   .nyp-head-art-scrim { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(180deg, rgba(var(--nyp-head-scrim-rgb), 0.14) 0%, rgba(var(--nyp-head-scrim-rgb), 0.42) 100%); }
 
+  .nyp-char-l2-head-mark { position: relative; z-index: 3; flex: 1 1 auto; min-width: 0; display: flex; align-items: center; justify-content: flex-end; overflow: hidden; }
+  .nyp-char-l2-head .nyp-mark-plaque { margin-bottom: 0; flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; padding: 3.5px 10px 3.5px 6px; background: linear-gradient(90deg, rgba(12,24,23,0.90) 0%, rgba(18,32,29,0.82) 100%); backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px); }
   .nyp-char-l2-meta { position: relative; z-index: 3; flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 4px; text-align: right; text-shadow: 0 1px 6px rgba(5,11,10,0.95), 0 0 2px rgba(5,11,10,0.98); }
   .nyp-char-l2-row1 { display: flex; align-items: center; justify-content: flex-end; gap: 6px; max-width: 100%; overflow: hidden; }
   .nyp-char-l2-row2 { display: flex; align-items: center; justify-content: flex-end; gap: 5px; max-width: 100%; font-size: 12px; color: #c8dcd7; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; }
@@ -1068,13 +1070,14 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-mark-status.is-muted { color: #9EB5B0; font-weight: 500; }
 
   /* 钟表级星冕立绘漫射仪（深墨底场 + 显式亮色前景锁，宣纸浅色主题零黑底黑字） */
-  .nyp-star-orbit { position: relative; overflow: hidden; display: flex; flex-direction: column; align-items: stretch; gap: 8px; margin-bottom: 9px; padding: 10px 11px 11px; border-radius: 10px; background: linear-gradient(135deg, #0b1817 0%, #0f201e 58%, #091514 100%); border: 1px solid rgba(226,194,133,0.22); box-shadow: inset 0 1px 0 rgba(246,227,180,0.10), 0 6px 18px rgba(3,8,7,0.34); color: #EEF2EC; min-width: 0; max-width: 100%; container-type: inline-size; }
+  .nyp-star-orbit { position: relative; overflow: hidden; display: flex; flex-direction: column; align-items: stretch; gap: 7px; margin-bottom: 9px; padding: 10px 12px 11px; border-radius: 10px; background: linear-gradient(135deg, #0b1817 0%, #0f201e 58%, #091514 100%); border: 1px solid rgba(226,194,133,0.22); box-shadow: inset 0 1px 0 rgba(246,227,180,0.10), 0 6px 18px rgba(3,8,7,0.34); color: #EEF2EC; min-width: 0; max-width: 100%; container-type: inline-size; }
   .nyp-star-orbit.has-mark-plaque { padding-top: 9px; }
   .nyp-star-orbit.is-suppressed { flex-direction: column; align-items: stretch; gap: 6px; background: linear-gradient(135deg, rgba(36,15,15,0.92), rgba(18,12,13,0.96)); border-color: rgba(232,131,120,0.42); }
-  .nyp-orbit-main-row { position: relative; z-index: 2; display: flex; align-items: center; gap: 10px; min-width: 0; width: 100%; }
+  .nyp-orbit-headline { position: relative; z-index: 2; width: 100%; font-family: "Noto Serif SC", "Songti SC", Georgia, serif; font-size: 17.5px; font-weight: 700; color: #F7ECDA; letter-spacing: 0.03em; line-height: 1.24; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 6px rgba(4,10,9,0.96), 0 0 2px rgba(4,10,9,0.98); }
+  .nyp-orbit-main-row { position: relative; z-index: 2; display: flex; align-items: center; gap: 11px; min-width: 0; width: 100%; }
   .nyp-orbit-art-bleed { position: absolute; top: 0; right: 0; bottom: 0; width: 72%; z-index: 0; pointer-events: none; overflow: hidden; }
-  .nyp-orbit-art-bleed img { width: 100%; height: 100%; object-fit: cover; object-position: var(--nyp-art-focus, center top); opacity: 0.72; display: block; -webkit-mask-image: linear-gradient(270deg, rgba(0,0,0,0.96) 0%, rgba(0,0,0,0.82) 52%, rgba(0,0,0,0.24) 82%, rgba(0,0,0,0) 100%); mask-image: linear-gradient(270deg, rgba(0,0,0,0.96) 0%, rgba(0,0,0,0.82) 52%, rgba(0,0,0,0.24) 82%, rgba(0,0,0,0) 100%); }
-  .nyp-orbit-art-scrim { position: absolute; inset: 0; z-index: 1; pointer-events: none; background: linear-gradient(180deg, rgba(8,18,17,0) 36%, rgba(8,18,17,0.74) 70%, rgba(8,18,17,0.92) 100%), linear-gradient(90deg, rgba(8,18,17,0.96) 0%, rgba(8,18,17,0.88) 40%, rgba(8,18,17,0.44) 55%, rgba(8,18,17,0.08) 74%, rgba(8,18,17,0.04) 100%); }
+  .nyp-orbit-art-bleed img { width: 100%; height: 100%; object-fit: cover; object-position: var(--nyp-art-focus, center 20%); opacity: 0.86; display: block; -webkit-mask-image: linear-gradient(270deg, rgba(0,0,0,0.98) 0%, rgba(0,0,0,0.92) 56%, rgba(0,0,0,0.34) 84%, rgba(0,0,0,0) 100%); mask-image: linear-gradient(270deg, rgba(0,0,0,0.98) 0%, rgba(0,0,0,0.92) 56%, rgba(0,0,0,0.34) 84%, rgba(0,0,0,0) 100%); }
+  .nyp-orbit-art-scrim { position: absolute; inset: 0; z-index: 1; pointer-events: none; background: linear-gradient(90deg, rgba(8,18,17,0.96) 0%, rgba(8,18,17,0.88) 38%, rgba(8,18,17,0.36) 52%, rgba(8,18,17,0.06) 68%, rgba(8,18,17,0) 100%); }
   .nyp-orbit-sup-row { position: relative; z-index: 2; display: flex; align-items: center; gap: 7px; font-size: 12px; color: #F5B5AD; font-weight: 600; }
   .nyp-orbit-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
   @keyframes nypOrbitRuneSpin {
@@ -1097,8 +1100,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     0%, 100% { opacity: 0.82; }
     50% { opacity: 1; }
   }
-  .nyp-orbit-dial { position: relative; z-index: 2; width: 96px; height: 96px; min-width: 96px; min-height: 96px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; overflow: visible; }
-  .nyp-orbit-svg { position: absolute; left: 50%; top: 50%; width: 112px; height: 112px; transform: translate(-50%, -50%); display: block; overflow: visible; pointer-events: none; }
+  .nyp-orbit-dial { position: relative; z-index: 2; width: 104px; height: 104px; min-width: 104px; min-height: 104px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; overflow: visible; }
+  .nyp-orbit-svg { position: absolute; left: 50%; top: 50%; width: 120px; height: 120px; transform: translate(-50%, -50%); display: block; overflow: visible; pointer-events: none; }
   .nyp-orbit-rune-spin { transform-box: fill-box; transform-origin: center; animation: nypOrbitRuneSpin 60s linear infinite; will-change: transform; }
   .nyp-orbit-star { animation: nypOrbitStarTwinkle 4.5s ease-in-out infinite; }
   .nyp-orbit-star.is-s1 { animation-delay: 0s; }
@@ -1113,24 +1116,25 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-orbit-crown-needle.is-crown-lit { animation: nypOrbitCrownBreath 3.6s ease-in-out infinite; }
   .nyp-orbit-crown-needle.is-crown-neg { opacity: 0.62; }
   .nyp-orbit-center { position: relative; z-index: 2; display: flex; align-items: center; justify-content: center; margin-top: -8px; pointer-events: none; }
-  .nyp-orbit-num { font-family: "Noto Serif SC", "Songti SC", Georgia, serif; font-size: 24px; font-weight: 700; color: #FAF2E1; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; line-height: 1; text-shadow: 0 1px 7px rgba(4,10,9,0.96); }
+  .nyp-orbit-num { font-family: "Noto Serif SC", "Songti SC", Georgia, serif; font-size: 25px; font-weight: 700; color: #FAF2E1; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; line-height: 1; text-shadow: 0 1px 7px rgba(4,10,9,0.96); }
   .nyp-orbit-num.is-long { font-size: 19px; letter-spacing: -0.04em; }
   .nyp-orbit-num.is-neg { color: #F2988F; }
-  .nyp-orbit-cap { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); z-index: 3; padding: 1px 6px; border-radius: 999px; background: radial-gradient(ellipse at center, rgba(9,20,19,0.92) 0%, rgba(9,20,19,0.62) 64%, transparent 100%); font-size: 11.5px; color: #C5D6D2; line-height: 1; white-space: nowrap; pointer-events: none; text-shadow: 0 1px 4px rgba(4,10,9,0.96); }
+  .nyp-orbit-cap { position: absolute; bottom: 11px; left: 50%; transform: translateX(-50%); z-index: 3; padding: 1px 6px; border-radius: 999px; background: radial-gradient(ellipse at center, rgba(9,20,19,0.92) 0%, rgba(9,20,19,0.62) 64%, transparent 100%); font-size: 11.5px; color: #C5D6D2; line-height: 1; white-space: nowrap; pointer-events: none; text-shadow: 0 1px 4px rgba(4,10,9,0.96); }
   .nyp-orbit-cap.is-neg { color: #F2988F; }
   .nyp-orbit-side { position: relative; z-index: 2; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-  .nyp-orbit-head-group { width: 100%; max-width: 186px; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+  .nyp-orbit-head-group { width: 100%; max-width: none; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
   .nyp-orbit-top-row { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; width: 100%; flex-wrap: nowrap; min-width: 0; }
+  .nyp-orbit-top-row.is-compact-lust { justify-content: flex-start; }
   .nyp-orbit-stage-title { font-family: "Noto Serif SC", "Songti SC", Georgia, serif; font-size: 16.5px; font-weight: 700; color: #F5EAD2; letter-spacing: 0.03em; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 5px rgba(4,10,9,0.92); }
-  .nyp-orbit-lust-read { display: inline-flex; align-items: baseline; gap: 3px; font-size: 12px; color: #C4D2CE; font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; text-shadow: 0 1px 4px rgba(4,10,9,0.92); }
-  .nyp-orbit-lust-read strong { font-weight: 700; color: #DDE9E5; }
-  .nyp-orbit-lust-track { display: block; width: 100%; height: 5px; border-radius: 999px; background: rgba(7,17,16,0.74); border: 1px solid rgba(196,210,206,0.14); box-shadow: inset 0 1px 2px rgba(0,0,0,0.55); overflow: hidden; }
-  .nyp-orbit-lust-track > i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #EAB987 0%, #ED888B 58%, #F47A88 100%); }
-  .nyp-orbit-tiers { display: flex; align-items: center; justify-content: space-between; gap: 2px; width: 100%; flex-wrap: nowrap; overflow: visible; }
-  .nyp-orbit-tier { padding: 1.5px 3px; border-radius: 4px; font-size: 11.5px; line-height: 1.2; color: #A6BBB6; background: rgba(8,18,17,0.72); border: 1px solid rgba(158,181,176,0.22); white-space: nowrap; flex-shrink: 0; }
-  .nyp-orbit-tier.is-passed { color: #CFE0DC; border-color: rgba(226,194,133,0.32); }
-  .nyp-orbit-tier.is-current { background: rgba(226,194,133,0.18); border-color: #E2C285; color: #F7E4B6; font-weight: 700; box-shadow: inset 0 0 6px rgba(226,194,133,0.18); }
-  .nyp-orbit-quote { border-left: 2px solid rgba(226,194,133,0.52); padding-left: 8px; font-size: 11.5px; color: #CFDCD8; line-height: 1.48; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; touch-action: manipulation; text-shadow: 0 1px 4px rgba(4,10,9,0.92); }
+  .nyp-orbit-lust-read { display: inline-flex; align-items: baseline; gap: 4px; font-size: 12px; color: #D4E2DE; font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; text-shadow: 0 1px 4px rgba(4,10,9,0.96); }
+  .nyp-orbit-lust-read strong { font-weight: 700; color: #F6ECE0; }
+  .nyp-orbit-lust-track { display: block; width: 100%; max-width: 244px; height: 6px; border-radius: 999px; background: rgba(7,17,16,0.78); border: 1px solid rgba(196,210,206,0.16); box-shadow: inset 0 1px 2px rgba(0,0,0,0.55); overflow: hidden; }
+  .nyp-orbit-lust-track > i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #F3D9A6 0%, #EC9989 54%, #F27C8A 100%); }
+  .nyp-orbit-tiers { display: flex; align-items: center; justify-content: space-between; gap: 3px; width: 100%; max-width: 244px; flex-wrap: nowrap; overflow: visible; }
+  .nyp-orbit-tier { padding: 1.5px 4px; border-radius: 4px; font-size: 11.5px; line-height: 1.2; color: #B4C8C3; background: rgba(8,18,17,0.76); border: 1px solid rgba(158,181,176,0.24); white-space: nowrap; flex-shrink: 0; }
+  .nyp-orbit-tier.is-passed { color: #D4E4E0; border-color: rgba(226,194,133,0.34); }
+  .nyp-orbit-tier.is-current { background: rgba(226,194,133,0.20); border-color: #E2C285; color: #F7E4B6; font-weight: 700; box-shadow: inset 0 0 6px rgba(226,194,133,0.18); }
+  .nyp-orbit-quote { border-left: 2px solid rgba(226,194,133,0.56); padding-left: 8px; font-size: 11.5px; color: #DDE8E4; line-height: 1.48; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; touch-action: manipulation; text-shadow: 0 1px 5px rgba(4,10,9,0.96), 0 0 8px rgba(4,10,9,0.88); }
   .nyp-orbit-quote.is-expanded { display: block; -webkit-line-clamp: unset; overflow: visible; color: #EEF2EC; }
   .nyp-orbit-quote-only { margin-bottom: 9px; border-left: 2px solid rgba(226,194,133,0.36); padding: 2px 2px 2px 8px; font-size: 12px; color: #9EB5B0; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; touch-action: manipulation; }
   .nyp-orbit-quote-only.is-expanded { display: block; -webkit-line-clamp: unset; overflow: visible; color: #EEF2EC; }
@@ -1227,7 +1231,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-astro-track-cell.is-normal .nyp-astro-track-lbl { color: #7EE2CE; }
   .nyp-astro-track-cell.is-max .nyp-astro-track-lbl { color: #F0D49E; }
   .nyp-astro-track-num { font-size: 17px; font-weight: 700; color: #EEF2EC; line-height: 1.1; font-variant-numeric: tabular-nums; flex-shrink: 0; }
-  .nyp-astro-bonus-pill { display: flex; align-items: center; justify-content: center; gap: 5px; padding: 4px 8px; border-radius: 999px; background: transparent var(--nyp-img-bonus-pill) center / 100% 100% no-repeat; border: none; font-size: 11.5px; color: #B7C8C4; line-height: 1.25; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .nyp-astro-bonus-pill { display: flex; align-items: center; justify-content: center; gap: 5px; width: 100%; padding: 4px 8px; border-radius: 999px; background: rgba(10,20,18,0.84); border: 1px solid rgba(226,194,133,0.34); box-shadow: inset 0 1px 0 rgba(246,227,180,0.08); font-size: 11.5px; color: #B7C8C4; line-height: 1.25; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .nyp-astro-bonus-pill b { color: #F6E3B4; font-weight: 700; }
   .nyp-astro-bonus-sep { color: rgba(226,194,133,0.46); }
   .nyp-astro-formula-line { position: relative; z-index: 3; width: 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 6px; padding: 6px 9px; border-radius: 7px; background: rgba(7,15,14,0.74); border: 1px solid rgba(226,194,133,0.18); font-variant-numeric: tabular-nums; }
@@ -1485,16 +1489,19 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-desktop-mode .nyp-left-l2-lower,
   .nyp-wrap.is-desktop-mode .nyp-user-l2-tabs,
   .nyp-wrap.is-desktop-mode .nyp-user-l2-body-wrap,
+  .nyp-wrap.is-desktop-mode .nyp-char-l2-head-mark,
   .nyp-wrap.is-desktop-mode .nyp-char-l2-meta,
   .nyp-wrap.is-desktop-mode .nyp-user-l2-meta { opacity: 1; transform: translate3d(0, 0, 0); transition: opacity 0.17s cubic-bezier(0.22, 1, 0.36, 1) 0.095s, transform 0.19s cubic-bezier(0.16, 1, 0.3, 1) 0.095s; }
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-left-l2-lower,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-user-l2-tabs,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-user-l2-body-wrap,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-char-l2-head-mark,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-char-l2-meta,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-user-l2-meta { opacity: 0; transform: translate3d(0, 5px, 0); transition: none !important; }
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-left-l2-lower,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-user-l2-tabs,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-user-l2-body-wrap,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-char-l2-head-mark,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-char-l2-meta,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-user-l2-meta { opacity: 0; transform: translate3d(0, 0, 0); transition: opacity 0.085s ease-out 0s; }
   .nyp-wrap.is-desktop-mode .nyp-layer-l1 .nyp-char-row-top,
@@ -1589,24 +1596,29 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-desktop-mode .nyp-char-l2-head.is-switching .nyp-head-art-img { animation: nypRailHeadArtFocus 0.2s cubic-bezier(0.22, 1, 0.36, 1) both; will-change: filter, transform, opacity; }
   .nyp-wrap.is-mobile-mode .nyp-flip-morph,
   .nyp-wrap.is-mobile-mode .nyp-flip-morph-ring { display: none !important; }
-  /* 桌面端右栏 User L2 天道有效 DC 星盘舱：保住左栏单行 + 右盘圆心放大破框悬浮 + 窄宽容器防裁切 */
-  .nyp-wrap.is-desktop-mode .nyp-astrolabe-cabin { padding: 10px 10px 11px; margin-top: 15px; overflow: visible; container-type: inline-size; }
-  .nyp-wrap.is-desktop-mode .nyp-astro-top-row { display: grid; grid-template-columns: minmax(156px, 42%) minmax(0, 1fr); align-items: center; gap: 6px; }
+  /* 桌面端左栏 L2 满幅无缝贴合双轨灵犀仪（弱化内缩方盒感，通透无框衔接顶幅与二级视界页签） */
+  .nyp-wrap.is-desktop-mode .nyp-char-l2-body { padding: 0 8px 16px; }
+  .nyp-wrap.is-desktop-mode .nyp-star-orbit { margin: 0 -8px 7px; padding: 10px 12px 11px; border-radius: 0 0 10px 10px; border-top: none; border-left: none; border-right: none; max-width: none; }
+  /* 桌面端右栏 User L2 天道有效 DC 星盘舱：-28px 错层上移消除顶空 + 右盘舒展破框 + 四向文字稳落金环内侧 */
+  .nyp-wrap.is-desktop-mode .nyp-astrolabe-cabin { padding: 10px 10px 11px; margin-top: 0; overflow: visible; container-type: inline-size; }
+  .nyp-wrap.is-desktop-mode .nyp-astro-top-row { display: grid; grid-template-columns: minmax(152px, 40%) minmax(0, 1fr); align-items: center; gap: 6px; }
   .nyp-wrap.is-desktop-mode .nyp-astro-dc-stack { position: relative; z-index: 2; width: 100%; justify-content: center; gap: 6px; }
   .nyp-wrap.is-desktop-mode .nyp-astro-dual-track { display: flex; flex-direction: column; gap: 6px; width: 100%; }
   .nyp-wrap.is-desktop-mode .nyp-astro-track-cell { width: 100%; padding: 5px 8px; gap: 4px; }
-  .nyp-wrap.is-desktop-mode .nyp-astro-bonus-pill { padding: 4px 5px; gap: 3px; }
-  .nyp-wrap.is-desktop-mode .nyp-astrolabe-svg-wrap { width: 100%; height: 138px; min-height: 138px; overflow: visible; --nyp-astro-cx: 48%; --nyp-astro-cy: 45%; --nyp-astro-vy: 38px; --nyp-astro-hx: 17px; }
-  .nyp-wrap.is-desktop-mode .nyp-astrolabe-svg { width: clamp(178px, 118%, 222px); height: auto; aspect-ratio: 228 / 208; max-width: none; }
+  .nyp-wrap.is-desktop-mode .nyp-astro-bonus-pill { padding: 4px 6px; gap: 4px; }
+  .nyp-wrap.is-desktop-mode .nyp-astrolabe-svg-wrap { width: 100%; height: 142px; min-height: 142px; overflow: visible; --nyp-astro-cx: 52%; --nyp-astro-cy: 46%; --nyp-astro-vy: 30.5px; --nyp-astro-hx: 11.5px; }
+  .nyp-wrap.is-desktop-mode .nyp-astrolabe-svg { width: clamp(206px, 122%, 234px); height: auto; aspect-ratio: 228 / 208; max-width: none; }
   .nyp-wrap.is-desktop-mode .nyp-astro-plaque { padding: 1px 4px; }
   .nyp-wrap.is-desktop-mode .nyp-astro-formula-line { width: 100%; justify-content: space-between; padding: 6px 10px; gap: 4px 6px; }
-  .nyp-wrap.is-desktop-mode .nyp-user-l2-scroll { padding: 14px 16px 16px 10px; }
+  .nyp-wrap.is-desktop-mode .nyp-user-l2-scroll { padding: 6px 16px 16px 10px; }
+  .nyp-wrap.is-desktop-mode .nyp-user-l2-tabs + .nyp-user-l2-body-wrap { margin-top: -28px; }
+  .nyp-wrap.is-desktop-mode .nyp-user-l2-tabs + .nyp-user-l2-body-wrap .nyp-user-l2-scroll { padding-top: 33px; }
   @container (max-width: 332px) {
-    .nyp-wrap.is-desktop-mode .nyp-astro-top-row { grid-template-columns: minmax(150px, 46%) minmax(0, 1fr); gap: 3px; }
+    .nyp-wrap.is-desktop-mode .nyp-astro-top-row { grid-template-columns: minmax(146px, 44%) minmax(0, 1fr); gap: 3px; }
     .nyp-wrap.is-desktop-mode .nyp-astro-track-cell { padding: 4px 6px; }
     .nyp-wrap.is-desktop-mode .nyp-astro-bonus-pill { padding: 3px 4px; gap: 2px; letter-spacing: -0.025em; }
-    .nyp-wrap.is-desktop-mode .nyp-astrolabe-svg-wrap { height: 132px; min-height: 132px; --nyp-astro-cx: 46%; --nyp-astro-cy: 45%; --nyp-astro-vy: 31px; --nyp-astro-hx: 8px; }
-    .nyp-wrap.is-desktop-mode .nyp-astrolabe-svg { width: clamp(160px, 128%, 184px); }
+    .nyp-wrap.is-desktop-mode .nyp-astrolabe-svg-wrap { height: 132px; min-height: 132px; --nyp-astro-cx: 50%; --nyp-astro-cy: 46%; --nyp-astro-vy: 26.5px; --nyp-astro-hx: 7px; }
+    .nyp-wrap.is-desktop-mode .nyp-astrolabe-svg { width: clamp(174px, 126%, 198px); }
     .nyp-wrap.is-desktop-mode .nyp-astro-plaque { padding: 1px 2px; letter-spacing: -0.015em; }
   }
   @media (max-width: 740px) {
@@ -1711,6 +1723,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-mobile-mode .nyp-head-art-layer .nyp-head-art-scrim { position: absolute; inset: 0; background: linear-gradient(180deg, transparent 0%, rgba(var(--nyp-head-scrim-rgb), 0.34) 58%, rgba(var(--nyp-head-scrim-rgb), 0.78) 100%); }
   .nyp-wrap.is-mobile-mode .nyp-char-l2-head { padding: 0 10px; gap: 8px; }
   .nyp-wrap.is-mobile-mode .nyp-char-l2-head .nyp-l2-back-btn { position: absolute; top: 6px; left: 6px; padding: 2px 8px; min-height: 24px; }
+  .nyp-wrap.is-mobile-mode .nyp-char-l2-head-mark { padding-left: 58px; }
+  .nyp-wrap.is-mobile-mode .nyp-char-l2-head .nyp-mark-plaque { backdrop-filter: none; -webkit-backdrop-filter: none; }
   .nyp-wrap.is-mobile-mode .nyp-char-l2-meta { align-items: flex-end; gap: 3px; }
   .nyp-wrap.is-mobile-mode .nyp-char-l2-row1 { padding-left: 58px; }
   .nyp-wrap.is-mobile-mode .nyp-char-l2-row2 { padding-left: 0; max-width: 100%; }
@@ -1723,7 +1737,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-mobile-mode .nyp-char-l2-body { padding: 7px 7px 16px; }
   .nyp-wrap.is-mobile-mode .nyp-mark-plaque { padding: 3.5px 9px 3.5px 6px; gap: 5px; }
   .nyp-wrap.is-mobile-mode .nyp-orbit-tiers { display: none; }
-  .nyp-wrap.is-mobile-mode .nyp-star-orbit { padding: 8px 8px 9px; gap: 6px; }
+  .nyp-wrap.is-mobile-mode .nyp-star-orbit { margin: 0 0 9px; padding: 8px 8px 9px; gap: 6px; border-radius: 10px; border: 1px solid rgba(226,194,133,0.22); }
+  .nyp-wrap.is-mobile-mode .nyp-orbit-headline { font-size: 14.5px; }
   .nyp-wrap.is-mobile-mode .nyp-orbit-main-row { gap: 8px; }
   .nyp-wrap.is-mobile-mode .nyp-orbit-dial { width: 74px; height: 74px; min-width: 74px; min-height: 74px; }
   .nyp-wrap.is-mobile-mode .nyp-orbit-svg { width: 82px; height: 82px; }
@@ -1788,34 +1803,50 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-mobile-mode .nyp-metric-item { justify-content: center; text-align: center; padding: 1px 2px; border-radius: 6px; border: 1px solid rgba(226,194,133,0.22); background: rgba(14,28,25,0.78); color: #d6e6e1; font-size: 11.5px; letter-spacing: -0.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .nyp-wrap.is-mobile-mode .nyp-metric-item + .nyp-metric-item::before { content: none; margin-right: 0; }
 
-  /* ==================== L2Widget Dynamic Slot Bar (通透底线 + 1.5px 香槟金发光游标 + 星棱图标) ==================== */
+  /* ==================== L2Widget Dynamic Slot Bar (独立药丸页签 + 左半渐隐防叠字衬底 + 右半全透明防切星针) ==================== */
   .nyp-user-l2-tabs {
-    flex: 0 0 36px;
-    height: 36px;
-    min-height: 36px;
+    flex: 0 0 34px;
+    height: 34px;
+    min-height: 34px;
     display: flex;
     align-items: center;
     flex-wrap: nowrap;
     gap: 6px;
-    padding: 0 10px;
+    padding: 6px 10px 0;
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
-    background: rgba(8, 16, 15, 0.56);
-    border-bottom: 1px solid rgba(226, 194, 133, 0.18);
+    background: transparent;
+    border-bottom: none;
     position: relative;
-    z-index: 4;
+    z-index: 6;
+    pointer-events: none;
+  }
+  .nyp-user-l2-tabs::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 54%;
+    pointer-events: none;
+    z-index: 0;
+    background: linear-gradient(180deg, rgba(var(--nyp-head-scrim-rgb), 0.94) 0%, rgba(var(--nyp-head-scrim-rgb), 0.78) 72%, rgba(var(--nyp-head-scrim-rgb), 0) 100%);
+    -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 62%, rgba(0,0,0,0.40) 84%, transparent 100%);
+    mask-image: linear-gradient(90deg, #000 0%, #000 62%, rgba(0,0,0,0.40) 84%, transparent 100%);
   }
   .nyp-user-l2-tabs::-webkit-scrollbar { display: none; }
   .nyp-user-l2-tab {
     position: relative;
+    z-index: 1;
+    pointer-events: auto;
     flex: 0 0 auto;
-    height: 34px;
-    padding: 0 9px;
-    border-radius: 4px 4px 0 0;
-    border: none;
-    background: transparent;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 7px;
+    border: 1px solid rgba(226, 194, 133, 0.28);
+    background: rgba(11, 22, 20, 0.85);
     color: var(--nyp-text-muted, #9EB5B0);
     font-size: 12px;
     font-weight: 600;
@@ -1825,34 +1856,24 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     gap: 5px;
     white-space: nowrap;
     cursor: pointer;
-    transition: background 150ms ease-out, color 150ms ease-out;
+    transition: background 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out, box-shadow 150ms ease-out;
   }
   .nyp-user-l2-tab::after {
-    content: "";
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: -1px;
-    height: 11px;
-    border-radius: 0;
-    background: var(--nyp-img-tab-flare) center / 100% 100% no-repeat;
-    box-shadow: none;
-    opacity: 0;
-    transform: scaleX(0.45);
-    transition: opacity 160ms ease-out, transform 180ms ease-out;
-    pointer-events: none;
+    display: none;
   }
   .nyp-user-l2-tab:hover {
     color: var(--nyp-text-main, #EEF2EC);
-    background: rgba(226, 194, 133, 0.06);
+    background: rgba(18, 34, 31, 0.92);
+    border-color: rgba(226, 194, 133, 0.52);
   }
   .nyp-user-l2-tab.is-active {
-    background: transparent;
+    background: rgba(18, 34, 31, 0.94);
+    border-color: #E2C285;
     color: #F6E3B4;
+    box-shadow: 0 0 10px rgba(226, 194, 133, 0.16), inset 0 1px 0 rgba(255, 244, 212, 0.14);
   }
   .nyp-user-l2-tab.is-active::after {
-    opacity: 1;
-    transform: scaleX(1);
+    display: none;
   }
   .nyp-l2-tab-ico {
     font-size: 12px;
@@ -2025,8 +2046,9 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     font-size: 12.5px;
     line-height: 1.55;
   }
-  .nyp-wrap.is-mobile-mode .nyp-user-l2-tabs { padding: 0 8px; gap: 3px; }
-  .nyp-wrap.is-mobile-mode .nyp-user-l2-tab { font-size: 11.5px; padding: 0 8px; }
+  .nyp-wrap.is-mobile-mode .nyp-user-l2-tabs { padding: 4px 8px; gap: 4px; pointer-events: auto; background: rgba(8, 16, 15, 0.72); border-bottom: 1px solid rgba(226, 194, 133, 0.16); }
+  .nyp-wrap.is-mobile-mode .nyp-user-l2-tabs::before { display: none; }
+  .nyp-wrap.is-mobile-mode .nyp-user-l2-tab { font-size: 11.5px; padding: 0 8px; height: 26px; }
   .nyp-hud-scroll.is-mobile-mode .nyp-widget-submodal-mask,
   .nyp-hud-scroll.is-mobile-mode .nyp-widget-submodal-mask.is-stacked,
   .nyp-wrap.is-mobile-mode .nyp-widget-submodal-mask,
@@ -3805,7 +3827,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     .nyp-wrap.is-mobile-mode .nyp-rail-item { width: 40px; height: 60px; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .nyp-char-row, .nyp-char-row-top, .nyp-char-row-foot, .nyp-l1-filter-bar, .nyp-user-l1-summary, .nyp-user-l1-badge-top, .nyp-layer-l1, .nyp-layer-l2, .nyp-left-l2-lower, .nyp-user-l2-tabs, .nyp-user-l2-body-wrap, .nyp-char-l2-meta, .nyp-user-l2-meta, .nyp-head-art-layer, .nyp-drawer-backdrop, .nyp-char-art-img, .nyp-user-l1-img, .nyp-head-art-img, .nyp-circle-avatar-btn, .nyp-circle-avatar-img, .nyp-char-detail-view, .nyp-char-l2-head, .nyp-vision-panel, .nyp-sys-panel, .nyp-flip-morph-stage, .nyp-flip-morph-img, .nyp-flip-morph-unmasked, .nyp-flip-morph, .nyp-flip-morph-ring, .nyp-widget-submodal-card, .nyp-astro-orbit-spin, .nyp-astro-corona-group, .nyp-astro-star, .nyp-orbit-rune-spin, .nyp-orbit-star, .nyp-orbit-outer-breath, .nyp-orbit-inner-breath, .nyp-orbit-inner-tip, .nyp-orbit-crown-needle { transition: none !important; animation: none !important; }
+    .nyp-char-row, .nyp-char-row-top, .nyp-char-row-foot, .nyp-l1-filter-bar, .nyp-user-l1-summary, .nyp-user-l1-badge-top, .nyp-layer-l1, .nyp-layer-l2, .nyp-left-l2-lower, .nyp-user-l2-tabs, .nyp-user-l2-body-wrap, .nyp-char-l2-meta, .nyp-char-l2-head-mark, .nyp-user-l2-meta, .nyp-head-art-layer, .nyp-drawer-backdrop, .nyp-char-art-img, .nyp-user-l1-img, .nyp-head-art-img, .nyp-circle-avatar-btn, .nyp-circle-avatar-img, .nyp-char-detail-view, .nyp-char-l2-head, .nyp-vision-panel, .nyp-sys-panel, .nyp-flip-morph-stage, .nyp-flip-morph-img, .nyp-flip-morph-unmasked, .nyp-flip-morph, .nyp-flip-morph-ring, .nyp-widget-submodal-card, .nyp-astro-orbit-spin, .nyp-astro-corona-group, .nyp-astro-star, .nyp-orbit-rune-spin, .nyp-orbit-star, .nyp-orbit-outer-breath, .nyp-orbit-inner-breath, .nyp-orbit-inner-tip, .nyp-orbit-crown-needle { transition: none !important; animation: none !important; }
     .nyp-char-art-img, .nyp-user-l1-img, .nyp-circle-avatar-img, .nyp-flip-morph-stage, .nyp-flip-morph-img { filter: none !important; }
   }
   `;

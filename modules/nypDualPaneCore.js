@@ -342,8 +342,8 @@ export function renderCharStarOrbitInstrument(opts, esc = escapeNypHtml) {
     }
     innerLayerHtml = `<g class="nyp-orbit-l4-inner-track">` +
       `<path d="${innerPath}" fill="none" stroke="rgba(6,14,14,0.88)" stroke-width="5.0" stroke-linecap="round" pathLength="100"/>` +
-      `<path class="nyp-orbit-inner-frosted" d="${innerPath}" fill="none" stroke="#243335" stroke-width="3.6" stroke-linecap="round" pathLength="100"/>` +
-      `<path d="${innerPath}" fill="none" stroke="rgba(165,198,196,0.14)" stroke-width="2.0" stroke-linecap="round" pathLength="100"/>` +
+      `<path class="nyp-orbit-inner-frosted" d="${innerPath}" fill="none" stroke="#2C3E40" stroke-width="3.6" stroke-linecap="round" pathLength="100"/>` +
+      `<path d="${innerPath}" fill="none" stroke="rgba(176,210,208,0.18)" stroke-width="2.0" stroke-linecap="round" pathLength="100"/>` +
       innerProgressHtml +
     `</g>`;
   }
@@ -384,6 +384,8 @@ export function renderCharStarOrbitInstrument(opts, esc = escapeNypHtml) {
       `</radialGradient>` +
     `</defs>` +
     `<g class="nyp-orbit-l1-outer">` +
+      `<path class="nyp-orbit-celestial-gossamer" d="M -18 50 A 68 68 0 0 1 78 -12" fill="none" stroke="${celestialTone}" stroke-opacity="0.78" stroke-width="0.52" stroke-linecap="round"/>` +
+      `<path class="nyp-orbit-celestial-gossamer" d="M -22 61 A 73 73 0 0 1 86 -14" fill="none" stroke="${celestialTone}" stroke-opacity="0.48" stroke-width="0.45" stroke-linecap="round"/>` +
       `<circle class="nyp-orbit-celestial-arc" cx="50" cy="50" r="60" fill="none" stroke="${celestialTone}" stroke-width="0.55"/>` +
       `<line x1="13.23" y1="13.23" x2="5.10" y2="5.10" stroke="${gossamerTone}" stroke-width="0.5" stroke-linecap="round"/>` +
       `<line x1="86.77" y1="13.23" x2="94.90" y2="5.10" stroke="${gossamerTone}" stroke-width="0.5" stroke-linecap="round"/>` +
@@ -440,14 +442,22 @@ export function renderCharStarOrbitInstrument(opts, esc = escapeNypHtml) {
     ? `<div class="nyp-orbit-lust-track" aria-hidden="true"><i style="width:${innerPct}%"></i></div>`
     : '';
   const markSlotHtml = opts.isPet ? '' : String(opts.markPlaqueHtml || '').trim();
+  const headlineClean = String(opts.headlineText || '').trim();
+  const headlineHtml = headlineClean
+    ? `<div class="nyp-orbit-headline" title="${esc(headlineClean)}">${esc(headlineClean)}</div>`
+    : '';
+  const topRowHtml = headlineClean
+    ? (lustReadHtml ? `<div class="nyp-orbit-top-row is-compact-lust">${lustReadHtml}</div>` : '')
+    : `<div class="nyp-orbit-top-row"><strong class="nyp-orbit-stage-title">${esc(stageTitle)}</strong>${lustReadHtml}</div>`;
   const rawPortrait = String(opts.portraitUrl || '').trim();
   const hasRealPortraitBleed = Boolean(rawPortrait && !rawPortrait.includes('nyp-crest-svg'));
   const bleedHtml = hasRealPortraitBleed
     ? `<div class="nyp-orbit-art-bleed" aria-hidden="true"><img src="${esc(rawPortrait)}" alt="" decoding="async" referrerpolicy="no-referrer"></div><div class="nyp-orbit-art-scrim" aria-hidden="true"></div>`
     : '';
 
-  return `<div class="nyp-star-orbit${isNeg ? ' is-hostile' : ''}${hasRealPortraitBleed ? ' has-art-bleed' : ''}${markSlotHtml ? ' has-mark-plaque' : ''}">
+  return `<div class="nyp-star-orbit${isNeg ? ' is-hostile' : ''}${hasRealPortraitBleed ? ' has-art-bleed' : ''}${markSlotHtml ? ' has-mark-plaque' : ''}${headlineClean ? ' has-headline' : ''}">
     ${bleedHtml}
+    ${headlineHtml}
     ${markSlotHtml}
     <div class="nyp-orbit-main-row">
       <div class="nyp-orbit-dial" title="${esc(openCaption)} ${esc(centerNum)}${innerAllowed ? ` · 情潮 ${innerPct}%` : ''}">
@@ -457,7 +467,7 @@ export function renderCharStarOrbitInstrument(opts, esc = escapeNypHtml) {
       </div>
       <div class="nyp-orbit-side">
         <div class="nyp-orbit-head-group">
-          <div class="nyp-orbit-top-row"><strong class="nyp-orbit-stage-title">${esc(stageTitle)}</strong>${lustReadHtml}</div>
+          ${topRowHtml}
           ${lustBarHtml}
           ${opts.isPet ? '' : `<div class="nyp-orbit-tiers" aria-label="关系五阶里程碑">${tiersHtml}</div>`}
         </div>
@@ -509,8 +519,8 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
 
   const cx = 114;
   const cy = 104;
-  const rMax = 23;
-  const refR = 17.5;
+  const rMax = 20;
+  const refR = 13.5;
   const topY = +(cy - powerNorm * rMax).toFixed(1);
   const rightX = +(cx + slotNorm * rMax).toFixed(1);
   const bottomY = +(cy + cultNorm * rMax).toFixed(1);
@@ -584,21 +594,21 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
               <stop offset="100%" stop-color="#070C18" stop-opacity="0"/>
             </radialGradient>
             <linearGradient id="${idPfx}-c-halo" x1="10%" y1="8%" x2="88%" y2="92%">
-              <stop offset="0%" stop-color="#FFFBE6" stop-opacity="0.96"/>
-              <stop offset="38%" stop-color="#F6D080" stop-opacity="0.74"/>
-              <stop offset="72%" stop-color="#DEA952" stop-opacity="0.56"/>
-              <stop offset="100%" stop-color="#D09A44" stop-opacity="0.48"/>
+              <stop offset="0%" stop-color="#FFF6D6" stop-opacity="0.94"/>
+              <stop offset="38%" stop-color="#F0C46E" stop-opacity="0.78"/>
+              <stop offset="72%" stop-color="#D6A04B" stop-opacity="0.58"/>
+              <stop offset="100%" stop-color="#C99642" stop-opacity="0.48"/>
             </linearGradient>
             <linearGradient id="${idPfx}-c-core" x1="12%" y1="10%" x2="86%" y2="90%">
-              <stop offset="0%" stop-color="#FFFFFF" stop-opacity="1"/>
-              <stop offset="26%" stop-color="#FFF0C2" stop-opacity="0.99"/>
-              <stop offset="64%" stop-color="#EBC06E" stop-opacity="0.90"/>
-              <stop offset="100%" stop-color="#DDA954" stop-opacity="0.80"/>
+              <stop offset="0%" stop-color="#FFF6D6" stop-opacity="1"/>
+              <stop offset="30%" stop-color="#F5D68E" stop-opacity="0.98"/>
+              <stop offset="66%" stop-color="#F0C46E" stop-opacity="0.92"/>
+              <stop offset="100%" stop-color="#C99642" stop-opacity="0.82"/>
             </linearGradient>
             <linearGradient id="${idPfx}-c-arc" x1="10%" y1="14%" x2="72%" y2="48%">
-              <stop offset="0%" stop-color="#FFFFFF" stop-opacity="1"/>
-              <stop offset="48%" stop-color="#FFF4CE" stop-opacity="0.84"/>
-              <stop offset="100%" stop-color="#F6D080" stop-opacity="0"/>
+              <stop offset="0%" stop-color="#FFF6D6" stop-opacity="0.96"/>
+              <stop offset="48%" stop-color="#F0C46E" stop-opacity="0.78"/>
+              <stop offset="100%" stop-color="#C99642" stop-opacity="0"/>
             </linearGradient>
             <radialGradient id="${idPfx}-ziwei" cx="50%" cy="50%" r="54%">
               <stop offset="0%" stop-color="#0D1229" stop-opacity="0.97"/>
@@ -647,31 +657,37 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
             </g>
           </g>
           <g class="nyp-astro-l3-corona nyp-astro-corona-group">
-            <circle cx="${cx}" cy="${cy}" r="68" fill="none" stroke="url(#${idPfx}-c-halo)" stroke-width="24" opacity="0.14"/>
-            <circle cx="${cx}" cy="${cy}" r="68" fill="none" stroke="url(#${idPfx}-c-halo)" stroke-width="14" opacity="0.28"/>
-            <circle cx="${cx}" cy="${cy}" r="68" fill="none" stroke="url(#${idPfx}-c-core)" stroke-width="7.2" opacity="0.54"/>
+            <circle cx="${cx}" cy="${cy}" r="68" fill="none" stroke="url(#${idPfx}-c-halo)" stroke-width="24" opacity="0.22"/>
+            <circle cx="${cx}" cy="${cy}" r="68" fill="none" stroke="url(#${idPfx}-c-halo)" stroke-width="14" opacity="0.38"/>
+            <circle cx="${cx}" cy="${cy}" r="68" fill="none" stroke="url(#${idPfx}-c-core)" stroke-width="7.2" opacity="0.58"/>
             <circle cx="${cx}" cy="${cy}" r="68" fill="none" stroke="url(#${idPfx}-c-core)" stroke-width="3.2"/>
             <path d="M 49.3 125.0 A 68 68 0 0 1 148.0 45.1" fill="none" stroke="url(#${idPfx}-c-arc)" stroke-width="1.8" stroke-linecap="round"/>
-            <circle cx="65.9" cy="55.9" r="2.2" fill="#FFFFFF" opacity="0.98"/>
+            <circle cx="65.9" cy="55.9" r="2.2" fill="#FFF6D6" opacity="0.94"/>
+          </g>
+          <g class="nyp-astro-l3b-compass">
+            <circle cx="${cx}" cy="${cy}" r="66" fill="rgba(7,12,28,0.50)"/>
+            <circle class="nyp-astro-inner-ring" cx="${cx}" cy="${cy}" r="60" fill="none" stroke="rgba(232,202,140,0.40)" stroke-width="0.7"/>
+            <circle cx="${cx}" cy="${cy}" r="55.5" fill="none" stroke="rgba(232,202,140,0.22)" stroke-width="3.2" stroke-dasharray="0.6 3.76"/>
+            <circle class="nyp-astro-inner-ring" cx="${cx}" cy="${cy}" r="51" fill="none" stroke="rgba(226,194,133,0.32)" stroke-width="0.6"/>
+            <circle cx="74.8" cy="64.8" r="1.15" fill="#F6E3B4" opacity="0.72"/>
+            <circle cx="153.2" cy="64.8" r="1.15" fill="#F6E3B4" opacity="0.72"/>
+            <circle cx="153.2" cy="143.2" r="1.15" fill="#F6E3B4" opacity="0.68"/>
+            <circle cx="74.8" cy="143.2" r="1.15" fill="#6FE8CD" opacity="0.68"/>
+            <line x1="${cx}" y1="38" x2="${cx}" y2="170" stroke="rgba(226,194,133,0.20)" stroke-width="0.6"/>
+            <line x1="48" y1="${cy}" x2="180" y2="${cy}" stroke="rgba(226,194,133,0.20)" stroke-width="0.6"/>
           </g>
           <g class="nyp-astro-l4-ziwei">
-            <polygon class="nyp-astro-ziwei-bg" points="${cx},34.5 183.5,${cy} ${cx},173.5 44.5,${cy}" fill="url(#${idPfx}-ziwei)" stroke="#7684F4" stroke-width="1.35" stroke-linejoin="round"/>
-            <polygon points="${cx},34.5 123,51 ${cx},47 105,51" fill="#8C9AFF" opacity="0.48"/>
-            <polygon points="183.5,${cy} 167,113 171,${cy} 167,95" fill="#8C9AFF" opacity="0.44"/>
-            <polygon points="${cx},173.5 123,157 ${cx},161 105,157" fill="#8C9AFF" opacity="0.46"/>
-            <polygon points="44.5,${cy} 61,113 57,${cy} 61,95" fill="#8C9AFF" opacity="0.44"/>
-            <polygon points="${cx},38.5 179.5,${cy} ${cx},169.5 48.5,${cy}" fill="none" stroke="rgba(140,154,255,0.28)" stroke-width="0.65" stroke-linejoin="round"/>
+            <polygon class="nyp-astro-ziwei-bg" points="${cx},56 162,${cy} ${cx},152 66,${cy}" fill="url(#${idPfx}-ziwei)" stroke="#7684F4" stroke-width="1.35" stroke-linejoin="round"/>
+            <polygon points="${cx},56 120.2,67.4 ${cx},64.6 107.8,67.4" fill="#8C9AFF" opacity="0.48"/>
+            <polygon points="162,${cy} 150.6,110.2 153.4,${cy} 150.6,97.8" fill="#8C9AFF" opacity="0.44"/>
+            <polygon points="${cx},152 120.2,140.6 ${cx},143.4 107.8,140.6" fill="#8C9AFF" opacity="0.46"/>
+            <polygon points="66,${cy} 77.4,110.2 74.6,${cy} 77.4,97.8" fill="#8C9AFF" opacity="0.44"/>
+            <polygon points="${cx},59 159,${cy} ${cx},149 69,${cy}" fill="none" stroke="rgba(140,154,255,0.28)" stroke-width="0.65" stroke-linejoin="round"/>
           </g>
           <g class="nyp-astro-l5-data">
-            <circle class="nyp-astro-inner-ring" cx="${cx}" cy="${cy}" r="56" fill="none" stroke="rgba(232,202,140,0.34)" stroke-width="0.65"/>
-            <circle class="nyp-astro-inner-ring" cx="${cx}" cy="${cy}" r="45" fill="none" stroke="rgba(226,194,133,0.26)" stroke-width="0.55"/>
-            <circle cx="74.4" cy="64.4" r="1.15" fill="#F6E3B4" opacity="0.72"/>
-            <circle cx="153.6" cy="64.4" r="1.15" fill="#F6E3B4" opacity="0.72"/>
-            <circle cx="153.6" cy="143.6" r="1.15" fill="#F6E3B4" opacity="0.68"/>
-            <circle cx="74.4" cy="143.6" r="1.15" fill="#6FE8CD" opacity="0.68"/>
-            <line x1="${cx}" y1="39" x2="${cx}" y2="169" stroke="rgba(226,194,133,0.24)" stroke-width="0.65"/>
-            <line x1="49" y1="${cy}" x2="179" y2="${cy}" stroke="rgba(226,194,133,0.24)" stroke-width="0.65"/>
-            <circle cx="${cx}" cy="${cy}" r="${rMax}" fill="none" stroke="rgba(226,194,133,0.26)" stroke-width="0.6"/>
+            <line x1="${cx}" y1="59" x2="${cx}" y2="149" stroke="rgba(226,194,133,0.24)" stroke-width="0.65"/>
+            <line x1="69" y1="${cy}" x2="159" y2="${cy}" stroke="rgba(226,194,133,0.24)" stroke-width="0.65"/>
+            <circle cx="${cx}" cy="${cy}" r="${rMax}" fill="none" stroke="rgba(226,194,133,0.28)" stroke-width="0.6"/>
             <polygon class="nyp-astro-ref-diamond" points="${cx},${+(cy - refR).toFixed(1)} ${+(cx + refR).toFixed(1)},${cy} ${cx},${+(cy + refR).toFixed(1)} ${+(cx - refR).toFixed(1)},${cy}" fill="rgba(92,103,214,0.16)" stroke="rgba(246,227,180,0.40)" stroke-width="0.7" stroke-linejoin="round"/>
             <polygon class="nyp-astro-data-poly" points="${cx},${topY} ${rightX},${cy} ${cx},${bottomY} ${leftX},${cy}" fill="url(#${idPfx}-radar)" stroke="${gold}" stroke-width="1.45" stroke-linejoin="round"/>
             <circle cx="${cx}" cy="${topY}" r="3.2" fill="${gold}" opacity="0.26"/>
