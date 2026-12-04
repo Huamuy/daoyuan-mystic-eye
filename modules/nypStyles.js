@@ -3830,26 +3830,27 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     .nyp-wrap.is-mobile-mode .nyp-rail-item { width: 40px; height: 60px; }
   }
 
-  /* ==================== v2.2 L1 翡翠仙门全组件无损换装（横向三段切片顶栏 + 9-Slice 缠枝金框 + 左置剑脊翻页条 + 通栏祥云底边 + 对称金丝详情钮） ==================== */
+  /* ==================== v2.2 L1 翡翠仙门全组件无损换装与 1:1 母版像素精校 ==================== */
   .nyp-hud-bar.is-desktop-bar {
     position: relative;
-    min-height: 46px;
-    padding: 5px 12px 5px 6px;
+    min-height: 48px;
+    padding: 5px 0;
     border-bottom: none;
     background: linear-gradient(180deg, rgba(10, 22, 20, 0.96) 0%, rgba(12, 25, 22, 0.92) 100%);
     box-shadow: 0 3px 16px rgba(0, 0, 0, 0.44);
   }
+  /* titleBarBg 原图 1600×100：左铭牌含右枪尖 0..392px、右流云收口 1460..1600px(140px)，锁死左 266px / 右 66px */
   .nyp-hud-bar.is-desktop-bar::before {
     content: "";
     position: absolute;
-    inset: 0 2px;
+    inset: 0;
     z-index: 0;
     pointer-events: none;
     border-style: solid;
     border-color: transparent;
-    border-width: 0 50px 0 186px;
+    border-width: 0 66px 0 266px;
     border-image-source: var(--nyp-l1-title-bar);
-    border-image-slice: 0 110 0 405 fill;
+    border-image-slice: 0 140 0 392 fill;
     border-image-repeat: stretch;
   }
   .nyp-hud-bar.is-desktop-bar > * {
@@ -3860,15 +3861,16 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 178px;
-    padding: 0 16px 0 22px;
+    width: 266px;
+    min-width: 262px;
+    padding: 0 54px 0 66px;
     box-sizing: border-box;
     flex-shrink: 0;
-    font-size: 14px;
+    font-size: 15px;
     font-weight: 700;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     color: #f6e7c4;
-    text-shadow: 0 1px 6px rgba(0, 0, 0, 0.85);
+    text-shadow: 0 1px 6px rgba(0, 0, 0, 0.88);
   }
   .nyp-hud-bar.is-desktop-bar .nyp-hud-title-brand::before,
   .nyp-hud-bar.is-desktop-bar .nyp-hud-title-brand::after {
@@ -3876,16 +3878,20 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     content: none;
   }
   .nyp-hud-bar.is-desktop-bar .nyp-hud-meta {
-    margin-left: 10px;
+    margin-left: 14px;
+  }
+  .nyp-hud-bar.is-desktop-bar .nyp-hud-ops {
+    padding-right: 14px;
+    gap: 6px;
   }
   .nyp-hud-bar.is-desktop-bar .nyp-hud-floor-tag {
-    min-height: 28px;
-    padding: 2px 13px;
+    min-height: 30px;
+    padding: 2px 14px;
     border: none;
     border-radius: 999px;
     background: transparent var(--nyp-l1-topbar-jade) center / 100% 100% no-repeat;
     color: ${isLatestFloor ? '#a8f2e4' : '#f6dfb5'};
-    font-size: 11.5px;
+    font-size: 12px;
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
   }
   .nyp-hud-bar.is-desktop-bar .nyp-hud-btn {
@@ -3893,13 +3899,13 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     align-items: center;
     justify-content: center;
     gap: 4px;
-    min-height: 28px;
-    padding: 2px 13px;
+    min-height: 30px;
+    padding: 2px 15px;
     border-radius: 999px;
     border: none;
     background: transparent var(--nyp-l1-topbar-dark) center / 100% 100% no-repeat;
     color: #f0ebe0;
-    font-size: 11.5px;
+    font-size: 12px;
     font-weight: 600;
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.86);
   }
@@ -3911,7 +3917,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   }
   .nyp-hud-bar.is-desktop-bar .nyp-api-hub-btn {
     background-image: var(--nyp-l1-topbar-hub);
-    padding: 2px 13px 2px 27px;
+    padding: 0 14px 0 28px;
     color: #f2e8d2;
   }
   .nyp-hud-bar.is-desktop-bar .nyp-api-hub-btn .nyp-mob-only-ico {
@@ -3919,7 +3925,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   }
   .nyp-hud-bar.is-desktop-bar .nyp-api-hub-btn.is-api-active {
     background-image: var(--nyp-l1-topbar-jade);
-    padding: 2px 12px 2px 10px;
+    padding: 0 13px 0 11px;
     color: #95f6e3;
   }
   .nyp-hud-bar.is-desktop-bar .nyp-api-hub-btn.is-api-active::before {
@@ -3939,48 +3945,60 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     color: #fff8e4;
   }
 
-  /* 左栏最左侧剑脊翻页条（顶底双菱冠坠 + 双金细线轨道 + 动态发光剑脊滑块） */
+  /* 左栏最左侧剑脊翻页条（齐平首卡顶边 / 底留 44px / 16×18 冠坠 / repeat-y 双金线轨道 / 纵向三段切片发光剑脊） */
   .nyp-wrap.is-desktop-mode .nyp-vrail-left {
     width: 20px;
-    height: 88%;
-    align-self: center;
-    margin-left: 4px;
-    margin-right: 0;
-    opacity: 0.92;
+    height: auto;
+    align-self: stretch;
+    margin: 12px 0 44px 4px;
+    opacity: 0.94;
+  }
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-left-l1:has(.nyp-l1-filter-bar) .nyp-vrail-left {
+    margin-top: 59px;
   }
   .nyp-wrap.is-desktop-mode .nyp-vrail-left:hover {
     opacity: 1;
   }
   .nyp-wrap.is-desktop-mode .nyp-vrail-left .nyp-vrail-btn {
-    width: 20px;
+    width: 16px;
     height: 18px;
     font-size: 0;
     color: transparent;
     background: transparent center / contain no-repeat;
   }
   .nyp-wrap.is-desktop-mode .nyp-vrail-left .nyp-vrail-btn[data-rail-dir="up"] {
-    height: 17px;
+    width: 16px;
+    height: 18px;
     background-image: var(--nyp-l1-scroll-top);
   }
   .nyp-wrap.is-desktop-mode .nyp-vrail-left .nyp-vrail-btn[data-rail-dir="down"] {
-    height: 22px;
+    width: 16px;
+    height: 18px;
     background-image: var(--nyp-l1-scroll-bottom);
   }
   .nyp-wrap.is-desktop-mode .nyp-vrail-left .nyp-vrail-track {
-    margin: -2px 0;
+    margin: -1px 0;
   }
   .nyp-wrap.is-desktop-mode .nyp-vrail-left .nyp-vrail-track::before {
-    width: 20px;
+    width: 16px;
     border: none;
     border-radius: 0;
-    background: var(--nyp-l1-scroll-track) center / 100% 100% no-repeat;
+    background: var(--nyp-l1-scroll-track) center top / 100% auto repeat-y;
   }
+  /* scrollThumbGlow 原图 72×300，20px 显示宽缩放比 3.6×，上下 16px 剑尖对应原图 58px 切片 */
   .nyp-wrap.is-desktop-mode .nyp-vrail-left .nyp-vrail-thumb {
     width: 20px;
-    min-height: 44px;
+    min-height: 40px;
+    box-sizing: border-box;
     border-radius: 0;
     box-shadow: none;
-    background: var(--nyp-l1-scroll-thumb) center / 100% 100% no-repeat;
+    background: none;
+    border-style: solid;
+    border-color: transparent;
+    border-width: 16px 0;
+    border-image-source: var(--nyp-l1-scroll-thumb);
+    border-image-slice: 58 0 58 0 fill;
+    border-image-repeat: stretch;
   }
   .nyp-wrap.is-desktop-mode .nyp-vrail-left .nyp-vrail-thumb:active,
   .nyp-wrap.is-desktop-mode .nyp-vrail-left.is-dragging .nyp-vrail-thumb {
@@ -3988,26 +4006,27 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     filter: brightness(1.14);
   }
 
-  /* 左栏筛选胶囊（激活金囊 / 未选玄囊 + 菱芒尾饰） */
-  .nyp-l1-filter-bar { gap: 7px; padding: 2px 2px 4px; }
+  /* 左栏筛选胶囊（32px 饱满胶囊 + 92×28 星芒尾饰，无多余前缀符号） */
+  .nyp-l1-filter-bar { gap: 9px; padding: 2px 2px 6px; }
   .nyp-wrap.is-desktop-mode .nyp-l1-filter-bar::after {
     content: "";
-    width: 64px;
-    height: 22px;
-    margin-left: 2px;
+    width: 92px;
+    height: 28px;
+    margin-left: 4px;
     flex-shrink: 0;
     pointer-events: none;
     background: var(--nyp-l1-star-flare) left center / contain no-repeat;
-    opacity: 0.94;
+    opacity: 0.96;
   }
   .nyp-l1-filter-btn {
-    height: 28px;
-    padding: 0 14px;
+    height: 32px;
+    padding: 0 18px;
     border: none;
     border-radius: 999px;
     background: transparent var(--nyp-l1-filter-idle) center / 100% 100% no-repeat;
-    color: #c0d2cd;
-    font-size: 12px;
+    color: #c6d8d3;
+    font-size: 13px;
+    font-weight: 500;
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
   }
   .nyp-l1-filter-btn:hover { color: #f6f0e2; filter: brightness(1.12); }
@@ -4018,13 +4037,19 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     text-shadow: 0 1px 4px rgba(24, 14, 4, 0.92);
   }
 
-  /* 人物卡 9-Slice 九宫格无损边框 + 1:1 对称正圆单字章 + 亲密双线囊 + 详情护字囊 */
-  .nyp-char-row {
-    min-height: 122px;
+  /* 人物卡 9-Slice 九宫格无损边框（常态暗金细线，仅 .is-selected / :hover / :focus-visible 亮鎏金缠枝框与单字金章） */
+  .nyp-wrap.is-desktop-mode .nyp-char-row {
+    min-height: 138px;
     border-color: transparent;
     border-radius: 10px;
-    padding: 11px 14px 10px;
+    padding: 14px 18px 13px 18px;
+    background: #101c1a;
     box-shadow: 0 6px 18px rgba(0, 0, 0, 0.34);
+  }
+  .nyp-wrap.is-desktop-mode .nyp-char-art-mask {
+    background:
+      linear-gradient(90deg, #101c1a 0%, #101c1a 12%, rgba(16, 28, 26, 0.86) 28%, rgba(16, 28, 26, 0.24) 48%, rgba(16, 28, 26, 0) 62%),
+      linear-gradient(180deg, rgba(16, 28, 26, 0.14) 0%, transparent 28%, transparent 72%, rgba(16, 28, 26, 0.50) 100%);
   }
   .nyp-char-row::after,
   .nyp-wrap.is-desktop-mode .nyp-char-row::after {
@@ -4036,30 +4061,33 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     pointer-events: none;
     border-style: solid;
     border-color: transparent;
-    border-width: 28px 30px;
+    border-width: 21px 22px;
     border-image-source: var(--nyp-l1-card-idle);
-    border-image-slice: 76 82 76 82 fill;
+    border-image-slice: 46 48 46 48 fill;
     border-image-repeat: stretch;
     opacity: 0.95;
     transition: opacity 0.18s ease, filter 0.18s ease;
   }
-  .nyp-char-row.is-gold-card::after,
+  /* charCardGoldFrame 原图 1160×312，四角缠枝范围 TL(285,50) TR(303,118) BL(117,86) BR(293,77)，0.40× 等比切割锁死四角不拉长 */
+  .nyp-char-row.is-selected::after,
   .nyp-char-row:hover::after,
-  .nyp-wrap.is-desktop-mode .nyp-char-row.is-gold-card::after,
+  .nyp-char-row:focus-visible::after,
+  .nyp-wrap.is-desktop-mode .nyp-char-row.is-selected::after,
   .nyp-wrap.is-desktop-mode .nyp-char-row:hover::after,
-  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row::after {
-    border-width: 34px 44px;
+  .nyp-wrap.is-desktop-mode .nyp-char-row:focus-visible::after {
+    border-width: 48px 122px 38px 116px;
     border-image-source: var(--nyp-l1-card-gold);
-    border-image-slice: 94 118 94 118 fill;
+    border-image-slice: 120 304 94 290 fill;
     opacity: 1;
   }
-  .nyp-char-row:hover {
+  .nyp-char-row:hover,
+  .nyp-char-row:focus-visible {
     border-color: transparent;
     box-shadow: 0 10px 24px rgba(0, 0, 0, 0.48), 0 0 16px rgba(230, 203, 148, 0.16);
   }
   .nyp-char-row .nyp-seal {
-    width: 34px;
-    height: 34px;
+    width: 44px;
+    height: 44px;
     margin: 0;
     padding: 0;
     flex-shrink: 0;
@@ -4068,36 +4096,43 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     box-shadow: none;
     background: transparent var(--nyp-l1-seal-idle) center / 100% 100% no-repeat;
     color: #e8f4f1;
-    font-size: 14.5px;
+    font-size: 17px;
     font-weight: 700;
     line-height: 1;
     text-shadow: 0 1px 4px rgba(4, 10, 9, 0.95);
   }
+  .nyp-char-row.is-selected .nyp-seal,
   .nyp-char-row .nyp-seal.is-gold-seal,
-  .nyp-char-row:hover .nyp-seal {
+  .nyp-char-row:hover .nyp-seal,
+  .nyp-char-row:focus-visible .nyp-seal {
     background-image: var(--nyp-l1-seal-gold);
     color: #fce9be;
   }
+  .nyp-wrap.is-desktop-mode .nyp-char-id-line { gap: 9px; }
+  .nyp-wrap.is-desktop-mode .nyp-char-row-name { font-size: 16px; color: #f4efe4; }
+  .nyp-wrap.is-desktop-mode .nyp-char-role { font-size: 12.5px; color: #aebeb9; }
+  .nyp-wrap.is-desktop-mode .nyp-c-quote { font-size: 12.5px; font-weight: 400; color: #dfdacf; line-height: 1.48; }
   .nyp-char-row-foot { border-top-color: rgba(212, 184, 126, 0.14); }
   .nyp-fav-box {
-    min-height: 24px;
-    padding: 2px 9px;
+    min-height: 26px;
+    padding: 2px 11px;
     border-radius: 999px;
     border: none;
     background: transparent var(--nyp-l1-fav-pill) center / 100% 100% no-repeat;
     color: #d8e5e1;
+    font-size: 12px;
     text-shadow: 0 1px 2px rgba(0, 0, 0, 0.88);
   }
   .nyp-wrap.is-desktop-mode .nyp-char-foot-cta {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-height: 24px;
-    padding: 1px 10px;
+    min-height: 26px;
+    padding: 2px 12px;
     border-radius: 999px;
     background: transparent var(--nyp-l1-card-detail-pill) center / 100% 100% no-repeat;
     color: #f0e5ce;
-    font-size: 11.5px;
+    font-size: 12px;
     font-weight: 600;
     letter-spacing: 0.03em;
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
@@ -4109,12 +4144,12 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     transform: translateX(1px);
   }
 
-  /* 横跨左右双栏底部的宋韵青绿勾金祥云底边栏（纯视觉穿透层） */
+  /* 横跨左右双栏底部的宋韵青绿勾金祥云底边栏（左半 .nyp-stage-bottom-cloud z:6 轻覆左栏列表底沿；右半 .nyp-user-l1::after z:3 垫于主角资料舱 z:5 之后，1600/162 像素无缝拼接且绝不遮挡「详情」大钮） */
   .nyp-stage-bottom-cloud {
     display: none;
   }
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap {
-    padding-bottom: 36px;
+    padding-bottom: 52px;
   }
   .nyp-wrap.is-desktop-mode .nyp-stage-bottom-cloud {
     display: block;
@@ -4122,30 +4157,49 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     left: 0;
     right: 0;
     bottom: 0;
-    height: 40px;
+    width: 100%;
+    aspect-ratio: 1600 / 162;
+    height: auto;
     z-index: 6;
     pointer-events: none;
-    background: var(--nyp-l1-bottom-cloud) center bottom / 100% 100% no-repeat;
+    background: var(--nyp-l1-bottom-cloud) bottom center / 100% auto no-repeat;
+    clip-path: inset(0 50% 0 0);
     opacity: 1;
     transform: translate3d(0, 0, 0);
-    transition: opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1) 0.095s, transform 0.18s cubic-bezier(0.16, 1, 0.3, 1) 0.095s;
+    transition: opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1) 0.095s;
+  }
+  .nyp-wrap.is-desktop-mode .nyp-user-l1::after {
+    content: "";
+    position: absolute;
+    left: calc(-100% - 1px);
+    bottom: 0;
+    width: calc(200% + 1px);
+    aspect-ratio: 1600 / 162;
+    height: auto;
+    z-index: 3;
+    pointer-events: none;
+    background: var(--nyp-l1-bottom-cloud) bottom center / 100% auto no-repeat;
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+    transition: opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1) 0.095s;
   }
 
-  /* 右上生效气运斜光胶囊（桌面去 ✦ 前缀 + 右侧下拉小箭头；竖排书法名帖彻底移除） */
+  /* 右上生效气运斜光胶囊（top 16px / right 18px / 32px 高 / 12.5px 500 柔金字色） */
   .nyp-wrap.is-desktop-mode .nyp-user-l1-badge-top {
-    top: 12px;
-    right: 14px;
-    min-height: 29px;
-    padding: 3px 14px 3px 15px;
+    top: 16px;
+    right: 18px;
+    height: 32px;
+    min-height: 32px;
+    padding: 0 16px;
     border: none;
     border-radius: 999px;
     background: transparent var(--nyp-l1-fortune-badge) center / 100% 100% no-repeat;
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
-    color: #f6e7c2;
-    font-size: 12px;
-    font-weight: 600;
-    gap: 5px;
+    color: #ece3ce;
+    font-size: 12.5px;
+    font-weight: 500;
+    gap: 6px;
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.88);
   }
   .nyp-wrap.is-desktop-mode .nyp-user-l1-badge-top .nyp-mob-only-ico {
@@ -4161,7 +4215,10 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-user-vname,
   .nyp-wrap.is-desktop-mode .nyp-user-vname { display: none !important; }
 
-  /* 右栏主角水墨阶梯资料舱 + 正圆金章 + 常态 DC 单线长囊 + 重瞳菱金标识 + 对称尖角镂空金丝详情钮 */
+  /* 右栏主角水墨阶梯资料舱（外层 .nyp-pane-right 声明 inline-size 容器查询防塌陷 + 3列×2行常驻六维 + 142×50 详情大钮） */
+  .nyp-wrap.is-desktop-mode .nyp-pane-right {
+    container-type: inline-size;
+  }
   .nyp-wrap.is-desktop-mode .nyp-user-l1-art-wrap {
     height: 94%;
     -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 62%, rgba(0,0,0,0.88) 78%, rgba(0,0,0,0.40) 92%, transparent 100%);
@@ -4169,30 +4226,31 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   }
   .nyp-wrap.is-desktop-mode .nyp-user-l1-summary {
     position: relative;
-    z-index: 4;
+    z-index: 5;
     height: auto;
-    min-height: 168px;
-    margin: 0 6px 28px;
-    padding: 28px 14px 14px 14px;
+    min-height: 0;
+    margin: 0 18px 22px 16px;
+    padding: 20px 22px 16px 22px;
     border: none;
     background: transparent var(--nyp-l1-cabin-bg) center bottom / 100% 100% no-repeat;
     display: flex;
     flex-direction: column;
-    justify-content: space-between;
-    gap: 6px;
+    justify-content: flex-end;
+    gap: 9px;
   }
+  /* 右肩阶梯落座：align-items: flex-end 使 28px 高 DC 胶囊与第 2 行境界底线齐平，稳落右阶梯金线内侧 */
   .nyp-wrap.is-desktop-mode .nyp-user-sum-head {
     display: flex;
     flex-wrap: nowrap;
-    align-items: center;
+    align-items: flex-end;
     justify-content: space-between;
-    gap: 5px;
+    gap: 10px;
     min-width: 0;
   }
-  .nyp-user-sum-id { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 auto; }
+  .nyp-user-sum-id { display: flex; align-items: center; gap: 11px; min-width: 0; flex: 1 1 auto; }
   .nyp-user-sum-seal {
-    width: 38px;
-    height: 38px;
+    width: 50px;
+    height: 50px;
     padding: 0;
     flex-shrink: 0;
     display: inline-flex;
@@ -4201,32 +4259,37 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     background: transparent var(--nyp-l1-seal-gold) center / 100% 100% no-repeat;
     color: #fae4b4;
     font-family: "Noto Serif SC", "Songti SC", serif;
-    font-size: 16px;
+    font-size: 20px;
     font-weight: 700;
     line-height: 1;
     text-shadow: 0 1px 4px rgba(4, 10, 9, 0.95);
   }
-  .nyp-user-sum-titles { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow: hidden; }
+  .nyp-user-sum-titles { display: flex; flex-direction: column; gap: 3px; min-width: 0; overflow: hidden; }
   .nyp-wrap.is-desktop-mode .nyp-user-sum-title {
-    font-size: 14.5px;
+    font-size: 20px;
+    font-weight: 700;
     color: #f4efe4;
-    letter-spacing: 0.03em;
-    line-height: 1.2;
+    letter-spacing: 0.04em;
+    line-height: 1.18;
     text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .nyp-user-sum-sub {
-    font-size: 11.5px;
+    font-size: 13px;
+    font-weight: 400;
     color: #aabcb7;
+    line-height: 1.25;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .nyp-wrap.is-desktop-mode .nyp-user-sum-dc {
-    min-height: 25px;
-    padding: 2px 10px;
-    margin-bottom: 0;
+    height: 28px;
+    min-height: 28px;
+    max-height: 28px;
+    padding: 0 14px;
+    margin-bottom: 1px;
     border: none;
     border-radius: 999px;
     background: transparent var(--nyp-l1-dc-pill) center / 100% 100% no-repeat;
@@ -4236,18 +4299,21 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     white-space: nowrap;
     align-items: center;
     justify-content: center;
-    gap: 3px;
-    font-size: 11.5px;
-    letter-spacing: -0.02em;
+    gap: 5px;
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 1;
+    letter-spacing: 0;
     color: #dfe7e3;
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.88);
   }
-  .nyp-wrap.is-desktop-mode .nyp-user-sum-dc .nyp-dc-chunk.is-normal { color: #dbe5e0; }
+  .nyp-wrap.is-desktop-mode .nyp-user-sum-dc .nyp-dc-chunk.is-normal { color: #e2ebe7; }
   .nyp-wrap.is-desktop-mode .nyp-user-sum-dc .nyp-dc-chunk.is-max { color: #f4e2bc; }
   .nyp-user-sum-quote {
-    font-size: 11.5px;
-    color: #dce6e2;
-    line-height: 1.38;
+    font-size: 13px;
+    font-weight: 400;
+    color: #dfdacf;
+    line-height: 1.4;
     padding-left: 2px;
     white-space: nowrap;
     overflow: hidden;
@@ -4256,41 +4322,43 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   }
   .nyp-user-sum-lower {
     display: flex;
-    align-items: flex-end;
+    align-items: center;
     justify-content: space-between;
-    gap: 6px;
+    gap: 14px;
     min-width: 0;
   }
   .nyp-wrap.is-desktop-mode .nyp-user-sum-metrics {
     flex: 1 1 auto;
     min-width: 0;
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 5px 5px;
-    padding-bottom: 1px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px 14px;
+    padding-bottom: 0;
   }
   .nyp-wrap.is-desktop-mode .nyp-user-sum-metrics .nyp-metric-item {
     min-width: 0;
-    font-size: 11.5px;
-    letter-spacing: -0.02em;
+    font-size: 13px;
+    font-weight: 500;
+    color: #dce7e3;
+    letter-spacing: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .nyp-wrap.is-desktop-mode .nyp-user-sum-metrics .nyp-metric-item::before,
   .nyp-wrap.is-desktop-mode .nyp-user-sum-metrics .nyp-metric-item + .nyp-metric-item::before {
     content: "";
-    width: 12px;
-    height: 12px;
-    margin-right: 4px;
+    width: 14px;
+    height: 14px;
+    margin-right: 5px;
     flex-shrink: 0;
     background: var(--nyp-l1-entry-diamond) center / contain no-repeat;
   }
   .nyp-user-l1-cta { display: none; }
   .nyp-wrap.is-desktop-mode .nyp-user-l1-cta {
     position: relative;
-    width: 96px;
-    height: 36px;
-    margin: 0 -2px -2px 0;
+    width: 142px;
+    height: 50px;
+    margin: 0;
     padding: 0;
     flex-shrink: 0;
     display: inline-flex;
@@ -4299,7 +4367,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     background: transparent var(--nyp-l1-detail-btn) center / 100% 100% no-repeat;
     color: #fcefd3;
     font-family: "Noto Serif SC", "Songti SC", serif;
-    font-size: 13.5px;
+    font-size: 17px;
     font-weight: 700;
     letter-spacing: 0.14em;
     text-indent: 0.14em;
@@ -4311,8 +4379,44 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     transform: translateY(-1px);
     filter: brightness(1.1);
   }
+  /* 右栏窄窗自适应保护（挂于 .nyp-pane-right 的 inline-size 容器查询，严格守住 3列×2行不折行） */
+  @container (max-width: 510px) {
+    .nyp-wrap.is-desktop-mode .nyp-user-l1-summary {
+      margin: 0 12px 20px 10px;
+      padding: 18px 16px 14px 16px;
+      gap: 7px;
+    }
+    .nyp-wrap.is-desktop-mode .nyp-user-sum-id { gap: 8px; }
+    .nyp-wrap.is-desktop-mode .nyp-user-sum-seal { width: 42px; height: 42px; font-size: 17px; }
+    .nyp-wrap.is-desktop-mode .nyp-user-sum-title { font-size: 17px; }
+    .nyp-wrap.is-desktop-mode .nyp-user-sum-sub { font-size: 12px; }
+    .nyp-wrap.is-desktop-mode .nyp-user-sum-dc { height: 26px; min-height: 26px; max-height: 26px; padding: 0 10px; font-size: 11.5px; }
+    .nyp-wrap.is-desktop-mode .nyp-user-sum-quote { font-size: 12px; }
+    .nyp-wrap.is-desktop-mode .nyp-user-sum-lower { gap: 10px; }
+    .nyp-wrap.is-desktop-mode .nyp-user-sum-metrics { gap: 6px 8px; }
+    .nyp-wrap.is-desktop-mode .nyp-user-sum-metrics .nyp-metric-item { font-size: 11.5px; letter-spacing: -0.02em; }
+    .nyp-wrap.is-desktop-mode .nyp-user-sum-metrics .nyp-metric-item::before,
+    .nyp-wrap.is-desktop-mode .nyp-user-sum-metrics .nyp-metric-item + .nyp-metric-item::before { width: 12px; height: 12px; margin-right: 3px; }
+    .nyp-wrap.is-desktop-mode .nyp-user-l1-cta { width: 110px; height: 40px; font-size: 15px; }
+  }
+  @container (max-width: 410px) {
+    .nyp-wrap.is-desktop-mode .nyp-user-l1-summary {
+      margin: 0 8px 18px 8px;
+      padding: 16px 12px 12px 12px;
+      gap: 6px;
+    }
+    .nyp-wrap.is-desktop-mode .nyp-user-sum-id { gap: 6px; }
+    .nyp-wrap.is-desktop-mode .nyp-user-sum-seal { width: 36px; height: 36px; font-size: 15px; }
+    .nyp-wrap.is-desktop-mode .nyp-user-sum-title { font-size: 15px; }
+    .nyp-wrap.is-desktop-mode .nyp-user-sum-dc { padding: 0 8px; font-size: 11.5px; gap: 3px; }
+    .nyp-wrap.is-desktop-mode .nyp-user-sum-lower { gap: 6px; }
+    .nyp-wrap.is-desktop-mode .nyp-user-sum-metrics { gap: 5px 4px; }
+    .nyp-wrap.is-desktop-mode .nyp-user-sum-metrics .nyp-metric-item::before,
+    .nyp-wrap.is-desktop-mode .nyp-user-sum-metrics .nyp-metric-item + .nyp-metric-item::before { width: 10px; height: 10px; margin-right: 2px; }
+    .nyp-wrap.is-desktop-mode .nyp-user-l1-cta { width: 88px; height: 34px; font-size: 13.5px; }
+  }
 
-  /* L1↔L2 桌面端 85ms 错峰淡出同步（含九宫格边框 .nyp-char-row::after 与通栏祥云底边 .nyp-stage-bottom-cloud） */
+  /* L1↔L2 桌面端 85ms 错峰淡出同步（左右两半祥云各自独立跟随对应侧 L1/L2 同步隐显） */
   .nyp-wrap.is-desktop-mode .nyp-layer-l1 .nyp-char-row::after {
     transition: opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1) 0.095s, filter 0.18s ease;
   }
@@ -4325,12 +4429,20 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     transition: opacity 0.085s ease-out 0s;
   }
   .nyp-wrap.is-desktop-mode .nyp-stage.has-left-open .nyp-stage-bottom-cloud,
-  .nyp-wrap.is-desktop-mode .nyp-stage.has-right-open .nyp-stage-bottom-cloud,
-  .nyp-wrap.is-desktop-mode .nyp-stage:has(.nyp-layer-l1.is-leaving) .nyp-stage-bottom-cloud {
+  .nyp-wrap.is-desktop-mode .nyp-stage:has(.nyp-layer-l1.is-left-l1.is-leaving) .nyp-stage-bottom-cloud {
     opacity: 0 !important;
     transition: opacity 0.085s ease-out 0s;
   }
-  .nyp-wrap.is-desktop-mode .nyp-stage:has(.nyp-layer-l1.is-entering) .nyp-stage-bottom-cloud {
+  .nyp-wrap.is-desktop-mode .nyp-stage:has(.nyp-layer-l1.is-left-l1.is-entering) .nyp-stage-bottom-cloud {
+    opacity: 0 !important;
+    transition: none !important;
+  }
+  .nyp-wrap.is-desktop-mode .nyp-stage.has-right-open .nyp-user-l1::after,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-right-l1.is-leaving .nyp-user-l1::after {
+    opacity: 0 !important;
+    transition: opacity 0.085s ease-out 0s;
+  }
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-right-l1.is-entering .nyp-user-l1::after {
     opacity: 0 !important;
     transition: none !important;
   }
@@ -4338,9 +4450,10 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   /* 手机端窄屏零溢出与 GPU 保护（严守红线 #5，精简宽幅云海/大钮，保留核心窄九宫格框与胶囊） */
   .nyp-wrap.is-mobile-mode .nyp-l1-filter-btn { height: 25px; padding: 0 9px; font-size: 11.5px; }
   .nyp-wrap.is-mobile-mode .nyp-char-row { min-height: 86px; padding: 8px 9px; }
-  .nyp-wrap.is-mobile-mode .nyp-char-row::after { border-width: 20px 22px; }
-  .nyp-wrap.is-mobile-mode .nyp-char-row.is-gold-card::after,
-  .nyp-wrap.is-mobile-mode .nyp-char-row:hover::after { border-width: 24px 30px; }
+  .nyp-wrap.is-mobile-mode .nyp-char-row::after { border-width: 16px 18px; }
+  .nyp-wrap.is-mobile-mode .nyp-char-row.is-selected::after,
+  .nyp-wrap.is-mobile-mode .nyp-char-row:hover::after,
+  .nyp-wrap.is-mobile-mode .nyp-char-row:focus-visible::after { border-width: 26px 64px 22px 60px; }
   .nyp-wrap.is-mobile-mode .nyp-char-row .nyp-seal { width: 28px; height: 28px; margin: 0; padding: 0; font-size: 12.5px; }
   .nyp-wrap.is-mobile-mode .nyp-fortune-chev,
   .nyp-wrap.is-mobile-mode .nyp-user-sum-seal,
@@ -4354,7 +4467,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-mobile-mode .nyp-user-sum-lower { display: block; }
 
   @media (prefers-reduced-motion: reduce) {
-    .nyp-char-row, .nyp-char-row::after, .nyp-char-row-top, .nyp-char-row-foot, .nyp-char-foot-cta, .nyp-l1-filter-bar, .nyp-stage-bottom-cloud, .nyp-user-vname, .nyp-user-l1-summary, .nyp-user-l1-cta, .nyp-user-l1-badge-top, .nyp-layer-l1, .nyp-layer-l2, .nyp-left-l2-lower, .nyp-user-l2-tabs, .nyp-user-l2-body-wrap, .nyp-char-l2-meta, .nyp-char-l2-head-mark, .nyp-user-l2-meta, .nyp-head-art-layer, .nyp-drawer-backdrop, .nyp-char-art-img, .nyp-user-l1-img, .nyp-head-art-img, .nyp-circle-avatar-btn, .nyp-circle-avatar-img, .nyp-char-detail-view, .nyp-char-l2-head, .nyp-vision-panel, .nyp-sys-panel, .nyp-flip-morph-stage, .nyp-flip-morph-img, .nyp-flip-morph-unmasked, .nyp-flip-morph, .nyp-flip-morph-ring, .nyp-widget-submodal-card, .nyp-astro-orbit-spin, .nyp-astro-corona-group, .nyp-astro-star, .nyp-orbit-rune-spin, .nyp-orbit-star, .nyp-orbit-outer-breath, .nyp-orbit-inner-breath, .nyp-orbit-inner-tip, .nyp-orbit-crown-needle { transition: none !important; animation: none !important; }
+    .nyp-char-row, .nyp-char-row::after, .nyp-char-row-top, .nyp-char-row-foot, .nyp-char-foot-cta, .nyp-l1-filter-bar, .nyp-stage-bottom-cloud, .nyp-user-l1::after, .nyp-user-vname, .nyp-user-l1-summary, .nyp-user-l1-cta, .nyp-user-l1-badge-top, .nyp-layer-l1, .nyp-layer-l2, .nyp-left-l2-lower, .nyp-user-l2-tabs, .nyp-user-l2-body-wrap, .nyp-char-l2-meta, .nyp-char-l2-head-mark, .nyp-user-l2-meta, .nyp-head-art-layer, .nyp-drawer-backdrop, .nyp-char-art-img, .nyp-user-l1-img, .nyp-head-art-img, .nyp-circle-avatar-btn, .nyp-circle-avatar-img, .nyp-char-detail-view, .nyp-char-l2-head, .nyp-vision-panel, .nyp-sys-panel, .nyp-flip-morph-stage, .nyp-flip-morph-img, .nyp-flip-morph-unmasked, .nyp-flip-morph, .nyp-flip-morph-ring, .nyp-widget-submodal-card, .nyp-astro-orbit-spin, .nyp-astro-corona-group, .nyp-astro-star, .nyp-orbit-rune-spin, .nyp-orbit-star, .nyp-orbit-outer-breath, .nyp-orbit-inner-breath, .nyp-orbit-inner-tip, .nyp-orbit-crown-needle { transition: none !important; animation: none !important; }
     .nyp-char-art-img, .nyp-user-l1-img, .nyp-circle-avatar-img, .nyp-flip-morph-stage, .nyp-flip-morph-img { filter: none !important; }
   }
   `;

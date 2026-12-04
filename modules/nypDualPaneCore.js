@@ -2109,7 +2109,18 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       stickyWidgetId = String(rawWid || '').trim();
     }
 
-    leftPane.setAttribute('data-active-char', charKey);
+    const syncLeftL1SelectedRow = (nextCharKey) => {
+      if (!leftPane || !nextCharKey) return;
+      leftPane.setAttribute('data-active-char', nextCharKey);
+      leftPane.querySelectorAll('.nyp-char-row[data-char-key]').forEach((row) => {
+        const match = row.getAttribute('data-char-key') === nextCharKey;
+        row.classList.toggle('is-selected', match);
+        const seal = row.querySelector('.nyp-seal');
+        if (seal) seal.classList.toggle('is-gold-seal', match);
+      });
+    };
+
+    syncLeftL1SelectedRow(charKey);
     leftL2.querySelectorAll('.nyp-char-l2-head').forEach((head) => {
       const match = head.getAttribute('data-char-key') === charKey;
       head.classList.toggle('is-active', match);
@@ -2482,12 +2493,40 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       btn.classList.toggle('is-active', btn.getAttribute('data-l1-presence') === nextMode);
     });
     let visibleCount = 0;
-    leftPane?.querySelectorAll('.nyp-char-row[data-presence]').forEach((row) => {
+    let firstVisibleRow = null;
+    const allRows = Array.from(leftPane?.querySelectorAll('.nyp-char-row[data-presence]') || []);
+    allRows.forEach((row) => {
       const p = row.getAttribute('data-presence') || 'away';
       const show = nextMode === 'all' || p === nextMode;
       row.classList.toggle('is-presence-hidden', !show);
-      if (show) visibleCount += 1;
+      if (show) {
+        if (!firstVisibleRow) firstVisibleRow = row;
+        visibleCount += 1;
+      }
     });
+    const currentActiveKey = leftPane?.getAttribute('data-active-char') || '';
+    const currentSelectedRow =
+      allRows.find((r) => r.getAttribute('data-char-key') === currentActiveKey) ||
+      allRows.find((r) => r.classList.contains('is-selected')) ||
+      null;
+    if (firstVisibleRow && (!currentSelectedRow || currentSelectedRow.classList.contains('is-presence-hidden'))) {
+      const nextKey = firstVisibleRow.getAttribute('data-char-key') || '';
+      const nextName = firstVisibleRow.getAttribute('data-char-name') || '';
+      if (nextKey) {
+        leftPane?.setAttribute('data-active-char', nextKey);
+        allRows.forEach((row) => {
+          const match = row.getAttribute('data-char-key') === nextKey;
+          row.classList.toggle('is-selected', match);
+          const seal = row.querySelector('.nyp-seal');
+          if (seal) seal.classList.toggle('is-gold-seal', match);
+        });
+        if (leftL2 && leftL2.getAttribute('data-nyp-hydrated') === '1') {
+          activateCharNodes(nextKey, false);
+        } else {
+          callbacks.onCharActiveChange?.(nextName, nextKey, { charActivated: false, fromFilter: true });
+        }
+      }
+    }
     const emptyEl = leftPane?.querySelector('.nyp-l1-filter-empty');
     if (emptyEl) emptyEl.style.display = visibleCount === 0 ? '' : 'none';
     const leftScroll = leftPane?.querySelector('.nyp-left-l1-wrap');
