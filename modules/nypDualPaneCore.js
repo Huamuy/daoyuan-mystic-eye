@@ -1114,7 +1114,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     return 'center top';
   };
 
-  const isLeftRowFullPoster = () => false;
+  const isLeftRowFullPoster = (rowEl) => Boolean(rowEl?.closest?.('.nyp-left-l1-wrap[data-visible-chars="1"]'));
 
   const resolveLeftRowRightRadius = (rowEl) => {
     const fullPoster = isLeftRowFullPoster(rowEl);

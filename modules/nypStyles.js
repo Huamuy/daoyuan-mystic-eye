@@ -4109,18 +4109,15 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     text-shadow: 0 1px 4px rgba(24, 14, 4, 0.92);
   }
 
-  /* 人物卡双态独立 9-Slice 九宫格边框 + 松烟墨翠左护盾遮罩 + 少卡标准高度恒定锁死（贴顶排列防尺寸突变） */
+  /* 人物卡双态独立 9-Slice 九宫格边框 + 纯透明边缘羽化 + 1全栏/1/2/1/3/1/4弹性均分直至118px封底不再分割 */
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap {
     justify-content: flex-start !important;
   }
-  .nyp-wrap.is-desktop-mode .nyp-char-row,
-  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row,
-  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-row,
-  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="3"] .nyp-char-row {
-    flex: 0 0 auto;
+  .nyp-wrap.is-desktop-mode .nyp-char-row {
+    flex: 1 0 118px;
     min-height: 118px;
-    height: 118px;
-    max-height: 118px;
+    height: auto;
+    max-height: none;
     justify-content: space-between;
     gap: 0;
     border-color: transparent;
@@ -4129,8 +4126,26 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     background: #122320;
     box-shadow: 0 5px 16px rgba(0, 0, 0, 0.32);
   }
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row {
+    flex: 1 0 118px;
+    min-height: 118px;
+    height: auto;
+    max-height: none;
+    justify-content: flex-end;
+    gap: 6px;
+    padding: 14px 16px 12px 16px;
+  }
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-row,
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="3"] .nyp-char-row {
+    flex: 1 0 118px;
+    min-height: 118px;
+    height: auto;
+    max-height: none;
+    justify-content: flex-end;
+    gap: 6px;
+    padding: 12px 16px 10px 16px;
+  }
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap .nyp-char-art-box,
-  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-art-box,
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-art-box,
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="3"] .nyp-char-art-box {
     inset: 0 0 0 auto;
@@ -4143,6 +4158,18 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     filter: none;
     -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.42) 14%, #000 28%, #000 100%);
     mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.42) 14%, #000 28%, #000 100%);
+  }
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-art-box {
+    inset: 0;
+    left: 0;
+    right: 0;
+    top: 0;
+    bottom: 0;
+    width: 100%;
+    height: 100%;
+    filter: none;
+    -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 58%, rgba(0, 0, 0, 0.72) 76%, rgba(0, 0, 0, 0.22) 92%, transparent 100%);
+    mask-image: linear-gradient(180deg, #000 0%, #000 58%, rgba(0, 0, 0, 0.72) 76%, rgba(0, 0, 0, 0.22) 92%, transparent 100%);
   }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="left"] .nyp-flip-morph-feathered {
     -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.42) 14%, #000 28%, #000 100%);
@@ -4166,16 +4193,30 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     display: none !important;
     background: none !important;
   }
-  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row-top,
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row-top {
+    max-width: 100%;
+    gap: 5px;
+  }
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-row-top,
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="3"] .nyp-char-row-top {
     max-width: 68%;
-    gap: 4px;
+    gap: 5px;
   }
-  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row-name { font-size: 16px; }
-  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-c-quote,
-  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="3"] .nyp-c-quote { -webkit-line-clamp: 2; line-height: 1.44; }
-  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row.is-no-art .nyp-char-art-box,
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row-name { font-size: 16.5px; }
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-c-quote { -webkit-line-clamp: 3; line-height: 1.44; }
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="3"] .nyp-c-quote { -webkit-line-clamp: 2; line-height: 1.42; }
+  .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row.is-no-art .nyp-char-art-box {
+    inset: 0 0 32% 0;
+    left: 0;
+    right: 0;
+    width: 100%;
+    height: auto;
+    justify-content: center;
+    padding-right: 0;
+    background: radial-gradient(circle at 50% 48%, rgba(198, 174, 126, 0.16) 0%, rgba(90, 210, 186, 0.06) 38%, transparent 72%);
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-row.is-no-art .nyp-char-art-box,
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="3"] .nyp-char-row.is-no-art .nyp-char-art-box {
     inset: 0 0 0 auto;
@@ -4188,8 +4229,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     mask-image: none;
   }
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row.is-no-art .nyp-no-art-ornament {
-    width: 52px;
-    height: 52px;
+    width: 78px;
+    height: 78px;
   }
   /* 未选中态 charCardIdleFrame (1160×292，四角细回纹 44×38) 独立切片 */
   .nyp-char-row::after,
@@ -4678,14 +4719,11 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     background: transparent var(--nyp-l1-filter-active) center / 100% 100% no-repeat;
     color: #fff8e4;
   }
-  .nyp-wrap.is-mobile-mode .nyp-char-row,
-  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row,
-  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-row,
-  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="3"] .nyp-char-row {
-    flex: 0 0 auto;
-    height: 86px;
+  .nyp-wrap.is-mobile-mode .nyp-char-row {
+    flex: 1 0 86px;
     min-height: 86px;
-    max-height: 86px;
+    height: auto;
+    max-height: none;
     justify-content: space-between;
     padding: 7px 8px;
     background: #122320;
@@ -4693,13 +4731,31 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     border-radius: 8px;
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
   }
+  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row {
+    flex: 1 0 86px;
+    min-height: 86px;
+    height: auto;
+    max-height: none;
+    justify-content: flex-end;
+    gap: 5px;
+    padding: 10px 9px 9px;
+  }
+  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-row,
+  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="3"] .nyp-char-row {
+    flex: 1 0 86px;
+    min-height: 86px;
+    height: auto;
+    max-height: none;
+    justify-content: flex-end;
+    gap: 5px;
+    padding: 9px 8px;
+  }
   .nyp-wrap.is-mobile-mode .nyp-char-row:hover {
     transform: none;
     border-color: transparent;
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
   }
   .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap .nyp-char-art-box,
-  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-art-box,
   .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-art-box,
   .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="3"] .nyp-char-art-box {
     inset: 0 0 0 auto;
@@ -4712,6 +4768,18 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     filter: none;
     -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.42) 14%, #000 28%, #000 100%);
     mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.42) 14%, #000 28%, #000 100%);
+  }
+  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-art-box {
+    inset: 0;
+    left: 0;
+    right: 0;
+    top: 0;
+    bottom: 0;
+    width: 100%;
+    height: 100%;
+    filter: none;
+    -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 62%, rgba(0, 0, 0, 0.72) 80%, rgba(0, 0, 0, 0.24) 94%, transparent 100%);
+    mask-image: linear-gradient(180deg, #000 0%, #000 62%, rgba(0, 0, 0, 0.72) 80%, rgba(0, 0, 0, 0.24) 94%, transparent 100%);
   }
   .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap .nyp-char-art-img,
   .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-art-img,
@@ -4734,11 +4802,15 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-mobile-mode .nyp-char-role {
     text-shadow: 0 1px 4px rgba(4, 10, 9, 0.96), 0 0 7px rgba(6, 14, 12, 0.78);
   }
-  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap .nyp-char-row-top,
-  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row-top {
+  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap .nyp-char-row-top {
     max-width: 78%;
     padding-right: 4px;
     margin-bottom: 0;
+  }
+  .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row-top {
+    max-width: 100%;
+    padding-right: 0;
+    margin-bottom: 2px;
   }
   .nyp-wrap.is-mobile-mode .nyp-char-role {
     flex: 1 1 auto;
@@ -4748,20 +4820,23 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     white-space: nowrap;
   }
   .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-foot-meta {
-    display: none;
+    display: inline-block;
   }
   .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row.is-no-art .nyp-char-art-box {
-    inset: 0 0 0 auto;
-    width: 42%;
-    height: 100%;
-    justify-content: flex-end;
-    padding-right: 10px;
+    inset: 0 0 30% 0;
+    left: 0;
+    right: 0;
+    width: 100%;
+    height: auto;
+    justify-content: center;
+    padding-right: 0;
+    background: radial-gradient(circle at 50% 48%, rgba(198, 174, 126, 0.16) 0%, rgba(90, 210, 186, 0.06) 38%, transparent 72%);
     -webkit-mask-image: none;
     mask-image: none;
   }
   .nyp-wrap.is-mobile-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-row.is-no-art .nyp-no-art-ornament {
-    width: 44px;
-    height: 44px;
+    width: 68px;
+    height: 68px;
   }
   .nyp-wrap.is-mobile-mode .nyp-char-row::after {
     border-width: 14px 16px;
