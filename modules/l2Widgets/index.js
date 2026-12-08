@@ -27,8 +27,8 @@ export const L2_WIDGET_LAZY_MANIFEST = [
     "bundledLocal": true,
     "localChunkPath": "modules/l2Widgets/tianming-zaohua-tai.js",
     "remoteFile": "tianming-zaohua-tai.js",
-    "sha256": "0f83ad3e9811d0e4f8c16542948b7e639c2bfc6c6525bc85b4424f0cf374588a",
-    "byteLength": 102709
+    "sha256": "fd95689a85ac76298eca4bd4cf7b147c24ede89a78702cc9709dcdfa1dd86b42",
+    "byteLength": 110877
   },
   {
     "id": "xiuzhen-chat-group",

@@ -1975,6 +1975,9 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-user-l2-widget-stage.has-active-widget {
     display: flex;
   }
+  .nyp-wrap.is-desktop-mode .nyp-user-l2-widget-stage.has-active-widget {
+    padding-top: 3px;
+  }
   .nyp-user-l2-widget-slot {
     display: none;
     min-width: 0;

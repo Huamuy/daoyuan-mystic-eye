@@ -1190,7 +1190,7 @@ function openFortunePickerModal(bridge, state, slotId, rerender) {
         ]
           .map(
             (f) =>
-              `<button type="button" class="dyw-tmzh-btn ${activeFilter === f.key ? 'dyw-tmzh-btn-primary' : 'dyw-tmzh-btn-ghost'}" data-tmzh-filter="${f.key}">${escapeHtml(f.label)}</button>`
+              `<button type="button" class="dyw-tmzh-chip-btn${activeFilter === f.key ? ' is-active' : ''}" data-tmzh-filter="${f.key}">${escapeHtml(f.label)}</button>`
           )
           .join('');
 
@@ -1205,6 +1205,12 @@ function openFortunePickerModal(bridge, state, slotId, rerender) {
                       : c.canon.category === 'ero'
                         ? '合欢绯烟'
                         : '凡道清灵';
+                  const poolCls =
+                    c.canon.category === 'true'
+                      ? 'is-pool-true'
+                      : c.canon.category === 'ero'
+                        ? 'is-pool-ero'
+                        : 'is-pool-normal';
                   const roleTag = c.effectRole === 'system' ? '活体系统统御' : '本命神通具化';
                   const lvTag = c.fateLv > 0 ? ` · 强化+${c.fateLv}` : '';
                   const busyOther = c.equippedSlotId && c.equippedSlotId !== slotId;
@@ -1214,17 +1220,19 @@ function openFortunePickerModal(bridge, state, slotId, rerender) {
                     : busyOther
                       ? '调入此阵'
                       : c.isExternallySuppressed
-                        ? '已受外部压制'
+                        ? '受外部压制'
                         : '借调入阵';
                   const disabledAttr = sameSlot || c.isExternallySuppressed ? 'disabled' : '';
+                  const isPrimaryAct = !sameSlot && !c.isExternallySuppressed;
                   return `<div class="dyw-tmzh-picker-item">
                     <div class="dyw-tmzh-picker-top">
                       <span class="dyw-tmzh-picker-title">${escapeHtml(c.name)}</span>
-                      <span class="dyw-tmzh-picker-badge">${escapeHtml(poolTag)} · ${escapeHtml(roleTag)}${escapeHtml(lvTag)}</span>
+                      <span class="dyw-tmzh-picker-badge ${poolCls}">${escapeHtml(poolTag)}</span>
                     </div>
+                    <div class="dyw-tmzh-picker-sub">${escapeHtml(roleTag)}${escapeHtml(lvTag)}</div>
                     <div class="dyw-tmzh-item-desc">${escapeHtml(c.effectText || '主角已拥有的正统气运')}</div>
                     <div class="dyw-tmzh-action-row">
-                      <button type="button" class="dyw-tmzh-btn ${sameSlot ? 'dyw-tmzh-btn-ghost' : 'dyw-tmzh-btn-primary'}" data-tmzh-pick="${escapeHtml(c.name)}" ${disabledAttr}>${escapeHtml(btnLabel)}</button>
+                      <button type="button" class="dyw-tmzh-btn ${isPrimaryAct ? 'dyw-tmzh-btn-primary' : 'dyw-tmzh-btn-ghost'}" data-tmzh-pick="${escapeHtml(c.name)}" ${disabledAttr}>${escapeHtml(btnLabel)}</button>
                     </div>
                   </div>`;
                 })
@@ -1314,10 +1322,10 @@ function openChronicleModal(bridge, state, derived, rerender) {
     render: (modalBodyEl) => {
       const rows = ACT_CHRONICLES.map((item) => {
         const reached = derived.derivedAct >= item.act;
-        return `<div class="dyw-tmzh-picker-item">
+        return `<div class="dyw-tmzh-picker-item${reached ? ' is-reached' : ''}">
           <div class="dyw-tmzh-picker-top">
             <span class="dyw-tmzh-picker-title">${escapeHtml(item.title)}</span>
-            <span class="dyw-tmzh-picker-badge">${reached ? '已达成' : '待启封'}</span>
+            <span class="dyw-tmzh-picker-badge ${reached ? 'is-pool-normal' : 'is-pool-gold'}">${reached ? '已达成' : '待启封'}</span>
           </div>
           <div class="dyw-tmzh-item-desc">条件：${escapeHtml(item.requirement)}</div>
           <div class="dyw-tmzh-item-desc">造化：${escapeHtml(item.reward)}</div>
@@ -1329,11 +1337,11 @@ function openChronicleModal(bridge, state, derived, rerender) {
           ? `<div class="dyw-tmzh-picker-item">
               <div class="dyw-tmzh-picker-title">外观幻化锁定（已解锁形态自由切换）</div>
               <div class="dyw-tmzh-action-row">
-                <button type="button" class="dyw-tmzh-btn ${!state.transmogLockedForm ? 'dyw-tmzh-btn-primary' : 'dyw-tmzh-btn-ghost'}" data-tmzh-transmog="">跟随权重自动判定</button>
+                <button type="button" class="dyw-tmzh-chip-btn${!state.transmogLockedForm ? ' is-active' : ''}" data-tmzh-transmog="">跟随权重自动</button>
                 ${derived.unlockedForms
                   .map(
                     (fId) =>
-                      `<button type="button" class="dyw-tmzh-btn ${state.transmogLockedForm === fId ? 'dyw-tmzh-btn-primary' : 'dyw-tmzh-btn-ghost'}" data-tmzh-transmog="${fId}">${escapeHtml(FORM_META[fId]?.name || fId)}</button>`
+                      `<button type="button" class="dyw-tmzh-chip-btn${state.transmogLockedForm === fId ? ' is-active' : ''}" data-tmzh-transmog="${fId}">${escapeHtml(FORM_META[fId]?.short || FORM_META[fId]?.name || fId)}</button>`
                   )
                   .join('')}
               </div>
@@ -1423,31 +1431,36 @@ function renderFateCabinHtml(bridge) {
       console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] getFateState failed:', err);
     }
   }
-  const diffLabel = String(fateState?.difficultyLabel || '普通').trim();
+  const diffLabel = String(fateState?.difficulty || fateState?.difficultyLabel || '普通').trim();
   const availDraws = Math.max(0, Number(fateState?.availableBreakthroughDraws || 0));
   const pendingSealsCount = Array.isArray(fateState?.pendingSeals) ? fateState.pendingSeals.length : 0;
-  const maxTier = Math.max(0, Number(fateState?.maxAchievedTier || 0));
   const canOpen = typeof bridge?.openFateWorkbench === 'function';
+  const fullSubText =
+    availDraws > 0
+      ? `天道·${diffLabel} · 破境余 ${availDraws} 次 · 气运强化`
+      : `天道·${diffLabel} · 破境抽命 / 气运强化`;
+  const compactSubText =
+    availDraws > 0 ? `天道·${diffLabel} · 余 ${availDraws} 次` : `天道·${diffLabel} · 强化`;
 
-  return `<div class="dyw-tmzh-card dyw-tmzh-fate-cabin" data-tmzh-fate-cabin="1">
-    <div class="dyw-tmzh-sec-head">
-      <span class="dyw-tmzh-sec-title">✦ 天命造化台 · 命格枢机</span>
-      <span class="dyw-tmzh-sec-sub">难度：${escapeHtml(diffLabel)} · 破境阶位 ${maxTier}</span>
-    </div>
-    <div class="dyw-tmzh-fate-meta">
-      <span class="dyw-tmzh-fate-chip ${availDraws > 0 ? 'is-alert' : ''}">破境待抽 <strong>${availDraws}</strong></span>
-      <span class="dyw-tmzh-fate-chip ${pendingSealsCount > 0 ? 'is-alert' : ''}">红鸾心印 <strong>${pendingSealsCount > 0 ? `待刻${pendingSealsCount}` : '已清'}</strong></span>
-    </div>
-    <div class="dyw-tmzh-action-row dyw-tmzh-fate-actions">
-      <button type="button" class="dyw-tmzh-btn ${availDraws > 0 ? 'dyw-tmzh-btn-primary' : 'dyw-tmzh-btn-ghost'}" data-tmzh-fate-open="draw" ${canOpen ? '' : 'disabled'}>破境抽命${availDraws > 0 ? ` (${availDraws})` : ''}</button>
-      <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-ghost" data-tmzh-fate-open="strengthen" ${canOpen ? '' : 'disabled'}>气运强化炉</button>
-      <button type="button" class="dyw-tmzh-btn ${pendingSealsCount > 0 ? 'dyw-tmzh-btn-primary' : 'dyw-tmzh-btn-ghost'}" data-tmzh-fate-open="heart-seal" ${canOpen ? '' : 'disabled'}>红鸾心印${pendingSealsCount > 0 ? ` (${pendingSealsCount})` : ''}</button>
+  return `<div class="nyp-fate-strip${pendingSealsCount > 0 ? ' has-pending-seal' : ''}" data-tmzh-fate-cabin="1">
+    <div class="nyp-fate-strip-ops">
+      <button type="button" class="nyp-fate-open-btn" data-fate-open="draw" ${canOpen ? '' : 'disabled'} title="打开天命造化台（原卡天道难度 / 破境抽命 / 气运强化 / 红鸾心印）">
+        <span class="nyp-fate-btn-main">✦ 天命造化台</span>
+        <span class="nyp-fate-btn-sub is-full-sub">${escapeHtml(fullSubText)}</span>
+        <span class="nyp-fate-btn-sub is-compact-sub">${escapeHtml(compactSubText)}</span>
+      </button>
+      ${
+        pendingSealsCount > 0
+          ? `<button type="button" class="nyp-fate-open-btn is-seal" data-fate-open="heart-seal" ${canOpen ? '' : 'disabled'} title="启封待结道侣红鸾心印（专池抽命 / 免祭强化）">♡ 红鸾心印 (${pendingSealsCount})</button>`
+          : ''
+      }
     </div>
   </div>`;
 }
 
 function renderUserSideView(rootEl, bridge, state, derived, rerender) {
   const activeMeta = derived.isCondensed ? derived.formInfo : DORMANT_FORM_META;
+  const formToneKey = derived.isCondensed ? derived.displayForm : 'dormant';
   const accentVars = `--tmzh-accent:${activeMeta.accent};--tmzh-accent-soft:${activeMeta.softBg};--tmzh-accent-border:${activeMeta.border};`;
   const actMeta = ACT_CHRONICLES[derived.derivedAct] || ACT_CHRONICLES[0];
   const realmDisplay = derived.isCondensed ? derived.lingxiRealm.realmText : '残晷灵胎 · 识海栖魂（凡人 DC:0）';
@@ -1495,7 +1508,7 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender) {
             ? `<button type="button" class="dyw-tmzh-btn ${canEnhance ? 'dyw-tmzh-btn-primary' : 'dyw-tmzh-btn-ghost'}" data-tmzh-enhance="${s.spec.slotId}" title="需灵韵${nextTier.essenceCost} / ${nextTier.minRealmLabel} / 灵石当量${nextTier.minStones}(不扣除)">温养+${nextTier.nextLv}</button>`
             : `<button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-ghost" disabled>圆满+5</button>`);
 
-      return `<div class="dyw-tmzh-slot ${locked ? 'is-locked' : ''} ${s.status === 'suppressed' ? 'is-suppressed' : ''}">
+      return `<div class="dyw-tmzh-slot ${locked ? 'is-locked' : eq ? 'is-equipped' : ''} ${s.status === 'suppressed' ? 'is-suppressed' : ''}">
         <div class="dyw-tmzh-slot-head">
           <span class="dyw-tmzh-slot-name">${escapeHtml(s.spec.short)}阵眼</span>
           <span class="dyw-tmzh-slot-lv">+${s.slotRec.enhanceLevel}</span>
@@ -1524,22 +1537,22 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender) {
   }).join('');
 
   const retreatBtnHtml = derived.isDormant
-    ? `<button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-ghost" data-tmzh-retreat="1">收回识海名录</button>`
+    ? `<button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-ghost" data-tmzh-retreat="1">收回名录</button>`
     : '';
   const viewCharBtnHtml = derived.isCondensed
-    ? `<button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-ghost" data-tmzh-jump-lingxi="1">瞻仰灵汐详览</button>`
+    ? `<button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-ghost" data-tmzh-jump-lingxi="1">灵汐详览</button>`
     : '';
 
-  rootEl.innerHTML = `<div class="dyw-tmzh" style="${accentVars}" data-tmzh-side="user" data-tmzh-act="${derived.derivedAct}" data-tmzh-form="${derived.isCondensed ? derived.displayForm : 'dormant'}">
+  rootEl.innerHTML = `<div class="dyw-tmzh" style="${accentVars}" data-tmzh-side="user" data-tmzh-act="${derived.derivedAct}" data-tmzh-form="${formToneKey}">
     ${renderFateCabinHtml(bridge)}
 
     <div class="dyw-tmzh-card dyw-tmzh-hero">
       <div class="dyw-tmzh-hero-top">
-        <div class="dyw-tmzh-emblem-box">${renderFormEmblemSvg(derived.displayForm, 34)}</div>
+        <div class="dyw-tmzh-emblem-box is-form-${formToneKey}">${renderFormEmblemSvg(derived.displayForm, 30)}</div>
         <div class="dyw-tmzh-hero-meta">
           <div class="dyw-tmzh-title-row">
             <span class="dyw-tmzh-name">${escapeHtml(heroTitleText)}</span>
-            <span class="dyw-tmzh-form-tag">${escapeHtml(formTagText)}</span>
+            <span class="dyw-tmzh-form-tag is-form-${formToneKey}">${escapeHtml(formTagText)}</span>
           </div>
           <div class="dyw-tmzh-epigraph">「${escapeHtml(activeMeta.epigraph)}」</div>
           <div class="dyw-tmzh-realm-line">${escapeHtml(realmDisplay)} · ${escapeHtml(actMeta.title)}</div>
@@ -1572,7 +1585,7 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender) {
       </div>
 
       <div class="dyw-tmzh-action-row">
-        <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-primary" data-tmzh-quick-equip="1">${derived.isCondensed ? '继续择运入阵' : '择运凝躯 · 激活灵汐'}</button>
+        <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-primary" data-tmzh-quick-equip="1">${derived.isCondensed ? '继续择运' : '择运凝躯'}</button>
         <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-ghost" data-tmzh-chronicle="1">五幕绘卷 / 幻化</button>
         <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-ghost" data-tmzh-toggle-yujian="1">玉简同步：${state.syncYujianEnabled ? '开' : '关'}</button>
         ${viewCharBtnHtml}
@@ -1614,10 +1627,11 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender) {
     </div>
   </div>`;
 
-  // 绑定首舱天命造化台快捷按钮
-  rootEl.querySelectorAll('[data-tmzh-fate-open]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const tabKey = btn.getAttribute('data-tmzh-fate-open') || 'draw';
+  // 绑定首舱原版天命造化台八角贴图入口按钮（stopPropagation 杜绝外层宿主委托双重唤起）
+  rootEl.querySelectorAll('[data-fate-open]').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const tabKey = btn.getAttribute('data-fate-open') || 'draw';
       if (typeof bridge?.openFateWorkbench === 'function') {
         bridge.openFateWorkbench(tabKey);
       }
@@ -1831,14 +1845,15 @@ function renderCharSideView(rootEl, bridge, state, derived) {
           )
           .join('');
 
-  rootEl.innerHTML = `<div class="dyw-tmzh" style="${accentVars}" data-tmzh-side="char" data-tmzh-form="${derived.isCondensed ? derived.displayForm : 'dormant'}">
+  const formToneKey = derived.isCondensed ? derived.displayForm : 'dormant';
+  rootEl.innerHTML = `<div class="dyw-tmzh" style="${accentVars}" data-tmzh-side="char" data-tmzh-form="${formToneKey}">
     <div class="dyw-tmzh-card dyw-tmzh-hero">
       <div class="dyw-tmzh-hero-top">
-        <div class="dyw-tmzh-emblem-box">${renderFormEmblemSvg(derived.displayForm, 34)}</div>
+        <div class="dyw-tmzh-emblem-box is-form-${formToneKey}">${renderFormEmblemSvg(derived.displayForm, 30)}</div>
         <div class="dyw-tmzh-hero-meta">
           <div class="dyw-tmzh-title-row">
             <span class="dyw-tmzh-name">灵汐 · ${escapeHtml(activeMeta.name)}</span>
-            <span class="dyw-tmzh-form-tag">本命器灵 · ${escapeHtml(activeMeta.honorific)}</span>
+            <span class="dyw-tmzh-form-tag is-form-${formToneKey}">本命器灵 · ${escapeHtml(activeMeta.honorific)}</span>
           </div>
           <div class="dyw-tmzh-epigraph">「${escapeHtml(activeMeta.epigraph)}」</div>
           <div class="dyw-tmzh-realm-line">${escapeHtml(derived.lingxiRealm.realmText)} · 战力 ${derived.combatPower} · 双修 ×${derived.dualCultivationRate.toFixed(2)}</div>
@@ -1846,7 +1861,7 @@ function renderCharSideView(rootEl, bridge, state, derived) {
       </div>
       <div class="dyw-tmzh-assist-bar">${escapeHtml(derived.assistLabel)}</div>
       <div class="dyw-tmzh-action-row">
-        <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-primary" data-tmzh-back-user="1">返回寸阴灵阙配装</button>
+        <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-primary" data-tmzh-back-user="1">返回灵阙配装</button>
       </div>
     </div>
 
@@ -1909,7 +1924,7 @@ export default {
   width: 100%;
   max-width: 100%;
   overflow-x: hidden;
-  color: var(--nyp-ink, #ece6d8);
+  color: var(--nyp-ink, #EEF2EC);
   font-size: 13px;
   line-height: 1.5;
   display: flex;
@@ -1918,40 +1933,57 @@ export default {
 }
 .dyw-tmzh *,
 .dyw-tmzh *::before,
-.dyw-tmzh *::after {
+.dyw-tmzh *::after,
+.dyw-tmzh-modal-body *,
+.dyw-tmzh-modal-body *::before,
+.dyw-tmzh-modal-body *::after {
   box-sizing: border-box;
+}
+/* 1:1 承接宿主原版 .nyp-fate-strip 八角切图入口条，仅消除额外下边距避免与 flex gap 叠加 */
+.dyw-tmzh > .nyp-fate-strip {
+  margin-bottom: 0;
 }
 .dyw-tmzh-card {
   width: 100%;
   min-width: 0;
   border-radius: 10px;
-  border: 1px solid rgba(212, 175, 106, 0.28);
-  background: rgba(15, 22, 24, 0.88);
+  border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.3));
+  background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-bg1, #0b1816) 90%, transparent), color-mix(in srgb, var(--nyp-bg2, #07100f) 94%, transparent));
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 .dyw-tmzh-hero {
-  border-color: var(--tmzh-accent-border, rgba(212, 175, 106, 0.42));
-  background: linear-gradient(155deg, rgba(20, 29, 32, 0.96), rgba(12, 17, 20, 0.94));
+  border-color: color-mix(in srgb, var(--nyp-accent, #E2C285) 52%, transparent);
 }
+/* 紧凑首幅横幅：与 daoBodyCardBg (~4:1) 纵横比自然契合，绝不拉伸套在多行大卡外框 */
 .dyw-tmzh-hero-top {
   display: flex;
   align-items: center;
   gap: 10px;
   min-width: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--nyp-bg1, #0d1d1b) 72%, transparent) var(--nyp-img-daobody) center / 100% 100% no-repeat;
 }
+/* 1:1 正方双线方印底座（--nyp-img-seal-gold / crimson / violet） */
 .dyw-tmzh-emblem-box {
   width: 44px;
   height: 44px;
   flex: 0 0 44px;
-  border-radius: 10px;
-  border: 1px solid var(--tmzh-accent-border, rgba(212, 175, 106, 0.45));
-  background: var(--tmzh-accent-soft, rgba(76, 201, 166, 0.14));
+  border: none;
+  border-radius: 6px;
+  background: transparent var(--nyp-img-seal-gold) center / 100% 100% no-repeat;
   display: flex;
   align-items: center;
   justify-content: center;
+}
+.dyw-tmzh-emblem-box.is-form-feiyan {
+  background: transparent var(--nyp-img-seal-crimson) center / 100% 100% no-repeat;
+}
+.dyw-tmzh-emblem-box.is-form-taichu {
+  background: transparent var(--nyp-img-seal-violet) center / 100% 100% no-repeat;
 }
 .dyw-tmzh-emblem-svg {
   display: block;
@@ -1970,25 +2002,53 @@ export default {
   gap: 6px;
 }
 .dyw-tmzh-name {
-  font-size: 15px;
+  font-family: "Noto Serif SC", "Songti SC", serif;
+  font-size: 14.5px;
   font-weight: 700;
-  color: #f6ebd4;
+  color: var(--nyp-gold, #F6E3B4);
   letter-spacing: 0.04em;
+  text-shadow: 0 1px 4px rgba(4, 10, 9, 0.85);
 }
+/* 单行晶石/鎏金尊号角标（--nyp-img-bonus-pill / pill-jade / pill-violet & 绯红晶石） */
 .dyw-tmzh-form-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-size: 12px;
   font-weight: 600;
-  padding: 1px 7px;
-  border-radius: 5px;
-  border: 1px solid var(--tmzh-accent-border, rgba(212, 175, 106, 0.5));
-  background: var(--tmzh-accent-soft, rgba(76, 201, 166, 0.16));
-  color: var(--tmzh-accent, #4cc9a6);
+  line-height: 1.25;
+  padding: 2px 13px;
+  border-radius: 999px;
+  border: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: transparent var(--nyp-img-bonus-pill) center / 100% 100% no-repeat;
+  color: #F6E3B4;
+  text-shadow: 0 1px 2px rgba(4, 10, 9, 0.88);
+}
+.dyw-tmzh-form-tag.is-form-qingling {
+  padding: 2px 10px;
+  background: transparent var(--nyp-img-pill-jade) center / 100% 100% no-repeat;
+  color: #DDFBF4;
+}
+.dyw-tmzh-form-tag.is-form-taichu {
+  padding: 2px 10px;
+  background: transparent var(--nyp-img-pill-violet) center / 100% 100% no-repeat;
+  color: #EFE6FF;
+}
+.dyw-tmzh-form-tag.is-form-feiyan {
+  padding: 2px 10px;
+  background: rgba(217, 107, 134, 0.22);
+  border: 1px solid rgba(217, 107, 134, 0.58);
+  color: #FFE2EB;
 }
 .dyw-tmzh-realm-line {
   font-size: 12px;
-  color: #cfc5b1;
+  color: var(--nyp-ink-2, #B7C8C4);
   word-break: break-word;
+  font-variant-numeric: tabular-nums;
 }
+/* 扁平紧凑 3 指标格：严格限定套用 --nyp-img-dc-normal */
 .dyw-tmzh-kpi-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1996,31 +2056,33 @@ export default {
 }
 .dyw-tmzh-kpi {
   min-width: 0;
-  border-radius: 8px;
-  border: 1px solid rgba(212, 175, 106, 0.22);
-  background: rgba(10, 14, 16, 0.72);
-  padding: 6px 8px;
+  border-radius: 7px;
+  border: none;
+  background: transparent var(--nyp-img-dc-normal) center / 100% 100% no-repeat;
+  padding: 6px 9px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 .dyw-tmzh-kpi-label {
   font-size: 12px;
-  color: #a9a293;
+  color: var(--nyp-ink-2, #B7C8C4);
 }
 .dyw-tmzh-kpi-val {
   font-size: 14px;
   font-weight: 700;
-  color: #f3dfad;
+  color: var(--nyp-gold, #F6E3B4);
+  font-variant-numeric: tabular-nums;
   word-break: break-word;
 }
+/* 扁平单条辅佐加成横条：套用 --nyp-img-sub-strip */
 .dyw-tmzh-assist-bar {
   font-size: 12px;
-  color: #ddd4c2;
-  padding: 6px 8px;
-  border-radius: 7px;
-  border: 1px solid rgba(212, 175, 106, 0.24);
-  background: rgba(212, 175, 106, 0.08);
+  color: var(--nyp-ink, #EEF2EC);
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: none;
+  background: transparent var(--nyp-img-sub-strip) center / 100% 100% no-repeat;
   word-break: break-word;
 }
 .dyw-tmzh-action-row {
@@ -2031,42 +2093,84 @@ export default {
 }
 .dyw-tmzh-btn {
   appearance: none;
-  border: 1px solid rgba(212, 175, 106, 0.36);
-  background: rgba(29, 39, 42, 0.9);
-  color: #f2e7cf;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid color-mix(in srgb, var(--nyp-accent, #E2C285) 34%, transparent);
+  background: color-mix(in srgb, var(--nyp-bg1, #0d1b19) 82%, transparent);
+  color: var(--nyp-ink, #EEF2EC);
   font-size: 12px;
   font-weight: 600;
-  line-height: 1.3;
-  padding: 6px 10px;
-  border-radius: 7px;
-  cursor: pointer;
+  line-height: 1.2;
+  padding: 0 11px;
+  height: 32px;
   min-height: 32px;
-  transition: opacity 0.15s ease, transform 0.12s ease;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+  transition: filter 150ms ease-out, transform 120ms ease-out, border-color 150ms ease-out;
 }
-.dyw-tmzh-btn:hover {
-  opacity: 0.92;
+.dyw-tmzh-btn:hover:not(:disabled) {
+  filter: brightness(1.1);
+  border-color: color-mix(in srgb, var(--nyp-accent, #E2C285) 68%, transparent);
 }
-.dyw-tmzh-btn:active {
-  transform: scale(0.98);
+.dyw-tmzh-btn:active:not(:disabled) {
+  transform: scale(0.985);
 }
 .dyw-tmzh-btn:disabled {
-  opacity: 0.45;
+  opacity: 0.44;
   cursor: not-allowed;
 }
+/* 紧凑八角鎏金主操作按钮：严守单行不换行 + 固定高度区间 (30px~36px)，严防斜边拉伸变形 */
 .dyw-tmzh-btn-primary {
-  border-color: var(--tmzh-accent-border, rgba(226, 188, 107, 0.65));
-  background: rgba(188, 142, 62, 0.28);
-  color: #fff2cf;
-}
-.dyw-tmzh-btn-rose {
-  border-color: rgba(232, 111, 152, 0.58);
-  background: rgba(232, 111, 152, 0.22);
-  color: #ffdce8;
+  border: none;
+  background: transparent var(--nyp-img-fate-compact) center / 100% 100% no-repeat;
+  font-family: "Noto Serif SC", "Songti SC", serif;
+  color: #F6E3B4;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  height: 34px;
+  min-height: 32px;
+  max-height: 36px;
+  padding: 0 14px;
+  white-space: nowrap;
+  text-shadow: 0 1px 3px rgba(4, 10, 9, 0.92);
 }
 .dyw-tmzh-btn-ghost {
-  border-color: rgba(180, 175, 162, 0.28);
-  background: rgba(16, 22, 24, 0.72);
-  color: #cfc8b8;
+  border-color: color-mix(in srgb, var(--nyp-accent, #E2C285) 30%, transparent);
+  background: color-mix(in srgb, var(--nyp-bg2, #081210) 78%, transparent);
+  color: var(--nyp-ink-2, #C4D6D2);
+}
+.dyw-tmzh-chip-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--nyp-accent, #E2C285) 30%, transparent);
+  background: color-mix(in srgb, var(--nyp-bg2, #081210) 80%, transparent);
+  color: var(--nyp-ink-2, #B7C8C4);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: border-color 150ms ease-out, color 150ms ease-out, background 150ms ease-out;
+}
+.dyw-tmzh-chip-btn:hover {
+  border-color: color-mix(in srgb, var(--nyp-accent, #E2C285) 62%, transparent);
+  color: var(--nyp-ink, #EEF2EC);
+}
+.dyw-tmzh-chip-btn.is-active {
+  border-color: var(--nyp-gold, #E2C285);
+  background: color-mix(in srgb, var(--nyp-accent, #E2C285) 18%, var(--nyp-bg1, #0b1816));
+  color: var(--nyp-gold, #F6E3B4);
+  font-weight: 700;
 }
 .dyw-tmzh-sec-head {
   display: flex;
@@ -2076,14 +2180,18 @@ export default {
   flex-wrap: wrap;
 }
 .dyw-tmzh-sec-title {
+  font-family: "Noto Serif SC", "Songti SC", serif;
   font-size: 13px;
   font-weight: 700;
-  color: #e9d7b0;
+  color: var(--nyp-gold, #F6E3B4);
+  letter-spacing: 0.03em;
 }
 .dyw-tmzh-sec-sub {
   font-size: 12px;
-  color: #a9a293;
+  color: var(--nyp-muted, #9EB5B0);
+  font-variant-numeric: tabular-nums;
 }
+/* 扁平紧凑 3 权重格：严格限定套用 --nyp-img-dc-normal / --nyp-img-dc-max */
 .dyw-tmzh-weights-bar {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2092,18 +2200,28 @@ export default {
 .dyw-tmzh-weight-chip {
   min-width: 0;
   border-radius: 7px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(10, 15, 18, 0.75);
-  padding: 5px 7px;
+  border: none;
+  background: transparent var(--nyp-img-dc-normal) center / 100% 100% no-repeat;
+  padding: 6px 8px;
   font-size: 12px;
+  color: var(--nyp-ink-2, #B7C8C4);
+  font-variant-numeric: tabular-nums;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
+}
+.dyw-tmzh-weight-chip strong {
+  color: var(--nyp-ink, #EEF2EC);
+  font-size: 13px;
 }
 .dyw-tmzh-weight-chip.is-active {
-  border-color: var(--tmzh-accent-border, rgba(226, 188, 107, 0.65));
-  background: var(--tmzh-accent-soft, rgba(226, 188, 107, 0.14));
+  background: transparent var(--nyp-img-dc-max) center / 100% 100% no-repeat;
+  color: #F6E3B4;
 }
+.dyw-tmzh-weight-chip.is-active strong {
+  color: #FFF4D4;
+}
+/* 4+2 天道阵眼多行大卡：严禁拉伸扁平位图切图，采用主题通透墨玉底 + 1px 细金描边 */
 .dyw-tmzh-slot-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2113,20 +2231,25 @@ export default {
 }
 .dyw-tmzh-slot {
   min-width: 0;
-  border-radius: 9px;
-  border: 1px solid rgba(212, 175, 106, 0.26);
-  background: rgba(11, 16, 19, 0.86);
-  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--nyp-accent, #E2C285) 28%, transparent);
+  background: color-mix(in srgb, var(--nyp-bg2, #081311) 82%, transparent);
+  padding: 8px 9px;
   display: flex;
   flex-direction: column;
   gap: 5px;
+}
+.dyw-tmzh-slot.is-equipped {
+  border-color: color-mix(in srgb, var(--nyp-accent, #E2C285) 64%, transparent);
+  background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-accent, #E2C285) 9%, var(--nyp-bg1, #0c1a18)), color-mix(in srgb, var(--nyp-bg2, #071110) 90%, transparent));
+  box-shadow: inset 0 0 12px color-mix(in srgb, var(--nyp-accent, #E2C285) 12%, transparent);
 }
 .dyw-tmzh-slot.is-locked {
   opacity: 0.6;
   border-style: dashed;
 }
 .dyw-tmzh-slot.is-suppressed {
-  border-color: rgba(217, 92, 92, 0.5);
+  border-color: rgba(217, 92, 92, 0.56);
 }
 .dyw-tmzh-slot-head {
   display: flex;
@@ -2136,31 +2259,42 @@ export default {
   min-width: 0;
 }
 .dyw-tmzh-slot-name {
-  font-size: 12px;
+  font-family: "Noto Serif SC", "Songti SC", serif;
+  font-size: 12.5px;
   font-weight: 700;
-  color: #dfd0b0;
+  color: var(--nyp-gold, #E9D7B0);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .dyw-tmzh-slot-lv {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-size: 12px;
-  color: #e2bc6b;
+  font-weight: 700;
+  line-height: 1.2;
+  padding: 1px 10px;
+  border-radius: 999px;
+  background: transparent var(--nyp-img-bonus-pill) center / 100% 100% no-repeat;
+  color: #F6E3B4;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   flex: 0 0 auto;
 }
 .dyw-tmzh-slot-fortune {
   font-size: 13px;
   font-weight: 700;
-  color: #f6eedc;
+  color: var(--nyp-ink, #F6EEDC);
   word-break: break-word;
 }
 .dyw-tmzh-slot-fortune.is-empty {
-  color: #8f8b80;
+  color: var(--nyp-muted, #8FA39E);
   font-weight: 500;
 }
 .dyw-tmzh-slot-meta {
   font-size: 12px;
-  color: #a9a293;
+  color: var(--nyp-ink-2, #B7C8C4);
   word-break: break-word;
 }
 .dyw-tmzh-slot-btns {
@@ -2170,8 +2304,10 @@ export default {
   margin-top: 2px;
 }
 .dyw-tmzh-slot-btns .dyw-tmzh-btn {
-  padding: 4px 8px;
-  min-height: 28px;
+  padding: 0 9px;
+  height: 30px;
+  min-height: 30px;
+  max-height: 32px;
   flex: 1 1 auto;
 }
 .dyw-tmzh-list {
@@ -2182,22 +2318,23 @@ export default {
 .dyw-tmzh-item {
   min-width: 0;
   border-radius: 8px;
-  border: 1px solid rgba(212, 175, 106, 0.2);
-  background: rgba(10, 15, 18, 0.78);
+  border: 1px solid color-mix(in srgb, var(--nyp-accent, #E2C285) 24%, transparent);
+  background: color-mix(in srgb, var(--nyp-bg2, #081210) 80%, transparent);
   padding: 7px 9px;
   display: flex;
   flex-direction: column;
   gap: 3px;
 }
 .dyw-tmzh-item-title {
+  font-family: "Noto Serif SC", "Songti SC", serif;
   font-size: 13px;
   font-weight: 700;
-  color: #f3e4c3;
+  color: var(--nyp-gold, #F3E4C3);
   word-break: break-word;
 }
 .dyw-tmzh-item-desc {
   font-size: 12px;
-  color: #bcb4a3;
+  color: var(--nyp-ink-2, #B7C8C4);
   word-break: break-word;
 }
 .dyw-tmzh-form-row {
@@ -2211,22 +2348,25 @@ export default {
   min-width: 0;
   min-height: 34px;
   border-radius: 7px;
-  border: 1px solid rgba(212, 175, 106, 0.34);
-  background: rgba(8, 12, 15, 0.92);
-  color: #f3ebd9;
+  border: 1px solid color-mix(in srgb, var(--nyp-accent, #E2C285) 36%, transparent);
+  background: color-mix(in srgb, var(--nyp-bg2, #07100f) 92%, transparent);
+  color: var(--nyp-ink, #EEF2EC);
   font-size: 13px;
   padding: 6px 9px;
   outline: none;
 }
 .dyw-tmzh-input:focus {
-  border-color: rgba(226, 188, 107, 0.8);
+  border-color: var(--nyp-gold, #E2C285);
 }
 .dyw-tmzh-modal-body {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  color: #eee6d5;
+  color: var(--nyp-ink, #EEF2EC);
   font-size: 13px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
 }
 .dyw-tmzh-filter-row {
   display: flex;
@@ -2239,15 +2379,20 @@ export default {
   gap: 6px;
   max-height: 340px;
   overflow-y: auto;
+  overflow-x: hidden;
 }
 .dyw-tmzh-picker-item {
   border-radius: 8px;
-  border: 1px solid rgba(212, 175, 106, 0.25);
-  background: rgba(16, 22, 26, 0.9);
+  border: 1px solid color-mix(in srgb, var(--nyp-accent, #E2C285) 26%, transparent);
+  background: color-mix(in srgb, var(--nyp-bg1, #0c1917) 88%, transparent);
   padding: 8px 10px;
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
+}
+.dyw-tmzh-picker-item.is-reached {
+  border-color: color-mix(in srgb, var(--nyp-accent, #E2C285) 54%, transparent);
 }
 .dyw-tmzh-picker-top {
   display: flex;
@@ -2257,39 +2402,51 @@ export default {
   flex-wrap: wrap;
 }
 .dyw-tmzh-picker-title {
+  font-family: "Noto Serif SC", "Songti SC", serif;
   font-size: 13px;
   font-weight: 700;
-  color: #f6ebd4;
+  color: var(--nyp-gold, #F6E3B4);
+}
+.dyw-tmzh-picker-sub {
+  font-size: 12px;
+  color: var(--nyp-muted, #9EB5B0);
+  font-variant-numeric: tabular-nums;
 }
 .dyw-tmzh-picker-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 10px;
+  border-radius: 999px;
   font-size: 12px;
-  color: #d9be7f;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: transparent var(--nyp-img-bonus-pill) center / 100% 100% no-repeat;
+  color: #F6E3B4;
 }
-.dyw-tmzh-fate-cabin {
-  border-color: rgba(226, 188, 107, 0.44);
-  background: linear-gradient(155deg, rgba(24, 30, 29, 0.94), rgba(14, 19, 20, 0.94));
+.dyw-tmzh-picker-badge.is-pool-normal {
+  background: transparent var(--nyp-img-pill-jade) center / 100% 100% no-repeat;
+  color: #DDFBF4;
 }
-.dyw-tmzh-fate-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.dyw-tmzh-picker-badge.is-pool-true {
+  background: transparent var(--nyp-img-pill-violet) center / 100% 100% no-repeat;
+  color: #EFE6FF;
 }
-.dyw-tmzh-fate-chip {
-  font-size: 12px;
-  color: #cfc6b2;
-  padding: 2px 8px;
-  border-radius: 6px;
-  border: 1px solid rgba(212, 175, 106, 0.26);
-  background: rgba(11, 16, 18, 0.78);
+.dyw-tmzh-picker-badge.is-pool-ero {
+  background: rgba(217, 107, 134, 0.22);
+  border: 1px solid rgba(217, 107, 134, 0.56);
+  color: #FFE2EB;
 }
-.dyw-tmzh-fate-chip.is-alert {
-  border-color: rgba(226, 188, 107, 0.65);
-  background: rgba(188, 142, 62, 0.22);
-  color: #ffeec2;
+.dyw-tmzh-picker-badge.is-pool-gold {
+  padding: 2px 13px;
+  background: transparent var(--nyp-img-bonus-pill) center / 100% 100% no-repeat;
+  color: #F6E3B4;
 }
 .dyw-tmzh-epigraph {
   font-size: 12px;
-  color: var(--tmzh-accent, #e2bc6b);
+  color: var(--tmzh-accent, var(--nyp-gold, #E2C285));
   letter-spacing: 0.03em;
   word-break: break-word;
 }
@@ -2309,8 +2466,8 @@ export default {
 .dyw-tmzh-portrait-slot {
   min-width: 0;
   border-radius: 8px;
-  border: 1px solid rgba(212, 175, 106, 0.24);
-  background: rgba(10, 15, 18, 0.8);
+  border: 1px solid color-mix(in srgb, var(--nyp-accent, #E2C285) 26%, transparent);
+  background: color-mix(in srgb, var(--nyp-bg2, #081210) 80%, transparent);
   padding: 6px;
   display: flex;
   flex-direction: column;
@@ -2318,8 +2475,8 @@ export default {
   gap: 4px;
 }
 .dyw-tmzh-portrait-slot.is-current {
-  border-color: var(--tmzh-accent-border, rgba(226, 188, 107, 0.65));
-  background: var(--tmzh-accent-soft, rgba(226, 188, 107, 0.14));
+  border-color: var(--tmzh-accent-border, var(--nyp-accent, #E2C285));
+  background: color-mix(in srgb, var(--nyp-accent, #E2C285) 12%, var(--nyp-bg1, #0c1917));
 }
 .dyw-tmzh-portrait-thumb-wrap {
   position: relative;
@@ -2328,8 +2485,8 @@ export default {
   max-width: 72px;
   border-radius: 8px;
   overflow: hidden;
-  border: 1px solid rgba(212, 175, 106, 0.34);
-  background: #0e1716;
+  border: 1px solid color-mix(in srgb, var(--nyp-accent, #E2C285) 38%, transparent);
+  background: var(--nyp-bg2, #0b1514);
   cursor: pointer;
 }
 .dyw-tmzh-portrait-thumb {
@@ -2348,8 +2505,8 @@ export default {
   line-height: 1.2;
   padding: 1px 2px;
   border-radius: 4px;
-  background: rgba(9, 14, 15, 0.84);
-  color: #f3e4c3;
+  background: rgba(7, 14, 13, 0.86);
+  color: var(--nyp-gold, #F3E4C3);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2357,29 +2514,31 @@ export default {
 .dyw-tmzh-portrait-cap {
   font-size: 12px;
   font-weight: 600;
-  color: #eae0cc;
+  color: var(--nyp-ink, #EEF2EC);
   text-align: center;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   width: 100%;
 }
+/* 微型「绑图」按钮统一清爽细金描边，严禁套用厚金八角贴图挤压窄屏字宽 */
 .dyw-tmzh-portrait-bind-btn {
   width: 100%;
-  padding: 3px 6px;
-  min-height: 26px;
+  padding: 0 6px;
+  height: 28px;
+  min-height: 28px;
   font-size: 12px;
 }
 .dyw-tmzh-empty {
   font-size: 12px;
-  color: #a69f90;
+  color: var(--nyp-muted, #9EB5B0);
   padding: 8px;
   text-align: center;
   border-radius: 7px;
-  border: 1px dashed rgba(212, 175, 106, 0.22);
+  border: 1px dashed color-mix(in srgb, var(--nyp-accent, #E2C285) 26%, transparent);
 }
 
-/* 桌面端显式双端布局规则 */
+/* 桌面端显式双端布局规则（含子弹窗 .nyp-widget-submodal-mask.is-desktop-mode） */
 .is-desktop-mode .dyw-tmzh {
   gap: 10px;
 }
@@ -2388,14 +2547,21 @@ export default {
   gap: 9px;
 }
 
-/* 手机窄屏（255px ~ 275px 安全底线）显式双端布局规则：零 backdrop-filter / 零横向溢出 */
-.is-mobile-mode .dyw-tmzh {
+/* 手机窄屏（255px ~ 275px 安全底线）显式双端布局规则：零 backdrop-filter / 字号 >=12px / 零横向溢出 */
+.is-mobile-mode .dyw-tmzh,
+.nyp-widget-submodal-mask.is-mobile-mode .dyw-tmzh-modal-body {
   gap: 8px;
   font-size: 12px;
 }
 .is-mobile-mode .dyw-tmzh-card {
   padding: 8px 9px;
   gap: 7px;
+}
+.is-mobile-mode .dyw-tmzh-hero-top {
+  padding: 7px 8px;
+  gap: 8px;
+  background: linear-gradient(155deg, color-mix(in srgb, var(--nyp-bg1, #0f201e) 92%, transparent), color-mix(in srgb, var(--nyp-bg2, #091312) 94%, transparent));
+  border: 1px solid color-mix(in srgb, var(--nyp-accent, #E2C285) 36%, transparent);
 }
 .is-mobile-mode .dyw-tmzh-kpi-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2404,6 +2570,9 @@ export default {
 .is-mobile-mode .dyw-tmzh-weights-bar {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px;
+}
+.is-mobile-mode .dyw-tmzh-weight-chip {
+  padding: 5px 5px;
 }
 .is-mobile-mode .dyw-tmzh-portraits-strip {
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2421,13 +2590,32 @@ export default {
   padding: 6px;
   gap: 4px;
 }
-.is-mobile-mode .dyw-tmzh-btn {
-  padding: 5px 8px;
+.is-mobile-mode .dyw-tmzh-btn,
+.nyp-widget-submodal-mask.is-mobile-mode .dyw-tmzh-btn {
+  padding: 0 8px;
   font-size: 12px;
+}
+.is-mobile-mode .dyw-tmzh-btn-primary,
+.nyp-widget-submodal-mask.is-mobile-mode .dyw-tmzh-btn-primary {
+  padding: 0 11px;
+  height: 32px;
+  min-height: 32px;
+  max-height: 34px;
+}
+.is-mobile-mode .dyw-tmzh-slot-btns .dyw-tmzh-btn {
+  padding: 0 6px;
+  height: 30px;
+  min-height: 30px;
 }
 .is-mobile-mode .dyw-tmzh-form-row {
   flex-direction: column;
   align-items: stretch;
+}
+.nyp-widget-submodal-mask.is-mobile-mode .dyw-tmzh-picker-item {
+  padding: 7px 8px;
+}
+.nyp-widget-submodal-mask.is-mobile-mode .dyw-tmzh-action-row .dyw-tmzh-btn {
+  width: 100%;
 }
 `,
 
