@@ -75,6 +75,21 @@ export const L2_WIDGET_LAZY_MANIFEST = [
     "remoteFile": "feiyin-lingqi.js",
     "sha256": "4b61fba921fa156327a012d9e872c5e9924b83d5f19451a9731755fdd31b05d0",
     "byteLength": 303233
+  },
+  {
+    "id": "tianming-zaohua-tai",
+    "version": "1.0.0",
+    "title": "天命造化台",
+    "icon": "灵",
+    "side": "both",
+    "matchMode": "any",
+    "matchFortunes": [],
+    "supersedeBuiltin": true,
+    "bundledLocal": true,
+    "localChunkPath": "modules/l2Widgets/tianming-zaohua-tai.js",
+    "remoteFile": "tianming-zaohua-tai.js",
+    "sha256": "e04eb7fcb0b755cf629c7ee44c3c71daab81fc728076d9a83b98e7b3daeeb63b",
+    "byteLength": 93807
   }
 ];
 
