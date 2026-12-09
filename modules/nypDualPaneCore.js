@@ -861,7 +861,9 @@ export function computePortraitFlipGeometry(l1Rect, l2Rect, opts = {}) {
 
   const fmt = (n) => Number(n.toFixed(3));
 
-  // Half-scroll clipping guard: if L1 card is clipped below minVisibleRatio (default 75%) by scroll container, degrade gracefully
+  // Half-scroll clipping guard: relax floor to 35% so partially visible L1 cards (e.g. 3rd card ~67%) morph smoothly in-place with viewport clip-path interpolation
+  let clipTop = 0;
+  let clipBot = 0;
   if (opts.clipViewportRect) {
     const vpTop = Number(opts.clipViewportRect.top);
     const vpBot = Number.isFinite(Number(opts.clipViewportRect.bottom))
@@ -874,12 +876,19 @@ export function computePortraitFlipGeometry(l1Rect, l2Rect, opts = {}) {
       const visibleRatio = visH / h1;
       const minRatio = Number.isFinite(Number(opts.minVisibleRatio))
         ? Math.max(0, Math.min(1, Number(opts.minVisibleRatio)))
-        : 0.75;
+        : 0.35;
       if (visibleRatio < minRatio) {
         return { valid: false, reason: 'clipped-by-scroll', visibleRatio: fmt(visibleRatio) };
       }
+      clipTop = Math.max(0, vpTop - y1);
+      clipBot = Math.max(0, y1 + h1 - vpBot);
     }
   }
+  const hasViewportClip = clipTop > 0.5 || clipBot > 0.5;
+  const l1ClipPath = hasViewportClip
+    ? `inset(${fmt(clipTop)}px 0px ${fmt(clipBot)}px 0px)`
+    : 'inset(0px 0px 0px 0px)';
+  const l2ClipPath = 'inset(0px 0px 0px 0px)';
 
   // Resolve exact L2 inner image content box (deducting .nyp-circle-avatar-btn 1.5px border) to prevent 56px -> 53px handoff snap
   let x2 = x2Outer;
@@ -911,17 +920,25 @@ export function computePortraitFlipGeometry(l1Rect, l2Rect, opts = {}) {
   const direction = opts.direction === 'l2-to-l1' ? 'l2-to-l1' : 'l1-to-l2';
   const side = opts.side === 'left' ? 'left' : 'right';
 
-  let l1BorderRadius = '0px 0px 0px 0px';
+  // Dynamic percentage pebble border-radius (prevents mid-flight sharp square box collapse)
+  let l1BorderRadius = '0% 0% 0% 0%';
   if (typeof opts.l1BorderRadius === 'string' && opts.l1BorderRadius.trim()) {
     l1BorderRadius = opts.l1BorderRadius.trim();
   } else {
     const r = Number.isFinite(Number(opts.l1Radius)) ? Math.max(0, Number(opts.l1Radius)) : 0;
-    const rf = fmt(r);
-    l1BorderRadius = side === 'left' ? `0px ${rf}px ${rf}px 0px` : `${rf}px ${rf}px ${rf}px ${rf}px`;
+    if (r > 0) {
+      const rx = fmt(Math.min(50, (r / w1) * 100));
+      const ry = fmt(Math.min(50, (r / h1) * 100));
+      l1BorderRadius =
+        side === 'left'
+          ? `0% ${rx}% ${rx}% 0% / 0% ${ry}% ${ry}% 0%`
+          : `${rx}% ${rx}% ${rx}% ${rx}% / ${ry}% ${ry}% ${ry}% ${ry}%`;
+    }
   }
 
-  const l2Radius = fmt(Math.min(w2, h2) / 2);
-  const l2BorderRadius = `${l2Radius}px ${l2Radius}px ${l2Radius}px ${l2Radius}px`;
+  const l2BorderRadius = l1BorderRadius.includes('/')
+    ? '50% 50% 50% 50% / 50% 50% 50% 50%'
+    : '50% 50% 50% 50%';
   const l1ObjectPosition = String(opts.l1ObjectPosition || '').trim() || 'center top';
   const l2ObjectPosition = String(opts.l2ObjectPosition || '').trim() || l1ObjectPosition;
 
@@ -934,6 +951,7 @@ export function computePortraitFlipGeometry(l1Rect, l2Rect, opts = {}) {
     transform: `translate3d(${fmt(x1)}px, ${fmt(y1)}px, 0)`,
     fillOpacity: 0,
     objectPosition: l1ObjectPosition,
+    clipPath: l1ClipPath,
   };
 
   const l2State = {
@@ -945,6 +963,7 @@ export function computePortraitFlipGeometry(l1Rect, l2Rect, opts = {}) {
     transform: `translate3d(${fmt(x2)}px, ${fmt(y2)}px, 0)`,
     fillOpacity: 1,
     objectPosition: l2ObjectPosition,
+    clipPath: l2ClipPath,
   };
 
   const outerRingRect = {
@@ -978,6 +997,9 @@ export function computePortraitFlipGeometry(l1Rect, l2Rect, opts = {}) {
     toFillOpacity: toState.fillOpacity,
     fromObjectPosition: fromState.objectPosition,
     toObjectPosition: toState.objectPosition,
+    hasViewportClip,
+    fromClipPath: fromState.clipPath,
+    toClipPath: toState.clipPath,
   };
 }
 
@@ -1117,10 +1139,27 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
 
   const isLeftRowFullPoster = (rowEl) => Boolean(rowEl?.closest?.('.nyp-left-l1-wrap[data-visible-chars="1"]'));
 
-  const resolveLeftRowRightRadius = (rowEl) => {
+  const resolveLeftRowRightRadius = (rowEl, artBoxEl = null) => {
     const fullPoster = isLeftRowFullPoster(rowEl);
+    const boxEl = artBoxEl || rowEl?.querySelector?.('.nyp-char-art-box') || rowEl;
+    const rect = boxEl?.getBoundingClientRect?.();
+    const bw = rect && Number(rect.width) > 16 ? Number(rect.width) : 0;
+    const bh = rect && Number(rect.height) > 16 ? Number(rect.height) : 0;
+    const toPct = (px, dim) => {
+      if (!(dim > 0) || !(px > 0)) return 0;
+      return Number(Math.min(50, (px / dim) * 100).toFixed(3));
+    };
+    const buildDualAxis = (tl, tr, br, bl) => {
+      if (!(bw > 0) || !(bh > 0)) {
+        return fullPoster ? '3% 3% 3% 3% / 3% 3% 3% 3%' : '0% 3% 3% 0% / 0% 8% 8% 0%';
+      }
+      if (fullPoster) {
+        return `${toPct(tl, bw)}% ${toPct(tr, bw)}% ${toPct(br, bw)}% ${toPct(bl, bw)}% / ${toPct(tl, bh)}% ${toPct(tr, bh)}% ${toPct(br, bh)}% ${toPct(bl, bh)}%`;
+      }
+      return `0% ${toPct(tr, bw)}% ${toPct(br, bw)}% 0% / 0% ${toPct(tr, bh)}% ${toPct(br, bh)}% 0%`;
+    };
     if (!rowEl || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
-      return fullPoster ? '9px 9px 9px 9px' : '0px 9px 9px 0px';
+      return buildDualAxis(9, 9, 9, 9);
     }
     try {
       const cs = window.getComputedStyle(rowEl);
@@ -1130,12 +1169,10 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       const tr = Math.max(0, (parseFloat(cs.borderTopRightRadius) || 10) - bTop);
       const br = Math.max(0, (parseFloat(cs.borderBottomRightRadius) || 10) - bBot);
       const bl = Math.max(0, (parseFloat(cs.borderBottomLeftRadius) || 10) - bBot);
-      if (fullPoster) {
-        return `${Number(tl.toFixed(2))}px ${Number(tr.toFixed(2))}px ${Number(br.toFixed(2))}px ${Number(bl.toFixed(2))}px`;
-      }
-      return `0px ${Number(tr.toFixed(2))}px ${Number(br.toFixed(2))}px 0px`;
-    } catch {
-      return fullPoster ? '9px 9px 9px 9px' : '0px 9px 9px 0px';
+      return buildDualAxis(tl, tr, br, bl);
+    } catch (err) {
+      console.warn('[DaoyuanMysticEye][DualPaneCore] resolveLeftRowRightRadius fallback:', err);
+      return buildDualAxis(9, 9, 9, 9);
     }
   };
 
@@ -1177,7 +1214,9 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     if (!l2ImgRect && l2OuterEl && typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
       try {
         l2BorderInset = parseFloat(window.getComputedStyle(l2OuterEl).borderLeftWidth) || 0;
-      } catch {}
+      } catch (err) {
+        console.warn('[DaoyuanMysticEye][DualPaneCore] l2BorderInset read failed:', err);
+      }
     }
 
     const geom = computePortraitFlipGeometry(l1Rect, l2Rect, {
@@ -1211,6 +1250,10 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     proxy.style.height = `${geom.fromHeight}px`;
     proxy.style.borderRadius = geom.fromBorderRadius;
     proxy.style.transform = geom.fromTransform;
+    if (geom.hasViewportClip) {
+      proxy.style.clipPath = geom.fromClipPath;
+      proxy.style.webkitClipPath = geom.fromClipPath;
+    }
 
     const stageEl = doc.createElement('div');
     stageEl.className = 'nyp-flip-morph-stage';
@@ -1240,15 +1283,16 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     stageEl.appendChild(unmaskedImg);
     proxy.appendChild(stageEl);
 
-    const ringEl = doc.createElement('div');
-    ringEl.className = 'nyp-flip-morph-ring';
-    ringEl.setAttribute('aria-hidden', 'true');
-    ringEl.style.width = `${geom.outerRingRect.width}px`;
-    ringEl.style.height = `${geom.outerRingRect.height}px`;
-    ringEl.style.left = `${geom.outerRingRect.left}px`;
-    ringEl.style.top = `${geom.outerRingRect.top}px`;
-    if (direction === 'l2-to-l1') {
-      ringEl.classList.add('is-visible');
+    let ringEl = null;
+    if (direction === 'l1-to-l2') {
+      ringEl = doc.createElement('div');
+      ringEl.className = 'nyp-flip-morph-ring';
+      ringEl.setAttribute('aria-hidden', 'true');
+      ringEl.setAttribute('data-flip-side', side);
+      ringEl.style.width = `${geom.outerRingRect.width}px`;
+      ringEl.style.height = `${geom.outerRingRect.height}px`;
+      ringEl.style.left = `${geom.outerRingRect.left}px`;
+      ringEl.style.top = `${geom.outerRingRect.top}px`;
     }
 
     fromEl.classList.add('nyp-flip-hidden');
@@ -1259,34 +1303,28 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     st.ringEl = ringEl;
 
     pane.appendChild(proxy);
-    pane.appendChild(ringEl);
+    if (ringEl) pane.appendChild(ringEl);
 
     const finalizeMorph = () => {
       if (st.token !== token) return;
       if (st.timer) { clearTimeout(st.timer); st.timer = null; }
       if (st.proxy && st.onEnd) {
-        try { st.proxy.removeEventListener('transitionend', st.onEnd); } catch {}
+        try {
+          st.proxy.removeEventListener('transitionend', st.onEnd);
+        } catch (err) {
+          console.warn('[DaoyuanMysticEye][DualPaneCore] transitionend cleanup failed:', err);
+        }
       }
       st.onEnd = null;
+      // Same-stack atomic handoff: reveal real anchors and detach proxy synchronously (0-frame overlap, zero double-alpha edge flash)
       if (st.fromEl) { st.fromEl.classList.remove('nyp-flip-hidden'); st.fromEl = null; }
       if (st.toEl) { st.toEl.classList.remove('nyp-flip-hidden'); st.toEl = null; }
       if (st.ringEl?.parentNode) st.ringEl.parentNode.removeChild(st.ringEl);
       st.ringEl = null;
       if (st.proxy) {
         st.proxy.classList.remove('is-gliding');
-        const detachProxy = () => {
-          if (st.token !== token) return;
-          st.fadeRaf = 0;
-          st.fadeTimer = null;
-          if (st.proxy?.parentNode) st.proxy.parentNode.removeChild(st.proxy);
-          st.proxy = null;
-        };
-        // Wait 1 paint frame so the revealed real target anchor commits before detaching proxy (zero double-alpha flash)
-        if (typeof requestAnimationFrame === 'function') {
-          st.fadeRaf = requestAnimationFrame(detachProxy);
-        } else {
-          st.fadeTimer = setTimeout(detachProxy, 16);
-        }
+        if (st.proxy.parentNode) st.proxy.parentNode.removeChild(st.proxy);
+        st.proxy = null;
       }
     };
 
@@ -1304,21 +1342,19 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
         st.proxy.style.width = `${geom.toWidth}px`;
         st.proxy.style.height = `${geom.toHeight}px`;
         st.proxy.style.borderRadius = geom.toBorderRadius;
+        if (geom.hasViewportClip) {
+          st.proxy.style.clipPath = geom.toClipPath;
+          st.proxy.style.webkitClipPath = geom.toClipPath;
+        }
         if (geom.toObjectPosition !== geom.fromObjectPosition) {
           featheredImg.style.objectPosition = geom.toObjectPosition;
           unmaskedImg.style.objectPosition = geom.toObjectPosition;
         }
         unmaskedImg.style.opacity = String(geom.toFillOpacity);
-        if (st.ringEl) {
-          if (direction === 'l1-to-l2') {
-            st.ringEl.classList.add('is-visible');
-          } else {
-            st.ringEl.classList.remove('is-visible');
-            st.ringEl.classList.add('is-leaving');
-          }
+        if (st.ringEl && direction === 'l1-to-l2') {
+          st.ringEl.classList.add('is-visible');
         }
         st.onEnd = (ev) => {
-          // Only finalize on full 280ms transform/width completion (border-radius finishes earlier at 210ms on l1-to-l2)
           if (
             ev.target === st.proxy &&
             (ev.propertyName === 'transform' || ev.propertyName === 'width')
@@ -1327,7 +1363,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
           }
         };
         st.proxy.addEventListener('transitionend', st.onEnd);
-        st.timer = setTimeout(finalizeMorph, 320);
+        st.timer = setTimeout(finalizeMorph, 265);
       });
     });
 
@@ -2201,7 +2237,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       anchorEl: artBox,
       imgEl: artImg,
       mediaSource: { kind: 'image', src },
-      l1BorderRadius: resolveLeftRowRightRadius(rowEl),
+      l1BorderRadius: resolveLeftRowRightRadius(rowEl, artBox),
       l1FullPoster: isLeftRowFullPoster(rowEl),
       objectPosition: readComputedObjectPosition(artImg),
     };
@@ -2269,11 +2305,14 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     const viewH = scrollEl.clientHeight;
     if (viewH < 40) return;
     const rowTop = rowEl.offsetTop;
-    const rowBot = rowTop + rowEl.offsetHeight;
+    const rowH = rowEl.offsetHeight || 0;
+    const rowBot = rowTop + rowH;
     const viewTop = scrollEl.scrollTop;
     const viewBot = viewTop + viewH;
-    if (rowTop < viewTop + 6 || rowBot > viewBot - 6) {
-      const desired = Math.max(0, rowTop - Math.round((viewH - rowEl.offsetHeight) / 2));
+    const visH = Math.max(0, Math.min(rowBot, viewBot) - Math.max(rowTop, viewTop));
+    const visRatio = rowH > 0 ? visH / rowH : 0;
+    if (visRatio < 0.35) {
+      const desired = Math.max(0, rowTop - Math.round((viewH - rowH) / 2));
       // Enforce instant synchronous scrollTop write & layout flush before getBoundingClientRect()
       const prevBehavior = scrollEl.style.scrollBehavior;
       if (prevBehavior && prevBehavior !== 'auto') scrollEl.style.scrollBehavior = 'auto';
@@ -2432,7 +2471,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
           toEl: rightAnchors.l2El,
           l2ImgEl: rightAnchors.l2ImgEl,
           mediaSource: rightAnchors.mediaSource,
-          l1BorderRadius: '0px 0px 0px 0px',
+          l1BorderRadius: '0% 0% 0% 0%',
           l1ObjectPosition: rightAnchors.l1ObjectPosition,
           l2ObjectPosition: rightAnchors.l2ObjectPosition,
         });
@@ -2475,7 +2514,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
           toEl: rightAnchors.l1El,
           l2ImgEl: rightAnchors.l2ImgEl,
           mediaSource: rightAnchors.mediaSource,
-          l1BorderRadius: '0px 0px 0px 0px',
+          l1BorderRadius: '0% 0% 0% 0%',
           l1ObjectPosition: rightAnchors.l1ObjectPosition,
           l2ObjectPosition: rightAnchors.l2ObjectPosition,
         });

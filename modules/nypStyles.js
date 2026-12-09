@@ -1515,10 +1515,13 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving { transition: opacity 0.17s cubic-bezier(0.22, 1, 0.36, 1); }
   .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-active,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-active { transform: none; }
-  /* L2 顶栏氛围横幅延后绽放（150ms 后柔和浮现，彻底消除双立绘分身；退场 80ms 速隐） */
-  .nyp-wrap.is-desktop-mode .nyp-layer-l2 .nyp-head-art-layer { opacity: 1; transition: opacity 0.16s ease-out 0.15s; }
-  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-head-art-layer { opacity: 0; transition: none !important; }
-  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-head-art-layer { opacity: 0; transition: opacity 0.08s ease-out 0s; }
+  /* L2 顶栏氛围横幅与星轨漫射底图延后绽放（150ms 后柔和浮现，彻底消除双立绘分身；退场 80ms 速隐） */
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2 .nyp-head-art-layer,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2 .nyp-orbit-art-bleed { opacity: 1; transition: opacity 0.16s ease-out 0.15s; }
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-head-art-layer,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-orbit-art-bleed { opacity: 0; transition: none !important; }
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-head-art-layer,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-orbit-art-bleed { opacity: 0; transition: opacity 0.08s ease-out 0s; }
   /* L1/L2 非共享文字错峰显隐：退场层 0~85ms 速隐；进场层下半区与返回文字 95ms 后微升 5px 柔和浮现 */
   .nyp-wrap.is-desktop-mode .nyp-left-l2-lower,
   .nyp-wrap.is-desktop-mode .nyp-user-l2-tabs,
@@ -1595,10 +1598,10 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-desktop-mode .nyp-head-art-img { -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 62%, rgba(0,0,0,0.72) 82%, rgba(0,0,0,0.18) 100%); mask-image: linear-gradient(180deg, #000 0%, #000 62%, rgba(0,0,0,0.72) 82%, rgba(0,0,0,0.18) 100%); }
   .nyp-wrap.is-desktop-mode .nyp-head-art-layer.is-left .nyp-head-art-scrim { background: linear-gradient(90deg, rgba(var(--nyp-head-scrim-rgb), 0.12) 0%, rgba(var(--nyp-head-scrim-rgb), 0.24) 42%, rgba(var(--nyp-head-scrim-rgb), 0.64) 84%, transparent 100%), linear-gradient(180deg, transparent 0%, rgba(var(--nyp-head-scrim-rgb), 0.28) 100%); }
   .nyp-wrap.is-desktop-mode .nyp-head-art-layer.is-right .nyp-head-art-scrim { background: linear-gradient(270deg, rgba(var(--nyp-head-scrim-rgb), 0.12) 0%, rgba(var(--nyp-head-scrim-rgb), 0.24) 42%, rgba(var(--nyp-head-scrim-rgb), 0.64) 84%, transparent 100%), linear-gradient(180deg, transparent 0%, rgba(var(--nyp-head-scrim-rgb), 0.28) 100%); }
-  /* v1.9 桌面端双向共享元素立绘 FLIP 满帧零闪烁管线（先行圆角收敛 + 后半程收口凝实 + 零延迟展开羽化 + 零动态模糊） */
-  .nyp-flip-hidden { opacity: 0 !important; transition: none !important; }
-  .nyp-wrap.is-desktop-mode .nyp-flip-morph { position: absolute; left: 0; top: 0; z-index: 26; pointer-events: none; overflow: hidden; contain: strict; border: none; box-shadow: none; background: transparent; transform-origin: 0 0; will-change: transform, width, height, border-radius, opacity; backface-visibility: hidden; -webkit-backface-visibility: hidden; transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), width 0.28s cubic-bezier(0.22, 1, 0.36, 1), height 0.28s cubic-bezier(0.22, 1, 0.36, 1), border-radius 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.05s ease-out; }
-  .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-dir="l1-to-l2"] { transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), width 0.28s cubic-bezier(0.22, 1, 0.36, 1), height 0.28s cubic-bezier(0.22, 1, 0.36, 1), border-radius 0.21s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.05s ease-out; }
+  /* v2.0 方案 B · 终极零闪版桌面端双向共享元素立绘 FLIP（0.0001 保活 GPU 蒙版 + 235ms 百分比鹅卵石曲线 + 16ms 返程瞬卸无羽化层 + 右栏立体前后遮挡） */
+  .nyp-flip-hidden { opacity: 0.0001 !important; pointer-events: none !important; transition: none !important; }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph { position: absolute; left: 0; top: 0; z-index: 26; pointer-events: none; overflow: hidden; contain: strict; border: none; box-shadow: none; background: transparent; transform-origin: 0 0; will-change: transform, width, height, border-radius, clip-path, opacity; backface-visibility: hidden; -webkit-backface-visibility: hidden; transition: transform 0.235s cubic-bezier(0.22, 1, 0.36, 1), width 0.235s cubic-bezier(0.22, 1, 0.36, 1), height 0.235s cubic-bezier(0.22, 1, 0.36, 1), border-radius 0.235s cubic-bezier(0.22, 1, 0.36, 1), clip-path 0.235s cubic-bezier(0.22, 1, 0.36, 1), -webkit-clip-path 0.235s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.05s ease-out; }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="right"] { z-index: 12; }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph.is-no-transition,
   .nyp-wrap.is-desktop-mode .nyp-flip-morph.is-no-transition * { transition: none !important; }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph.is-settling { opacity: 0; transition: none !important; }
@@ -1608,16 +1611,19 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-desktop-mode .nyp-flip-morph-feathered { position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden; }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="left"] .nyp-flip-morph-feathered { -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.06) 12%, rgba(0,0,0,0.34) 28%, rgba(0,0,0,0.78) 54%, rgba(0,0,0,0.96) 78%, #000 100%); mask-image: linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.06) 12%, rgba(0,0,0,0.34) 28%, rgba(0,0,0,0.78) 54%, rgba(0,0,0,0.96) 78%, #000 100%); }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="left"] .nyp-flip-morph-img-feathered { -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 68%, rgba(0,0,0,0.82) 82%, rgba(0,0,0,0.44) 93%, rgba(0,0,0,0.16) 100%); mask-image: linear-gradient(180deg, #000 0%, #000 68%, rgba(0,0,0,0.82) 82%, rgba(0,0,0,0.44) 93%, rgba(0,0,0,0.16) 100%); }
-  .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="left"][data-flip-full="1"] .nyp-flip-morph-feathered { -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 50%, rgba(0,0,0,0.82) 64%, rgba(0,0,0,0.50) 76%, rgba(0,0,0,0.12) 90%, transparent 100%); mask-image: linear-gradient(180deg, #000 0%, #000 50%, rgba(0,0,0,0.82) 64%, rgba(0,0,0,0.50) 76%, rgba(0,0,0,0.12) 90%, transparent 100%); }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="left"][data-flip-full="1"] .nyp-flip-morph-feathered { -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 58%, rgba(0,0,0,0.72) 76%, rgba(0,0,0,0.22) 92%, transparent 100%); mask-image: linear-gradient(180deg, #000 0%, #000 58%, rgba(0,0,0,0.72) 76%, rgba(0,0,0,0.22) 92%, transparent 100%); }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="left"][data-flip-full="1"] .nyp-flip-morph-img-feathered { -webkit-mask-image: none; mask-image: none; }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="right"] .nyp-flip-morph-feathered { -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 50%, rgba(0,0,0,0.82) 64%, rgba(0,0,0,0.50) 76%, rgba(0,0,0,0.12) 90%, transparent 100%); mask-image: linear-gradient(180deg, #000 0%, #000 50%, rgba(0,0,0,0.82) 64%, rgba(0,0,0,0.50) 76%, rgba(0,0,0,0.12) 90%, transparent 100%); }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="right"] .nyp-flip-morph-img-feathered { -webkit-mask-image: linear-gradient(90deg, rgba(0,0,0,0.40) 0%, #000 14%, #000 100%); mask-image: linear-gradient(90deg, rgba(0,0,0,0.40) 0%, #000 14%, #000 100%); }
-  .nyp-wrap.is-desktop-mode .nyp-flip-morph-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; user-select: none; transition: object-position 0.28s cubic-bezier(0.22, 1, 0.36, 1); }
-  .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-dir="l1-to-l2"] .nyp-flip-morph-unmasked { transition: opacity 0.14s ease-in 0.12s, object-position 0.28s cubic-bezier(0.22, 1, 0.36, 1); }
-  .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-dir="l2-to-l1"] .nyp-flip-morph-unmasked { transition: opacity 0.10s ease-out 0s, object-position 0.28s cubic-bezier(0.22, 1, 0.36, 1); }
-  .nyp-wrap.is-desktop-mode .nyp-flip-morph-ring { position: absolute; left: 0; top: 0; z-index: 27; pointer-events: none; border-radius: 50%; border: 1.5px solid rgba(226,194,133,0.78); box-shadow: 0 0 0 3.5px #0b1614, 0 4px 14px rgba(0,0,0,0.52); opacity: 0; transform: scale(1.06); will-change: opacity, transform; transition: opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1) 0.12s, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.06s; }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; user-select: none; transition: object-position 0.235s cubic-bezier(0.22, 1, 0.36, 1); }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-dir="l1-to-l2"] .nyp-flip-morph-unmasked { transition: opacity 0.07s ease-in 0.165s, object-position 0.235s cubic-bezier(0.22, 1, 0.36, 1); }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-dir="l2-to-l1"] .nyp-flip-morph-unmasked { transition: opacity 0.016s linear 0s, object-position 0.235s cubic-bezier(0.22, 1, 0.36, 1); }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph-ring { position: absolute; left: 0; top: 0; z-index: 27; pointer-events: none; border-radius: 50%; border: 1.5px solid rgba(226,194,133,0.78); box-shadow: 0 0 0 3.5px #0b1614, 0 4px 14px rgba(0,0,0,0.52); opacity: 0; transform: scale(1.06); will-change: opacity, transform; transition: opacity 0.14s cubic-bezier(0.22, 1, 0.36, 1) 0.095s, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1) 0.05s; }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph-ring[data-flip-side="right"] { z-index: 13; }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph-ring.is-visible { opacity: 1; transform: scale(1); }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph-ring.is-leaving { opacity: 0; transform: scale(1.06); transition: opacity 0.08s ease-out, transform 0.08s ease-out; }
+  .nyp-wrap.is-desktop-mode .nyp-user-ring-box:has(.nyp-flip-hidden) { background: transparent !important; box-shadow: none !important; }
+  .nyp-wrap.is-desktop-mode .nyp-user-ring-box:has(.nyp-flip-hidden) .nyp-user-rings-svg { opacity: 0 !important; transition: none !important; }
   /* 边界守卫：起止共享锚点、未点击 L1 立绘与 L2 顶栏横幅进出全程零散景模糊 */
   .nyp-wrap.is-desktop-mode .nyp-flip-hidden,
   .nyp-wrap.is-desktop-mode .nyp-flip-hidden *,
@@ -4359,6 +4365,24 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.42) 14%, #000 28%, #000 100%);
     mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.42) 14%, #000 28%, #000 100%);
   }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="left"][data-flip-full="1"] .nyp-flip-morph-feathered {
+    -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 58%, rgba(0, 0, 0, 0.72) 76%, rgba(0, 0, 0, 0.22) 92%, transparent 100%);
+    mask-image: linear-gradient(180deg, #000 0%, #000 58%, rgba(0, 0, 0, 0.72) 76%, rgba(0, 0, 0, 0.22) 92%, transparent 100%);
+  }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="left"]:not([data-flip-full="1"]) .nyp-flip-morph-feathered::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(90deg, rgba(var(--nyp-head-scrim-rgb), 0.42) 0%, rgba(var(--nyp-head-scrim-rgb), 0.28) 7.7%, transparent 29.23%);
+  }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="left"][data-flip-full="1"] .nyp-flip-morph-feathered::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(180deg, transparent 0%, transparent 46%, rgba(var(--nyp-head-scrim-rgb), 0.48) 68%, rgba(var(--nyp-head-scrim-rgb), 0.86) 86%, rgba(var(--nyp-head-scrim-rgb), 0.95) 100%);
+  }
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap .nyp-char-art-img,
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="1"] .nyp-char-art-img,
   .nyp-wrap.is-desktop-mode .nyp-left-l1-wrap[data-visible-chars="2"] .nyp-char-art-img,
@@ -4460,13 +4484,15 @@ export function buildNypShadowCss(themeKey, opts = {}) {
       opacity: 1;
     }
     .nyp-wrap.is-desktop-mode .nyp-char-row:hover,
-    .nyp-wrap.is-desktop-mode .nyp-char-row:focus-visible {
-      transform: scale(1.008);
+    .nyp-wrap.is-desktop-mode .nyp-char-row:focus-visible,
+    .nyp-wrap.is-desktop-mode .nyp-char-row:active {
+      transform: none !important;
       border-color: transparent;
       box-shadow: 0 10px 24px rgba(0, 0, 0, 0.48), 0 0 16px rgba(230, 203, 148, 0.16);
     }
-    .nyp-wrap.is-desktop-mode .nyp-char-row:hover .nyp-char-art-img {
-      transform: scale(1.028);
+    .nyp-wrap.is-desktop-mode .nyp-char-row:hover .nyp-char-art-img,
+    .nyp-wrap.is-desktop-mode .nyp-char-row:focus-visible .nyp-char-art-img {
+      transform: none !important;
     }
     .nyp-wrap.is-desktop-mode .nyp-char-row:hover .nyp-seal,
     .nyp-wrap.is-desktop-mode .nyp-char-row:focus-visible .nyp-seal {
@@ -4478,6 +4504,15 @@ export function buildNypShadowCss(themeKey, opts = {}) {
       filter: brightness(1.14);
       transform: translateX(1px);
     }
+  }
+  /* 桌面端消除首帧悬停缩跳（保留九宫格鎏金框与金章高亮，严禁任何卡片/立绘 scale 形变） */
+  .nyp-wrap.is-desktop-mode .nyp-user-l1:hover .nyp-user-l1-img,
+  .nyp-wrap.is-desktop-mode .nyp-char-row:hover,
+  .nyp-wrap.is-desktop-mode .nyp-char-row:focus-visible,
+  .nyp-wrap.is-desktop-mode .nyp-char-row:active,
+  .nyp-wrap.is-desktop-mode .nyp-char-row:hover .nyp-char-art-img,
+  .nyp-wrap.is-desktop-mode .nyp-char-row:focus-visible .nyp-char-art-img {
+    transform: none !important;
   }
   .nyp-wrap.is-desktop-mode .nyp-char-row.is-pressing::after {
     border-width: 38px 96px 30px 92px;
@@ -4582,7 +4617,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     width: calc(100% * 100 / 53 + 1px);
     aspect-ratio: 1600 / 108;
     height: auto;
-    z-index: 3;
+    z-index: 16;
     pointer-events: none;
     background: var(--nyp-l1-bottom-cloud) bottom center / 100% 100% no-repeat;
     filter: brightness(0.62) contrast(1.14) saturate(0.84);
@@ -4595,6 +4630,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-desktop-mode .nyp-user-l1-badge-top {
     top: 16px;
     right: 18px;
+    z-index: 17;
     height: 32px;
     min-height: 32px;
     padding: 0 16px;
@@ -4622,9 +4658,28 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-user-vname,
   .nyp-wrap.is-desktop-mode .nyp-user-vname { display: none !important; }
 
-  /* 右栏主角 100% 满高立绘 + 零灰边宋韵青绿勾金祥云 S 阶梯金框资料舱 */
+  /* 右栏主角 100% 满高立绘 + 零灰边宋韵青绿勾金祥云 S 阶梯金框资料舱 + 立体前后遮挡防穿模栈 (1 -> 10 -> 12 -> 13 -> 16 -> 17 -> 18) */
   .nyp-wrap.is-desktop-mode .nyp-pane-right {
     container-type: inline-size;
+  }
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-right-l1,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-right-l1.is-active,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-right-l1.is-entering,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-right-l1.is-leaving,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-right-l1.is-animating {
+    opacity: 1 !important;
+    transform: none !important;
+    filter: none !important;
+    will-change: auto !important;
+    transition: none !important;
+  }
+  .nyp-wrap.is-desktop-mode .nyp-user-l1-art-wrap {
+    z-index: 1;
+    transition: opacity 0.085s ease-out 0s;
+  }
+  .nyp-wrap.is-desktop-mode .nyp-pane-right.is-right-open .nyp-user-l1-art-wrap {
+    opacity: 0;
+    pointer-events: none !important;
   }
   .nyp-wrap.is-desktop-mode .nyp-user-l1-art-wrap,
   .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="right"] .nyp-flip-morph-feathered {
@@ -4634,7 +4689,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   }
   .nyp-wrap.is-desktop-mode .nyp-user-l1-summary {
     position: relative;
-    z-index: 5;
+    z-index: 18;
     height: auto;
     min-height: 0;
     margin: 0 16px 20px 16px;
@@ -4901,9 +4956,20 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     transition: none !important;
   }
   .nyp-wrap.is-desktop-mode .nyp-stage.has-right-open .nyp-user-l1::after,
+  .nyp-wrap.is-desktop-mode .nyp-pane-right.is-right-open .nyp-user-l1::after,
   .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-right-l1.is-leaving .nyp-user-l1::after {
     opacity: 0 !important;
-    transition: opacity 0.085s ease-out 0s;
+    pointer-events: none !important;
+    transition: opacity 0.085s ease-out 0s !important;
+  }
+  .nyp-wrap.is-desktop-mode .nyp-pane-right.is-right-open .nyp-user-l1-badge-top,
+  .nyp-wrap.is-desktop-mode .nyp-pane-right.is-right-open .nyp-user-l1-summary {
+    opacity: 0 !important;
+    pointer-events: none !important;
+    transition: opacity 0.085s ease-out 0s !important;
+  }
+  .nyp-wrap.is-desktop-mode .nyp-pane-right.is-right-open .nyp-user-l1-summary * {
+    pointer-events: none !important;
   }
   .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-right-l1.is-entering .nyp-user-l1::after {
     opacity: 0 !important;
@@ -5298,7 +5364,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .nyp-char-row, .nyp-char-row::after, .nyp-char-row-top, .nyp-char-row-foot, .nyp-char-foot-cta, .nyp-l1-filter-bar, .nyp-stage-bottom-cloud, .nyp-user-l1::after, .nyp-user-vname, .nyp-user-l1-summary, .nyp-user-l1-cta, .nyp-user-l1-badge-top, .nyp-layer-l1, .nyp-layer-l2, .nyp-left-l2-lower, .nyp-user-l2-tabs, .nyp-user-l2-body-wrap, .nyp-char-l2-meta, .nyp-char-l2-head-mark, .nyp-user-l2-meta, .nyp-head-art-layer, .nyp-drawer-backdrop, .nyp-char-art-img, .nyp-user-l1-img, .nyp-head-art-img, .nyp-circle-avatar-btn, .nyp-circle-avatar-img, .nyp-char-detail-view, .nyp-char-l2-head, .nyp-vision-panel, .nyp-sys-panel, .nyp-flip-morph-stage, .nyp-flip-morph-img, .nyp-flip-morph-unmasked, .nyp-flip-morph, .nyp-flip-morph-ring, .nyp-widget-submodal-card, .nyp-astro-orbit-spin, .nyp-astro-corona-group, .nyp-astro-star, .nyp-orbit-rune-spin, .nyp-orbit-star, .nyp-orbit-outer-breath, .nyp-orbit-inner-breath, .nyp-orbit-inner-tip, .nyp-orbit-crown-needle { transition: none !important; animation: none !important; }
+    .nyp-char-row, .nyp-char-row::after, .nyp-char-row-top, .nyp-char-row-foot, .nyp-char-foot-cta, .nyp-l1-filter-bar, .nyp-stage-bottom-cloud, .nyp-user-l1::after, .nyp-user-vname, .nyp-user-l1-summary, .nyp-user-l1-cta, .nyp-user-l1-badge-top, .nyp-layer-l1, .nyp-layer-l2, .nyp-left-l2-lower, .nyp-user-l2-tabs, .nyp-user-l2-body-wrap, .nyp-char-l2-meta, .nyp-char-l2-head-mark, .nyp-user-l2-meta, .nyp-head-art-layer, .nyp-orbit-art-bleed, .nyp-drawer-backdrop, .nyp-char-art-img, .nyp-user-l1-img, .nyp-head-art-img, .nyp-circle-avatar-btn, .nyp-circle-avatar-img, .nyp-char-detail-view, .nyp-char-l2-head, .nyp-vision-panel, .nyp-sys-panel, .nyp-flip-morph-stage, .nyp-flip-morph-img, .nyp-flip-morph-unmasked, .nyp-flip-morph, .nyp-flip-morph-ring, .nyp-widget-submodal-card, .nyp-astro-orbit-spin, .nyp-astro-corona-group, .nyp-astro-star, .nyp-orbit-rune-spin, .nyp-orbit-star, .nyp-orbit-outer-breath, .nyp-orbit-inner-breath, .nyp-orbit-inner-tip, .nyp-orbit-crown-needle { transition: none !important; animation: none !important; }
     .nyp-char-art-img, .nyp-user-l1-img, .nyp-circle-avatar-img, .nyp-flip-morph-stage, .nyp-flip-morph-img { filter: none !important; }
   }
   `;
