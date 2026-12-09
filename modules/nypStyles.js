@@ -694,8 +694,9 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   }
   @keyframes nypTabFade { from { opacity: 0; } to { opacity: 1; } }
   @keyframes nypApiPulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(90,210,186,0.34); } 50% { box-shadow: 0 0 0 4px rgba(90,210,186,0.08); } }
+  @keyframes nypDesktopSpritePulse { 0%, 100% { filter: brightness(1.06) drop-shadow(0 0 4px rgba(90,210,186,0.56)); } 50% { filter: brightness(1.18) drop-shadow(0 0 8px rgba(126,232,210,0.84)); } }
   *, *::before, *::after { box-sizing: border-box; }
-  :host { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; position: relative; --nyp-ink: #EEF2EC; --nyp-ink-2: #B7C8C4; --nyp-ivory: #EEF2EC; --nyp-gold: ${palette.goldText}; --nyp-accent: ${palette.accentGold}; --nyp-jade: ${palette.accentFav}; --nyp-fav: ${palette.accentFav}; --nyp-coral: ${palette.accentLust}; --nyp-lust: ${palette.accentLust}; --nyp-violet: ${palette.accentWeak}; --nyp-muted: #9EB5B0; --nyp-bg1: ${palette.bgStart}; --nyp-bg2: ${palette.bgEnd}; --nyp-border: ${palette.borderMain}; --nyp-img-astro-card: url("${NYP_L2_UI_ASSETS.astrolabeCardFrame}"); --nyp-img-dc-normal: url("${NYP_L2_UI_ASSETS.dcCellNormalBg}"); --nyp-img-dc-max: url("${NYP_L2_UI_ASSETS.dcCellMaxBg}"); --nyp-img-bonus-pill: url("${NYP_L2_UI_ASSETS.bonusPillBg}"); --nyp-img-fate-btn: url("${NYP_L2_UI_ASSETS.fateBtnWideBg}"); --nyp-img-fate-compact: url("${NYP_L2_UI_ASSETS.fateBtnCompactBg}"); --nyp-img-fate-rose: url("${NYP_L2_UI_ASSETS.fateBtnRoseBg}"); --nyp-img-bagua-dial: url("${NYP_L2_UI_ASSETS.baguaDizhiDial}"); --nyp-img-daobody: url("${NYP_L2_UI_ASSETS.daoBodyCardBg}"); --nyp-img-tab-flare: url("${NYP_L2_UI_ASSETS.tabStarFlare}"); --nyp-img-chat-ico: url("${NYP_L2_UI_ASSETS.chatPrismIcon}"); --nyp-img-true-strip: url("${NYP_L2_UI_ASSETS.trueTierStrip}"); --nyp-img-pill-jade: url("${NYP_L2_UI_ASSETS.pillJewelJade}"); --nyp-img-pill-violet: url("${NYP_L2_UI_ASSETS.pillJewelViolet}"); --nyp-img-mark-plaque: url("${NYP_L2_UI_ASSETS.markPlaqueBg}"); --nyp-img-sub-strip: url("${NYP_L2_UI_ASSETS.subStripBg}"); --nyp-img-seal-crimson: url("${NYP_L2_UI_ASSETS.sealCrimsonBg}"); --nyp-img-seal-gold: url("${NYP_L2_UI_ASSETS.sealGoldBg}"); --nyp-img-seal-violet: url("${NYP_L2_UI_ASSETS.sealVioletBg}"); --nyp-l1-title-bar: url("${NYP_L1_UI_ASSETS.titleBarBg}"); --nyp-l1-topbar-jade: url("${NYP_L1_UI_ASSETS.topbarJadePillBg}"); --nyp-l1-topbar-gold: url("${NYP_L1_UI_ASSETS.topbarGoldBtnBg}"); --nyp-l1-topbar-dark: url("${NYP_L1_UI_ASSETS.topbarDarkBtnBg}"); --nyp-l1-filter-active: url("${NYP_L1_UI_ASSETS.filterPillActiveBg}"); --nyp-l1-filter-idle: url("${NYP_L1_UI_ASSETS.filterPillIdleBg}"); --nyp-l1-star-flare: url("${NYP_L1_UI_ASSETS.starDividerFlare}"); --nyp-l1-card-gold: url("${NYP_L1_UI_ASSETS.charCardGoldFrame}"); --nyp-l1-card-idle: url("${NYP_L1_UI_ASSETS.charCardIdleFrame}"); --nyp-l1-seal-gold: url("${NYP_L1_UI_ASSETS.sealNameGold}"); --nyp-l1-seal-idle: url("${NYP_L1_UI_ASSETS.sealNameIdle}"); --nyp-l1-fav-pill: url("${NYP_L1_UI_ASSETS.favCapsuleBg}"); --nyp-l1-card-detail-pill: url("${NYP_L1_UI_ASSETS.cardDetailCapsuleBg}"); --nyp-l1-scroll-top: url("${NYP_L1_UI_ASSETS.scrollFinialTop}"); --nyp-l1-scroll-track: url("${NYP_L1_UI_ASSETS.scrollTrackRail}"); --nyp-l1-scroll-thumb: url("${NYP_L1_UI_ASSETS.scrollThumbGlow}"); --nyp-l1-scroll-bottom: url("${NYP_L1_UI_ASSETS.scrollFinialBottom}"); --nyp-l1-bottom-cloud: url("${NYP_L1_UI_ASSETS.bottomCloudBar}"); --nyp-l1-fortune-badge: url("${NYP_L1_UI_ASSETS.rightFortuneBadgeBg}"); --nyp-l1-cabin-bg: url("${NYP_L1_UI_ASSETS.rightSummaryCabinBg}"); --nyp-l1-dc-pill: url("${NYP_L1_UI_ASSETS.dcCapsuleBg}"); --nyp-l1-entry-diamond: url("${NYP_L1_UI_ASSETS.userEntryDiamond}"); --nyp-l1-detail-btn: url("${NYP_L1_UI_ASSETS.detailButtonBg}"); }
+  :host { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; position: relative; --nyp-ink: #EEF2EC; --nyp-ink-2: #B7C8C4; --nyp-ivory: #EEF2EC; --nyp-gold: ${palette.goldText}; --nyp-accent: ${palette.accentGold}; --nyp-jade: ${palette.accentFav}; --nyp-fav: ${palette.accentFav}; --nyp-coral: ${palette.accentLust}; --nyp-lust: ${palette.accentLust}; --nyp-violet: ${palette.accentWeak}; --nyp-muted: #9EB5B0; --nyp-bg1: ${palette.bgStart}; --nyp-bg2: ${palette.bgEnd}; --nyp-border: ${palette.borderMain}; --nyp-img-astro-card: url("${NYP_L2_UI_ASSETS.astrolabeCardFrame}"); --nyp-img-dc-normal: url("${NYP_L2_UI_ASSETS.dcCellNormalBg}"); --nyp-img-dc-max: url("${NYP_L2_UI_ASSETS.dcCellMaxBg}"); --nyp-img-bonus-pill: url("${NYP_L2_UI_ASSETS.bonusPillBg}"); --nyp-img-fate-btn: url("${NYP_L2_UI_ASSETS.fateBtnWideBg}"); --nyp-img-fate-compact: url("${NYP_L2_UI_ASSETS.fateBtnCompactBg}"); --nyp-img-fate-rose: url("${NYP_L2_UI_ASSETS.fateBtnRoseBg}"); --nyp-img-bagua-dial: url("${NYP_L2_UI_ASSETS.baguaDizhiDial}"); --nyp-img-daobody: url("${NYP_L2_UI_ASSETS.daoBodyCardBg}"); --nyp-img-tab-flare: url("${NYP_L2_UI_ASSETS.tabStarFlare}"); --nyp-img-chat-ico: url("${NYP_L2_UI_ASSETS.chatPrismIcon}"); --nyp-img-true-strip: url("${NYP_L2_UI_ASSETS.trueTierStrip}"); --nyp-img-pill-jade: url("${NYP_L2_UI_ASSETS.pillJewelJade}"); --nyp-img-pill-violet: url("${NYP_L2_UI_ASSETS.pillJewelViolet}"); --nyp-img-mark-plaque: url("${NYP_L2_UI_ASSETS.markPlaqueBg}"); --nyp-img-sub-strip: url("${NYP_L2_UI_ASSETS.subStripBg}"); --nyp-img-seal-crimson: url("${NYP_L2_UI_ASSETS.sealCrimsonBg}"); --nyp-img-seal-gold: url("${NYP_L2_UI_ASSETS.sealGoldBg}"); --nyp-img-seal-violet: url("${NYP_L2_UI_ASSETS.sealVioletBg}"); --nyp-l1-title-bar: url("${NYP_L1_UI_ASSETS.titleBarBg}"); --nyp-l1-topbar-jade: url("${NYP_L1_UI_ASSETS.topbarJadePillBg}"); --nyp-l1-topbar-gold: url("${NYP_L1_UI_ASSETS.topbarGoldBtnBg}"); --nyp-l1-topbar-api-hub: url("${NYP_L1_UI_ASSETS.topbarApiHubBtnBg}"); --nyp-l1-topbar-dark: url("${NYP_L1_UI_ASSETS.topbarDarkBtnBg}"); --nyp-l1-filter-active: url("${NYP_L1_UI_ASSETS.filterPillActiveBg}"); --nyp-l1-filter-desktop-active: url("${NYP_L1_UI_ASSETS.filterPillDesktopActiveBg}"); --nyp-l1-filter-idle: url("${NYP_L1_UI_ASSETS.filterPillIdleBg}"); --nyp-l1-star-flare: url("${NYP_L1_UI_ASSETS.starDividerFlare}"); --nyp-l1-card-gold: url("${NYP_L1_UI_ASSETS.charCardGoldFrame}"); --nyp-l1-card-idle: url("${NYP_L1_UI_ASSETS.charCardIdleFrame}"); --nyp-l1-seal-gold: url("${NYP_L1_UI_ASSETS.sealNameGold}"); --nyp-l1-seal-idle: url("${NYP_L1_UI_ASSETS.sealNameIdle}"); --nyp-l1-fav-pill: url("${NYP_L1_UI_ASSETS.favCapsuleBg}"); --nyp-l1-card-detail-pill: url("${NYP_L1_UI_ASSETS.cardDetailCapsuleBg}"); --nyp-l1-scroll-top: url("${NYP_L1_UI_ASSETS.scrollFinialTop}"); --nyp-l1-scroll-track: url("${NYP_L1_UI_ASSETS.scrollTrackRail}"); --nyp-l1-scroll-thumb: url("${NYP_L1_UI_ASSETS.scrollThumbGlow}"); --nyp-l1-scroll-bottom: url("${NYP_L1_UI_ASSETS.scrollFinialBottom}"); --nyp-l1-bottom-cloud: url("${NYP_L1_UI_ASSETS.bottomCloudBar}"); --nyp-l1-fortune-badge: url("${NYP_L1_UI_ASSETS.rightFortuneBadgeBg}"); --nyp-l1-cabin-bg: url("${NYP_L1_UI_ASSETS.rightSummaryCabinBg}"); --nyp-l1-dc-pill: url("${NYP_L1_UI_ASSETS.dcCapsuleBg}"); --nyp-l1-entry-diamond: url("${NYP_L1_UI_ASSETS.userEntryDiamond}"); --nyp-l1-detail-btn: url("${NYP_L1_UI_ASSETS.detailButtonBg}"); }
   :host(:not(.is-open)), :host(:not(.is-open)) * { pointer-events: none !important; }
   :host(#nyp-mvu-floating-drawer:not(.is-open)) *, .nyp-wrap.is-hibernating *, .nyp-layer-l2:not(.is-active) *, .nyp-char-detail-view:not(.is-active) *, .nyp-vision-panel:not(.is-active) *, .nyp-sys-panel:not(.is-active) *, .nyp-user-l2-qiyun-wrap.is-folded * { animation-play-state: paused !important; }
 
@@ -3884,13 +3885,14 @@ export function buildNypShadowCss(themeKey, opts = {}) {
 
   .nyp-hud-bar.is-desktop-bar {
     position: relative;
+    z-index: 2;
     min-height: 50px;
     height: 50px;
     padding: 0;
     border-bottom: none;
     border-radius: 12px 12px 0 0;
     background: #0c1a17;
-    overflow: hidden;
+    overflow: visible;
     box-shadow: none;
   }
   /* 等高一体式 titleBarBg 原图 1600×100：50px 高精确 1:2 HiDPI 三段定比切片（左 0~388px 锁 194px 防撞字变形，中 389~1515px 横向平铺，右 1516~1600px 锁 42px 圆角金线收口） */
@@ -3956,6 +3958,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     padding: 0 25px 0 8px;
     margin-top: 0;
     gap: 6px;
+    overflow: visible;
   }
   /* 顶栏右侧 4 枚胶囊（26px 高）在 50px 等高双金线内腔垂直居中，右侧 25px 留白稳稳退入 42px 圆角金线收口之内 */
   .nyp-hud-bar.is-desktop-bar .nyp-hud-floor-tag {
@@ -4005,50 +4008,118 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     line-height: 1;
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.88);
   }
+  /* 桌面端定制「随AI直出 / 额外解析」青云星芒牌（390×96 = 4.063:1，锁定固定 110×27px + 非对称安全内距防文字跳宽与雕花拉伸） */
   .nyp-hud-bar.is-desktop-bar .nyp-output-mode-btn {
-    border-image-source: none;
+    width: 110px;
+    min-width: 110px;
+    max-width: 110px;
+    height: 27px;
+    min-height: 27px;
+    max-height: 27px;
+    padding: 0 18px 0 26px;
+    border: none;
+    border-width: 0;
+    border-image: none;
+    border-radius: 0;
+    background-color: transparent;
+    background: transparent var(--nyp-l1-topbar-gold) center / 100% 100% no-repeat;
+    box-shadow: none;
     color: #fff2d6;
+    font-size: 11.5px;
     font-weight: 600;
-    text-shadow: 0 1px 3px rgba(18, 10, 2, 0.94);
+    letter-spacing: 0.02em;
+    text-shadow: 0 1px 3px rgba(10, 14, 10, 0.94);
+    transition: filter 0.14s ease, color 0.14s ease, transform 0.12s ease;
   }
   .nyp-hud-bar.is-desktop-bar .nyp-output-mode-btn::before {
-    content: "";
-    position: absolute;
-    inset: 0 -11px;
-    z-index: -1;
-    pointer-events: none;
-    border-style: solid;
-    border-color: transparent;
-    border-width: 0 11px;
-    border-image-source: var(--nyp-l1-topbar-gold);
-    border-image-slice: 0 46 0 46 fill;
-    border-image-repeat: stretch;
-    filter: brightness(1.02) saturate(0.96);
+    display: none;
+    content: none;
   }
+  .nyp-hud-bar.is-desktop-bar .nyp-output-mode-btn.is-api-active {
+    border: none;
+    background-color: transparent;
+    background: transparent var(--nyp-l1-topbar-gold) center / 100% 100% no-repeat;
+    box-shadow: none;
+    color: #9ef2df;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
+    filter: brightness(1.06) drop-shadow(0 0 5px rgba(90, 210, 186, 0.50));
+  }
+  .nyp-hud-bar.is-desktop-bar .nyp-output-mode-btn.is-api-running {
+    border: none;
+    box-shadow: none;
+    animation: nypDesktopSpritePulse 1.4s ease-in-out infinite;
+  }
+  /* 桌面端定制「枢机」罗盘菱尖牌（294×96 = 3.063:1，31px 高含 +5px 上下菱尖补偿使主体胶囊 27px 与左右按钮严丝齐平；仅桌面隐藏 DOM 文字） */
   .nyp-hud-bar.is-desktop-bar .nyp-api-hub-btn {
-    padding: 0 6px;
-    color: #ede6d8;
+    width: 95px;
+    min-width: 95px;
+    max-width: 95px;
+    height: 31px;
+    min-height: 31px;
+    max-height: 31px;
+    padding: 0;
+    border: none;
+    border-width: 0;
+    border-image: none;
+    border-radius: 0;
+    background-color: transparent;
+    background: transparent var(--nyp-l1-topbar-api-hub) center / 100% 100% no-repeat;
+    box-shadow: none;
+    font-size: 0;
+    line-height: 0;
+    color: transparent;
+    text-shadow: none;
+    transition: filter 0.14s ease, transform 0.12s ease;
   }
   .nyp-hud-bar.is-desktop-bar .nyp-api-hub-btn .nyp-mob-only-ico {
     display: none;
   }
   .nyp-hud-bar.is-desktop-bar .nyp-api-hub-btn.is-api-active {
-    border-image-source: var(--nyp-l1-topbar-jade);
-    color: #9ef2df;
+    border: none;
+    border-image: none;
+    background-color: transparent;
+    background: transparent var(--nyp-l1-topbar-api-hub) center / 100% 100% no-repeat;
+    box-shadow: none;
+    color: transparent;
+    filter: brightness(1.09) drop-shadow(0 0 5px rgba(98, 220, 194, 0.56));
   }
-  .nyp-hud-bar.is-desktop-bar .nyp-output-mode-btn.is-api-active {
-    color: #9ef2df;
-    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.88);
+  .nyp-hud-bar.is-desktop-bar .nyp-api-hub-btn.is-api-running {
+    border: none;
+    box-shadow: none;
+    color: transparent;
+    animation: nypDesktopSpritePulse 1.4s ease-in-out infinite;
   }
-  .nyp-hud-bar.is-desktop-bar .nyp-output-mode-btn.is-api-active::before {
-    border-image-source: var(--nyp-l1-topbar-jade);
-    filter: none;
+  .nyp-hud-bar.is-desktop-bar .nyp-hud-btn[data-hud-act="minimize"] {
+    padding: 0 7px;
   }
   .nyp-hud-bar.is-desktop-bar .nyp-hud-btn:hover:not([disabled]) {
     background: none;
     border-color: transparent;
+    box-shadow: none;
     filter: brightness(1.12);
     color: #fff8e4;
+  }
+  .nyp-hud-bar.is-desktop-bar .nyp-output-mode-btn:hover:not([disabled]) {
+    background-color: transparent;
+    background: transparent var(--nyp-l1-topbar-gold) center / 100% 100% no-repeat;
+    box-shadow: none;
+    filter: brightness(1.10) drop-shadow(0 0 5px rgba(232, 206, 146, 0.44));
+    color: #fff8e4;
+  }
+  .nyp-hud-bar.is-desktop-bar .nyp-output-mode-btn.is-api-active:hover:not([disabled]) {
+    color: #c2fbf0;
+    filter: brightness(1.13) drop-shadow(0 0 6px rgba(102, 224, 198, 0.62));
+  }
+  .nyp-hud-bar.is-desktop-bar .nyp-api-hub-btn:hover:not([disabled]) {
+    background-color: transparent;
+    background: transparent var(--nyp-l1-topbar-api-hub) center / 100% 100% no-repeat;
+    box-shadow: none;
+    color: transparent;
+    filter: brightness(1.11) drop-shadow(0 0 5px rgba(232, 206, 146, 0.46));
+  }
+  .nyp-hud-bar.is-desktop-bar .nyp-api-hub-btn.is-api-active:hover:not([disabled]) {
+    color: transparent;
+    filter: brightness(1.14) drop-shadow(0 0 6px rgba(102, 224, 198, 0.66));
   }
 
   /* 桌面端左栏剑脊翻页条移至中轴内侧（order: 2）并等比收窄至 15px（72px 原画布按 15/72 缩放），压低静止态透明度避免抢镜 */
@@ -4129,8 +4200,13 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     filter: brightness(1.14);
   }
 
-  /* 左栏筛选胶囊（左边缘与下方人物卡严格垂直对齐 + 紧随「远游 X」右侧 9px 的星芒尾饰） */
+  /* 左栏筛选胶囊（桌面端 overflow: visible 防裁切四向菱尖；3 键/4 键均按抹字图2 249×96=2.594:1 锁定等宽等比防拉扁） */
   .nyp-l1-filter-bar { gap: 8px; padding: 1px 0 4px; }
+  .nyp-wrap.is-desktop-mode .nyp-l1-filter-bar {
+    gap: 8px;
+    padding: 3px 0 5px;
+    overflow: visible;
+  }
   .nyp-wrap.is-desktop-mode .nyp-l1-filter-bar::after {
     content: "";
     width: 88px;
@@ -4152,6 +4228,20 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     font-weight: 500;
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
   }
+  .nyp-wrap.is-desktop-mode .nyp-l1-filter-btn {
+    flex: 0 0 82px;
+    width: 82px;
+    min-width: 82px;
+    max-width: 82px;
+    height: 32px;
+    padding: 0 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: none;
+    box-shadow: none;
+    transition: filter 0.14s ease, color 0.14s ease, transform 0.12s ease;
+  }
   .nyp-l1-filter-btn:hover { color: #f6f0e2; filter: brightness(1.12); }
   .nyp-l1-filter-btn.is-active {
     background: transparent var(--nyp-l1-filter-active) center / 100% 100% no-repeat;
@@ -4159,27 +4249,44 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     font-weight: 700;
     text-shadow: 0 1px 4px rgba(24, 14, 4, 0.92);
   }
+  .nyp-wrap.is-desktop-mode .nyp-l1-filter-btn.is-active {
+    border: none;
+    border-radius: 0;
+    background-color: transparent;
+    background: transparent var(--nyp-l1-filter-desktop-active) center / 100% 100% no-repeat;
+    box-shadow: none;
+    color: #fff8e4;
+    font-weight: 700;
+    text-shadow: 0 1px 4px rgba(10, 14, 10, 0.94);
+    filter: drop-shadow(0 2px 4px rgba(4, 10, 9, 0.56));
+  }
+  .nyp-wrap.is-desktop-mode .nyp-l1-filter-btn.is-active:hover {
+    color: #fffbeb;
+    filter: brightness(1.09) drop-shadow(0 0 5px rgba(232, 206, 146, 0.48));
+  }
   .nyp-l1-filter-btn.is-lingxi-special {
     color: #8ee5cc;
   }
   .nyp-l1-filter-btn.is-lingxi-special.is-active {
     color: #fff8e4;
   }
-  /* 桌面端灵汐凝躯后四键筛选栏：自然胶囊比例防止椭圆贴图横向拉扁，左缘与人物卡严格对齐 */
+  /* 桌面端灵汐凝躯后四键筛选栏：等宽等比同步微缩（74×29px = 2.552:1）防止左右菱尖拉扁，且 overflow: visible 防裁切上下菱尖 */
   .nyp-wrap.is-desktop-mode .nyp-l1-filter-bar.has-lingxi-btn {
     gap: 6px;
-    padding: 1px 0 4px;
+    padding: 3px 0 5px;
     justify-content: flex-start;
-    overflow-x: hidden;
+    overflow: visible;
   }
   .nyp-wrap.is-desktop-mode .nyp-l1-filter-bar.has-lingxi-btn::after {
     display: none;
   }
   .nyp-wrap.is-desktop-mode .nyp-l1-filter-bar.has-lingxi-btn .nyp-l1-filter-btn {
-    flex: 0 1 auto;
-    min-width: 0;
-    height: 30px;
-    padding: 0 12px;
+    flex: 0 0 74px;
+    width: 74px;
+    min-width: 74px;
+    max-width: 74px;
+    height: 29px;
+    padding: 0 4px;
     font-size: 12px;
     display: inline-flex;
     align-items: center;

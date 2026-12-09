@@ -5553,7 +5553,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             <div class="nyp-fav-box${favInfo.isNegative ? ' is-neg' : ''}">${favChipText}</div>
             <span class="nyp-char-foot-meta">${c.inSidecar ? '◇ 在场' : '◇ 远游'} · ${escapeHtml(realmShortL1)}</span>
           </div>
-          <span class="nyp-char-foot-cta">详情 →</span>
+          <span class="nyp-char-foot-cta">详情</span>
         </div>
       </button>`);
 
@@ -5938,7 +5938,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     const extraApiRunning = liveExtraStatus?.state === 'running';
     const outModeState = buildOutputModeBtnState(settings, liveExtraStatus, isMobile);
     const outputModeBtnHtml = `<button type="button" class="nyp-hud-btn nyp-output-mode-btn${outModeState.active ? ' is-api-active' : ''}${outModeState.running ? ' is-api-running' : ''}" data-hud-act="toggle-output-mode" data-output-mode="${outModeState.mode}" data-no-drag="1" aria-pressed="${outModeState.active ? 'true' : 'false'}" title="${escapeHtml(outModeState.title)}">${escapeHtml(outModeState.label)}</button>`;
-    const apiHubBtnHtml = `<button type="button" class="nyp-hud-btn nyp-api-hub-btn${extraApiEnabled ? ' is-api-active' : ''}${extraApiRunning ? ' is-api-running' : ''}" data-hud-act="toggle-api" data-no-drag="1" title="独立模型解析 API 枢机配置"><span class="nyp-mob-only-ico">⚙ </span>枢机</button>`;
+    const apiHubBtnHtml = `<button type="button" class="nyp-hud-btn nyp-api-hub-btn${extraApiEnabled ? ' is-api-active' : ''}${extraApiRunning ? ' is-api-running' : ''}" data-hud-act="toggle-api" data-no-drag="1" aria-label="枢机" title="独立模型解析 API 枢机配置"><span class="nyp-mob-only-ico">⚙ </span>枢机</button>`;
 
     const topBarHtml = isMobile
       ? `<div class="nyp-hud-bar is-mobile-bar" data-role="hud-drag-bar">
@@ -5958,7 +5958,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             <span class="nyp-hud-floor-tag" data-no-drag="1" title="已自动锁定最新有效楼层状态">${escapeHtml(floorTag)}</span>
             ${outputModeBtnHtml}
             ${apiHubBtnHtml}
-            <button type="button" class="nyp-hud-btn" data-hud-act="minimize" data-no-drag="1" title="收起为悬浮球">收起 —</button>
+            <button type="button" class="nyp-hud-btn" data-hud-act="minimize" data-no-drag="1" title="收起为悬浮球">收起</button>
           </div>
         </div>`;
 
@@ -6080,7 +6080,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                           <div class="nyp-user-sum-metrics">
                             ${summaryMetrics.map((m) => `<span class="nyp-metric-item">${escapeHtml(m)}</span>`).join('')}
                           </div>
-                          <span class="nyp-user-l1-cta" aria-hidden="true">详情 →</span>
+                          <span class="nyp-user-l1-cta" aria-hidden="true">详情</span>
                         </div>
                       </div>
                     </div>
