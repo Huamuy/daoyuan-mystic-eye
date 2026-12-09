@@ -1036,8 +1036,8 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
 
   const animSeq = { left: 0, right: 0 };
   const flipState = {
-    left: { token: 0, proxy: null, ringEl: null, timer: null, fadeTimer: null, fadeRaf: 0, raf1: 0, raf2: 0, onEnd: null, fromEl: null, toEl: null },
-    right: { token: 0, proxy: null, ringEl: null, timer: null, fadeTimer: null, fadeRaf: 0, raf1: 0, raf2: 0, onEnd: null, fromEl: null, toEl: null },
+    left: { token: 0, proxy: null, ringEl: null, timer: null, fadeTimer: null, fadeRaf: 0, raf1: 0, raf2: 0, onEnd: null, fromEl: null, toEl: null, landingRow: null, landingTimer: null },
+    right: { token: 0, proxy: null, ringEl: null, timer: null, fadeTimer: null, fadeRaf: 0, raf1: 0, raf2: 0, onEnd: null, fromEl: null, toEl: null, landingRow: null, landingTimer: null },
   };
   let syncRightRailFn = () => {};
 
@@ -1061,8 +1061,14 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     }
     if (st.timer) { clearTimeout(st.timer); st.timer = null; }
     if (st.fadeTimer) { clearTimeout(st.fadeTimer); st.fadeTimer = null; }
+    if (st.landingTimer) { clearTimeout(st.landingTimer); st.landingTimer = null; }
+    if (st.landingRow) { st.landingRow.classList.remove('is-flip-landing'); st.landingRow = null; }
     if (st.proxy && st.onEnd) {
-      try { st.proxy.removeEventListener('transitionend', st.onEnd); } catch {}
+      try {
+        st.proxy.removeEventListener('transitionend', st.onEnd);
+      } catch (err) {
+        console.warn('[DaoyuanMysticEye][DualPaneCore] clearFlip transitionend cleanup failed:', err);
+      }
     }
     st.onEnd = null;
     if (st.proxy?.parentNode) st.proxy.parentNode.removeChild(st.proxy);
@@ -1190,6 +1196,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     l1ObjectPosition = '',
     l2ObjectPosition = '',
     clipViewportRect = null,
+    landingRowEl = null,
   }) => {
     if (!pane || !fromEl || !toEl) return false;
     if (isNarrowMobile() || isReducedMotion()) return false;
@@ -1251,6 +1258,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     proxy.style.borderRadius = geom.fromBorderRadius;
     proxy.style.transform = geom.fromTransform;
     if (geom.hasViewportClip) {
+      proxy.setAttribute('data-has-clip', '1');
       proxy.style.clipPath = geom.fromClipPath;
       proxy.style.webkitClipPath = geom.fromClipPath;
     }
@@ -1297,6 +1305,10 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
 
     fromEl.classList.add('nyp-flip-hidden');
     toEl.classList.add('nyp-flip-hidden');
+    if (landingRowEl && direction === 'l2-to-l1') {
+      landingRowEl.classList.add('is-flip-landing');
+      st.landingRow = landingRowEl;
+    }
     st.fromEl = fromEl;
     st.toEl = toEl;
     st.proxy = proxy;
@@ -1325,6 +1337,17 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
         st.proxy.classList.remove('is-gliding');
         if (st.proxy.parentNode) st.proxy.parentNode.removeChild(st.proxy);
         st.proxy = null;
+      }
+      const landedRow = st.landingRow;
+      if (landedRow) {
+        if (st.landingTimer) { clearTimeout(st.landingTimer); st.landingTimer = null; }
+        st.landingTimer = setTimeout(() => {
+          st.landingTimer = null;
+          if (st.landingRow === landedRow) {
+            landedRow.classList.remove('is-flip-landing');
+            st.landingRow = null;
+          }
+        }, 160);
       }
     };
 
@@ -1363,7 +1386,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
           }
         };
         st.proxy.addEventListener('transitionend', st.onEnd);
-        st.timer = setTimeout(finalizeMorph, 265);
+        st.timer = setTimeout(finalizeMorph, 335);
       });
     });
 
@@ -1464,6 +1487,16 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     const rightOpen = Boolean(rightPane?.classList.contains('is-right-open'));
     stage.classList.toggle('has-left-open', leftOpen);
     stage.classList.toggle('has-right-open', rightOpen);
+    const rightUserL1Btn = rightPane?.querySelector('.nyp-user-l1');
+    if (rightUserL1Btn) {
+      const isolateRightL1 = !isNarrowMobile() && rightOpen;
+      rightUserL1Btn.tabIndex = isolateRightL1 ? -1 : 0;
+      if (isolateRightL1) {
+        rightUserL1Btn.setAttribute('aria-hidden', 'true');
+      } else {
+        rightUserL1Btn.removeAttribute('aria-hidden');
+      }
+    }
     if (backdrop) {
       const show = isNarrowMobile() && (leftOpen || rightOpen);
       backdrop.classList.toggle('is-active', show);
@@ -2423,6 +2456,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
             l1ObjectPosition: l1Anchor.objectPosition,
             l2ObjectPosition: l2Anchor.objectPosition,
             clipViewportRect,
+            landingRowEl: targetRow,
           });
         }
       }
@@ -2532,7 +2566,18 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
   if (leftL1ScrollContainer) {
     leftL1ScrollContainer.addEventListener('scroll', clearAllCharPressStates, { passive: true });
   }
+  const prewarmDesktopSide = (side) => {
+    if (isNarrowMobile()) return;
+    const l2Target = side === 'left' ? leftL2 : rightL2;
+    if (!l2Target || l2Target.dataset.nypPrewarmed === '1') return;
+    l2Target.dataset.nypPrewarmed = '1';
+    hydrateSide(side);
+    warmDecodeHeadPortraits(l2Target);
+  };
   leftPane?.querySelectorAll('.nyp-char-row[data-char-key]').forEach((row) => {
+    row.addEventListener('pointerenter', (ev) => {
+      if (ev.pointerType === 'mouse') prewarmDesktopSide('left');
+    });
     row.addEventListener('pointerdown', (ev) => {
       if (ev.pointerType === 'mouse' && ev.button && ev.button !== 0) return;
       clearAllCharPressStates();
@@ -2621,6 +2666,9 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
   });
   const userL1 = rightPane?.querySelector('.nyp-user-l1');
   if (userL1) {
+    userL1.addEventListener('pointerenter', (ev) => {
+      if (ev.pointerType === 'mouse') prewarmDesktopSide('right');
+    });
     userL1.addEventListener('click', () => openRightUser());
     userL1.addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openRightUser(); }
