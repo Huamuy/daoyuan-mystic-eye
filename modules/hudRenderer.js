@@ -5858,7 +5858,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           `功法 +${hd.manualBonus}`,
           `灵根 +${hd.spiritRootBonus}`,
           `同阶外物 ${hd.normalExternalBonus}/3`,
-          `气运槽 +${hd.fortuneSlotBonus > 0 ? hd.fortuneSlotBonus : 0}`,
+          `气运催动 +${hd.fortuneSlotBonus > 0 ? hd.fortuneSlotBonus : 0}`,
           `倍率 ×${bonuses.maxMultiplier || 1}`,
           `修炼 +${bonuses.cultivationPct || 0}%`,
         ];
@@ -5904,7 +5904,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     const showPresenceBar =
       hasCondensedLingxi || chars.length >= 4 || (presentCharCount > 0 && awayCharCount > 0);
     const lingxiFilterBtnHtml = hasCondensedLingxi
-      ? `<button type="button" class="nyp-l1-filter-btn is-lingxi-special${uiMem.leftL1PresenceFilter === 'lingxi' ? ' is-active' : ''}" data-l1-presence="lingxi">灵 灵汐</button>`
+      ? `<button type="button" class="nyp-l1-filter-btn is-lingxi-special${uiMem.leftL1PresenceFilter === 'lingxi' ? ' is-active' : ''}" data-l1-presence="lingxi">✦ 灵汐</button>`
       : '';
     const presenceFilterBarHtml = showPresenceBar
       ? `<div class="nyp-l1-filter-bar${hasCondensedLingxi ? ' has-lingxi-btn' : ''}" role="group" aria-label="人物在场筛选">
@@ -6048,7 +6048,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                         <img class="nyp-user-l1-img" src="${escapeHtml(userPortrait.url)}" data-fallback-src="${escapeHtml(userPortrait.fallbackUrl)}" data-char-name="${escapeHtml(heroName)}" data-is-user="1" alt="${escapeHtml(heroName)}" decoding="async" referrerpolicy="no-referrer">
                       </div>
                       <div class="nyp-user-l1-fade" aria-hidden="true"></div>
-                      <div class="nyp-user-l1-badge-top"><span><span class="nyp-mob-only-ico">✦ </span>生效气运 ${activeQiyun.length} 项</span><span class="nyp-fortune-chev" aria-hidden="true">▾</span></div>
+                      <div class="nyp-user-l1-badge-top"><span><span class="nyp-mob-only-ico">✦ </span>生效气运 ${activeQiyun.length} 项</span><span class="nyp-fortune-chev" aria-hidden="true">✦</span></div>
                       <div class="nyp-user-l1-summary">
                         <div class="nyp-user-sum-head">
                           <div class="nyp-user-sum-id">
@@ -6061,18 +6061,26 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                           <span class="nyp-user-sum-dc">${dcChunksHtml}</span>
                         </div>
                         ${(() => {
-                          const realUserQuote = String(
-                            (spiritLines.length > 0 && String(spiritLines[spiritLines.length - 1] || '').trim()) ||
-                            (!isGenericStatusPlaceholder(safeVal(hero.状态)) && safeVal(hero.状态)) ||
-                            ''
-                          ).trim();
-                          return realUserQuote ? `<div class="nyp-user-sum-quote">${escapeHtml(realUserQuote)}</div>` : '';
+                          const rawSpiritLine =
+                            spiritLines.length > 0 ? String(spiritLines[spiritLines.length - 1] || '').trim() : '';
+                          if (rawSpiritLine) {
+                            const strippedSpiritLine =
+                              rawSpiritLine.replace(/^(?:[【\[（(]?\s*灵汐\s*[】\]）)]?\s*[:：—\-]\s*)+/, '').trim() ||
+                              rawSpiritLine;
+                            return `<div class="nyp-user-sum-quote is-spirit-line"><span class="nyp-user-quote-speaker">灵汐</span><span class="nyp-user-quote-text">${escapeHtml(strippedSpiritLine)}</span></div>`;
+                          }
+                          const fallbackHeroStatus = !isGenericStatusPlaceholder(safeVal(hero.状态))
+                            ? String(safeVal(hero.状态) || '').trim()
+                            : '';
+                          return fallbackHeroStatus
+                            ? `<div class="nyp-user-sum-quote">${escapeHtml(fallbackHeroStatus)}</div>`
+                            : '';
                         })()}
                         <div class="nyp-user-sum-lower">
                           <div class="nyp-user-sum-metrics">
                             ${summaryMetrics.map((m) => `<span class="nyp-metric-item">${escapeHtml(m)}</span>`).join('')}
                           </div>
-                          <span class="nyp-user-l1-cta" aria-hidden="true">详情</span>
+                          <span class="nyp-user-l1-cta" aria-hidden="true">详情 →</span>
                         </div>
                       </div>
                     </div>
