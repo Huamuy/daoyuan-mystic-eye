@@ -5943,7 +5943,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     const topBarHtml = isMobile
       ? `<div class="nyp-hud-bar is-mobile-bar" data-role="hud-drag-bar">
           <div class="nyp-hud-row1">
-            <div class="nyp-hud-title" title="浮生命晷"><span class="nyp-hud-title-brand">◈ 浮生命晷</span></div>
+            <div class="nyp-hud-title" title="浮生命晷"><span class="nyp-hud-title-brand" aria-label="浮生命晷">◈ 浮生命晷</span></div>
             <div class="nyp-hud-ops">
               ${outputModeBtnHtml}
               ${apiHubBtnHtml}
@@ -5953,7 +5953,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           <div class="nyp-hud-row2" title="${escapeHtml(`${compactMobileFloor} · ${metaTitlePlain}`)}"><span class="nyp-hud-floor-tag is-row2-floor" data-no-drag="1" title="已自动锁定最新有效楼层状态">${escapeHtml(compactMobileFloor)}</span><span class="nyp-meta-sep">·</span>${metaSegmentsHtml}</div>
         </div>`
       : `<div class="nyp-hud-bar is-desktop-bar" data-role="hud-drag-bar">
-          <div class="nyp-hud-title"><span class="nyp-hud-title-brand">◈ 浮生命晷</span><span class="nyp-hud-meta" title="${escapeHtml(metaTitlePlain)}">${metaSegmentsHtml}</span></div>
+          <div class="nyp-hud-title"><span class="nyp-hud-title-brand" aria-label="浮生命晷">◈ 浮生命晷</span><span class="nyp-hud-meta" title="${escapeHtml(metaTitlePlain)}">${metaSegmentsHtml}</span></div>
           <div class="nyp-hud-ops">
             <span class="nyp-hud-floor-tag" data-no-drag="1" title="已自动锁定最新有效楼层状态">${escapeHtml(floorTag)}</span>
             ${outputModeBtnHtml}
