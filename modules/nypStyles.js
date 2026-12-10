@@ -747,8 +747,17 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-api-popover-mask { position: absolute; inset: 0; z-index: 58; background: rgba(4, 10, 9, 0.58); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); display: flex; align-items: flex-start; justify-content: flex-end; padding: 8px; }
   .nyp-api-popover { width: min(100%, 510px); max-height: 100%; height: auto; overflow: hidden; border-radius: 10px; border: 1px solid rgba(226,194,133,0.44); background: linear-gradient(168deg, ${palette.bgStart} 0%, #0b1614 100%); box-shadow: 0 18px 42px rgba(0,0,0,0.8); display: flex; flex-direction: column; color: #EEF2EC; font-size: 12px; }
   .nyp-api-pop-top { flex-shrink: 0; padding: 10px 12px 8px; display: flex; flex-direction: column; gap: 8px; border-bottom: 1px solid rgba(226,194,133,0.18); background: rgba(9, 18, 16, 0.92); }
-  .nyp-api-pop-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .nyp-api-pop-title { font-family: "Noto Serif SC", serif; font-size: 13.5px; font-weight: 700; color: ${palette.goldText}; }
+  .nyp-api-pop-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+  .nyp-api-pop-head-ops { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .nyp-api-pop-title { font-family: "Noto Serif SC", serif; font-size: 13.5px; font-weight: 700; color: ${palette.goldText}; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nyp-maint-card { display: flex; flex-direction: column; gap: 7px; padding: 8px 9px; border-radius: 8px; border: 1px solid rgba(226,194,133,0.22); background: rgba(8,16,15,0.68); min-width: 0; box-sizing: border-box; }
+  .nyp-api-adv-fold { border-radius: 8px; border: 1px solid rgba(226,194,133,0.2); background: rgba(8,16,15,0.58); padding: 0; overflow: hidden; min-width: 0; box-sizing: border-box; }
+  .nyp-api-adv-summary { cursor: pointer; list-style: none; min-height: 32px; padding: 6px 9px; display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11.5px; font-weight: 600; color: #b7ccc7; user-select: none; touch-action: manipulation; }
+  .nyp-api-adv-summary::-webkit-details-marker { display: none; }
+  .nyp-api-adv-summary::after { content: "▸"; color: ${palette.goldText}; font-size: 12px; transition: transform 0.16s ease; }
+  .nyp-api-adv-fold[open] .nyp-api-adv-summary { border-bottom: 1px solid rgba(226,194,133,0.16); color: ${palette.goldText}; }
+  .nyp-api-adv-fold[open] .nyp-api-adv-summary::after { transform: rotate(90deg); }
+  .nyp-api-adv-body { padding: 8px 9px; display: flex; flex-direction: column; gap: 7px; min-width: 0; }
   .nyp-api-maint-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px; border-radius: 8px; border: 1px solid rgba(90,210,186,0.28); background: rgba(7, 16, 15, 0.84); }
   .nyp-api-maint-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
   .nyp-api-maint-title { font-family: "Noto Serif SC", serif; font-size: 12px; font-weight: 700; color: #d8ece7; line-height: 1.3; font-variant-numeric: tabular-nums; }
@@ -756,8 +765,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-reprocess-btn { flex-shrink: 0; min-height: 32px; padding: 4px 10px; font-size: 12px; font-weight: 600; border-color: rgba(90,210,186,0.52); background: rgba(90,210,186,0.12); color: #7ce4cf; font-variant-numeric: tabular-nums; }
   .nyp-reprocess-btn:hover:not([disabled]) { border-color: #5AD2BA; background: rgba(90,210,186,0.22); color: #eefaf7; }
   .nyp-reprocess-btn.is-running { border-color: #5AD2BA; color: #5AD2BA; animation: nypApiPulse 1.4s ease-in-out infinite; }
-  .nyp-api-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 3px; border-radius: 8px; background: rgba(7,15,14,0.72); border: 1px solid rgba(226,194,133,0.22); }
-  .nyp-api-tab { cursor: pointer; min-height: 30px; padding: 4px 10px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: #9EB5B0; font-family: "Noto Serif SC", serif; font-size: 12px; font-weight: 600; transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease; touch-action: manipulation; }
+  .nyp-api-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; padding: 3px; border-radius: 8px; background: rgba(7,15,14,0.72); border: 1px solid rgba(226,194,133,0.22); }
+  .nyp-api-tab { cursor: pointer; min-height: 30px; min-width: 0; padding: 4px 6px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: #9EB5B0; font-family: "Noto Serif SC", serif; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease; touch-action: manipulation; }
   .nyp-api-tab:hover { color: #EEF2EC; background: rgba(226,194,133,0.08); }
   .nyp-api-tab.is-active { background: rgba(226,194,133,0.18); border-color: rgba(226,194,133,0.52); color: ${palette.goldText}; }
   .nyp-api-pop-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; scrollbar-width: thin; scrollbar-color: rgba(226,194,133,0.32) transparent; }
@@ -795,6 +804,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-pm-mode-btn { cursor: pointer; text-align: left; padding: 6px 7px; border-radius: 7px; border: 1px solid rgba(226,194,133,0.22); background: rgba(9,18,16,0.72); color: #b8cac5; display: flex; flex-direction: column; gap: 2px; transition: border-color 0.15s ease, background 0.15s ease; touch-action: manipulation; }
   .nyp-pm-mode-btn:hover { border-color: rgba(226,194,133,0.52); color: #EEF2EC; }
   .nyp-pm-mode-btn.is-active { border-color: ${palette.goldText}; background: rgba(226,194,133,0.14); color: #EEF2EC; }
+  .nyp-pm-mode-btn.is-disabled,
+  .nyp-pm-mode-btn[disabled] { opacity: 0.44; cursor: not-allowed; border-style: dashed; }
   .nyp-pm-mode-title { font-family: "Noto Serif SC", serif; font-size: 11.5px; font-weight: 700; color: ${palette.goldText}; }
   .nyp-pm-mode-sub { font-size: 11.5px; color: #9EB5B0; line-height: 1.28; }
   .nyp-pm-section { display: flex; flex-direction: column; gap: 7px; padding: 9px; border-radius: 8px; background: rgba(8,16,15,0.68); border: 1px solid rgba(226,194,133,0.2); }
@@ -882,11 +893,12 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-hud-scroll.is-mobile-mode .nyp-pm-wmeta { padding-left: 0; }
   .nyp-spin-once { animation: nypSpinOnce 0.45s cubic-bezier(0.22, 1, 0.36, 1); }
   @keyframes nypSpinOnce { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-  @media (max-width: 520px) {
-    .nyp-pm-modes { grid-template-columns: 1fr; }
-    .nyp-pm-subtabs { grid-template-columns: 1fr; }
-    .nyp-api-pop-grid2 { grid-template-columns: 1fr; }
-  }
+  .nyp-hud-scroll.is-mobile-mode .nyp-pm-modes,
+  .nyp-wrap.is-mobile-mode ~ .nyp-api-popover-mask .nyp-pm-modes,
+  .nyp-hud-scroll.is-mobile-mode .nyp-api-pop-grid2,
+  .nyp-wrap.is-mobile-mode ~ .nyp-api-popover-mask .nyp-api-pop-grid2 { grid-template-columns: 1fr; }
+  .nyp-hud-scroll.is-mobile-mode .nyp-api-tab,
+  .nyp-wrap.is-mobile-mode ~ .nyp-api-popover-mask .nyp-api-tab { min-height: 34px; font-size: 11.5px; padding: 4px 4px; }
 
   /* 内嵌工坊预览最小化悬浮球模拟态 */
   .nyp-preview-orb-stage { width: 100%; height: 100%; min-height: 260px; position: relative; display: flex; align-items: center; justify-content: flex-end; padding: 18px; }

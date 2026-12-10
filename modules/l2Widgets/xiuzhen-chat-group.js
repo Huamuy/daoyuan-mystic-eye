@@ -1652,7 +1652,7 @@ export default {
         title: '仙帝',
         realm: '独断万古·仙帝',
         sect: '九天十地·荒天庭',
-        bio: '独断万古的绝世强者，爱在群里吹牛聊吃兽奶与烤凶兽，兴起时随手发出的雷劫液红包皆是逆天造化。',
+        bio: '少年意气犹存的独断万古大佬，爱护短、聊起越阶搏杀与破境最有兴致。',
         glyph: '荒',
       },
       {
@@ -1660,7 +1660,7 @@ export default {
         title: '天帝',
         realm: '红尘仙·天庭之主',
         sect: '遮天宇宙·天庭',
-        bio: '镇压世间一切敌的叶天帝，最爱在群里与荒天帝、黑皇互相拆台打屁，随手丢出的悟道古茶叶可助人破境。',
+        bio: '天庭之主，嘴毒善察人心，专挑局势漏洞与拆穿对手虚张声势。',
         glyph: '叶',
       },
       {
@@ -1668,7 +1668,7 @@ export default {
         title: '女帝',
         realm: '红尘仙·荒古女帝',
         sect: '荒古禁地',
-        bio: '风华绝代、惜字如金的绝世女帝，平日多在群中静观，唯见奇珍剑胎或逆天因果时才偶露一语。',
+        bio: '清冷孤傲、惜字如金，寻常潜水，唯见逆天资质或深重执念方吐一语。',
         glyph: '狠',
       },
       {
@@ -1676,7 +1676,7 @@ export default {
         title: '大帝',
         realm: '仙道绝巅·背对众生',
         sect: '紫山·无始道统',
-        bio: '仙路尽头谁为峰，一见无始道成空。偶尔在群里晒出无始钟道纹残片，顺带吐槽黑皇又在外头惹祸。',
+        bio: '沉稳少言的紫山道尊，擅长阵法封禁与一语点破强敌死穴。',
         glyph: '始',
       },
       {
@@ -1684,7 +1684,7 @@ export default {
         title: '道祖',
         realm: '时间道祖·大罗巅峰',
         sect: '人界·黄枫谷旧脉',
-        bio: '谨慎稳健的跨界老怪，逢红包必抢、逢宝必砍价，常在群里收购千年灵药并传授保命跑路心得。',
+        bio: '老辣务实的利己派老怪，专精丹宝估价砍价与绝境止损保命。',
         glyph: '韩',
       },
       {
@@ -1692,16 +1692,75 @@ export default {
         title: '真仙',
         realm: '真仙后期',
         sect: '瑶池仙宫',
-        bio: '掌瑶池琼浆与玄门阵道，性情温雅，常在群内发放瑶池灵石红包提携跨界后辈。',
+        bio: '温雅通透的仙宫前辈，善调解群内拌嘴、指点阵道与女修心性。',
         glyph: '玄',
+      },
+      {
+        name: '炎帝·萧炎',
+        title: '炎帝',
+        realm: '斗帝·无尽火域主宰',
+        sect: '无尽火域',
+        bio: '豪爽护短的炼药宗师，聊到异火、炼丹与以弱胜强最爱冒头支招。',
+        glyph: '炎',
+      },
+      {
+        name: '白前辈',
+        title: '尊者',
+        realm: '九洲一号群·伪九品劫仙',
+        sect: '九洲一号群',
+        bio: '颜霸欧皇，性情温润却脑洞离谱，爱折腾奇葩法宝并顺手把话题带歪。',
+        glyph: '白',
+      },
+      {
+        name: '霸宋·宋书航',
+        title: '玄圣',
+        realm: '现世圣人·霸宋玄圣',
+        sect: '九洲一号群',
+        bio: '顶着霸气道号的现代吐槽脑回路，渡劫受苦专业户，专治各种装逼社死。',
+        glyph: '宋',
+      },
+      {
+        name: '王林',
+        title: '古神',
+        realm: '踏天境·顺为凡逆则仙',
+        sect: '洞府界·仙逆',
+        bio: '冷厉护短的杀伐派大佬，言辞极简沉重，遇血仇、魂幡或生死执念必发声。',
+        glyph: '林',
+      },
+      {
+        name: '方源',
+        title: '尊者',
+        realm: '九转炼道尊者',
+        sect: '蛊界·天地一家大爱盟',
+        bio: '彻底冷静的利益算计派，专泼冷水拆穿道德陷阱，偶尔抛出极毒辣的破局狠计。',
+        glyph: '方',
+      },
+      {
+        name: '孟奇',
+        title: '元始',
+        realm: '彼岸巨头·元始天尊',
+        sect: '真实界·六道轮回',
+        bio: '熟稔诸天布局的江湖侠客，爱推演因果走向、拆解幕后黑手套路。',
+        glyph: '孟',
       },
     ];
 
+    const CROSS_REALM_SUMMON_DOMAINS = [
+      '洪荒上古仙侠',
+      '现代都市修真',
+      '异火玄幻高武',
+      '剑道古武江湖',
+      '诡秘克苏鲁奇幻',
+      '仙朝帝王权谋',
+      '诸天绝色女修仙子',
+      '万界魔道奇诡散修',
+    ];
+
     const QUICK_PHRASES = [
-      '@荒天帝 荒大佬烤太古凶兽算我一份，吹牛打屁我最在行！',
-      '@叶天帝 多谢叶天帝造化红包，悟道古茶叶真是逆天机缘！',
-      '@韩天尊 韩老魔可有稳健保命法门分享一二？',
-      '在下刚闭关出关，诸天各位大佬今日有何逆天奇珍出货？',
+      '@炎帝·萧炎 萧大佬，下界炼丹控火可有巧劲指点一二？',
+      '@方源 眼下遇着两难死局，前辈帮我算算怎样利益最大化？',
+      '@白前辈 白大佬最近又鼓捣出什么稀奇法宝啦？',
+      '刚破一个小关，诸天各位前辈今日可有什么新鲜见闻或出货？',
     ];
 
     const DEFAULT_MESSAGES = [
@@ -2059,12 +2118,30 @@ export default {
     const handledCustomEvents = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
 
     const getAllRosterMembers = (stat) => {
+      const st = ensureState();
       const list = CORE_MEMBERS.map((m) => ({
         ...m,
         source: '诸天群友',
         bondText: '群内道友',
         portraitUrl: '',
       }));
+      const dynList = Array.isArray(st?.dynamicMembers) ? st.dynamicMembers : [];
+      for (const dm of dynList) {
+        if (!dm || typeof dm !== 'object') continue;
+        const dName = String(dm.name || '').trim();
+        if (!dName || list.some((x) => x.name === dName)) continue;
+        list.push({
+          name: dName,
+          title: String(dm.title || '跨界大能').trim(),
+          realm: String(dm.realm || '未知大能').trim(),
+          sect: String(dm.sect || '诸天跨界').trim(),
+          bio: String(dm.bio || '经诸天摇人入群的跨界道友。').trim(),
+          glyph: dName.slice(0, 1),
+          source: '新邀跨界',
+          bondText: '诸天新友',
+          portraitUrl: '',
+        });
+      }
       const addFromStat = (record, groupLabel, bondKey) => {
         if (!record || typeof record !== 'object') return;
         for (const [name, raw] of Object.entries(record)) {
@@ -2403,6 +2480,52 @@ export default {
       }
     };
 
+    // Action: Summon a brand-new cross-world bigshot from a random domain
+    const handleSummonBigshot = async () => {
+      if (isWaitingImmediateReply()) {
+        bridge.notify('info', '诸天群友正在神念传音，请稍候...');
+        return;
+      }
+      try {
+        const stat = readLiveStatDataCompat(bridge);
+        const heroName = String(unwrapVal(stat?.主角?.姓名) || '道友');
+        const heroRealm = String(unwrapVal(stat?.主角?.境界) || '修士').split('（')[0];
+        const worldTime = String(unwrapVal(stat?.世界?.当前时间) || '方才');
+        const shortTime = worldTime.split('·').pop()?.trim() || '方才';
+        const realmTag =
+          CROSS_REALM_SUMMON_DOMAINS[Math.floor(Math.random() * CROSS_REALM_SUMMON_DOMAINS.length)] ||
+          '洪荒上古仙侠';
+        const existingNames = getAllRosterMembers(stat)
+          .map((m) => m.name)
+          .filter(Boolean)
+          .slice(0, 28)
+          .join('、');
+        const msgId = `sys_sum_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        appendMessage({
+          id: msgId,
+          type: 'system',
+          time: shortTime,
+          text: `${heroName}催动诸天道引玉符，向【${realmTag}】位面发出跨界摇人邀约…`,
+        });
+        recordPendingRefund({ messageIdsAdded: [msgId] }, `向【${realmTag}】位面发起诸天摇人`);
+        const willImmediate = resolveEffectiveImmediate(ensureState());
+        await dispatchAction({
+          kind: 'summon-bigshot',
+          realmTag,
+          text: `【诸天摇人·跨界拉新】请从「${realmTag}」位面随机拉入 1 位不在现有群名单（${existingNames}）内的知名跨界大佬冒头打招呼并结合主角「${heroName}」（${heroRealm}）境遇接茬，同时在 newMember 字段返回其简档！`,
+        });
+        bridge.notify(
+          'success',
+          willImmediate
+            ? `已向【${realmTag}】位面发出跨界摇人，静候新大佬进群…`
+            : `已将【${realmTag}】摇人邀约记入下轮直出队列`
+        );
+        refreshAllViews();
+      } catch (err) {
+        bridge.notify('error', `诸天摇人失败：${err?.message || '未知异常'}`);
+      }
+    };
+
     // Action: Send chat message
     const handleSendChat = async (rawText) => {
       if (isWaitingImmediateReply()) {
@@ -2439,7 +2562,7 @@ export default {
           sender: heroName,
           text: `${heroName}在诸天聊天群发言：「${text}」`,
         });
-        bridge.notify('success', willImmediate ? '已即时发往诸天聊天群' : '传讯已记入随AI直出队列，待下轮群友回应');
+        bridge.notify('success', willImmediate ? '已即时发往诸天聊天群' : '传讯已记入「✦ 随卷直出」队列，待下轮群友回应');
         refreshAllViews();
       } catch (err) {
         bridge.notify('error', `发送群传讯失败：${err?.message || '未知异常'}`);
@@ -3642,6 +3765,7 @@ export default {
           <div class="dyw-xzcg-tool-group">
             <button type="button" class="dyw-xzcg-tool-btn" data-act="send-packet">发红包</button>
             <button type="button" class="dyw-xzcg-tool-btn" data-act="show-treasure">晒宝</button>
+            <button type="button" class="dyw-xzcg-tool-btn" data-act="summon-bigshot">诸天摇人</button>
           </div>
           <button type="button" role="switch" aria-checked="${effectiveImmediate ? 'true' : 'false'}" class="dyw-xzcg-switch-btn ${effectiveImmediate ? 'is-on' : ''}" data-act="toggle-immediate">
             <span class="dyw-xzcg-switch-track"><span class="dyw-xzcg-switch-knob"></span></span>
@@ -3757,6 +3881,12 @@ export default {
       scopeEl.querySelectorAll('[data-act="show-treasure"]').forEach((btn) => {
         btn.addEventListener('click', () => {
           openDetailOrDrawer('show-treasure');
+        });
+      });
+
+      scopeEl.querySelectorAll('[data-act="summon-bigshot"]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          void handleSummonBigshot();
         });
       });
 
@@ -4008,7 +4138,7 @@ export default {
             <div class="dyw-xzcg-brand">
               <span class="dyw-xzcg-title">诸天聊天群</span>
               <span class="dyw-xzcg-seal ${seal.isTrueGrade ? '' : 'is-normal'}">${esc(seal.text)}</span>
-              <span class="dyw-xzcg-channel-badge ${outputMode === 'extra-api' ? 'is-extra' : 'is-main'}">${outputMode === 'extra-api' ? '⚡ 额外API' : '✦ 随AI直出'}</span>
+              <span class="dyw-xzcg-channel-badge ${outputMode === 'extra-api' ? 'is-extra' : 'is-main'}">${outputMode === 'extra-api' ? '⚡ 分神推演' : '✦ 随卷直出'}</span>
             </div>
             <div class="dyw-xzcg-header-ops">
               <button type="button" class="dyw-xzcg-btn is-jade" data-act="open-bigscreen">⤢ 大屏</button>
@@ -4574,28 +4704,20 @@ export default {
     scope: 'both',
     depth: 1,
     schemaHint:
-      '请在 <MysticEyeData> 的 l2Widgets["xiuzhen-chat-group"] 返回合法 JSON：{ "replies": [{ "sender": "群友道号", "rank": "境界", "text": "鲜活吹牛水群回复（15~65字）" }], "packetClaims": [{ "packetId": "可选红包ID", "name": "抢包群友", "detail": "抢得数额或调侃" }], "incomingPacket": { "sender": "发包大佬道号", "rank": "境界", "title": "红包标题", "stone": "下品灵石", "qty": 120, "bonusItem": "可选逆天造化灵物名", "bonusQty": 1 }, "incomingTreasure": { "sender": "晒宝大佬", "rank": "境界", "itemName": "宝物名", "itemKind": "器物|功法|丹药|灵物", "grade": "品阶", "costStone": "上品灵石", "costQty": 2, "desc": "简述" }, "newBounties": [{ "publisher": "发布大佬", "rank": "境界", "title": "悬赏标题", "costItem": "需交付物品", "costQty": 1, "rewardKind": "器物|功法|丹药|灵物|灵石", "rewardName": "奖励名", "rewardQty": 1, "rewardStone": "可选附赠灵石阶位", "rewardStoneQty": 0, "rewardDesc": "奖励说明", "rewardPoints": 30 }], "appraisalNote": "可选：群内鉴宝评语" }（仅返回本轮实际发生的字段，勿编造未发生的灵石扣除）。',
+      '{"replies":[{"sender":"群友名","rank":"境界","text":"鲜活接茬(15~65字)"}],"newMember":{"name":"可选新大佬名","title":"尊号","realm":"境界","sect":"出身位面","bio":"<=20字人设"},"packetClaims":[{"packetId":"可选","name":"抢包者","detail":"数额或调侃"}],"incomingPacket":{"sender":"发包者","rank":"境界","title":"标题","stone":"下品灵石","qty":120,"bonusItem":"可选灵物","bonusQty":1},"incomingTreasure":{"sender":"晒宝者","rank":"境界","itemName":"宝物名","itemKind":"器物|功法|丹药|灵物","grade":"品阶","costStone":"上品灵石","costQty":2,"desc":"简述"},"newBounties":[{"publisher":"发布者","rank":"境界","title":"标题","costItem":"交付物","costQty":1,"rewardKind":"器物|功法|丹药|灵物|灵石","rewardName":"奖励名","rewardQty":1,"rewardStone":"可选灵石","rewardStoneQty":0,"rewardDesc":"说明","rewardPoints":30}],"appraisalNote":"可选鉴宝评语"}（仅返回本轮实际发生字段，勿虚构扣灵石）',
     template: [
-      '【真·诸天聊天群 · 《道渊 v5.5.5》原味跨界水群法则】',
-      '原卡气运定位：「加入跨界聊天群，与荒天帝、叶天帝等大佬吹牛打屁，偶尔抢个红包就是逆天造化」。',
-      '1. 诸天跨界大佬名录与随机轮换铁律（每轮务必从诸天不同纪元、位面的群友中随机轮换 1~3 位不同人物接梗发言，严禁每轮只由固定两人复读！亦可让诸天其他知名散修/剑仙或主角在场道侣偶尔冒泡插话）：',
-      '   - 荒天帝（仙帝·九天十地）：独断万古却爱在群里吹牛聊烤凶兽、喝兽奶，兴起时随手发出的雷劫液或宝术残片红包皆为逆天造化。',
-      '   - 叶天帝（天帝·遮天宇宙）：镇压世间一切敌却最爱与荒天帝、黑皇互怼打屁，随手丢出的悟道古茶叶、源石皆能让下界修士破境。',
-      '   - 狠人大帝（女帝·荒古禁地）：风华绝代、惜字如金，常潜水观望，唯见奇珍剑胎或执念因果时方才现身一语定乾坤。',
-      '   - 无始大帝（大帝·紫山道统）：背对众生的高冷大佬，偶在群里晒无始道纹顺带吐槽大黑狗惹祸，反差感十足。',
-      '   - 韩天尊（道祖·凡人界）：谨慎稳健、逢红包必秒抢、逢宝必砍价的跨界老怪，常传授“打不过就跑、灵药先催熟”的保命真经。',
-      '   - 九天玄女（真仙·瑶池仙宫）：温雅大度，偶尔发瑶池灵石红包调和群内气氛、提携后辈。',
-      '   - 若主角道侣在场或被提及，也可顺势打趣、护短或吃醋；严禁生硬客服腔。',
-      '2. 红包、晒宝与跨界悬赏规则：群友兴起时可回发 `incomingPacket`（支持 `bonusItem/bonusQty`）、`incomingTreasure`（新晒宝卡）或响应悬赏征集返回 `newBounties`（1~3条）。',
-      '',
-      '【当前群聊上下文】',
-      '{{widget_context}}',
-      '',
-      '【本轮主角群内动作】',
-      '{{widget_pending}}',
-      '',
-      '【返回数据格式约束】',
-      '{{widget_schema}}',
+      '【真·诸天聊天群 · 《道渊 v5.6》跨界水群与控场法则】',
+      '1. 【常驻 12 席大佬（每人 1 句人设标签）】：',
+      '   荒天帝(仙帝):少年意气护短好战；叶天帝(天帝):嘴毒拆台善察人心；狠人大帝(女帝):清冷惜字唯见奇材执念方言；无始大帝(大帝):沉稳少言擅阵封破绽；韩天尊(道祖):务实老辣精估价止损；九天玄女(真仙):温雅调和指点阵道心性；',
+      '   炎帝·萧炎(斗帝):豪爽护短炼丹异火宗师；白前辈(尊者):颜霸欧皇爱造奇葩法宝带歪楼；霸宋·宋书航(玄圣):现代吐槽脑回路渡劫社死专业户；王林(古神):冷厉寡言遇血仇魂幡必发声；方源(尊者):绝对冷静利益算计专泼冷水给狠计；孟奇(彼岸):江湖侠气擅推演因果拆套路。',
+      '2. 【控场与反旧梗铁律】：',
+      '   - 每轮严格只派 1~3 位大佬发言（1~2 位契合话题 + 至多 1 位随机插嘴；主角 @ 点名者必回），优先避开近期刚发过言者；亦可让主角在场道侣偶尔插话。',
+      '   - 严禁反复复读“烤凶兽、喝兽奶、黑皇惹祸、打不过就跑、催熟灵药、大爱仙尊口号”等陈年口癖梗！',
+      '   - 每条发言必须紧扣主角刚发的内容、晒的宝或当前境界/险境接茬，像活人一样捧哏、拆台或支招。',
+      '3. 【诸天摇人与红包/晒宝/悬赏】：若本轮含「诸天摇人/跨界拉新」指令（或偶发跨界串场），从对应位面随机拉 1 位名录外知名跨界大佬冒头接茬并在 `newMember` 返回简档；兴起时可按需附带 `incomingPacket` / `incomingTreasure` / `newBounties`。',
+      '【当前群聊上下文】\n{{widget_context}}',
+      '【本轮主角群内动作】\n{{widget_pending}}',
+      '【返回 JSON 约束】\n{{widget_schema}}',
     ].join('\n'),
     buildContext(bridge) {
       const stat = readLiveStatDataCompat(bridge) || {};
@@ -4605,24 +4727,31 @@ export default {
       const heroName = String(unwrapMvuVal(stat?.主角?.姓名) || '主角');
       const heroRealm = String(unwrapMvuVal(stat?.主角?.境界) || '未知境界');
       const worldTime = String(unwrapMvuVal(stat?.世界?.当前时间) || '未知历法');
+      const worldLoc = String(unwrapMvuVal(stat?.世界?.当前地点) || '').trim();
 
       const companionNames = Object.keys(unwrapMvuVal(stat?.道侣) || {})
         .filter((k) => k && !k.startsWith('$'))
         .slice(0, 6);
-      const rosterSummary = [
-        '荒天帝(仙帝)',
-        '叶天帝(天帝)',
-        '狠人大帝(女帝)',
-        '无始大帝(大帝)',
-        '韩天尊(道祖)',
-        '九天玄女(真仙)',
-        ...companionNames.map((n) => `${n}(道侣)`),
-      ].join('、');
+      const dynMembers = (Array.isArray(st.dynamicMembers) ? st.dynamicMembers : [])
+        .filter((m) => m && m.name)
+        .slice(-8)
+        .map((m) => `${m.name}(${m.title || '跨界'})`);
+      const extraRoster = [...dynMembers, ...companionNames.map((n) => `${n}(道侣)`)];
 
       const rawMsgs = Array.isArray(st.messages)
         ? st.messages.filter((m) => m && m.id !== 'sys_welcome_real')
         : [];
       const liveMsgs = rawMsgs.length > 0 ? rawMsgs.slice(-6) : null;
+      const lastSpeakers = liveMsgs
+        ? Array.from(
+            new Set(
+              liveMsgs
+                .filter((m) => !m.isSelf && m.type !== 'system' && m.sender)
+                .slice(-3)
+                .map((m) => m.sender)
+            )
+          )
+        : [];
 
       let recentSummary;
       if (liveMsgs) {
@@ -4643,81 +4772,22 @@ export default {
       } else if (realHost || st.initialized) {
         recentSummary = '群内刚连通，静候道友发言';
       } else {
-        recentSummary = [
-          '荒天帝:刚在界海边烤了头太古遗种，群里哪个小友在线？吹两句牛，本帝心情好再撒波雷劫液造化红包！',
-          '叶天帝发红包「天庭造化红包」(未拆，内含120下品灵石+悟道古茶叶)',
-          '无始大帝晒宝「无始道纹剑胎 · 鉴宝灵卡」(天阶极品剑胚，2上品灵石可易物)',
-        ].join(' | ');
+        recentSummary = '诸天群友陆续上线，正等小友开个话头。';
       }
 
       const points = Number.isFinite(Number(st.points)) ? Number(st.points) : realHost ? 0 : 80;
       return [
-        `主角：${heroName}（${heroRealm}） · 当前历法：${worldTime} · 群积分：${points}`,
-        `跨界诸天大佬与在场道侣：${rosterSummary}`,
-        `近期群聊（最近6条${liveMsgs ? '' : realHost || st.initialized ? '·初入群' : '·初始群幕'}）：${recentSummary}`,
-      ].join('\n');
+        `主角：${heroName}（${heroRealm}）${worldLoc ? ` · 地点：${worldLoc}` : ''} · 历法：${worldTime} · 群积分：${points}`,
+        extraRoster.length > 0 ? `已入群新大佬与道侣：${extraRoster.join('、')}` : '',
+        lastSpeakers.length > 0 ? `上轮刚发言（优先轮换避开）：${lastSpeakers.join('、')}` : '',
+        `近期群聊（最近6条）：${recentSummary}`,
+      ]
+        .filter(Boolean)
+        .join('\n');
     },
   },
 
   sidecarSpec: {
-    buildPromptHint(bridge) {
-      const pending = bridge.getPendingActions();
-      if (!pending.length) return '';
-
-      const stat = readLiveStatDataCompat(bridge) || {};
-      const st = bridge.getWidgetState() || {};
-
-      const heroName = String(unwrapMvuVal(stat?.主角?.姓名) || '主角');
-      const heroRealm = String(unwrapMvuVal(stat?.主角?.境界) || '未知境界');
-
-      const companionNames = Object.keys(unwrapMvuVal(stat?.道侣) || {})
-        .filter((k) => k && !k.startsWith('$'))
-        .slice(0, 6);
-      const rosterSummary = [
-        '荒天帝(仙帝)',
-        '叶天帝(天帝)',
-        '狠人大帝(女帝)',
-        '无始大帝(大帝)',
-        '韩天尊(道祖)',
-        '九天玄女(真仙)',
-        ...companionNames.map((n) => `${n}(道侣)`),
-      ].join('、');
-
-      const msgs = Array.isArray(st.messages)
-        ? st.messages.filter((m) => m && m.id !== 'sys_welcome_real').slice(-6)
-        : [];
-      const recentSummary =
-        msgs.length > 0
-          ? msgs
-              .map((m) => {
-                if (m.type === 'redpacket') {
-                  return `${m.sender || '群友'}发红包「${m.packetTitle || '红包'}」(${m.opened ? '已拆' : '未拆'})`;
-                }
-                if (m.type === 'treasure') {
-                  return `${m.sender || '群友'}晒宝「${m.treasureName || '灵宝'}」`;
-                }
-                if (m.type === 'system') {
-                  return `[系统]${String(m.text || '').slice(0, 32)}`;
-                }
-                return `${m.sender || '群友'}:${String(m.text || '').slice(0, 48)}`;
-              })
-              .join(' | ')
-          : '群内刚连通，静候道友发言';
-
-      const pendingSummary = pending
-        .slice(-5)
-        .map((p) => String(p?.text || p?.kind || '群内互动').slice(0, 72))
-        .join('；');
-
-      return [
-        `本轮主角「${heroName}」（${heroRealm}）在「真·诸天聊天群」触发互动。`,
-        `跨界大佬与在场道侣：${rosterSummary}（请随机轮换不同纪元大佬吹牛接梗，勿固定同一两人复读）。`,
-        `近期群聊（最近6条）：${recentSummary}。`,
-        `本轮主角动作：${pendingSummary}。`,
-        '请在 <MysticEyeData> 的 l2Widgets["xiuzhen-chat-group"] 返回：{ "replies": [{ "sender": "大佬道号", "rank": "境界", "text": "鲜活吹水回复" }], "packetClaims": [{ "packetId": "可选", "name": "抢包群友", "detail": "抢得数额" }], "incomingPacket": { "sender": "发包大佬", "rank": "境界", "title": "造化红包标题", "stone": "下品灵石", "qty": 120, "bonusItem": "可选逆天造化灵物", "bonusQty": 1 }, "incomingTreasure": { "sender": "晒宝大佬", "rank": "境界", "itemName": "宝物名", "itemKind": "器物|功法|丹药|灵物", "grade": "品阶", "costStone": "上品灵石", "costQty": 2, "desc": "简述" }, "newBounties": [{ "publisher": "发布大佬", "rank": "境界", "title": "悬赏标题", "costItem": "需交付物品", "costQty": 1, "rewardKind": "器物|功法|丹药|灵物|灵石", "rewardName": "奖励名", "rewardQty": 1, "rewardDesc": "说明" }] }。',
-      ].join('\n');
-    },
-
     onIngestSidecar(rawPayload, meta, bridge) {
       const prevState = bridge.getWidgetState() || {};
       const anchor = resolveLiveChatAndFloor(meta, prevState);
@@ -4731,12 +4801,13 @@ export default {
         rawMsgId !== 'latest' &&
         Number.isFinite(Number(rawMsgId));
       const sourceTag = String(meta?.source || '').trim().toLowerCase();
+      const reqId = String(meta?.requestId || '').trim();
       const isReprocessScan = Boolean(meta?.isReprocess);
       const isImmediateChannel =
         !isReprocessScan &&
-        (sourceTag === 'extra-api' || sourceTag === 'widget-immediate' || sourceTag === 'immediate');
+        (sourceTag.includes('immediate') || sourceTag === 'extra-api');
       const swipeId = Number.isInteger(meta?.swipeId) ? meta.swipeId : anchor.swipeId;
-      const mainSwipeKey = `${anchor.chatId}::${anchor.floorNum}::${swipeId}`;
+      const mainSwipeKey = `${anchor.chatId}::${anchor.floorNum}::${swipeId}${reqId ? `::req:${reqId}` : ''}`;
       const shouldDedupMainSwipe = (!isImmediateChannel && hasConcreteFloor) || isReprocessScan;
 
       const worldTime = String(unwrapMvuVal(readLiveStatDataCompat(bridge)?.世界?.当前时间) || '方才');
@@ -5081,14 +5152,42 @@ export default {
           nextLogs.unshift({
             id: `ing_${Date.now()}`,
             time: shortTime,
-            text: `楼层 #${displayFloor} 群友侧车已回填（新增 ${parts.join('、')}）`,
+            text: `楼层 #${displayFloor} 群友天机洞察已回填（新增 ${parts.join('、')}）`,
           });
         }
+
+        const curDynamicMembers = Array.isArray(prev?.dynamicMembers) ? [...prev.dynamicMembers] : [];
+        const rawNewMembers = [];
+        if (payload?.newMember && typeof payload.newMember === 'object') {
+          rawNewMembers.push(payload.newMember);
+        }
+        if (Array.isArray(payload?.newMembers)) {
+          rawNewMembers.push(...payload.newMembers);
+        }
+        const builtinMemberNames = new Set([
+          '荒天帝', '叶天帝', '狠人大帝', '无始大帝', '韩天尊', '九天玄女',
+          '炎帝·萧炎', '白前辈', '霸宋·宋书航', '王林', '方源', '孟奇',
+        ]);
+        for (const nm of rawNewMembers) {
+          if (!nm || typeof nm !== 'object') continue;
+          const mName = String(nm.name || nm.sender || '').trim();
+          if (!mName || builtinMemberNames.has(mName)) continue;
+          if (curDynamicMembers.some((ex) => ex && ex.name === mName)) continue;
+          curDynamicMembers.push({
+            name: mName,
+            title: String(nm.title || nm.rank || '跨界大能').trim().slice(0, 12),
+            realm: String(nm.realm || nm.rank || '诸天大能').trim().slice(0, 18),
+            sect: String(nm.sect || '诸天万界').trim().slice(0, 18),
+            bio: String(nm.bio || '经诸天摇人入群的跨界道友。').trim().slice(0, 48),
+          });
+        }
+        const mergedDynamicMembers = curDynamicMembers.slice(-24);
 
         return {
           ...prev,
           messages: mergedMsgs,
           bounties: mergedBounties,
+          dynamicMembers: mergedDynamicMembers,
           unreadCount: Number(prev?.unreadCount || 0) + newMessages.length,
           awaitingReply: false,
           awaitingSince: 0,

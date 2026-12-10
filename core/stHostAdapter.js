@@ -101,6 +101,8 @@ import {
 } from './fateProgressionEngine.js';
 
 const FATE_LEDGER_CHAT_META_KEY = 'daoyuan_fate_ledger_v1';
+const EXTRA_SIDECAR_CHAT_META_KEY = 'daoyuan_extra_sidecar_v1';
+const MAX_PERSISTED_EXTRA_SIDECARS = 16;
 const DAO_CREATION_ACTIVE_STORAGE_KEY = 'daoyuan-creation-active';
 const DAO_CREATION_HEARTBEAT_TTL_MS = 30_000;
 const SELF_MUTATE_GUARD_WINDOW_MS = 900;
@@ -1185,7 +1187,6 @@ function mergeSidecarWithExtraOverride(baseSidecar, extraOverride) {
   );
   const extraHasAny =
     Object.keys(extraInScene).length > 0 ||
-    Object.keys(extraOverride.l2Widgets || {}).length > 0 ||
     Object.keys(extraOverride.ext_panels || {}).length > 0 ||
     Object.keys(extraOverride.气运补全 || {}).length > 0;
   return {
@@ -1230,6 +1231,8 @@ export function createStHostAdapter(opts = {}) {
   const portraitListeners = new Set();
   /** @type {Set<(status: any) => void>} */
   const extraApiStatusListeners = new Set();
+  /** @type {Set<(meta: any) => void>} */
+  const extraSidecarParsedListeners = new Set();
   /** @type {Set<(widgetId: string) => void>} */
   const widgetStateListeners = new Set();
   /** @type {Set<(info: any) => void>} */
@@ -1338,10 +1341,14 @@ export function createStHostAdapter(opts = {}) {
         current.l2WidgetRemoteManifest = rawL2WidgetRemoteManifest;
       }
       if (rawExtraApi && typeof rawExtraApi === 'object') {
-        current.extraApi = normalizeExtraApiConfig({
+        const nextExtra = normalizeExtraApiConfig({
           ...(current.extraApi || {}),
           ...rawExtraApi,
         });
+        if (nextExtra.enabled && !validateExtraApiCredentials(nextExtra).ready) {
+          nextExtra.enabled = false;
+        }
+        current.extraApi = nextExtra;
       }
       if (rawPromptManager && typeof rawPromptManager === 'object') {
         current.promptManager = normalizePromptManagerConfig({
@@ -1387,7 +1394,94 @@ export function createStHostAdapter(opts = {}) {
 
   function getChatFloorCacheKey(ctx, floorIdx) {
     const chatKey = String(ctx?.chatId || ctx?.characterId || 'default');
-    return `${chatKey}::${floorIdx >= 0 ? floorIdx : 'latest'}`;
+    const msg =
+      Number.isInteger(floorIdx) && floorIdx >= 0 && Array.isArray(ctx?.chat)
+        ? ctx.chat[floorIdx]
+        : null;
+    const swipeId = msg ? getMessageActiveSwipeId(msg) : 0;
+    return `${chatKey}::${floorIdx >= 0 ? floorIdx : 'latest'}::s${swipeId}`;
+  }
+
+  function persistExtraSidecarStoreToMetadata(ctx, updater) {
+    if (!ctx || typeof ctx !== 'object') return;
+    if (!ctx.chatMetadata || typeof ctx.chatMetadata !== 'object') {
+      ctx.chatMetadata = {};
+    }
+    const rawStore = ctx.chatMetadata[EXTRA_SIDECAR_CHAT_META_KEY];
+    const store =
+      rawStore && typeof rawStore === 'object' && !Array.isArray(rawStore)
+        ? { ...rawStore }
+        : {};
+    const changed = updater(store);
+    if (!changed) return;
+    const keys = Object.keys(store);
+    if (keys.length > MAX_PERSISTED_EXTRA_SIDECARS) {
+      keys
+        .sort((a, b) => (Number(store[a]?.updatedAt) || 0) - (Number(store[b]?.updatedAt) || 0))
+        .slice(0, keys.length - MAX_PERSISTED_EXTRA_SIDECARS)
+        .forEach((k) => delete store[k]);
+    }
+    ctx.chatMetadata[EXTRA_SIDECAR_CHAT_META_KEY] = store;
+    try {
+      if (typeof ctx.saveMetadataDebounced === 'function') {
+        ctx.saveMetadataDebounced();
+      } else if (typeof ctx.saveMetadata === 'function') {
+        void ctx.saveMetadata();
+      }
+    } catch (err) {
+      console.warn('[MysticEye] saveMetadata for extra sidecar failed:', err);
+    }
+  }
+
+  function readCachedExtraSidecar(ctx, floorIdx) {
+    const cacheKey = getChatFloorCacheKey(ctx, floorIdx);
+    const inMem = extraSidecarCache.get(cacheKey);
+    if (inMem) return inMem;
+    const persisted = ctx?.chatMetadata?.[EXTRA_SIDECAR_CHAT_META_KEY]?.[cacheKey];
+    const payload = persisted && typeof persisted === 'object' ? persisted.payload || persisted : null;
+    if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+      const cloned = clonePlainObjectSafe(payload);
+      if (cloned) {
+        extraSidecarCache.set(cacheKey, cloned);
+        return cloned;
+      }
+    }
+    return null;
+  }
+
+  function writeCachedExtraSidecar(ctx, floorIdx, parsed) {
+    const cacheKey = getChatFloorCacheKey(ctx, floorIdx);
+    const prevCached = readCachedExtraSidecar(ctx, floorIdx);
+    const merged = prevCached ? mergeSidecarWithExtraOverride(prevCached, parsed) : parsed;
+    extraSidecarCache.set(cacheKey, merged);
+    if (extraSidecarCache.size > MAX_PERSISTED_EXTRA_SIDECARS) {
+      const firstKey = extraSidecarCache.keys().next().value;
+      if (firstKey) extraSidecarCache.delete(firstKey);
+    }
+    const safeClone = clonePlainObjectSafe(merged);
+    if (safeClone) {
+      persistExtraSidecarStoreToMetadata(ctx, (store) => {
+        store[cacheKey] = { updatedAt: Date.now(), payload: safeClone };
+        return true;
+      });
+    }
+    return merged;
+  }
+
+  function deleteCachedExtraSidecarsMatching(ctx, predicate) {
+    for (const key of Array.from(extraSidecarCache.keys())) {
+      if (predicate(key)) extraSidecarCache.delete(key);
+    }
+    persistExtraSidecarStoreToMetadata(ctx, (store) => {
+      let mutated = false;
+      for (const key of Object.keys(store)) {
+        if (predicate(key)) {
+          delete store[key];
+          mutated = true;
+        }
+      }
+      return mutated;
+    });
   }
 
   async function ensurePortraitManager() {
@@ -1447,10 +1541,13 @@ export function createStHostAdapter(opts = {}) {
 
     let hasExtraCacheForFloor = false;
     if (activeOnDaoyuan) {
-      const cacheKey = getChatFloorCacheKey(ctx, sidecarFloorIdx);
-      const cachedExtra = extraSidecarCache.get(cacheKey);
+      const cachedExtra = readCachedExtraSidecar(ctx, sidecarFloorIdx);
       if (cachedExtra) {
-        hasExtraCacheForFloor = true;
+        const cachedHasCoreSidecar =
+          Object.keys(cachedExtra.在场 || {}).length > 0 ||
+          Object.keys(cachedExtra.ext_panels || {}).length > 0 ||
+          Object.keys(cachedExtra.气运补全 || {}).length > 0;
+        hasExtraCacheForFloor = cachedHasCoreSidecar;
         sidecarData = mergeSidecarWithExtraOverride(sidecarData, cachedExtra);
       }
     }
@@ -2209,7 +2306,7 @@ export function createStHostAdapter(opts = {}) {
       targetIdx: located.targetIdx,
       prevFloorIdx: located.prevFloorIdx,
       swipeId: located.swipeId,
-      reason: `将以 #${located.prevFloorIdx} 楼为基线重算 #${located.targetIdx} 楼 MVU 变量与侧车`,
+      reason: `将以 #${located.prevFloorIdx} 楼为基线重算 #${located.targetIdx} 楼 MVU 变量与天机洞察`,
     };
   }
 
@@ -2374,10 +2471,10 @@ export function createStHostAdapter(opts = {}) {
       const reparsedFloorSidecar = parseMysticEyeSidecarFromText(rawMessageText, { heroName });
       const floorCacheKey = getChatFloorCacheKey(ctx, targetIdx);
       if (reparsedFloorSidecar) {
-        extraSidecarCache.delete(floorCacheKey);
+        deleteCachedExtraSidecarsMatching(ctx, (k) => k === floorCacheKey);
       }
 
-      const cachedFloorSidecar = extraSidecarCache.get(floorCacheKey) || null;
+      const cachedFloorSidecar = readCachedExtraSidecar(ctx, targetIdx) || null;
       const sidecarForIngest = reparsedFloorSidecar || cachedFloorSidecar;
       let ingestRes = { dispatchedIds: [], skippedDuplicateIds: [] };
       if (sidecarForIngest) {
@@ -2403,7 +2500,7 @@ export function createStHostAdapter(opts = {}) {
         swipeId,
       });
       reprocessOk = true;
-      const message = `✓ 已重算 #${targetIdx} 楼 MVU 变量与魔眼侧车`;
+      const message = `✓ 已重算 #${targetIdx} 楼 MVU 变量与天机洞察`;
       if (!silent) notifyHost('success', message);
       return {
         ok: true,
@@ -2586,6 +2683,13 @@ export function createStHostAdapter(opts = {}) {
     const extraCfg = normalizeExtraApiConfig(settings.extraApi);
     const pmCfg = getPromptConfig();
     const requestId = String(record?.id || `imm_${Date.now()}`).trim();
+    const targetCharName = String(
+      record?.targetCharName ||
+        record?.target ||
+        record?.payload?.targetCharName ||
+        record?.payload?.target ||
+        ''
+    ).trim();
 
     inFlightImmediateWidgets.add(cleanWidgetId);
     try {
@@ -2594,6 +2698,7 @@ export function createStHostAdapter(opts = {}) {
         const res = await extraApiEngine.runImmediateWidgetAnalysis({
           widgetId: cleanWidgetId,
           requestId,
+          targetCharName,
         });
         if (!res?.ok) {
           const msg = String(res?.error || '独立接口即时推演失败');
@@ -2618,13 +2723,7 @@ export function createStHostAdapter(opts = {}) {
         latestNarrativeText: getLatestNarrativeText(),
         hostDeps: buildWidgetHostDeps(),
         widgetId: cleanWidgetId,
-        targetCharName: String(
-          record?.targetCharName ||
-            record?.target ||
-            record?.payload?.targetCharName ||
-            record?.payload?.target ||
-            ''
-        ).trim(),
+        targetCharName,
         win,
         tavernHelper: crossFrameTh || win?.TavernHelper || null,
         stContext: getStContext(),
@@ -2651,23 +2750,14 @@ export function createStHostAdapter(opts = {}) {
         targetWidgetId: cleanWidgetId,
       });
       if (!parsed) {
-        const msg = '静默推演返回未能解析出有效侧车 JSON（待办动作已保留在队列中，可重试）';
+        const msg = '静默推演返回未能解析出有效天机洞察 JSON（待办动作已保留在队列中，可重试）';
         notifyHost('error', msg);
         return { ok: false, error: msg, channel: silentRes.channel, notified: true };
       }
 
       const ctx = getStContext();
       const resolved = resolveLatestValidFloorSnapshot(ctx, win);
-      const cacheKey = getChatFloorCacheKey(ctx, resolved.sidecarFloorIdx);
-      const prevCached = extraSidecarCache.get(cacheKey);
-      extraSidecarCache.set(
-        cacheKey,
-        prevCached ? mergeSidecarWithExtraOverride(prevCached, parsed) : parsed
-      );
-      if (extraSidecarCache.size > 16) {
-        const firstKey = extraSidecarCache.keys().next().value;
-        if (firstKey) extraSidecarCache.delete(firstKey);
-      }
+      writeCachedExtraSidecar(ctx, resolved.sidecarFloorIdx, parsed);
 
       const ingestRes = ingestLatestL2WidgetSidecars(parsed, {
         source: 'immediate-st-quiet',
@@ -2915,18 +3005,13 @@ export function createStHostAdapter(opts = {}) {
       Number.isFinite(Number(cleanMeta.messageId));
     const targetFloor = hasExplicitNum ? Number(cleanMeta.messageId) : NaN;
 
-    for (const key of Array.from(extraSidecarCache.keys())) {
-      if (!key.startsWith(prefix)) continue;
-      const floorPart = key.slice(prefix.length);
-      if (!hasExplicitNum || floorPart === 'latest') {
-        extraSidecarCache.delete(key);
-        continue;
-      }
-      const floorNum = Number(floorPart);
-      if (!Number.isFinite(floorNum) || floorNum >= targetFloor) {
-        extraSidecarCache.delete(key);
-      }
-    }
+    deleteCachedExtraSidecarsMatching(ctx, (key) => {
+      if (!key.startsWith(prefix)) return false;
+      const floorSegment = key.slice(prefix.length).split('::')[0];
+      if (!hasExplicitNum || floorSegment === 'latest') return true;
+      const floorNum = Number(floorSegment);
+      return !Number.isFinite(floorNum) || floorNum >= targetFloor;
+    });
 
     // P0 Rollback Guard: revert Fate Ledger & per-floor Qiyun operations on MESSAGE_SWIPED / MESSAGE_DELETED
     const activeLedgerBeforeRollback = readPersistedFateLedger(ctx);
@@ -2974,17 +3059,7 @@ export function createStHostAdapter(opts = {}) {
     onSidecarParsed: (parsed, meta = {}) => {
       const ctx = getStContext();
       const resolved = resolveLatestValidFloorSnapshot(ctx, win);
-      const cacheKey = getChatFloorCacheKey(ctx, resolved.sidecarFloorIdx);
-      const prevCached = extraSidecarCache.get(cacheKey);
-      extraSidecarCache.set(
-        cacheKey,
-        prevCached ? mergeSidecarWithExtraOverride(prevCached, parsed) : parsed
-      );
-      // Keep cache bounded to 16 recent floors
-      if (extraSidecarCache.size > 16) {
-        const firstKey = extraSidecarCache.keys().next().value;
-        if (firstKey) extraSidecarCache.delete(firstKey);
-      }
+      writeCachedExtraSidecar(ctx, resolved.sidecarFloorIdx, parsed);
       const ingestRes = ingestLatestL2WidgetSidecars(parsed, {
         source: meta?.source || 'extra-api',
         requestId: meta?.requestId || '',
@@ -2995,6 +3070,13 @@ export function createStHostAdapter(opts = {}) {
       }
       for (const wid of ingestRes?.dispatchedIds || []) {
         emitWidgetStateChanged(wid);
+      }
+      for (const cb of extraSidecarParsedListeners) {
+        try {
+          cb({ parsed, meta });
+        } catch (err) {
+          console.warn('[MysticEye] extraSidecarParsedListener error:', err);
+        }
       }
     },
     onStatusChange: (nextStatus) => {
@@ -3019,7 +3101,11 @@ export function createStHostAdapter(opts = {}) {
       statData,
       settings,
       focusedSystemFortune,
-      isExtraAnalysis: isExtraAnalysis || mvuExtraAnalysisLock || extraApiEngine.isRunning(),
+      isExtraAnalysis:
+        isExtraAnalysis ||
+        mvuExtraAnalysisLock ||
+        extraApiEngine.isRunning() ||
+        Boolean(silentImmediateController),
       useTransientPromptManager: true,
     });
   }
@@ -3073,12 +3159,19 @@ export function createStHostAdapter(opts = {}) {
         triggeredAnalysis: false,
         missingFields: [],
         extraApi: sanitizeExtraApiForPublic(nextApi),
-        message: '已切换为「随 AI 直出」：主对话将一并输出侧车洞察',
+        message: '已切换为「✦ 随卷直出」：主对话将一并附带天机洞察',
       };
     }
 
     // Switching to 'extra-api': validate channel readiness BEFORE mutating `enabled`
-    const check = validateExtraApiCredentials(mergedCfg);
+    const confirmStNative = Boolean(opts?.confirmStNative);
+    const candidateForCheck =
+      confirmStNative && mergedCfg.provider === 'st-native'
+        ? normalizeExtraApiConfig({ ...mergedCfg, stNativeConfirmed: true })
+        : mergedCfg;
+    const check = validateExtraApiCredentials(candidateForCheck, {
+      requireStNativeConfirm: !confirmStNative,
+    });
     if (!check.ready) {
       if (!opts?.silent) {
         notifyHost('warning', check.reason);
@@ -3088,6 +3181,7 @@ export function createStHostAdapter(opts = {}) {
         switched: false,
         mode: getOutputMode(),
         openConfigHub: true,
+        needsStNativeConfirm: Boolean(check.needsStNativeConfirm),
         triggeredAnalysis: false,
         missingFields: check.missingFields,
         reason: check.reason,
@@ -3096,17 +3190,19 @@ export function createStHostAdapter(opts = {}) {
     }
 
     const nextApi = normalizeExtraApiConfig({
-      ...mergedCfg,
+      ...candidateForCheck,
       enabled: true,
       autoParseOnMissing: true,
+      stNativeConfirmed:
+        candidateForCheck.provider === 'st-native' ? true : candidateForCheck.stNativeConfirmed,
     });
     saveSettings({ extraApi: nextApi });
     syncPrompt(false);
     for (const cb of settingsListeners) {
       try {
         cb({ extraApi: nextApi, outputMode: 'extra-api' });
-      } catch {
-        // ignore
+      } catch (err) {
+        console.warn('[MysticEye] settingsListener error:', err);
       }
     }
 
@@ -3118,8 +3214,8 @@ export function createStHostAdapter(opts = {}) {
       !snap.hasCurrentFloorSidecar
     ) {
       triggeredAnalysis = true;
-      void extraApiEngine.runSidecarAnalysis({ force: false }).catch(() => {
-        // errors are already reported via extraApiEngine status listeners
+      void extraApiEngine.runSidecarAnalysis({ force: false }).catch((err) => {
+        console.warn('[MysticEye] auto sidecar analysis on mode switch failed:', err);
       });
     }
 
@@ -3133,8 +3229,8 @@ export function createStHostAdapter(opts = {}) {
       missingFields: [],
       extraApi: sanitizeExtraApiForPublic(nextApi),
       message: triggeredAnalysis
-        ? `已切换为「额外 API 输出」（${chanLabel}），并已静默补全当前楼层洞察`
-        : `已切换为「额外 API 输出」（${chanLabel}），主对话核心协议已自动抑制`,
+        ? `已切换为「⚡ 分神推演」（${chanLabel}），并已静默补全当前楼层天机洞察`
+        : `已切换为「⚡ 分神推演」（${chanLabel}），主对话核心协议已自动抑制`,
     };
   }
 
@@ -3596,7 +3692,19 @@ export function createStHostAdapter(opts = {}) {
     clearCloudL2WidgetCache,
     waitForInFlightLazyWidgets,
     getInFlightLazyWidgetIds,
-    getExtraApiStatus: () => extraApiEngine.getStatus(),
+    getExtraApiStatus: () => {
+      const base = extraApiEngine.getStatus();
+      return {
+        ...base,
+        running: Boolean(
+          base.running || Boolean(silentImmediateController) || inFlightImmediateWidgets.size > 0
+        ),
+      };
+    },
+    onExtraSidecarParsed: (cb) => {
+      if (typeof cb === 'function') extraSidecarParsedListeners.add(cb);
+      return () => extraSidecarParsedListeners.delete(cb);
+    },
     abortExtraApiRequest,
     getDebugForceUnlock: () => Boolean(getSettings().debugForceUnlock || getL2WidgetDebugForceUnlock()),
     setDebugForceUnlock: (enabled) => {

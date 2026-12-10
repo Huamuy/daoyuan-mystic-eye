@@ -61,7 +61,7 @@ export const DIFFICULTY_PROFILES = Object.freeze({
     trueRate: 0.18,
     summary: '顺遂问道 · 常规突破池真气运基础出率 18%',
     fallbackRule:
-      '【原卡难度：简单】当前存档执行《道渊 5.5》「简单」难度基准：奇遇机缘更为丰厚，敌修攻势与天劫检定相对宽容，主角破境与化解危机阻力较低。',
+      '【原卡难度：简单】当前存档执行《道渊 v5.6》「简单」难度基准：奇遇机缘更为丰厚，敌修攻势与天劫检定相对宽容，主角破境与化解危机阻力较低。',
   }),
   普通: Object.freeze({
     id: '普通',
@@ -70,7 +70,7 @@ export const DIFFICULTY_PROFILES = Object.freeze({
     trueRate: 0.12,
     summary: '原卡常道 · 常规突破池真气运基础出率 12%',
     fallbackRule:
-      '【原卡难度：普通】当前存档执行《道渊 5.5》「普通」难度基准：世界危机、敌修博弈、资源消耗与突破天劫严格遵循玄天界/仙界常规天道法则，机缘与凶险并存。',
+      '【原卡难度：普通】当前存档执行《道渊 v5.6》「普通」难度基准：世界危机、敌修博弈、资源消耗与突破天劫严格遵循玄天界/仙界常规天道法则，机缘与凶险并存。',
   }),
   困难: Object.freeze({
     id: '困难',
@@ -79,7 +79,7 @@ export const DIFFICULTY_PROFILES = Object.freeze({
     trueRate: 0.07,
     summary: '天劫严苛 · 常规突破池真气运基础出率 7%',
     fallbackRule:
-      '【原卡难度：困难】当前存档执行《道渊 5.5》「困难」难度基准：敌修智计深沉且绝不降智放水，宗门与秘境危机演化加速、杀机频发，越阶斗法与破境天劫反噬严苛，主角必须步步为营方能存活。',
+      '【原卡难度：困难】当前存档执行《道渊 v5.6》「困难」难度基准：敌修智计深沉且绝不降智放水，宗门与秘境危机演化加速、杀机频发，越阶斗法与破境天劫反噬严苛，主角必须步步为营方能存活。',
   }),
 });
 
@@ -331,18 +331,23 @@ export function extractWorldbookDifficultyRuleReadOnly(stContext, targetDifficul
       : Array.isArray(entry.key)
         ? entry.key.join(' ')
         : '';
-    const content = String(entry.content || '').trim();
-    if (!content) continue;
+    const rawContent = String(entry.content || '');
+    const cleanedContent = rawContent.replace(/<%[\s\S]*?%>/g, '').trim();
+    if (!cleanedContent) continue;
 
     const headerBlob = `${title} ${keysStr}`;
     let score = 0;
     if (headerBlob.includes(diff) && /难度|模式/.test(headerBlob)) score += 100;
-    else if (headerBlob.includes(diff) && /难度|危机|判定|天劫/.test(content)) score += 60;
-    else if (/难度/.test(headerBlob) && content.includes(diff)) score += 40;
+    else if (headerBlob.includes(diff) && /难度|危机|判定|天劫/.test(cleanedContent)) score += 60;
+    else if (/难度/.test(headerBlob) && cleanedContent.includes(diff)) score += 40;
+
+    if (score > 0 && (title === `${diff}模式` || title === `${diff}难度`)) {
+      score += 30;
+    }
 
     if (score > bestScore) {
       bestScore = score;
-      bestMatch = { entryName: title || `${diff}难度`, content };
+      bestMatch = { entryName: title || `${diff}难度`, content: cleanedContent };
     }
   }
 
@@ -350,17 +355,29 @@ export function extractWorldbookDifficultyRuleReadOnly(stContext, targetDifficul
     return { matched: false, entryName: '', content: '' };
   }
 
-  // If the matched worldbook entry lists all 3 difficulties together, try to extract the matching paragraph
+  // Prefer explicit `<*模式专属设定>...</*模式专属设定>` rule block when present after EJS stripping
   let excerpt = bestMatch.content;
-  if (excerpt.length > 520) {
-    const segRe = new RegExp(`(?:^|\\n)[^\\n]{0,16}${diff}[^\\n]*(?:\\n(?!\\s*[【#\\-]*\\s*(?:简单|普通|困难))[^\\n]*){0,8}`);
+  const tagBlockMatch = excerpt.match(
+    /<([^>\s/]*(?:难度|模式)[^>\s/]*)>([\s\S]*?)<\/\1>/
+  );
+  if (tagBlockMatch && tagBlockMatch[2] && tagBlockMatch[2].trim().length >= 16) {
+    excerpt = tagBlockMatch[2].trim();
+  }
+
+  // If the matched worldbook entry lists all 3 difficulties together, extract the matching paragraph
+  const MAX_EXCERPT_LEN = 900;
+  if (excerpt.length > MAX_EXCERPT_LEN && /简单/.test(excerpt) && /普通/.test(excerpt) && /困难/.test(excerpt)) {
+    const segRe = new RegExp(`(?:^|\\n)[^\\n]{0,16}${diff}[^\\n]*(?:\\n(?!\\s*[【#\\-]*\\s*(?:简单|普通|困难))[^\\n]*){0,10}`);
     const segM = excerpt.match(segRe);
     if (segM && segM[0].trim().length >= 16) {
       excerpt = segM[0].trim();
     }
   }
-  if (excerpt.length > 520) {
-    excerpt = `${excerpt.slice(0, 516).trim()}…`;
+  if (excerpt.length > MAX_EXCERPT_LEN) {
+    const sliced = excerpt.slice(0, MAX_EXCERPT_LEN);
+    const lastBreak = sliced.lastIndexOf('\n');
+    const cleanCut = lastBreak >= Math.floor(MAX_EXCERPT_LEN * 0.55) ? sliced.slice(0, lastBreak) : sliced;
+    excerpt = `${cleanCut.trim()}…`;
   }
 
   return {
@@ -1104,7 +1121,7 @@ function pickWeightedFromPool(pool, trueRate, rng) {
 }
 
 /**
- * Builds a standard 5-field MVU `stat_data.主角.气运[name]` entry aligned 1:1 with original card schema.
+ * Builds a standard 4-field MVU `stat_data.主角.气运[name]` entry aligned 1:1 with 《道渊 v5.6》 ZOD schema.
  */
 export function buildCanonicalMvuQiyunEntry(catalogEntry) {
   const desc = String(catalogEntry?.desc || '').trim();
@@ -1114,8 +1131,7 @@ export function buildCanonicalMvuQiyunEntry(catalogEntry) {
   return {
     类型: isActive ? '主动' : '被动',
     效果: desc,
-    使用状态: isActive ? '激活' : '常驻',
-    剩余次数: null,
+    使用状态: isActive ? '可用' : '常驻',
     压制状态: '正常',
   };
 }
@@ -1545,7 +1561,6 @@ export function prepareRegularStrengthenExecution(rawLedger, statData, opts = {}
         类型: String(safeVal(beforeTargetObj?.类型) || '被动'),
         效果: buildEnhancedEffectText(cleanTarget, baseEff, nextLv),
         使用状态: String(safeVal(beforeTargetObj?.使用状态) || '常驻'),
-        剩余次数: safeVal(beforeTargetObj?.剩余次数) ?? null,
         压制状态: String(safeVal(beforeTargetObj?.压制状态) || '正常'),
       };
       mutatedBeforeMap[cleanTarget] = beforeTargetObj;
@@ -1712,7 +1727,6 @@ export function prepareHeartSealExecution(rawLedger, statData, opts = {}) {
           类型: String(safeVal(beforeTargetObj?.类型) || '被动'),
           效果: buildEnhancedEffectText(cleanTarget, baseEff, nextLv),
           使用状态: String(safeVal(beforeTargetObj?.使用状态) || '常驻'),
-          剩余次数: safeVal(beforeTargetObj?.剩余次数) ?? null,
           压制状态: String(safeVal(beforeTargetObj?.压制状态) || '正常'),
         };
       }
@@ -2250,12 +2264,6 @@ export function prepareGrantRewardsExecution(rawLedger, statData, batchSpec = {}
     const explicitStatus = String(
       fObj?.使用状态 ?? fObj?.status ?? canonicalDefaults.使用状态
     ).trim();
-    const explicitRemaining =
-      fObj?.剩余次数 !== undefined
-        ? fObj.剩余次数
-        : fObj?.remainingUses !== undefined
-          ? fObj.remainingUses
-          : null;
     const explicitSuppression = String(
       fObj?.压制状态 ?? fObj?.suppression ?? '正常'
     ).trim();
@@ -2264,10 +2272,6 @@ export function prepareGrantRewardsExecution(rawLedger, statData, batchSpec = {}
       类型: explicitType || canonicalDefaults.类型,
       效果: explicitEffect || '天道机缘赐福词条。',
       使用状态: explicitStatus || canonicalDefaults.使用状态,
-      剩余次数:
-        explicitRemaining === null || explicitRemaining === undefined
-          ? null
-          : Math.max(0, Math.round(Number(explicitRemaining) || 0)),
       压制状态: explicitSuppression || '正常',
     };
 

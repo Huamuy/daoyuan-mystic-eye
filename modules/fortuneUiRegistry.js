@@ -1,5 +1,5 @@
 /**
- * 137-Item Exact-Name Neo-Oriental Artifact UI Registry for 《道渊 5.5》 v1.0.0.
+ * 137-Item Exact-Name Neo-Oriental Artifact UI Registry for 《道渊 v5.6》 v1.0.0.
  *
  * Covers 100% of all non-passive fortunes while keeping the 750/749 mount baseline frozen at 70 / 67 / 613:
  *  - 67 `user_system` fortunes -> 6 User System Artifact Master Templates (u1..u6)
@@ -10,6 +10,8 @@
  *  - Zero chat input action-injection buttons.
  *  - Enforces 2x2 Yin-Yang quadrant prose + 100% silent erotic/humiliation pruning on Straight Male NPCs & Spirit Pets.
  */
+
+import { lookupCanonical749Fortune } from './canonicalFortuneCatalog.js';
 
 export const USER_SYSTEM_TEMPLATE_META = {
   u1_point_idle: {
@@ -196,7 +198,14 @@ export const FORTUNE_UI_REGISTRY = {
     '地标打卡 · 仙珍敕赐',
     '当前地点签到状态与本轮可领地标机缘'
   ),
-  '每日签到系统': uEntry('u3_signin_choice', '印', '晨昏叩问天机签印 · 稳定赐下修行资粮', 'S0', '日常签印 · 资粮稳产'),
+  '每日签到系统': uEntry(
+    'u3_signin_choice',
+    '印',
+    '晨昏叩问天机签印 · 稳定赐下修行资粮',
+    'S2',
+    '日常签印 · 资粮稳产',
+    '当前地点今日签到状态与可领修行资粮简述'
+  ),
   '真·神级选择系统': uEntry(
     'u3_signin_choice',
     '择',
@@ -213,11 +222,46 @@ export const FORTUNE_UI_REGISTRY = {
     '命途抉择 · 悬赏明示',
     '当前局势2项抉择分支与奖励简述'
   ),
-  '真·天道打卡机': uEntry('u3_signin_choice', '卡', '洞天秘境足迹铭刻 · 越凶险古地奖励越逆天', 'S0', '秘境铭刻 · 越阶赐宝'),
-  '真·任务狂魔': uEntry('u3_signin_choice', '诏', '万物事端皆化天道悬赏 · 连环达成叠加神赐', 'S0', '连环悬赏 · 倍率叠乘'),
-  '任务狂魔': uEntry('u3_signin_choice', '榜', '自动捕捉周边机缘委托 · 完成即结清修为灵物', 'S0', '委托捕捉 · 即时结算'),
-  '真·情绪值系统': uEntry('u3_signin_choice', '念', '汲取众生震惊倾慕敬畏 · 凝炼纯粹源点兑宝', 'S0', '众生心念 · 情绪兑宝'),
-  'NTR系统': uEntry('u3_signin_choice', '夺', '锁定天骄道侣情丝羁绊 · 瓦解旧契掠夺双倍气运', 'S0', '情丝易主 · 因果截夺'),
+  '真·天道打卡机': uEntry(
+    'u3_signin_choice',
+    '卡',
+    '洞天秘境足迹铭刻 · 越凶险古地奖励越逆天',
+    'S2',
+    '秘境铭刻 · 越阶赐宝',
+    '当前地标险度评级与首次打卡机缘简述'
+  ),
+  '真·任务狂魔': uEntry(
+    'u3_signin_choice',
+    '诏',
+    '万物事端皆化天道悬赏 · 连环达成叠加神赐',
+    'S2',
+    '连环悬赏 · 倍率叠乘',
+    '结合当下局势的2项连环悬赏目标与达成回报'
+  ),
+  '任务狂魔': uEntry(
+    'u3_signin_choice',
+    '榜',
+    '自动捕捉周边机缘委托 · 完成即结清修为灵物',
+    'S2',
+    '委托捕捉 · 即时结算',
+    '周边1~2项可接机缘委托与对应奖励简述'
+  ),
+  '真·情绪值系统': uEntry(
+    'u3_signin_choice',
+    '念',
+    '汲取众生震惊倾慕敬畏 · 凝炼纯粹源点兑宝',
+    'S2',
+    '众生心念 · 情绪兑宝',
+    '在场人物触发的情绪源点动向与可兑宝目简述'
+  ),
+  'NTR系统': uEntry(
+    'u3_signin_choice',
+    '夺',
+    '锁定天骄道侣情丝羁绊 · 瓦解旧契掠夺双倍气运',
+    'S2',
+    '情丝易主 · 因果截夺',
+    '当前目标情丝裂痕与可切入夺运节点简述'
+  ),
 
   // ======================== U4: 诸天传讯与天幕映照台 (6 items) ========================
   '真·诸天聊天群': uEntry(
@@ -260,7 +304,14 @@ export const FORTUNE_UI_REGISTRY = {
     '暗幕共鸣 · 欲念反哺',
     '2条暗幕观众共鸣反馈与反哺加成'
   ),
-  '真·万界外卖员': uEntry('u4_chat_stream', '驿', '无视界壁仙阵精准投递 · 诸天奇珍使命必达获厚赏', 'S0', '穿界急送 · 万界厚赏'),
+  '真·万界外卖员': uEntry(
+    'u4_chat_stream',
+    '驿',
+    '无视界壁仙阵精准投递 · 诸天奇珍使命必达获厚赏',
+    'S2',
+    '穿界急送 · 万界厚赏',
+    '1~2单诸天急送委托、收件大能与跑腿赏格'
+  ),
 
   // ======================== U5: 万界商拍与宗族育兽司 (20 items) ========================
   '真·氪金成仙': uEntry('u5_trade_sect_beast', '氪', '灵石奇珍直接燃化大道法则 · 财力所至境界自开', 'S0', '燃财化道 · 破境如饮水'),
@@ -287,19 +338,54 @@ export const FORTUNE_UI_REGISTRY = {
   '借贷修仙': uEntry('u5_trade_sect_beast', '贷', '预支未来高阶境界神通 · 先享巅峰战力分期偿道果', 'S0', '预支道果 · 先成后偿'),
   '尊严拍卖': uEntry('u5_trade_sect_beast', '折', '将强敌傲骨矜持折价挂牌 · 随竞拍落槌寸寸瓦解心防', 'S0', '傲骨挂牌 · 落槌折心'),
   '人格拍卖': uEntry('u5_trade_sect_beast', '魂', '剥离或重塑神魂性格切片 · 以契约宝槌改易性情归属', 'S0', '性情切片 · 契槌易主'),
-  '真·授徒十倍返还': uEntry('u5_trade_sect_beast', '师', '指点或赐宝门下道侣弟子 · 稳定触发十倍暴击仙珍返还', 'S0', '传道赐宝 · 十倍高阶返还'),
-  '授徒万倍返还': uEntry('u5_trade_sect_beast', '尊', '倾囊授徒缔结师徒因果 · 概率触发最高万倍品阶跃迁返还', 'S0', '师恩因果 · 最高万倍跃迁'),
+  '真·授徒十倍返还': uEntry(
+    'u5_trade_sect_beast',
+    '师',
+    '指点或赐宝门下道侣弟子 · 稳定触发十倍暴击仙珍返还',
+    'S2',
+    '传道赐宝 · 十倍高阶返还',
+    '当前可指点/赐宝对象与预估十倍返还契机'
+  ),
+  '授徒万倍返还': uEntry(
+    'u5_trade_sect_beast',
+    '尊',
+    '倾囊授徒缔结师徒因果 · 概率触发最高万倍品阶跃迁返还',
+    'S2',
+    '师恩因果 · 最高万倍跃迁',
+    '当前授徒赐宝暴击契机与返还品阶动向'
+  ),
   '真·家族修仙': uEntry('u5_trade_sect_beast', '族', '开枝散叶绵延仙族气运 · 道侣子嗣修为总和反哺族长', 'S0', '仙族昌隆 · 血脉总和反哺'),
   '家族修仙': uEntry('u5_trade_sect_beast', '祠', '缔结道侣壮大家族灵脉 · 共享香火庇佑与气运加成', 'S0', '灵脉共荣 · 香火庇佑'),
   '真·宗门基建狂魔': uEntry('u5_trade_sect_beast', '宗', '聚灵仙阵洞天楼阁一键落成 · 宗门气象反哺全属性检定', 'S0', '洞天营建 · 护山大阵加持'),
-  '真·超级投资大鳄': uEntry('u5_trade_sect_beast', '投', '精准洞悉潜龙仙苗气运评级 · 早期结善缘享长线百倍分红', 'S0', '仙苗评级 · 破境长线分红'),
-  '真·诸天万界钓鱼': uEntry('u5_trade_sect_beast', '钓', '垂竿虚空岁月长河 · 无需诱饵亦可钓起古仙遗宝灵兽', 'S0', '虚空垂纶 · 诸天遗珍上钩'),
+  '真·超级投资大鳄': uEntry(
+    'u5_trade_sect_beast',
+    '投',
+    '精准洞悉潜龙仙苗气运评级 · 早期结善缘享长线百倍分红',
+    'S2',
+    '仙苗评级 · 破境长线分红',
+    '在场人物气运评级与早期投资回报节点'
+  ),
+  '真·诸天万界钓鱼': uEntry(
+    'u5_trade_sect_beast',
+    '钓',
+    '垂竿虚空岁月长河 · 无需诱饵亦可钓起古仙遗宝灵兽',
+    'S2',
+    '虚空垂纶 · 诸天遗珍上钩',
+    '当前灵地垂钓水脉征兆与虚空上钩奇珍动向'
+  ),
   '真·御兽合成术': uEntry('u5_trade_sect_beast', '兽', '推演万灵返祖血脉谱系 · 提纯合成太古神兽真灵', 'S0', '血脉返祖 · 神通融汇'),
   '真·神蛋孵化者': uEntry('u5_trade_sect_beast', '卵', '洞悉神秘灵卵本源生机 · 灵力温养大幅缩短破壳周期', 'S0', '灵胎温养 · 先天满亲密破壳'),
   '真·杀敌掉宝狂魔': uEntry('u5_trade_sect_beast', '爆', '斩灭强敌邪祟必凝天道战利光团 · 额外剥离功法秘宝词条', 'S0', '斩敌凝宝 · 词条满额掉落'),
 
   // ======================== U6: 镇狱封禁与秘匣容器录 (12 items) ========================
-  '真·最强典狱长': uEntry('u6_warden_vessel', '狱', '执掌镇仙玄狱黑铁法典 · 镇压收容强敌汲取本源供奉', 'S0', '玄狱镇封 · 本源日夜供奉'),
+  '真·最强典狱长': uEntry(
+    'u6_warden_vessel',
+    '狱',
+    '执掌镇仙玄狱黑铁法典 · 镇压收容强敌汲取本源供奉',
+    'S2',
+    '玄狱镇封 · 本源日夜供奉',
+    '玄狱当前收容目标动向或可镇压强敌评估'
+  ),
   '真·随机封号': uEntry('u6_warden_vessel', '封', '天道禁言封禁法则 · 剥夺目标本命神通或修为运转权柄', 'S0', '权柄封禁 · 神通强制静默'),
   '真·一键清空回收站': uEntry('u6_warden_vessel', '净', '因果尘埃彻底抹除 · 斩草除根不留残魂天机追索', 'S0', '因果净空 · 绝迹无痕'),
   '真·杀戮通缉榜一': uEntry('u6_warden_vessel', '煞', '凶名赫赫悬于诸天血榜 · 恶名威压震慑四方宵小胆寒', 'S0', '血榜魁首 · 凶威慑魂'),
@@ -409,7 +495,38 @@ export const EXTENDED_CHAR_VISION_REGISTRY = {
   '催眠怀表': cEntry('c5_artifact_edict', ['domination', 'obsession'], '表', '玄金钟摆催眠法器 · 随摆锤律动瓦解心防并植入潜意识指令', 'universal_no_pet_ero', 'hypno_watch'),
   '真·催眠怀表': cEntry('c5_artifact_edict', ['domination', 'obsession'], '钟', '太初玄金怀表无视道心壁垒 · 律动所至即时覆写认知边界', 'universal_no_pet_ero', 'hypno_watch'),
   '真·时间停止': cEntry('c5_artifact_edict', ['domination', 'acupoint'], '宙', '太阴停宙法则凝滞十方时间长河 · 无视位格绝对时停', 'universal', 'time_freeze'),
+  '弱点暴露': cEntry('c1_ocular_acupoint', ['acupoint', 'seethrough'], '绽', '攻势命中即显露目标功法死穴与灵脉暗伤 · 洞穿防线破绽', 'universal', 'weakpoint_expose'),
+  '采阴补阳': cEntry('c6_yinyang_resonance', ['resonance'], '采', '阴阳交合牵引纯阴元气反哺自身修为 · 共鸣增幅灵力提纯', 'female_target_only', 'reverse_harvest'),
+  '阳精灌顶': cEntry('c6_yinyang_resonance', ['resonance', 'domination'], '灌', '至阳真元灌注神魂经络 · 深化心印羁绊并震荡目标心防', 'female_target_only', 'essence_seal'),
 };
+
+const STAR_ORBIT_FORTUNE_NAMES = new Set(['好感度显示', '真·好感度显示', '情绪感知', '善恶感知']);
+
+/**
+ * Strips `[淬炼+N]` prefix and `+N` suffix from enhanced fortune names without touching `真·`.
+ * @param {string} fortuneName
+ * @returns {string}
+ */
+export function stripFortuneEnhanceAffix(fortuneName) {
+  return String(fortuneName || '')
+    .trim()
+    .replace(/^\[淬炼\+\d+\]\s*/, '')
+    .replace(/\s*\+\d+\s*$/, '')
+    .trim();
+}
+
+/**
+ * Checks whether a fortune lights up the top `灵犀星轨` header (`好感度显示` / `真·好感度显示` / `情绪感知` / `善恶感知`).
+ * @param {string} fortuneName
+ * @returns {boolean}
+ */
+export function isStarOrbitFortune(fortuneName) {
+  const cleaned = stripFortuneEnhanceAffix(fortuneName).replace(/^真・/, '真·');
+  if (!cleaned) return false;
+  if (STAR_ORBIT_FORTUNE_NAMES.has(cleaned)) return true;
+  const base = cleaned.replace(/^真·/, '');
+  return STAR_ORBIT_FORTUNE_NAMES.has(base);
+}
 
 /**
  * Looks up a fortune UI registry spec across canonical 137 + extended variants (including `真·` base fallback).
@@ -418,11 +535,8 @@ export const EXTENDED_CHAR_VISION_REGISTRY = {
 export function lookupFortuneUiEntry(fortuneName) {
   const raw = String(fortuneName || '').trim();
   if (!raw) return null;
-  const cleaned = raw
-    .replace(/^\[淬炼\+\d+\]\s*/, '')
-    .replace(/\s*\+\d+\s*$/, '')
-    .trim();
-  const baseName = cleaned.replace(/^真[·・]/, '');
+  const cleaned = stripFortuneEnhanceAffix(raw).replace(/^真・/, '真·');
+  const baseName = cleaned.replace(/^真·/, '');
   return (
     FORTUNE_UI_REGISTRY[raw] ||
     EXTENDED_CHAR_VISION_REGISTRY[raw] ||
@@ -678,24 +792,29 @@ export function isTrueTierFortune(fortuneName, fortuneType = '', fortuneEffect =
  * @returns {string[]}
  */
 export function resolveFortuneVisionDomains(fortuneName, fortuneDesc = '') {
-  const name = String(fortuneName || '').trim();
-  if (!name || name === '好感度显示') return [];
+  const raw = String(fortuneName || '').trim();
+  const cleaned = stripFortuneEnhanceAffix(raw).replace(/^真・/, '真·');
+  if (!cleaned || cleaned === '好感度显示') return [];
 
-  const reg = lookupFortuneUiEntry(name);
-  if (reg && reg.side === 'char_hud') {
-    return Array.isArray(reg.domains) ? [...reg.domains] : [];
+  const reg = lookupFortuneUiEntry(cleaned);
+  if (reg) {
+    return reg.side === 'char_hud' && Array.isArray(reg.domains) ? [...reg.domains] : [];
   }
 
-  // Fallback for custom player-created or variant fortunes
-  const blob = `${name} ${fortuneDesc}`;
+  // Authoritative 749 catalog gate: official non-char_hud fortunes MUST NOT fall through to fuzzy desc regex
+  if (lookupCanonical749Fortune(cleaned) || lookupCanonical749Fortune(cleaned.replace(/^真·/, ''))) {
+    return [];
+  }
+
+  // Fallback strictly for custom non-749 player-created fortunes (match fortune name only to avoid desc noise)
   const out = [];
-  if (/(?:重瞳|魔眼|神眼|灵眸|破妄|透视|阴阳眼|弱点识破|死穴|破绽)/.test(blob)) out.push('acupoint');
-  if (/(?:弱点看破|看破|心防|窥破|魔眼|读心)/.test(blob)) out.push('seethrough');
-  if (/(?:真·好感度|读心|心音|执念|心魔|恐惧|广播|怀表|催眠)/.test(blob)) out.push('obsession');
-  if (/(?:源天|灵根|称重|品鉴|混沌魔眼|阴阳眼|鉴女)/.test(blob)) out.push('appraisal');
-  if (/(?:剧透|剧本|天机|反派|进度条|未来)/.test(blob)) out.push('spoiler');
-  if (/(?:时间停止|时停|怀表|控制|催眠|遥控|权限|烙印|印记|调教|强制)/.test(blob)) out.push('domination');
-  if (/(?:双修|媚骨|名器|炉鼎|淫纹|采补|体香)/.test(blob)) out.push('resonance');
+  if (/(?:重瞳|魔眼|神眼|灵眸|破妄|透视|阴阳眼|弱点识破|弱点暴露|死穴|破绽)/.test(cleaned)) out.push('acupoint');
+  if (/(?:弱点看破|看破|心防|窥破|魔眼|读心)/.test(cleaned)) out.push('seethrough');
+  if (/(?:真·好感度|读心|心音|执念|心魔|恐惧|广播|怀表|催眠)/.test(cleaned)) out.push('obsession');
+  if (/(?:源天|灵根|称重|品鉴|混沌魔眼|阴阳眼|鉴女)/.test(cleaned)) out.push('appraisal');
+  if (/(?:剧透|剧本|天机|反派|进度条|未来)/.test(cleaned)) out.push('spoiler');
+  if (/(?:时间停止|时停|怀表|控制|催眠|遥控|权限|烙印|印记|调教|强制)/.test(cleaned)) out.push('domination');
+  if (/(?:双修|媚骨|名器|炉鼎|淫纹|采补|采阴|阳精|体香)/.test(cleaned)) out.push('resonance');
   return Array.from(new Set(out));
 }
 
@@ -707,22 +826,23 @@ export function resolveFortuneVisionDomains(fortuneName, fortuneDesc = '') {
 export function resolveUserSystemSpec(fortuneName, fortuneDesc = '') {
   const name = String(fortuneName || '').trim();
   if (!name) return null;
-  const reg = FORTUNE_UI_REGISTRY[name];
-  if (reg && reg.side === 'user_system') {
-    return { name, ...reg };
+  const cleaned = stripFortuneEnhanceAffix(name).replace(/^真・/, '真·');
+  const reg = FORTUNE_UI_REGISTRY[name] || FORTUNE_UI_REGISTRY[cleaned];
+  if (reg) {
+    return reg.side === 'user_system' ? { name, ...reg } : null;
   }
   // Support custom system fortunes explicitly containing 系统 / 面板 / 模拟器 / 聊天群 / 签到
-  if (/(?:系统|模拟器|聊天群|当铺|拍卖会|打卡机)/.test(name)) {
+  if (/(?:系统|模拟器|聊天群|当铺|拍卖会|打卡机)/.test(cleaned)) {
     return {
       name,
       side: 'user_system',
-      templateId: /模拟|回溯|重置/.test(name)
+      templateId: /模拟|回溯|重置/.test(cleaned)
         ? 'u2_sim_rewind'
-        : /群|直播/.test(name)
+        : /群|直播/.test(cleaned)
           ? 'u4_chat_stream'
-          : /签到|选择|任务|打卡/.test(name)
+          : /签到|选择|任务|打卡/.test(cleaned)
             ? 'u3_signin_choice'
-            : /当铺|拍卖|返还|家族|宗门/.test(name)
+            : /当铺|拍卖|返还|家族|宗门/.test(cleaned)
               ? 'u5_trade_sect_beast'
               : 'u1_point_idle',
       emblem: '枢',

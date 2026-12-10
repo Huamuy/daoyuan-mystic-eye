@@ -1177,19 +1177,19 @@ export default {
     scope: 'both',
     depth: 1,
     template: [
-      '【道躯玉牒 · 玄牝灵枢系统解析法则（紧凑元组省流与防截断规范）】',
-      '你当前正在为《道渊 5.5》维护「{{widget_title}}（{{widget_id}}）」系统玉牒。',
-      '请严格遵守以下触发、省流与防截断铁律（0 废话、绝不挤占主对话字数）：',
-      '1. 【点名扫描必出紧凑全卷】若下方「本轮待结算扫描指令」非空，仅输出本轮被点名角色（随AI直出按档位 1/3/6 人，额外API 每批最多 2 人）的完整 9 部位紧凑元组（`parts` 键：throat/chest/armpit/navel/clitoris/vagina/womb/limbs/anus，值为 `[开发度0-100, "<=25字简评"]`），严禁越界输出未点名角色。',
+      '【道躯玉牒 · 玄牝灵枢系统解析法则（《道渊 v5.6》紧凑元组省流规范）】',
+      '你当前正在为《道渊 v5.6》维护「{{widget_title}}（{{widget_id}}）」系统玉牒。',
+      '请严格遵守以下触发、省流与伦理铁律（0 废话、绝不挤占主对话字数）：',
+      '1. 【点名扫描必出紧凑全卷】若下方「本轮待结算扫描指令」非空，仅输出本轮被点名女修（随AI直出按档位 1/3/6 人，额外API 每批最多 2 人）的完整 9 部位紧凑元组（`parts` 键：throat/chest/armpit/navel/clitoris/vagina/womb/limbs/anus，值为 `[开发度0-100, "<=25字简评"]`），严禁越界输出未点名角色。',
       '2. 【无点名时仅亲密变动增量输出】若本轮无点名扫描指令，**仅当本轮最新剧情实际发生了亲密接触、双修、调教、秘戏法器穿戴或孕育状态变化时**，才增量输出所涉女修的 `reports` 更新。',
-      '3. 【日常剧情严格 0 输出省流】若本轮仅为日常跑图、宗门议事、炼丹战斗、清谈等无亲密变动剧情，且无点名扫描指令，**严禁输出 `daoqu-yudie` 字段（保持 0 输出 Token 消耗，绝不挤占主对话字数）**！',
-      '4. 【紧凑元组压缩与空项省略】全通道统一使用紧凑元组 `"parts":{"throat":[开发度,"<=25字简评"],...}`（省略固定 label/group/level/stateTag，前端自动无损推算）；对尚无亲密经历的角色可直接省略全为 0 或空的 `toys / experienceCounters / trainingLogs / unlockedPlays / cravings / servicePrefs`，绝不编造虚假经历；当解析对象为女修主角本人（side === user）时，须如实填报 `pregnancyCount` 与 `pregnancyStatus`。',
-      '5. 当前宿主输出通道与最新 MVU 动态变量快照：{{widget_context}}',
+      '3. 【日常剧情严格 0 输出省流】若本轮仅为日常跑图、宗门议事、炼丹战斗、清谈等无亲密变动剧情，且无点名扫描指令，**严禁输出 `daoqu-yudie` 字段（0 输出省流）**！',
+      '4. 【伦理与对象红线】严禁对任何「灵宠」或男性角色输出道躯玉牒档案；尚无亲密经历者直接省略全为 0 或空的 `toys / experienceCounters / trainingLogs / unlockedPlays / cravings / servicePrefs`，绝不编造虚假经历；当目标为女修主角本人（`side: "user"`）时如实填报 `pregnancyCount` 与 `pregnancyStatus`。',
+      '5. 当前宿主输出通道与精简 MVU 快照：{{widget_context}}',
       '6. 本轮待结算扫描指令：{{widget_pending}}',
       '7. 回传紧凑 JSON 规范：{{widget_schema}}',
     ].join('\n'),
     schemaHint:
-      '{"reports":{"char::名或user::名":{"targetName":"名","side":"char","tierLevel":2,"tierTitle":"二阶·初融","sensitivityScore":55,"arousalCurrent":360,"erosionScore":42,"chastityMark":"完好","bodyFigure":"纤柔","equippedSummary":"无","pregnancyCount":0,"pregnancyStatus":"未孕","parts":{"throat":[45,"<=25字简评"],"chest":[50,"..."],"armpit":[20,"..."],"navel":[30,"..."],"clitoris":[55,"..."],"vagina":[48,"..."],"womb":[35,"..."],"limbs":[40,"..."],"anus":[10,"..."]},"toys":{"equipped":[],"history":[]},"experienceCounters":{},"trainingLogs":[],"unlockedPlays":[]}}}',
+      '{"reports":{"char::女修名或user::女修主角名":{"targetName":"名","side":"char","tierLevel":2,"tierTitle":"二阶·春水初融","sensitivityScore":55,"arousalCurrent":360,"erosionScore":42,"chastityMark":"完好","bodyFigure":"纤柔","equippedSummary":"无","pregnancyCount":0,"pregnancyStatus":"未孕","parts":{"throat":[45,"<=25字简评"],"chest":[50,"..."],"armpit":[20,"..."],"navel":[30,"..."],"clitoris":[55,"..."],"vagina":[48,"..."],"womb":[35,"..."],"limbs":[40,"..."],"anus":[10,"..."]},"toys":{"equipped":[],"history":[]},"experienceCounters":{},"trainingLogs":[],"unlockedPlays":[],"cravings":[],"servicePrefs":[]}}}',
     buildContext(bridge) {
       const stat = bridge?.getStatData?.() || {};
       const state = bridge?.getWidgetState?.() || {};
@@ -1249,36 +1249,50 @@ export default {
       const heroRealm = String(unwrap(hero?.境界) || '未知').trim();
       const reports = state?.reports && typeof state.reports === 'object' ? state.reports : {};
       const queuedList = Array.isArray(state?.queuedMainTargets) ? state.queuedMainTargets : [];
+      const pendingActions = typeof bridge?.getPendingActions === 'function' ? bridge.getPendingActions() : [];
+      const sidecarData = typeof bridge?.getSidecarData === 'function' ? bridge.getSidecarData() : {};
+      const inSceneNames = new Set(Object.keys(sidecarData?.在场 || {}));
 
-      const targets = [];
+      const explicitTargetNames = new Set();
+      for (const act of pendingActions) {
+        if (act?.targetName) explicitTargetNames.add(String(act.targetName).trim());
+        if (Array.isArray(act?.targets)) {
+          for (const t of act.targets) {
+            if (t?.name) explicitTargetNames.add(String(t.name).trim());
+          }
+        }
+      }
+      if (outputMode !== 'extra-api' && queuedList.length > 0) {
+        for (const q of queuedList.slice(0, mainBatchSize)) {
+          if (q?.name) explicitTargetNames.add(String(q.name).trim());
+        }
+      }
+
+      const candidateEntries = [];
       if (isFemale(heroGender, hero, false)) {
         const tKey = `user::${heroName}`;
         const rep = reports[tKey];
         const heroParts = [
           `境界:${heroRealm}`,
           `状态:${String(unwrap(hero?.状态) || '无异常').trim()}`,
-          `衣着:${String(unwrap(hero?.衣着) || '未知').trim()}`,
+          `衣着:${cleanStr(hero?.衣着, 22) || '常服'}`,
         ];
-        const appear = [cleanStr(hero?.容貌, 24), cleanStr(hero?.身形, 24)].filter(Boolean).join('/');
-        if (appear) heroParts.push(`容貌身形:${appear}`);
+        const appear = [cleanStr(hero?.容貌, 18), cleanStr(hero?.身形, 18)].filter(Boolean).join('/');
+        if (appear) heroParts.push(`容貌:${appear}`);
         const vital = unwrap(hero?.精血);
-        const sense = unwrap(hero?.神识);
-        const heart = unwrap(hero?.道心);
         if (vital !== undefined) heroParts.push(`精血:${vital}`);
-        if (sense !== undefined) heroParts.push(`神识:${sense}`);
-        if (heart !== undefined) heroParts.push(`道心:${heart}`);
-        const artifacts = summarizeRecordKeys(hero?.器物, 5, false);
-        if (artifacts) heroParts.push(`器物:${artifacts}`);
-        const bag = summarizeRecordKeys(hero?.储物袋, 6, true);
-        if (bag) heroParts.push(`储物袋:${bag}`);
         heroParts.push(
-          `已有档案:${
+          `档案:${
             rep
-              ? `LV${rep.tierLevel ?? 0} 敏感${rep.sensitivityScore ?? 0}/100 怀孕${rep.pregnancyCount ?? 0}次`
+              ? `LV${rep.tierLevel ?? 0} 敏感${rep.sensitivityScore ?? 0} 孕${rep.pregnancyCount ?? 0}`
               : '未扫描'
           }`
         );
-        targets.push(`[女修主角 ${tKey}] ${heroParts.join(' | ')}`);
+        candidateEntries.push({
+          name: heroName,
+          priority: explicitTargetNames.has(heroName) ? 4 : 2,
+          line: `[女修主角 ${tKey}] ${heroParts.join(' | ')}`,
+        });
       }
 
       for (const bucketKey of ['道侣', '人物']) {
@@ -1295,30 +1309,44 @@ export default {
           const fields = [
             `境界:${String(unwrap(obj?.境界) || '未知').trim()}`,
             `${bondLabel}:${bond ?? '—'}`,
+            `状态:${cleanStr(obj?.状态, 16) || '正常'}`,
           ];
-          const relStage = cleanStr(obj?.关系阶段, 18);
-          if (relStage) fields.push(`关系阶段:${relStage}`);
-          fields.push(`状态:${String(unwrap(obj?.状态) || '正常').trim()}`);
-          const attire = cleanStr(obj?.衣着, 36);
-          if (attire) fields.push(`衣着:${attire}`);
-          const appearance = cleanStr(obj?.外观 || obj?.容貌 || obj?.描述, 48);
-          if (appearance) fields.push(`外观描述:${appearance}`);
-          const height = cleanStr(obj?.身高, 14);
-          if (height) fields.push(`身高:${height}`);
-          const personality = cleanStr(obj?.性格, 28);
+          const appearance = cleanStr(obj?.外观 || obj?.描述, 28);
+          if (appearance) fields.push(`外观:${appearance}`);
+          const personality = cleanStr(obj?.性格, 18);
           if (personality) fields.push(`性格:${personality}`);
-          const innerVoice = cleanStr(obj?.心声, 44);
+          const innerVoice = cleanStr(obj?.心声, 24);
           if (innerVoice) fields.push(`心声:${innerVoice}`);
-          const imprint = cleanStr(obj?.印记, 36);
-          if (imprint) fields.push(`印记:${imprint}`);
-          const ability = cleanStr(obj?.神通, 28);
-          if (ability) fields.push(`神通:${ability}`);
-          fields.push(
-            `已有档案:${rep ? `LV${rep.tierLevel ?? 0} 敏感${rep.sensitivityScore ?? 0}/100` : '未扫描'}`
-          );
-          targets.push(`[${bucketKey} ${tKey}] ${fields.join(' | ')}`);
+          fields.push(`档案:${rep ? `LV${rep.tierLevel ?? 0}/敏感${rep.sensitivityScore ?? 0}` : '未扫描'}`);
+
+          const priority = explicitTargetNames.has(name)
+            ? 4
+            : inSceneNames.has(name)
+              ? 3
+              : bucketKey === '道侣'
+                ? 2
+                : rep
+                  ? 1
+                  : 0;
+          candidateEntries.push({
+            name,
+            priority,
+            line: `[${bucketKey} ${tKey}] ${fields.join(' | ')}`,
+          });
         }
       }
+
+      let selectedEntries = candidateEntries;
+      if (explicitTargetNames.size > 0) {
+        const matchedExplicit = candidateEntries.filter((c) => explicitTargetNames.has(c.name));
+        selectedEntries = (matchedExplicit.length > 0 ? matchedExplicit : candidateEntries).slice(0, 6);
+      } else {
+        selectedEntries = [...candidateEntries]
+          .sort((a, b) => b.priority - a.priority)
+          .slice(0, 6);
+      }
+      const targets = selectedEntries.map((c) => c.line);
+      const omittedCount = Math.max(0, candidateEntries.length - targets.length);
 
       const activeBatchNames = queuedList
         .slice(0, mainBatchSize)
@@ -1327,12 +1355,13 @@ export default {
         .join('、');
       const queueLine =
         outputMode !== 'extra-api' && queuedList.length > 0
-          ? `\n随正文队列：剩余 ${queuedList.length} 人（当前每轮档位 ${mainBatchSize} 人，本轮仅解析「${activeBatchNames}」，其余顺延下轮）`
+          ? `\n随正文队列：剩余 ${queuedList.length} 人（本轮仅解析「${activeBatchNames}」，其余顺延下轮）`
           : '';
       if (targets.length === 0) {
         return `当前通道：${channelLabel}\n主角：${heroName}（${heroGender} · ${heroRealm}）；当前在场暂无可解析女性目标。`;
       }
-      return `当前通道：${channelLabel}${queueLine}\n主角：${heroName}（${heroGender} · ${heroRealm}）\n可解析目标最新 MVU 快照（${targets.length}人）：\n- ${targets.join('\n- ')}`;
+      const omittedNote = omittedCount > 0 ? `（已按省流策略折叠其余 ${omittedCount} 位非焦点角色）` : '';
+      return `当前通道：${channelLabel}${queueLine}\n主角：${heroName}（${heroGender} · ${heroRealm}）\n焦点女性目标快照（${targets.length}/${candidateEntries.length}人${omittedNote}）：\n- ${targets.join('\n- ')}`;
     },
   },
 
@@ -1968,6 +1997,29 @@ export default {
         };
       };
 
+      // 伦理净化红线名单：严禁对灵宠或非女性目标写入道躯玉牒档案
+      const disallowedTargetNames = new Set();
+      const petBucket = unwrap(stat?.灵宠);
+      if (petBucket && typeof petBucket === 'object') {
+        for (const pk of Object.keys(petBucket)) {
+          if (pk && !pk.startsWith('$')) disallowedTargetNames.add(pk.trim());
+        }
+      }
+      for (const bKey of ['人物', '道侣']) {
+        const bObj = unwrap(stat?.[bKey]);
+        if (!bObj || typeof bObj !== 'object') continue;
+        for (const [k, raw] of Object.entries(bObj)) {
+          if (!k || k.startsWith('$') || !raw || typeof raw !== 'object') continue;
+          const o = unwrap(raw);
+          const raceStr = String(unwrap(o?.种族) || '').trim();
+          const isPetRace = /(?:灵宠|灵兽|妖兽|异兽|神兽|凶兽|仙禽|灵禽|兽族|妖宠)/.test(raceStr);
+          if (isPetRace || !isFemaleTarget(o?.性别, o, bKey === '道侣')) {
+            disallowedTargetNames.add(k.trim());
+          }
+        }
+      }
+      const isHeroFemale = isFemaleTarget(heroObj?.性别, heroObj, false);
+
       const updatedNames = [];
       const updatedKeys = new Set();
       let nextBatchQueuedTargets = [];
@@ -1996,10 +2048,16 @@ export default {
         const nextCleared = cur.clearedKeys && typeof cur.clearedKeys === 'object' ? { ...cur.clearedKeys } : {};
         for (const [rawKey, rawRec] of entries) {
           const canonicalKey = resolveCanonicalKey(rawKey, rawRec, isSingleEntry);
+          const strippedTarget = canonicalKey.replace(/^(?:char|user)::/, '').trim();
+          if (canonicalKey.startsWith('user::') && !isHeroFemale) continue;
+          if (!strippedTarget || disallowedTargetNames.has(strippedTarget)) continue;
           nextReports[canonicalKey] = normalizeReport(canonicalKey, rawRec, prevReports[canonicalKey]);
           delete nextCleared[canonicalKey];
           updatedKeys.add(canonicalKey);
           updatedNames.push(nextReports[canonicalKey].targetName);
+        }
+        if (updatedNames.length === 0) {
+          return { ...cur, scanning: false };
         }
 
         const prevQueue = Array.isArray(cur.queuedMainTargets) ? cur.queuedMainTargets : [];
@@ -2028,6 +2086,7 @@ export default {
         };
       });
 
+      if (updatedNames.length === 0) return;
       bridge.notify('success', `道躯玉牒已拓印更新：${updatedNames.join('、')}`);
 
       // 若随正文队列仍有剩余角色，按当前每轮人数档位 (1/3/6) 自动递补下一批进待办缓冲区
@@ -3350,7 +3409,7 @@ export default {
     const renderChannelStatusHtml = (outputMode, pendingList, state, isModal) => {
       const isExtra = outputMode === 'extra-api';
       const batchSize = getMainChatBatchSize(state);
-      const badgeText = isExtra ? '⚡ 当前跟随：额外API' : '✦ 当前跟随：随AI直出';
+      const badgeText = isExtra ? '⚡ 当前跟随：分神推演' : '✦ 当前跟随：随卷直出';
       const noteText = isExtra
         ? '每批最多 2 人分批拓印，紧凑元组省流'
         : '紧凑元组省流，日常剧情 0 输出';
@@ -3441,8 +3500,8 @@ export default {
         .join('')}</div>`;
 
       const modalHeadOpsHtml = isExtraMode
-        ? `<button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="scan-single-modal"${busy ? ' disabled' : ''}>${busy ? '灵枢扫描中…' : '⚡ 额外API即时扫'}</button>
-           <button type="button" class="dyw-dqyd-btn is-jade" data-dqyd-act="scan-batch-modal"${busy ? ' disabled' : ''}>${localUi.batch.running ? `分批中 (${localUi.batch.completed}/${localUi.batch.total})` : `⚡ 全员额外API解析 (${targets.length})`}</button>`
+        ? `<button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="scan-single-modal"${busy ? ' disabled' : ''}>${busy ? '灵枢扫描中…' : '⚡ 分神即时推演'}</button>
+           <button type="button" class="dyw-dqyd-btn is-jade" data-dqyd-act="scan-batch-modal"${busy ? ' disabled' : ''}>${localUi.batch.running ? `分批中 (${localUi.batch.completed}/${localUi.batch.total})` : `⚡ 全员分神推演 (${targets.length})`}</button>`
         : `<button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="queue-single-modal">✦ 纳入下轮随正文</button>
            <button type="button" class="dyw-dqyd-btn is-jade" data-dqyd-act="scan-single-modal"${busy ? ' disabled' : ''}>${busy ? '静默扫描中…' : '⚡ 当场静默扫'}</button>
            <button type="button" class="dyw-dqyd-btn" data-dqyd-act="queue-batch-modal">✦ 众女纳入下轮 (${targets.length})</button>
@@ -3450,7 +3509,7 @@ export default {
 
       const modalEmptyOpsHtml = isExtraMode
         ? `<div class="dyw-dqyd-btn-row">
-            <button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="scan-single-modal"${busy ? ' disabled' : ''}>${busy ? '灵枢扫描中…' : '⚡ 额外API即时扫'}</button>
+            <button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="scan-single-modal"${busy ? ' disabled' : ''}>${busy ? '灵枢扫描中…' : '⚡ 分神即时推演'}</button>
            </div>`
         : `<div class="dyw-dqyd-btn-row">
             <button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="queue-single-modal">✦ 纳入下轮随正文</button>
@@ -3476,7 +3535,7 @@ export default {
                 <span class="dyw-dqyd-empty-title">尚未拓印「${esc(activeTarget.name)}」的道躯灵脉</span>
                 <span class="dyw-dqyd-empty-desc">${
                   isExtraMode
-                    ? '上方已同步最新 MVU 态势，9 大部位默认留空待扫。点击下方按钮即可走额外 API 立即解析 9 大部位开发度、秘戏法器、调教经历与玩法报告。'
+                    ? '上方已同步最新 MVU 态势，9 大部位默认留空待扫。点击下方按钮即可通过「⚡ 分神推演」独立模型立即解析 9 大部位开发度、秘戏法器、调教经历与玩法报告。'
                     : '上方已同步最新 MVU 态势，9 大部位默认留空待扫。可点击「✦ 纳入下轮随正文」在下次发消息时随主对话破限直出，或点击「⚡ 当场静默扫」立即解析。'
                 }</span>
                 ${modalEmptyOpsHtml}
@@ -3617,8 +3676,8 @@ export default {
           : '';
 
       const narrowScanBtnsHtml = isExtraMode
-        ? `<button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="scan-single"${busy ? ' disabled' : ''}>${busy ? '扫描中…' : '⚡ 额外API即时扫'}</button>
-           <button type="button" class="dyw-dqyd-btn is-jade" data-dqyd-act="scan-batch"${busy ? ' disabled' : ''}>${localUi.batch.running ? `分批中 (${localUi.batch.completed}/${localUi.batch.total})` : '⚡ 全员额外API解析'}</button>`
+        ? `<button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="scan-single"${busy ? ' disabled' : ''}>${busy ? '扫描中…' : '⚡ 分神即时推演'}</button>
+           <button type="button" class="dyw-dqyd-btn is-jade" data-dqyd-act="scan-batch"${busy ? ' disabled' : ''}>${localUi.batch.running ? `分批中 (${localUi.batch.completed}/${localUi.batch.total})` : '⚡ 全员分神推演'}</button>`
         : `<button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="queue-single">✦ 纳入下轮随正文</button>
            <button type="button" class="dyw-dqyd-btn is-jade" data-dqyd-act="scan-single"${busy ? ' disabled' : ''}>${busy ? '静默扫描中…' : '⚡ 当场静默扫'}</button>
            <button type="button" class="dyw-dqyd-btn" data-dqyd-act="queue-batch">✦ 众女纳入下轮</button>
@@ -3626,7 +3685,7 @@ export default {
 
       const emptyActionBtnsHtml = isExtraMode
         ? `<div class="dyw-dqyd-btn-row">
-            <button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="scan-single"${busy ? ' disabled' : ''}>${busy ? '灵枢扫描中…' : '⚡ 额外API即时扫'}</button>
+            <button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="scan-single"${busy ? ' disabled' : ''}>${busy ? '灵枢扫描中…' : '⚡ 分神即时推演'}</button>
           </div>`
         : `<div class="dyw-dqyd-btn-row">
             <button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="queue-single">✦ 纳入下轮随正文</button>
@@ -3641,7 +3700,7 @@ export default {
             <span class="dyw-dqyd-empty-title">尚未拓印「${esc(activeTarget.name)}」的道躯灵脉</span>
             <span class="dyw-dqyd-empty-desc">${
               isExtraMode
-                ? '上方已同步最新 MVU 态势，9 大部位初始留空。点击下方「⚡ 额外API即时扫」即可由独立 API 静默解析全维度报告。'
+                ? '上方已同步最新 MVU 态势，9 大部位初始留空。点击下方「⚡ 分神即时推演」即可由独立模型静默解析全维度报告。'
                 : '上方已同步最新 MVU 态势，9 大部位初始留空。可点击「✦ 纳入下轮随正文」随下轮主对话破限直出，或点击「⚡ 当场静默扫」立即解析。'
             }</span>
             ${emptyActionBtnsHtml}

@@ -78,7 +78,7 @@ export const WIDGET_PROMPT_LIVE_MACROS = [
 export const DEFAULT_CORE_PROMPT_ENTRIES = [
   {
     id: CORE_MAIN_PROTOCOL_ENTRY_ID,
-    name: '主对话 · 魔眼侧车微协议（S0/S1/S2）',
+    name: '随卷直出 · 天机洞察微协议（S0/S1/S2）',
     enabled: true,
     role: 'system',
     scope: 'chat',
@@ -89,7 +89,7 @@ export const DEFAULT_CORE_PROMPT_ENTRIES = [
   },
   {
     id: CORE_EXTRA_SYSTEM_ENTRY_ID,
-    name: '独立推演 · 魔眼侧车系统法则',
+    name: '分神推演 · 天机洞察系统律令',
     enabled: true,
     role: 'system',
     scope: 'extra',
@@ -97,16 +97,16 @@ export const DEFAULT_CORE_PROMPT_ENTRIES = [
     depth: 0,
     isCore: true,
     content: [
-      '你是《道渊 5.5》魔眼万象气运侧车推演引擎。',
-      '输出要求：你必须仅输出一段严格合法的 `<MysticEyeData>{...}</MysticEyeData>` 紧凑 JSON（严禁输出任何解释性散文、思考总结或 Markdown 代码块围栏）。',
-      '底层 JSON 结构示例：{"在场":{"角色名":{"性别":"女","模式":"情缘","唤醒":0,"状态简评":"...","印记":"未镌刻","弱点识破":["部位｜反应"],"弱点看破":"...","破防建议":"...","天机洞察":["..."]}},"气运补全":{},"ext_panels":{},"l2Widgets":{}}',
+      '你是《道渊 v5.6》魔眼万象天机洞察推演引擎。',
+      '输出要求：你必须仅输出一段严格合法的 `<MysticEyeData>{...}</MysticEyeData>` 紧凑 JSON（严禁输出 `<UpdateVariable>`、解释性散文、思考总结或 Markdown 代码块围栏）。',
+      '顶层结构固定为：{"在场":{},"气运补全":{},"ext_panels":{},"l2Widgets":{}}；"在场" 内角色的具体字段严格以下方锁定协议为准，严禁擅自虚构未声明键名。',
       '{{quadrant_rules}}',
       '{{s012_auto_protocol}}',
     ].join('\n'),
   },
   {
     id: CORE_EXTRA_USER_ENTRY_ID,
-    name: '独立推演 · 当层剧情与名录上下文',
+    name: '分神推演 · 当层剧情与名录上下文',
     enabled: true,
     role: 'user',
     scope: 'extra',
@@ -130,6 +130,7 @@ export const DEFAULT_PROMPT_MANAGER_CONFIG = {
   inheritTemperature: true,
   mode3MaxChatHistory: 1,
   autoSuppressMainProtocolWhenExtraEnabled: true,
+  presetSelectionMode: 'auto', // 'auto' | 'manual' (manual allows intentional 0-selected empty list)
   selectedPresetEntryIds: null, // null = auto-select ONLY prefix jailbreak/NSFW entries
   uploadedPreset: null, // { name: string, raw: object } | null
   entries: DEFAULT_CORE_PROMPT_ENTRIES.map((e) => ({ ...e })),
@@ -400,11 +401,16 @@ export function normalizePromptManagerConfig(raw) {
     src.selectedPresetPromptIds !== undefined
       ? src.selectedPresetPromptIds
       : src.selectedPresetEntryIds;
-  if (Array.isArray(rawSelectedIds) && rawSelectedIds.length > 0) {
-    selectedPresetEntryIds = Array.from(
-      new Set(rawSelectedIds.map((x) => String(x || '').trim()).filter(Boolean))
-    );
+  const explicitSelectionMode = String(src.presetSelectionMode || '').trim();
+  const isManualSelection =
+    explicitSelectionMode === 'manual' ||
+    (explicitSelectionMode !== 'auto' && Array.isArray(rawSelectedIds) && rawSelectedIds.length > 0);
+  if (isManualSelection) {
+    selectedPresetEntryIds = Array.isArray(rawSelectedIds)
+      ? Array.from(new Set(rawSelectedIds.map((x) => String(x || '').trim()).filter(Boolean)))
+      : [];
   }
+  const presetSelectionMode = isManualSelection ? 'manual' : 'auto';
 
   let uploadedPreset = null;
   if (
@@ -466,6 +472,7 @@ export function normalizePromptManagerConfig(raw) {
     nativeMaxChatHistory: mode3MaxChatHistory,
     autoSuppressMainProtocolWhenExtraEnabled: autoSuppress,
     suppressMainCoreWhenExtraEnabled: autoSuppress,
+    presetSelectionMode,
     selectedPresetEntryIds,
     selectedPresetPromptIds: selectedPresetEntryIds ? [...selectedPresetEntryIds] : [],
     uploadedPreset,
@@ -542,6 +549,7 @@ export function sanitizePromptManagerForExport(rawCfg) {
     inheritTemperature: norm.inheritTemperature,
     mode3MaxChatHistory: norm.mode3MaxChatHistory,
     autoSuppressMainProtocolWhenExtraEnabled: norm.autoSuppressMainProtocolWhenExtraEnabled,
+    presetSelectionMode: norm.presetSelectionMode,
     selectedPresetEntryIds: norm.selectedPresetEntryIds ? [...norm.selectedPresetEntryIds] : null,
     entries: norm.entries.map((e) => ({
       id: e.id,
@@ -1111,31 +1119,47 @@ export function buildPromptMacroMap(ctx = {}) {
   const heroRealm = String(safeVal(hero.境界) || '凡人（DC:0）').trim();
   const heroIsFemale = /女|坤|雌|female/i.test(heroGender) && !/男/.test(heroGender);
 
-  const baseS012Prompt =
-    buildS012MysticEyePrompt(statData, { focusedSystemFortune: ctx.focusedSystemFortune || '' }) ||
-    '在回复末尾输出单块 `<MysticEyeData>{"在场":{},"气运补全":{},"ext_panels":{}}</MysticEyeData>` 紧凑 JSON。';
+  const channel = ctx.channel === 'extra-api' || ctx.channel === 'immediate' ? 'extra-api' : 'main-chat';
+  const rawBaseS012Prompt = buildS012MysticEyePrompt(statData, {
+    focusedSystemFortune: ctx.focusedSystemFortune || '',
+    channel,
+  });
   const widgetAddon = typeof ctx.l2WidgetsPromptAddon === 'string' ? ctx.l2WidgetsPromptAddon.trim() : '';
-  const s012Prompt = widgetAddon ? `${baseS012Prompt}\n\n${widgetAddon}` : baseS012Prompt;
+  let s012Prompt = '';
+  if (rawBaseS012Prompt) {
+    s012Prompt = widgetAddon ? `${rawBaseS012Prompt}\n\n${widgetAddon}` : rawBaseS012Prompt;
+  } else if (widgetAddon) {
+    s012Prompt =
+      channel === 'main-chat'
+        ? `<Daoyuan_MysticEye_Rule>\n【严格输出顺序与边界红线】你必须先完整输出并闭合原卡的 \`<UpdateVariable>...</UpdateVariable>\` 变量更新块（严禁省略、截断或替代原卡变量更新），再在整条回复的最末尾紧随追加单块紧凑 JSON 块 \`<MysticEyeData>...</MysticEyeData>\`（内部必须是单个 JSON 对象 \`{...}\`，切勿加代码块围栏，也勿以顶层数组 \`[...]\` 包裹）。\n- 【严禁越界混写】严禁将 \`l2Widgets\` 或任何魔眼侧车字段写入 \`<UpdateVariable>\` 或 \`<json_patch>\` 的 JSON Patch 数组内。\n\n${widgetAddon}\n</Daoyuan_MysticEye_Rule>`
+        : widgetAddon;
+  } else if (channel === 'extra-api') {
+    s012Prompt =
+      '当前无特定洞察气运激活；请仅依据剧情与名录返回最小合法 `<MysticEyeData>{"在场":{},"气运补全":{},"ext_panels":{},"l2Widgets":{}}</MysticEyeData>` 紧凑 JSON。';
+  }
 
   const activeFortunes = [];
   for (const [qName, qVal] of Object.entries(hero.气运 || {})) {
     if (!qName || qName.startsWith('$') || !qVal || isQiyunItemSuppressed(qVal)) continue;
     const eff = String(safeVal(qVal?.效果) || '').trim();
-    activeFortunes.push(eff ? `${qName}（${eff.slice(0, 48)}）` : qName);
+    activeFortunes.push(eff ? `${qName}（${eff.slice(0, 88)}）` : qName);
   }
 
   const charRows = [];
   for (const [k, v] of Object.entries(statData?.道侣 || {})) {
     if (!k.startsWith('$') && v) {
+      const trait = String(safeVal(v.性格) || '').trim().slice(0, 20);
+      const voice = String(safeVal(v.心声) || '').trim().slice(0, 24);
       charRows.push(
-        `${k}｜道侣｜性别:${safeVal(v.性别) || '女'}｜境界:${safeVal(v.境界) || '未知'}｜亲密:${safeVal(v.亲密) ?? '?'}｜状态:${safeVal(v.状态) || '正常'}`
+        `${k}｜道侣｜性别:${safeVal(v.性别) || '女'}｜境界:${safeVal(v.境界) || '未知'}｜亲密:${safeVal(v.亲密) ?? '?'}｜状态:${safeVal(v.状态) || '正常'}${trait ? `｜性格:${trait}` : ''}${voice ? `｜心声:${voice}` : ''}`
       );
     }
   }
   for (const [k, v] of Object.entries(statData?.人物 || {})) {
     if (!k.startsWith('$') && v) {
+      const trait = String(safeVal(v.性格) || '').trim().slice(0, 20);
       charRows.push(
-        `${k}｜人物｜性别:${safeVal(v.性别) || '未知'}｜境界:${safeVal(v.境界) || '未知'}｜好感:${safeVal(v.好感) ?? '?'}｜关系:${safeVal(v.关系阶段) || '陌生'}`
+        `${k}｜人物｜性别:${safeVal(v.性别) || '未知'}｜境界:${safeVal(v.境界) || '未知'}｜好感:${safeVal(v.好感) ?? '?'}｜关系:${safeVal(v.关系阶段) || '陌生'}${trait ? `｜性格:${trait}` : ''}`
       );
     }
   }
@@ -1156,11 +1180,28 @@ export function buildPromptMacroMap(ctx = {}) {
       : '3. 男主视角：对男性 NPC 严格走道心交涉/权谋攻心文案（模式填"交涉"，唤醒为 0，严禁情色词汇），对女修及性转女体走情缘/破绽洞察。',
   ].join('\n');
 
+  const carriedItems = [];
+  for (const [k, v] of Object.entries(safeVal(hero.器物) || {})) {
+    if (!k || k.startsWith('$') || !v) continue;
+    carriedItems.push(k);
+    if (carriedItems.length >= 3) break;
+  }
+  for (const [k, v] of Object.entries(safeVal(hero.储物袋) || {})) {
+    if (!k || k.startsWith('$') || !v) continue;
+    const qty = Number(safeVal(v?.数量));
+    if (Number.isFinite(qty) && qty <= 0) continue;
+    carriedItems.push(Number.isFinite(qty) && qty > 1 ? `${k}×${qty}` : k);
+    if (carriedItems.length >= 6) break;
+  }
+
   const statSnapshot = [
     `主角：${heroName}（${heroGender}）｜境界：${heroRealm}｜所在界：${safeVal(hero.所在界) || '玄天界'}｜宗门：${safeVal(hero.宗门) || '无'}`,
-    `六维：生命${safeVal(hero.生命) ?? 100} / 灵力${safeVal(hero.灵力) ?? 100} / 修为${safeVal(hero.修为) ?? 0} / 神识${safeVal(hero.神识) ?? 100} / 道心${safeVal(hero.道心) ?? 50}`,
+    `六维：生命${safeVal(hero.生命) ?? 100} / 精血${safeVal(hero.精血) ?? 100} / 灵力${safeVal(hero.灵力) ?? 100} / 修为${safeVal(hero.修为) ?? 0} / 神识${safeVal(hero.神识) ?? 100} / 道心${safeVal(hero.道心) ?? 50}`,
+    carriedItems.length > 0 ? `随身器物/储物袋：${carriedItems.join('、')}` : '',
     `世界：${safeVal(world.当前地点) || '未知'}｜时间：${safeVal(world.当前时间) || '未知'}｜危机：${safeVal(world.危机程度) || '无'}`,
-  ].join('\n');
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   return {
     '{{s012_auto_protocol}}': s012Prompt,
@@ -1226,6 +1267,7 @@ export function compileWidgetPromptsForChannel(rawPromptCfg, opts = {}) {
   const baseGlobalMacroMap =
     opts._baseMacroMap ||
     buildPromptMacroMap({
+      channel,
       statData,
       sidecarData: opts.sidecarData,
       latestNarrativeText: opts.latestNarrativeText || opts.latestNarrative || '',
@@ -1450,11 +1492,16 @@ export function compileWidgetPromptsForChannel(rawPromptCfg, opts = {}) {
     });
   }
 
+  const protocolMergeHeader =
+    channel === 'main-chat'
+      ? '若本轮剧情涉及以下已激活子系统或待结算动作，请在 `</UpdateVariable>` 闭合之后的同一个 `<MysticEyeData>{...}</MysticEyeData>` JSON 根对象下追加 `"l2Widgets": { "<组件id>": { ... } }` 字段回传结算数据（严禁将 `l2Widgets`、`daoqu-yudie`（道躯玉牒）或 `在场` 写入 `<UpdateVariable>` / `<json_patch>` 的 JSON Patch 数组中，也严禁将组件 ID 写入 `"在场"` 人物表或用顶层数组 `[...]` 包裹）：'
+      : '若本轮剧情涉及以下已激活子系统或待结算动作，请在 `<MysticEyeData>{...}</MysticEyeData>` JSON 根对象下追加 `"l2Widgets": { "<组件id>": { ... } }` 字段回传结算数据（严禁将组件 ID 写入 `"在场"` 人物表或用顶层数组 `[...]` 包裹）：';
+
   const protocolMergeAddon =
     protocolMergeBlocks.length > 0
       ? [
           '【魔眼二级扩展组件单通道协议（l2Widgets）】',
-          '若本轮剧情涉及以下已激活子系统或待结算动作，请在 `</UpdateVariable>` 闭合之后的同一个 `<MysticEyeData>{...}</MysticEyeData>` JSON 根对象下追加 `"l2Widgets": { "<组件id>": { ... } }` 字段回传结算数据（严禁将 `l2Widgets`、`daoqu-yudie`（道躯玉牒）或 `在场` 写入 `<UpdateVariable>` / `<json_patch>` 的 JSON Patch 数组中，也严禁将组件 ID 写入 `"在场"` 人物表或用顶层数组 `[...]` 包裹）：',
+          protocolMergeHeader,
           ...protocolMergeBlocks,
         ].join('\n')
       : '';
@@ -1604,6 +1651,7 @@ export function assembleExtraModelMessages(rawPromptCfg, ctx = {}) {
   const l2Addon = compiledWidgets.protocolMergeAddon || explicitAddon;
   const macroMap = buildPromptMacroMap({
     ...ctx,
+    channel: 'extra-api',
     l2WidgetsPromptAddon: l2Addon,
   });
   const expandCtx = { ...ctx, l2WidgetsPromptAddon: l2Addon, _macroMap: macroMap };
@@ -1671,8 +1719,9 @@ export function assembleExtraModelMessages(rawPromptCfg, ctx = {}) {
   const inheritedPrefix = [];
   const manualTrailingPrefills = [];
   if (parsedPreset && Array.isArray(parsedPreset.entries)) {
-    const hasExplicitSelection = Array.isArray(cfg.selectedPresetEntryIds);
-    const selectedSet = hasExplicitSelection ? new Set(cfg.selectedPresetEntryIds) : null;
+    const hasExplicitSelection =
+      cfg.presetSelectionMode === 'manual' || Array.isArray(cfg.selectedPresetEntryIds);
+    const selectedSet = hasExplicitSelection ? new Set(cfg.selectedPresetEntryIds || []) : null;
 
     for (const entry of parsedPreset.entries) {
       if (entry.marker || !String(entry.content || '').trim()) continue;
@@ -1766,6 +1815,7 @@ export function buildMode3NativeGeneratePayload(rawPromptCfg, ctx = {}) {
   const l2Addon = compiledWidgets.protocolMergeAddon || explicitAddon;
   const macroMap = buildPromptMacroMap({
     ...ctx,
+    channel: 'extra-api',
     l2WidgetsPromptAddon: l2Addon,
   });
   const expandCtx = { ...ctx, l2WidgetsPromptAddon: l2Addon, _macroMap: macroMap };
@@ -1778,7 +1828,12 @@ export function buildMode3NativeGeneratePayload(rawPromptCfg, ctx = {}) {
     cfg.entries.find((e) => e.id === CORE_EXTRA_USER_ENTRY_ID && e.enabled) ||
     DEFAULT_CORE_PROMPT_ENTRIES.find((e) => e.id === CORE_EXTRA_USER_ENTRY_ID);
 
-  let sysText = expandPromptMacros(coreSys.content, expandCtx).trim();
+  let sysText = [
+    '【后台天机洞察 JSON 解析高优先级指令】本次为后台结构化天机洞察提取，覆盖主预设中的正文字数、续写文风与角色扮演要求；严禁续写小说正文或输出 `<UpdateVariable>`，仅输出严格合法的 `<MysticEyeData>{...}</MysticEyeData>` 紧凑 JSON。',
+    expandPromptMacros(coreSys.content, expandCtx).trim(),
+  ]
+    .filter(Boolean)
+    .join('\n\n');
   const userInput = expandPromptMacros(coreUser.content, expandCtx).trim();
   if (
     l2Addon &&
@@ -1789,6 +1844,27 @@ export function buildMode3NativeGeneratePayload(rawPromptCfg, ctx = {}) {
     sysText = `${sysText}\n\n${l2Addon}`;
   }
 
+  const customExtraInjects = cfg.entries
+    .filter(
+      (e) =>
+        e.enabled &&
+        (e.scope === 'extra' || e.scope === 'both') &&
+        e.id !== CORE_EXTRA_SYSTEM_ENTRY_ID &&
+        e.id !== CORE_EXTRA_USER_ENTRY_ID
+    )
+    .map((e) => {
+      const content = expandPromptMacros(e.content, expandCtx).trim();
+      if (!content) return null;
+      return {
+        role: e.role === 'user' ? 'user' : e.role === 'assistant' ? 'assistant' : 'system',
+        content,
+        position: 'in_chat',
+        depth: Number.isFinite(Number(e.depth)) ? Math.max(0, Math.min(20, Math.floor(Number(e.depth)))) : 0,
+        should_scan: false,
+      };
+    })
+    .filter(Boolean);
+
   const injects = [
     {
       role: 'system',
@@ -1797,6 +1873,7 @@ export function buildMode3NativeGeneratePayload(rawPromptCfg, ctx = {}) {
       depth: 0,
       should_scan: false,
     },
+    ...customExtraInjects,
     ...compiledWidgets.standaloneEntries.map((entry) => ({
       role: entry.role === 'user' ? 'user' : 'system',
       content: entry.content,
@@ -1850,8 +1927,9 @@ function collectImmediateJailbreakPrefixMessages(cfg, ctx = {}, expandCtx = {}) 
       );
 
     if (parsedPreset && Array.isArray(parsedPreset.entries)) {
-      const hasExplicitSelection = Array.isArray(cfg.selectedPresetEntryIds);
-      const selectedSet = hasExplicitSelection ? new Set(cfg.selectedPresetEntryIds) : null;
+      const hasExplicitSelection =
+        cfg.presetSelectionMode === 'manual' || Array.isArray(cfg.selectedPresetEntryIds);
+      const selectedSet = hasExplicitSelection ? new Set(cfg.selectedPresetEntryIds || []) : null;
       const total = parsedPreset.entries.length;
 
       for (let idx = 0; idx < total; idx += 1) {
@@ -2028,6 +2106,7 @@ export function buildImmediateL2ActionMessages(ctx = {}) {
   const targetWidgetId = String(ctx.widgetId || ctx.targetWidgetId || '').trim();
   const macroMap = buildPromptMacroMap({
     ...ctx,
+    channel: 'immediate',
     l2WidgetsPromptAddon: '',
   });
   const expandCtx = {
@@ -2062,7 +2141,7 @@ export function buildImmediateL2ActionMessages(ctx = {}) {
   );
 
   const systemContent = [
-    '你是《道渊 5.5》魔眼二级扩展组件即时推演引擎（仅结算扩展交互，绝不续写主线剧情）。',
+    '你是《道渊 v5.6》魔眼二级扩展组件即时推演引擎（仅结算扩展交互，绝不续写主线剧情）。',
     '输出要求：你必须仅输出一段严格合法的 `<MysticEyeData>{"l2Widgets":{...}}</MysticEyeData>` 紧凑 JSON（严禁输出解释文字、Markdown 代码块围栏或续写小说正文）。',
     targetWidgetId
       ? `本次即时推演定向结算目标组件键名："${targetWidgetId}"，请务必在 "l2Widgets" 对象下以键名 "${targetWidgetId}" 返回完整结算载荷（即 {"l2Widgets":{"${targetWidgetId}":{...}}}）。`
@@ -2135,6 +2214,7 @@ export function buildMainChatTransientInjections(rawPromptCfg, extraApiEnabled =
 
   const macroMap = buildPromptMacroMap({
     ...effectiveCtx,
+    channel: 'main-chat',
     l2WidgetsPromptAddon: effectiveProtocolMergeAddon,
   });
   const expandCtx = {
@@ -2187,12 +2267,12 @@ export function buildMainChatTransientInjections(rawPromptCfg, extraApiEnabled =
     });
   }
 
-  // Unlocked L2 widgets compact main-chat transient anchors (`buildMainChatContext`, <= 120 chars, skip empty "").
+  // Unlocked L2 widgets compact main-chat transient anchors (`buildMainChatContext`, skip empty "").
   const l2MainContexts = collectL2MainChatContexts({
     statData: effectiveCtx.statData,
     hostDeps: effectiveCtx.hostDeps,
     debugForceUnlock: Boolean(effectiveCtx.debugForceUnlock),
-    maxChars: 120,
+    maxChars: 260,
   });
   for (const ctxItem of l2MainContexts) {
     if (!ctxItem?.content) continue;

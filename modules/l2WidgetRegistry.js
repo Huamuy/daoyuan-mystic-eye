@@ -606,6 +606,10 @@ export function validateL2Widget(raw) {
       typeof raw.getVirtualCharacters === 'function' ? raw.getVirtualCharacters : null,
     buildMainChatContext:
       typeof raw.buildMainChatContext === 'function' ? raw.buildMainChatContext : null,
+    mainChatContextMaxChars:
+      Number.isFinite(Number(raw.mainChatContextMaxChars)) && Number(raw.mainChatContextMaxChars) > 0
+        ? Math.max(60, Math.min(320, Math.floor(Number(raw.mainChatContextMaxChars))))
+        : null,
     mount: raw.mount,
     update: typeof raw.update === 'function' ? raw.update : null,
     unmount: typeof raw.unmount === 'function' ? raw.unmount : null,
@@ -1695,7 +1699,7 @@ export function buildActiveL2WidgetsPromptAddon(params = {}) {
         hintText = String(w.sidecarSpec.buildPromptHint(bridge) || '').trim();
       } catch (err) {
         if (typeof hostDeps?.notify === 'function') {
-          hostDeps.notify('warning', `组件「${w.title}」生成侧车提示词失败：${err?.message || '异常'}`);
+          hostDeps.notify('warning', `组件「${w.title}」生成天机律令失败：${err?.message || '异常'}`);
         }
       }
     }
@@ -1841,7 +1845,7 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
       }
       dispatchedIds.push(w.id);
     } catch (err) {
-      bridge.notify('error', `组件「${w.title}」回填侧车数据异常：${err?.message || '未知错误'}`);
+      bridge.notify('error', `组件「${w.title}」回填天机洞察异常：${err?.message || '未知错误'}`);
     }
   }
   return { dispatchedIds, skippedDuplicateIds };
@@ -1966,14 +1970,14 @@ export function collectL2VirtualCharacters(params = {}) {
 
 /**
  * Collects compact main-chat transient context snippets from unlocked L2 widgets implementing `buildMainChatContext(bridge)`.
- * Skips empty strings `""` and clamps each non-empty string strictly to `<= 120` chars.
+ * Skips empty strings `""` and clamps each non-empty string strictly to its per-widget or global budget (`<= 320` chars).
  *
  * @param {{ statData?: any, hostDeps?: any, debugForceUnlock?: boolean, maxChars?: number }} [params]
  * @returns {Array<{ widgetId: string, title: string, content: string }>}
  */
 export function collectL2MainChatContexts(params = {}) {
-  const { statData, hostDeps = {}, debugForceUnlock = false, maxChars = 120 } = params || {};
-  const limit = Math.max(1, Math.min(120, Math.floor(Number(maxChars) || 120)));
+  const { statData, hostDeps = {}, debugForceUnlock = false, maxChars = 260 } = params || {};
+  const defaultLimit = Math.max(1, Math.min(320, Math.floor(Number(maxChars) || 260)));
   const out = [];
   for (const w of listL2Widgets({ side: 'all' })) {
     if (w.enabled === false) continue;
@@ -1991,7 +1995,11 @@ export function collectL2MainChatContexts(params = {}) {
     try {
       const rawText = String(w.buildMainChatContext(bridge) || '').trim();
       if (!rawText) continue;
-      const clamped = rawText.length > limit ? rawText.slice(0, limit) : rawText;
+      const widgetLimit =
+        Number.isFinite(Number(w.mainChatContextMaxChars)) && Number(w.mainChatContextMaxChars) > 0
+          ? Math.min(320, Math.floor(Number(w.mainChatContextMaxChars)))
+          : defaultLimit;
+      const clamped = rawText.length > widgetLimit ? rawText.slice(0, widgetLimit) : rawText;
       out.push({
         widgetId: w.id,
         title: w.title,

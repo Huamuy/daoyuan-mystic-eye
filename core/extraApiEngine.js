@@ -57,13 +57,29 @@ let extraAnalysisReqSeq = 0;
 const VERTEX_OAUTH_SCOPE = 'https://www.googleapis.com/auth/cloud-platform';
 
 const VALID_PROVIDERS = ['st-native', 'openai', 'gemini', 'vertex'];
+const PROFILE_PROVIDERS = ['openai', 'gemini', 'vertex'];
+
+function normalizeSingleProviderProfile(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    baseUrl: typeof src.baseUrl === 'string' ? src.baseUrl.trim() : '',
+    apiKey: typeof src.apiKey === 'string' ? src.apiKey.trim() : '',
+    model: typeof src.model === 'string' ? src.model.trim() : '',
+  };
+}
 
 export const DEFAULT_EXTRA_API_CONFIG = {
   enabled: false,
   provider: 'st-native', // 'st-native' | 'openai' | 'gemini' | 'vertex'
+  stNativeConfirmed: false,
   baseUrl: '',
   apiKey: '',
   model: '',
+  providerProfiles: {
+    openai: { baseUrl: '', apiKey: '', model: '' },
+    gemini: { baseUrl: '', apiKey: '', model: '' },
+    vertex: { baseUrl: '', apiKey: '', model: '' },
+  },
   autoParseOnMissing: false,
   timeoutSec: DEFAULT_EXTRA_API_TIMEOUT_SEC,
   // Vertex AI Native fields
@@ -113,12 +129,51 @@ export function normalizeExtraApiConfig(raw) {
       ? src.vertexLocation.trim()
       : 'global';
 
+  const enabled = Boolean(src.enabled);
+  const stNativeConfirmed =
+    src.stNativeConfirmed !== undefined
+      ? Boolean(src.stNativeConfirmed)
+      : enabled && provider === 'st-native';
+
+  const rawProfiles =
+    src.providerProfiles && typeof src.providerProfiles === 'object' ? src.providerProfiles : {};
+  const providerProfiles = {
+    openai: normalizeSingleProviderProfile(rawProfiles.openai),
+    gemini: normalizeSingleProviderProfile(rawProfiles.gemini),
+    vertex: normalizeSingleProviderProfile(rawProfiles.vertex),
+  };
+
+  const hasTopBaseUrl = typeof src.baseUrl === 'string';
+  const hasTopApiKey = typeof src.apiKey === 'string';
+  const hasTopModel = typeof src.model === 'string';
+  const baseUrl = hasTopBaseUrl
+    ? src.baseUrl.trim()
+    : PROFILE_PROVIDERS.includes(provider)
+      ? providerProfiles[provider].baseUrl
+      : '';
+  const apiKey = hasTopApiKey
+    ? src.apiKey.trim()
+    : PROFILE_PROVIDERS.includes(provider)
+      ? providerProfiles[provider].apiKey
+      : '';
+  const model = hasTopModel
+    ? src.model.trim()
+    : PROFILE_PROVIDERS.includes(provider)
+      ? providerProfiles[provider].model
+      : '';
+
+  if (PROFILE_PROVIDERS.includes(provider)) {
+    providerProfiles[provider] = { baseUrl, apiKey, model };
+  }
+
   return {
-    enabled: Boolean(src.enabled),
+    enabled,
     provider,
-    baseUrl: typeof src.baseUrl === 'string' ? src.baseUrl.trim() : '',
-    apiKey: typeof src.apiKey === 'string' ? src.apiKey.trim() : '',
-    model: typeof src.model === 'string' ? src.model.trim() : '',
+    stNativeConfirmed,
+    baseUrl,
+    apiKey,
+    model,
+    providerProfiles,
     autoParseOnMissing: Boolean(src.autoParseOnMissing),
     timeoutSec,
     vertexAuthMode,
@@ -137,19 +192,67 @@ export function normalizeExtraApiConfig(raw) {
 }
 
 /**
+ * Safely switches the active `provider` while preserving each external provider's own
+ * `{ baseUrl, apiKey, model }` profile so switching OpenAI <-> Gemini <-> Vertex never cross-contaminates.
+ * @param {any} currentCfg
+ * @param {string} nextProvider
+ */
+export function switchExtraApiProviderProfile(currentCfg, nextProvider) {
+  const cur = normalizeExtraApiConfig(currentCfg);
+  const cleanNext = VALID_PROVIDERS.includes(String(nextProvider || '').trim())
+    ? String(nextProvider).trim()
+    : 'st-native';
+  const nextProfiles = {
+    openai: { ...cur.providerProfiles.openai },
+    gemini: { ...cur.providerProfiles.gemini },
+    vertex: { ...cur.providerProfiles.vertex },
+  };
+  if (PROFILE_PROVIDERS.includes(cur.provider)) {
+    nextProfiles[cur.provider] = {
+      baseUrl: cur.baseUrl,
+      apiKey: cur.apiKey,
+      model: cur.model,
+    };
+  }
+  const targetSlot = PROFILE_PROVIDERS.includes(cleanNext)
+    ? nextProfiles[cleanNext]
+    : { baseUrl: '', apiKey: '', model: '' };
+  return normalizeExtraApiConfig({
+    ...cur,
+    provider: cleanNext,
+    baseUrl: targetSlot.baseUrl,
+    apiKey: targetSlot.apiKey,
+    model: targetSlot.model,
+    providerProfiles: nextProfiles,
+  });
+}
+
+/**
  * Returns an export/public-safe copy of `extraApi` config with ALL secrets scrubbed.
  * @param {any} raw
  */
 export function sanitizeExtraApiForPublic(raw) {
   const norm = normalizeExtraApiConfig(raw);
   const hasSa = norm.vertexServiceAccountJson.length > 0;
+  const publicProfiles = {};
+  for (const key of PROFILE_PROVIDERS) {
+    const slot = norm.providerProfiles[key] || { baseUrl: '', apiKey: '', model: '' };
+    publicProfiles[key] = {
+      baseUrl: slot.baseUrl,
+      model: slot.model,
+      hasApiKey: slot.apiKey.length > 0,
+      apiKey: '',
+    };
+  }
   return {
     enabled: norm.enabled,
     provider: norm.provider,
+    stNativeConfirmed: norm.stNativeConfirmed,
     baseUrl: norm.baseUrl,
     hasApiKey: norm.apiKey.length > 0,
     apiKey: '',
     model: norm.model,
+    providerProfiles: publicProfiles,
     autoParseOnMissing: norm.autoParseOnMissing,
     timeoutSec: norm.timeoutSec,
     vertexAuthMode: norm.vertexAuthMode,
@@ -197,11 +300,21 @@ export function getExtraApiProviderLabel(provider) {
  * @param {any} rawCfg
  * @returns {{ ready: boolean, provider: string, missingFields: string[], reason: string }}
  */
-export function validateExtraApiCredentials(rawCfg) {
+export function validateExtraApiCredentials(rawCfg, opts = {}) {
   const cfg = normalizeExtraApiConfig(rawCfg);
   const missingFields = [];
 
   if (cfg.provider === 'st-native') {
+    if (opts?.requireStNativeConfirm && !cfg.stNativeConfirmed) {
+      return {
+        ready: false,
+        needsStNativeConfirm: true,
+        provider: 'st-native',
+        missingFields: ['独立副模型或确认复用酒馆主模型'],
+        reason:
+          '尚未配置独立副模型：当前默认复用「酒馆主模型」静默重发（会多消耗一次主模型额度）。请先在「⚙ 道渊枢机」填写便宜副模型，或点选「⚡ 分神推演」确认复用主模型',
+      };
+    }
     return { ready: true, provider: 'st-native', missingFields: [], reason: '' };
   }
 
@@ -213,7 +326,7 @@ export function validateExtraApiCredentials(rawCfg) {
         ready: false,
         provider: 'openai',
         missingFields,
-        reason: `OpenAI 兼容通道缺少必填项：${missingFields.join('、')}，已保持「随 AI 直出」，请先在「⚙ 枢机」完成配置`,
+        reason: `OpenAI 兼容通道缺少必填项：${missingFields.join('、')}，已保持「✦ 随卷直出」，请先在「⚙ 枢机」完成配置`,
       };
     }
     return { ready: true, provider: 'openai', missingFields: [], reason: '' };
@@ -226,7 +339,7 @@ export function validateExtraApiCredentials(rawCfg) {
         ready: false,
         provider: 'gemini',
         missingFields,
-        reason: 'Gemini 原生通道缺少 API Key（官方地址必填；如使用免密反代请填写 Base URL），已保持「随 AI 直出」',
+        reason: 'Gemini 原生通道缺少 API Key（官方地址必填；如使用免密反代请填写 Base URL），已保持「✦ 随卷直出」',
       };
     }
     return { ready: true, provider: 'gemini', missingFields: [], reason: '' };
@@ -240,7 +353,7 @@ export function validateExtraApiCredentials(rawCfg) {
           ready: false,
           provider: 'vertex',
           missingFields,
-          reason: 'Vertex AI Express 模式缺少 API Key（如使用免密原生反代请填写 Base URL），已保持「随 AI 直出」',
+          reason: 'Vertex AI Express 模式缺少 API Key（如使用免密原生反代请填写 Base URL），已保持「✦ 随卷直出」',
         };
       }
       return { ready: true, provider: 'vertex', missingFields: [], reason: '' };
@@ -275,7 +388,7 @@ export function validateExtraApiCredentials(rawCfg) {
         ready: false,
         provider: 'vertex',
         missingFields,
-        reason: `Vertex AI 标准 GCP 模式缺少必填项：${missingFields.join('、')}，已保持「随 AI 直出」`,
+        reason: `Vertex AI 标准 GCP 模式缺少必填项：${missingFields.join('、')}，已保持「✦ 随卷直出」`,
       };
     }
     return { ready: true, provider: 'vertex', missingFields: [], reason: '' };
@@ -845,10 +958,10 @@ export function buildCompactSidecarAnalysisPrompt(statData, latestNarrativeText 
   }
 
   const systemPrompt = [
-    '你是《道渊 5.5》魔眼万象气运侧车推演引擎。',
-    '请仅输出一段严格合法的 JSON 对象（不要包含 Markdown 代码块或额外解释），格式如下：',
-    '{"在场":{"角色名":{"模式":"情缘","唤醒":0,"弱点":[{"名":"...","效":"..."}],"天机洞察":["..."],"攻略建议":"...","心声":"..."}},"气运补全":{},"ext_panels":{}}',
-    '规则：1. 严禁虚构不存在的角色；2. 对灵宠与男主视角的男性NPC严禁输出情色/炉鼎/春思类描述（模式填"交涉"，唤醒为0）；3. 内容精炼、贴合修真古风与最新剧情。',
+    '你是《道渊 v5.6》魔眼万象天机洞察推演引擎。',
+    '请仅输出一段严格合法的 `<MysticEyeData>{...}</MysticEyeData>` 紧凑 JSON 对象（不要包含 Markdown 代码块、`<UpdateVariable>` 或额外解释），格式如下：',
+    '{"在场":{"角色名":{"性别":"女","模式":"情缘","唤醒":0,"状态简评":"...","印记":"未镌刻","弱点识破":["部位｜反应"],"弱点看破":"...","破防建议":"...","天机洞察":["..."]}},"气运补全":{},"ext_panels":{},"l2Widgets":{}}',
+    '规则：1. 严禁虚构不存在的角色；2. 对灵宠与男主视角的男性NPC严禁输出情色/炉鼎/春思类描述（模式填"交涉"，唤醒为0）；3. 内容精炼、贴合修真古风与最新剧情，严禁输出未声明字段。',
   ].join('\n');
 
   const trimmedNarrative = String(latestNarrativeText || '')
@@ -1388,12 +1501,15 @@ export function createExtraApiEngine(opts) {
       const simInScene = {};
       for (const cName of chars) {
         simInScene[cName] = {
+          性别: '女',
           模式: '情缘',
           唤醒: 24,
-          弱点: [{ 名: '灵台微澜', 效: '独立枢机推演：气机牵引有效检定 +12%' }],
-          天机洞察: ['枢机解析｜独立模型已补全当层气机与心绪侧车洞察（沙盒演练）'],
-          攻略建议: '顺势以灵识温和探询，可稳步推进亲近契机。',
-          心声: '「方才那一瞬的气机波动，竟令我心湖微颤……」',
+          状态简评: '方才一瞬的气机牵引令其心湖微澜，戒备略松。',
+          印记: '未镌刻',
+          弱点识破: ['灵台气窍｜气机牵引时灵力运转微滞（破绽简析：宜顺势切入）'],
+          弱点看破: '外冷内紧，最忌人以势相压，偏重真诚与实力并举。',
+          破防建议: '顺势以灵识温和探询，可稳步推进亲近契机。',
+          天机洞察: ['枢机推演｜独立模型已补全当层气机与心绪天机洞察（沙盒演练）'],
         };
       }
       return JSON.stringify({ 在场: simInScene, 气运补全: {}, ext_panels: {}, l2Widgets: {} });
@@ -1633,11 +1749,18 @@ export function createExtraApiEngine(opts) {
       );
       const latencyMs = Date.now() - t0;
       if (!res.ok) {
+        let detail = '';
+        try {
+          const errText = await res.text();
+          detail = errText.slice(0, 180);
+        } catch (err) {
+          console.warn('[MysticEye] read OpenAI probe error body failed:', err);
+        }
         emitStatus({ state: 'error', phase: '', message: `连通失败 HTTP ${res.status}` });
         return {
           ok: false,
           latencyMs,
-          message: `OpenAI 兼容接口测试失败 (HTTP ${res.status} · 归一化地址：${endpoints.normalizedBase})`,
+          message: `OpenAI 兼容接口测试失败 (HTTP ${res.status} · 归一化地址：${endpoints.normalizedBase})${detail ? `：${detail}` : ''}`,
         };
       }
       const json = await res.json();
@@ -1695,7 +1818,7 @@ export function createExtraApiEngine(opts) {
           ? snap.hasCurrentFloorSidecar
           : Object.keys(snap.sidecarData?.在场 || {}).length > 0;
       if (hasCurrentFloorSidecar) {
-        return { ok: false, skipped: true, reason: '当前楼层已存在侧车洞察' };
+        return { ok: false, skipped: true, reason: '当前楼层已存在天机洞察' };
       }
     }
 
@@ -1797,7 +1920,16 @@ export function createExtraApiEngine(opts) {
           timeoutMs,
           controller?.signal || null
         );
-        if (!res.ok) throw new Error(`OpenAI 兼容接口返回 HTTP ${res.status}`);
+        if (!res.ok) {
+          let detail = '';
+          try {
+            const errText = await res.text();
+            detail = errText.slice(0, 180);
+          } catch (err) {
+            console.warn('[MysticEye] read OpenAI error body failed:', err);
+          }
+          throw new Error(`OpenAI 兼容接口返回 HTTP ${res.status}${detail ? `：${detail}` : ''}`);
+        }
         const json = await res.json();
         rawOutput = extractTextFromProviderJson('openai', json);
       }
@@ -1811,7 +1943,7 @@ export function createExtraApiEngine(opts) {
 
       const parsed = parseExtraModelSidecarOutput(String(rawOutput || ''));
       if (!parsed) {
-        throw new Error('模型返回未能解析出有效侧车 JSON 结构');
+        throw new Error('模型返回未能解析出有效天机洞察 JSON 结构');
       }
 
       const modelLabel =
@@ -1906,6 +2038,7 @@ export function createExtraApiEngine(opts) {
         hostDeps,
         debugForceUnlock: Boolean(runOpts.debugForceUnlock),
         widgetId,
+        targetCharName: String(runOpts.targetCharName || '').trim(),
         win,
         tavernHelper: th,
         stContext: stCtx,
@@ -1954,7 +2087,16 @@ export function createExtraApiEngine(opts) {
           timeoutMs,
           immSignal
         );
-        if (!res.ok) throw new Error(`OpenAI 兼容接口返回 HTTP ${res.status}`);
+        if (!res.ok) {
+          let detail = '';
+          try {
+            const errText = await res.text();
+            detail = errText.slice(0, 180);
+          } catch (err) {
+            console.warn('[MysticEye] read OpenAI immediate error body failed:', err);
+          }
+          throw new Error(`OpenAI 兼容接口返回 HTTP ${res.status}${detail ? `：${detail}` : ''}`);
+        }
         const json = await res.json();
         rawOutput = extractTextFromProviderJson('openai', json);
       }
@@ -1970,7 +2112,7 @@ export function createExtraApiEngine(opts) {
         targetWidgetId: widgetId,
       });
       if (!parsed) {
-        throw new Error('即时推演返回未能解析出有效侧车 JSON 结构');
+        throw new Error('即时推演返回未能解析出有效天机洞察 JSON 结构');
       }
 
       const modelLabel =
@@ -2017,7 +2159,8 @@ export function createExtraApiEngine(opts) {
   }
 
   return {
-    isRunning: () => isRunning || Boolean(activeController),
+    isRunning: () =>
+      isRunning || isImmediateRunning || Boolean(activeController) || Boolean(immediateController),
     getStatus: () => ({
       ...status,
       activePhase,

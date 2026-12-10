@@ -1,0 +1,12 @@
+# Local development sandbox & agent workspace files (keep GitHub SillyTavern plugin repo 100% pure)
+dev-sandbox/
+progress/
+.agents/
+AGENTS.md
+README-AGY-*.md
+
+# Dependencies & OS / runtime artifacts
+node_modules/
+.DS_Store
+Thumbs.db
+*.log

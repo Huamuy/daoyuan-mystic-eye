@@ -1,5 +1,5 @@
 /**
- * S0 / S1 / S2 Three-Tier On-Demand Micro-Protocol Engine for 《道渊 5.5》 v1.3.0.
+ * S0 / S1 / S2 Three-Tier On-Demand Micro-Protocol Engine for 《道渊 v5.6》 v1.3.0.
  *
  * - S0: Pure `stat_data` real numeric & prose mapping with VWD tuple `safeVal` & `$meta` stripping.
  * - S1: 100% backward-compatible `<MysticEyeData>` sidecar keys (`在场`, `气运补全`),
@@ -15,6 +15,7 @@ import { EXT_PROMPT_ID } from './legacyMigration.js';
 import {
   FORTUNE_UI_REGISTRY,
   isQiyunItemSuppressed,
+  isStarOrbitFortune,
   isTrueTierFortune,
   resolveFortuneVisionDomains,
   resolveUserSystemSpec,
@@ -410,7 +411,7 @@ function hasUnboundedIgnoreSuppression(effectText, isTrue = false) {
 }
 
 const EXCLUDE_COMBAT_BODY_RE =
-  /炉鼎|媚骨|名器|阳精|采阴|合欢|双修|坤泽|孕育|产乳|母乳|淫纹|敏感体质|活体|受孕|发情|春药|媚体|魅体|非酋|招黑|禁地|寒毒|火毒|丹毒|走火入魔|残魂|夺舍|雷亟|绝脉|受损严重|累赘|被挖去|体质虚弱|诅咒|病弱|残缺|厄运/;
+  /炉鼎|媚骨|名器|阳精|采阴|合欢|双修|坤泽|孕育|产乳|母乳|淫纹|敏感体质|活体|受孕|发情|春药|媚体|魅体|献祭|污染|血脉污染|榨精|肉便器|非酋|招黑|禁地|寒毒|火毒|丹毒|走火入魔|残魂|夺舍|雷亟|绝脉|受损严重|累赘|被挖去|体质虚弱|诅咒|病弱|残缺|厄运/;
 
 const POSITIVE_COMBAT_BODY_NAME_RE =
   /^(?:真[·・])?(?:荒古圣体|苍天霸体|混沌体|混沌道体|先天道胎|三足金乌|祖龙血脉|不化骨|神象镇狱|反伤刺甲|天命剑骨|天生剑骨|剑骨|真龙血脉|凤凰血脉|朱雀血脉|玄武血脉|白虎血脉|麒麟血脉|饕餮血脉|鲲鹏血脉|太阳真火|南明离火|太阴真火|混沌青莲火|异火|霸体|圣体|战体|金刚不坏|龙象般若)/;
@@ -420,7 +421,7 @@ const CROSS_REALM_ARTIFACT_NAME_RE = /^(?:真[·・](?:伴生帝兵|至尊骨|�
 const NEGATIVE_TYPE_RE = /负面|诅咒|减益|瑕疵|厄运|惩罚/;
 
 const NEGATIVE_FORTUNE_RE =
-  /非酋|招黑|禁地体质|无惨女修|生命共享[（(]负面[）)]|寒毒入体|火毒攻心|丹毒缠身|走火入魔|残魂转世|夺舍重生|雷亟之体|经脉寸断|气海破碎|灵根残缺|天生绝脉|九阳绝脉|九阴绝脉|血脉诅咒|贞洁诅咒|淫纹诅咒|灾星|天煞孤星|厄运|废柴|受损严重.*累赘|曾被挖去.*虚弱/;
+  /非酋|招黑|禁地体质|无惨女修|生命共享[（(]负面[）)]|寒毒入体|火毒攻心|丹毒缠身|走火入魔|残魂转世|夺舍重生|雷亟之体|经脉寸断|气海破碎|灵根残缺|天生绝脉|九阳绝脉|九阴绝脉|血脉诅咒|贞洁诅咒|淫纹诅咒|空间错乱|天妒英才|恶灵附体|闭口禅|倒霉透顶|灾星|天煞孤星|厄运|废柴|受损严重.*累赘|曾被挖去.*虚弱/;
 
 /**
  * Classifies a single fortune into its Heavenly Dao combat slot category.
@@ -2673,19 +2674,26 @@ export function sanitizeTransientPromptChat(
   evData,
   isDaoyuanActive,
   isExtraAnalysis = false,
-  enablePromptInjection = true
+  enablePromptInjection = true,
+  opts = {}
 ) {
   if (!evData || !Array.isArray(evData.chat)) return false;
   let changed = false;
   const { inlineRe } = getBareSidecarRegexes();
+  const isInternalExtraRequest = Boolean(opts && opts.isInternalExtraRequest);
 
   for (let i = evData.chat.length - 1; i >= 0; i -= 1) {
     const msg = evData.chat[i];
     if (!msg) continue;
+    const roleLower = String(msg.role || '').toLowerCase();
+    const isAssistantRole = roleLower === 'assistant' || roleLower === 'model';
 
     if (typeof msg.content === 'string') {
       if (msg.content.includes('<Daoyuan_MysticEye_Rule>')) {
-        if (!evData.dryRun && (!isDaoyuanActive || isExtraAnalysis || !enablePromptInjection)) {
+        if (
+          !evData.dryRun &&
+          (!isDaoyuanActive || (isExtraAnalysis && !isInternalExtraRequest) || !enablePromptInjection)
+        ) {
           evData.chat.splice(i, 1);
           changed = true;
         }
@@ -2693,6 +2701,7 @@ export function sanitizeTransientPromptChat(
       }
       if (
         isDaoyuanActive &&
+        isAssistantRole &&
         (SIDE_TAG_OPEN_RE.test(msg.content) || inlineRe.test(msg.content))
       ) {
         const nextText = stripMysticEyeBlocksFromText(msg.content);
@@ -2706,13 +2715,16 @@ export function sanitizeTransientPromptChat(
         (part) => part && typeof part.text === 'string' && part.text.includes('<Daoyuan_MysticEye_Rule>')
       );
       if (isRuleMsg) {
-        if (!evData.dryRun && (!isDaoyuanActive || isExtraAnalysis || !enablePromptInjection)) {
+        if (
+          !evData.dryRun &&
+          (!isDaoyuanActive || (isExtraAnalysis && !isInternalExtraRequest) || !enablePromptInjection)
+        ) {
           evData.chat.splice(i, 1);
           changed = true;
         }
         continue;
       }
-      if (isDaoyuanActive) {
+      if (isDaoyuanActive && isAssistantRole) {
         for (const part of msg.content) {
           if (
             part &&
@@ -2779,6 +2791,7 @@ export function buildS012MysticEyePrompt(statData, opts = {}) {
   const qiyunMap = statData?.主角?.气运;
   if (!qiyunMap || typeof qiyunMap !== 'object') return '';
 
+  const channel = opts?.channel === 'extra-api' || opts?.channel === 'immediate' ? 'extra-api' : 'main-chat';
   const heroGender = String(safeVal(statData?.主角?.性别) || '未知').trim();
   const heroIsFemale = /女|坤|雌|female/i.test(heroGender) && !/男/.test(heroGender);
 
@@ -2794,16 +2807,20 @@ export function buildS012MysticEyePrompt(statData, opts = {}) {
 
   let hasStarOrbit = false;
   const activeDomains = new Set();
+  const domainDrivers = new Map();
   const missingEffectNames = [];
 
   for (const [qName, qVal] of Object.entries(qiyunMap)) {
     if (!qName || qName.startsWith('$') || isQiyunItemSuppressed(qVal)) continue;
-    if (qName === '好感度显示' || qName === '真·好感度显示') {
+    if (isStarOrbitFortune(qName)) {
       hasStarOrbit = true;
     }
     if (!supersededCharSet.has(qName)) {
       for (const dom of resolveFortuneVisionDomains(qName, safeVal(qVal?.效果))) {
         activeDomains.add(dom);
+        if (!domainDrivers.has(dom)) domainDrivers.set(dom, []);
+        const list = domainDrivers.get(dom);
+        if (list.length < 2 && !list.includes(qName)) list.push(qName);
       }
     }
     if (!String(safeVal(qVal?.效果) || '').trim()) {
@@ -2819,23 +2836,49 @@ export function buildS012MysticEyePrompt(statData, opts = {}) {
     return '';
   }
 
+  const drvTag = (dom) => {
+    const names = domainDrivers.get(dom);
+    return names && names.length > 0 ? `(${names.join('/')})` : '';
+  };
+
   const s1FieldHints = [];
   if (hasStarOrbit) {
-    s1FieldHints.push('"性别","模式"("情缘"|"交涉"),"唤醒"(0~100),"状态简评","印记"');
+    s1FieldHints.push('"性别","模式"("情缘"|"交涉"),"唤醒"(0~100),"状态简评"(具体神态/呼吸/微动作反差),"印记"');
+  } else if (activeDomains.size > 0) {
+    const baseFields = ['"性别"', '"模式"("情缘"|"交涉")'];
+    if (activeDomains.has('domination') || activeDomains.has('resonance')) {
+      baseFields.push('"唤醒"(0~100)', '"印记"');
+    }
+    if (activeDomains.has('obsession') || activeDomains.has('seethrough')) {
+      baseFields.push('"状态简评"(具体神态/微动作反差)');
+    }
+    s1FieldHints.push(baseFields.join(','));
   }
-  if (activeDomains.has('obsession')) s1FieldHints.push('"隐藏执念"');
-  if (activeDomains.has('acupoint')) s1FieldHints.push('"弱点识破"(["部位｜反应（倍率·破绽简析）"])');
-  if (activeDomains.has('seethrough')) s1FieldHints.push('"弱点看破","破防建议"');
-  if (activeDomains.has('spoiler')) s1FieldHints.push('"剧本剧透"(["事件｜时机与机缘"])');
+  if (activeDomains.has('obsession')) {
+    s1FieldHints.push(`"隐藏执念"${drvTag('obsession')}`);
+  }
+  if (activeDomains.has('acupoint')) {
+    s1FieldHints.push(`"弱点识破"${drvTag('acupoint')}(["部位｜具体反应与灵力破绽"])`);
+  }
+  if (activeDomains.has('seethrough')) {
+    s1FieldHints.push(`"弱点看破"${drvTag('seethrough')},"破防建议"(绑定当下场合与主角真实持有气运/器物)`);
+  }
+  if (activeDomains.has('spoiler')) {
+    s1FieldHints.push(`"剧本剧透"${drvTag('spoiler')}(["事件｜时机与机缘"])`);
+  }
   if (activeDomains.has('appraisal')) {
     s1FieldHints.push(
       heroIsFemale
-        ? '"灵根鉴识"(["乾阳本源/仙姿灵骨品鉴条目"])'
-        : '"灵根鉴识"(["灵根骨相/炉鼎秘宝品鉴条目"])'
+        ? `"灵根鉴识"${drvTag('appraisal')}(["乾阳本源/仙姿灵骨品鉴条目"])`
+        : `"灵根鉴识"${drvTag('appraisal')}(["灵根骨相/炉鼎秘宝品鉴条目"])`
     );
   }
-  if (activeDomains.has('domination')) s1FieldHints.push('"法则支配"');
-  if (activeDomains.has('resonance')) s1FieldHints.push('"天机洞察"(["共鸣状态与倍率"])');
+  if (activeDomains.has('domination')) {
+    s1FieldHints.push(`"法则支配"${drvTag('domination')}`);
+  }
+  if (activeDomains.has('resonance')) {
+    s1FieldHints.push(`"天机洞察"${drvTag('resonance')}(["共鸣状态与气机变化"])`);
+  }
 
   const s2Clause =
     s2Focused.length > 0
@@ -2849,10 +2892,23 @@ export function buildS012MysticEyePrompt(statData, opts = {}) {
       ? `\n- "气运补全": 为空效果气运 [${missingEffectNames.slice(0, 4).join('、')}] 补齐简明法则描述（严禁编造个体 ±DC 数值，须遵守天道槽位）`
       : '';
 
+  const proseAndUid22Rule =
+    '- 【冷冽白描与天道审查守则（对齐 uid=22）】洞察须落到「表面神态 vs 细微破绽」的具体动作、眼神或灵力微滞，严禁空泛心理总结与客服腔；"破防建议"与 "ext_panels" 必须立足当前地点与主角真实持有的气运/功法/随身器物，严禁虚构不存在的丹药法宝或强行替 NPC 决定顺从结果；单条文案凝练（<=36字）。';
+
+  const lockedKeysLine = `- 底层 JSON 键名必须严格锁定为：${s1FieldHints.length > 0 ? `"在场": { "<角色名>": { ${s1FieldHints.join(', ')} } }` : '"在场": {}'}（灵宠目标严禁输出任何情欲/印记词汇；男主视直男走道心攻心博弈文案；女主视男修走阳元破绽/乾阳品鉴文案；严禁为单项气运编造个体 ±DC 或免死锁血规则）。\n${proseAndUid22Rule}${s2Clause}${backfillClause}`;
+
+  if (channel === 'extra-api') {
+    return [
+      '【侧车锁定键名协议（S1/S2 · 仅输出 `<MysticEyeData>`）】',
+      lockedKeysLine,
+      '- 严禁输出 `<UpdateVariable>`、`<json_patch>`、解释性散文或 Markdown 代码块围栏。',
+    ].join('\n');
+  }
+
   return `<Daoyuan_MysticEye_Rule>
 【严格输出顺序与边界红线】你必须先完整输出并闭合原卡的 \`<UpdateVariable>...</UpdateVariable>\` 变量更新块（严禁省略、截断或替代原卡变量更新），再在整条回复的最末尾紧随追加单块紧凑 JSON 块 \`<MysticEyeData>...</MysticEyeData>\`（内部必须是单个 JSON 对象 \`{...}\`，切勿加代码块围栏，也勿以顶层数组 \`[...]\` 包裹）。
 - 【严禁越界混写】严禁将 \`l2Widgets\`、\`daoqu-yudie\`（道躯玉牒）、\`xiuzhen-chat-group\` 或 \`在场\` 等任何魔眼侧车字段写入 \`<UpdateVariable>\` 或 \`<json_patch>\` 的 JSON Patch 数组内，所有魔眼与二级扩展数据必须统一写在 \`</UpdateVariable>\` 闭合之后的 \`<MysticEyeData>{...}</MysticEyeData>\` 根对象中。
-- 底层 JSON 键名必须严格锁定为：${s1FieldHints.length > 0 ? `"在场": { "<角色名>": { ${s1FieldHints.join(', ')} } }` : '"在场": {}'}（灵宠目标严禁输出任何情欲/印记词汇；男主视直男走道心攻心博弈文案；女主视男修走阳元破绽/乾阳品鉴文案；严禁为单项气运编造个体 ±DC 或免死锁血规则）。${s2Clause}${backfillClause}
+${lockedKeysLine}
 </Daoyuan_MysticEye_Rule>`;
 }
 

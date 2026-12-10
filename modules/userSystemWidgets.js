@@ -362,7 +362,7 @@ function renderU4ChatStream(entry, statData, esc) {
         ? `<div class="nyp-sys-subtable">
             <div class="nyp-sys-subhead">天幕器灵回响</div>
             <div class="nyp-sys-chat-slip">
-              <span class="nyp-sys-chat-body">${esc(spiritLines[0])}</span>
+              <span class="nyp-sys-chat-body">${esc(spiritLines[spiritLines.length - 1])}</span>
             </div>
           </div>`
         : !s2Block

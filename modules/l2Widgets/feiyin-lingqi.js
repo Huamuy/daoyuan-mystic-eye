@@ -74,8 +74,8 @@ export default {
       if (ctx?.charData || ctx?.charName || ctx?.charGender) {
         const targetIsFemale = isFemale(ctx?.charGender, ctx?.charData, isDaoLvChar);
         if (!targetIsFemale) {
-          // 目标为男修时，仅当主角显式激活 淫纹画家 才开放绘刻（即便 debugForceUnlock 也不对男修放行）
-          return hasPainter;
+          // 道渊伦理净化红线：男主严禁对直男 NPC 解锁绯印绘刻面板；仅女主视角且显式激活「淫纹画家」时允许对男修绘刻
+          return heroIsFemale && hasPainter;
         }
         return (
           debugForce ||
@@ -738,6 +738,63 @@ export default {
     return total > 0 ? String(total) : null;
   },
 
+  mainChatContextMaxChars: 240,
+  buildMainChatContext(bridge) {
+    const unwrap = (v) =>
+      Array.isArray(v) && v.length === 2 && typeof v[1] === 'string' ? v[0] : v;
+    const stat = typeof bridge?.getStatData === 'function' ? bridge.getStatData() : {};
+    const st = typeof bridge?.getWidgetState === 'function' ? bridge.getWidgetState() : {};
+    const heroName = String(unwrap(stat?.主角?.姓名) || '主角').trim();
+    const pending = typeof bridge?.getPendingActions === 'function' ? bridge.getPendingActions() : [];
+
+    const fmtCrestShort = (list) =>
+      (Array.isArray(list) ? list : [])
+        .slice(0, 4)
+        .map((sl) => {
+          const p = sl?.customParams || {};
+          const extras = [];
+          if (p.command) extras.push(`敕令:${String(p.command).slice(0, 14)}`);
+          if (p.task) extras.push(`任务:${String(p.task).slice(0, 14)}`);
+          if (p.phrase1 || p.phrase2) {
+            extras.push(`短句:${String(p.phrase1 || p.phrase2).slice(0, 10)}`);
+          }
+          return `${sl.crestName || sl.crestId || '绯纹'}${extras.length ? `(${extras.join('/')})` : ''}`;
+        })
+        .join('+');
+
+    const chunks = [];
+    const heroCrests = Array.isArray(st?.heroState?.crests) ? st.heroState.crests : [];
+    if (heroCrests.length > 0) {
+      chunks.push(`主角${heroName}自身纹:${fmtCrestShort(heroCrests)}`);
+    }
+    const contracts = st?.contracts && typeof st.contracts === 'object' ? st.contracts : {};
+    for (const c of Object.values(contracts)) {
+      if (!c || typeof c !== 'object') continue;
+      const hasCrests = Array.isArray(c.crests) && c.crests.length > 0;
+      const marks = Number(c.semenMarks || 0);
+      if (!hasCrests && marks <= 0 && !c.currentPartner) continue;
+      const parts = [];
+      if (hasCrests) parts.push(fmtCrestShort(c.crests));
+      if (marks > 0) parts.push(`精印${marks}/10`);
+      if (c.currentPartner) parts.push(`交合:${c.currentPartner}`);
+      chunks.push(`${c.targetName}:${parts.join(',')}`);
+      if (chunks.length >= 4) break;
+    }
+    const bl = Array.isArray(st?.bloodlineTargets) ? st.bloodlineTargets : [];
+    if (bl.length > 0 && chunks.length < 4) {
+      chunks.push(`血脉污染:${bl.slice(0, 2).map((b) => b.targetName).join('、')}`);
+    }
+    if (chunks.length === 0 && pending.length === 0) {
+      return '';
+    }
+    const pendingHint =
+      pending.length > 0
+        ? `｜待兑现指令:${String(pending[pending.length - 1]?.text || pending[pending.length - 1]?.kind || '').slice(0, 32)}`
+        : '';
+    const line = `【绯印灵契·永久契纹生效】${chunks.join('；') || '待结算新契'}${pendingHint}。正文须如实兑现已刻永久绯纹与敕令反应（严禁作用于灵宠或男主对直男）。`;
+    return line.length > 240 ? `${line.slice(0, 239)}。` : line;
+  },
+
   promptSpec: {
     role: 'system',
     triggerMode: 'when_unlocked',
@@ -745,7 +802,7 @@ export default {
     scope: 'both',
     depth: 1,
     schemaHint:
-      '{"contracts":{"角色名":{"crests":[{"crestId":"qingyu","crestName":"情欲","bodyPart":"小腹丹田"}],"semenMarks":0,"semenMarksDelta":0,"consecutiveOrgasms":0,"currentPartner":"无或交合对象名","pleasurePercent":0,"pleasureState":"平静","sexCount":0,"orgasmCount":0}},"heroState":{"crests":[{"crestId":"qingyu","crestName":"情欲","bodyPart":"小腹丹田"}],"consecutiveOrgasms":0,"consecutiveOrgasmsDelta":0,"curseIrrigatedToday":false,"sexCount":0,"orgasmCount":0},"bloodlineTargets":[{"targetName":"受染男修名","realmOrRole":"境界或身份","note":"血脉烙印简述"}]}',
+      '{"contracts":{"女修名":{"crests":[{"crestId":"合法ID(如qingyu/aiyi/shuncong/duanju/renwu/mingling/shuju_tongji/gao_chao等32枚)","crestName":"情欲","bodyPart":"小腹丹田","customParams":{"phrase1":"好色短句","phrase2":"服从短句","task":"24h任务","command":"绝对敕令"}}],"semenMarks":0,"semenMarksDelta":0,"consecutiveOrgasms":0,"currentPartner":"无或对象名","pleasurePercent":0,"pleasureState":"平静","sexCount":0,"orgasmCount":0}},"heroState":{"crests":[...],"consecutiveOrgasms":0,"consecutiveOrgasmsDelta":0,"curseIrrigatedToday":false,"sexCount":0,"orgasmCount":0},"bloodlineTargets":[{"targetName":"受染男修名","realmOrRole":"境界或身份","note":"简述"}]}',
     buildContext(bridge) {
       const unwrap = (v) =>
         Array.isArray(v) && v.length === 2 && typeof v[1] === 'string' ? v[0] : v;
@@ -846,16 +903,27 @@ export default {
           `血脉污染作用对象：${bl.length ? bl.map((b) => b.targetName).join('、') : '暂无记录'}`
         );
       }
+      const hasAnyActiveState =
+        heroCrests.length > 0 ||
+        activeContracts.length > 0 ||
+        relevant.includes('爱液作画') ||
+        relevant.includes('淫纹诅咒') ||
+        relevant.includes('血脉污染');
+      if (!hasAnyActiveState) {
+        return `已激活气运：${relevant.length ? relevant.join('、') : '无'}｜当前尚无已刻绯纹契约（无指令且无新刻纹/变动时保持 0 输出）。`;
+      }
       return lines.join('\n');
     },
     template: [
-      '【{{widget_title}}（{{widget_id}}）规则与同步协议】',
+      '【{{widget_title}}（{{widget_id}}）· 《道渊 v5.6》同步协议】',
       '{{widget_context}}',
       '本轮待结算玩家指令：{{widget_pending}}',
       '核心铁律：',
-      '1. 已烙印的常规淫纹（含女主对自身铭刻的永久淫纹）一旦刻成即永久不可常规更改或祛除，正文必须如实兑现其身心规则；仅男主「强制着装」可无门槛添纹/覆写单枚，或消耗10枚「精液印记」/连续高潮3次「爱液作画」方可无上限叠加、替换或消除常规淫纹；「淫纹诅咒」不可手选添加。',
-      '2. 若「本轮待结算玩家指令」为空，且本轮正文未发生新刻纹、灵纹触发、精液印记/连潮爱液变动、共鸣快感/交合对象变化或血脉污染新增，严禁输出 l2Widgets["{{widget_id}}"] 字段（保持 0 输出 Token）。',
-      '3. 仅当本轮有指令或状态变动时，在侧车 l2Widgets["{{widget_id}}"] 中按精简 JSON 回传变动字段（主角自身契纹与计数请归入 heroState）：{{widget_schema}}',
+      '1. 常规永久淫纹一旦刻成即永久生效（正文须如实兑现），仅「强制着装」或消耗10枚「精液印记」/连潮3次「爱液作画」可叠加、替换或消除；「淫纹诅咒」不可手选添加。',
+      '2. 【伦理红线】严禁对任何「灵宠」或男主视角下的直男 NPC 写入 contracts 或情欲契纹；增量回传新纹时仅填新纹或变动字段，系统自动保留原有永久绯纹。',
+      '3. 若待结算指令为空且本轮剧情未发生新刻纹、敕令/短句/任务触发、精印/爱液或共鸣变动，严禁输出 l2Widgets["{{widget_id}}"]（0 输出省流）。',
+      '4. 合法 crestId 32 枚速查：qingyu/shuju_tongji/gao_chao/aiyi/jingye_xinao/huaiyun/shuncong/duanju/nuxing_gaochao/zhipei/beinue/jiaoyan/shouku/faguang/qiliang/gaixie/chufa/jiefang/renwu/huimie/ningshi/hunsuo/shendu_zhuanzhu/yinghe/mingan/jiqu/jingyin/shouhua/mangcong/shengzhi_gaochao/miru/mingling。',
+      '5. 有指令或变动时按此精简 JSON 回传 l2Widgets["{{widget_id}}"]：{{widget_schema}}',
     ].join('\n'),
   },
 
@@ -980,7 +1048,10 @@ export default {
         }
 
         const usedExistingIndices = new Set();
-        return filtered.map((s, idx) => {
+        const replaceAll = rawPatchObj?.replaceAll === true;
+        const nextList = replaceAll ? [] : current.map((item) => ({ ...item }));
+
+        filtered.forEach((s, idx) => {
           const rawId = String(s.crestId || '').trim();
           const rawName = String(s.crestName || '').trim();
           const resolvedId = rawId || NAME_TO_ID.get(rawName) || '';
@@ -1007,12 +1078,12 @@ export default {
             }
           }
 
-          return {
+          const mergedEntry = {
             slotId: String(s.slotId || matched?.slotId || `slot_${Date.now()}_${idx}`),
             crestId: resolvedId || String(matched?.crestId || ''),
             crestName: resolvedName || String(matched?.crestName || ''),
             bodyPart: String(s.bodyPart || matched?.bodyPart || '小腹丹田').trim(),
-            sourceFortune: String(s.sourceFortune || matched?.sourceFortune || '侧车同步').trim(),
+            sourceFortune: String(s.sourceFortune || matched?.sourceFortune || '天机洞察同步').trim(),
             isForcedGarment:
               typeof s.isForcedGarment === 'boolean'
                 ? s.isForcedGarment
@@ -1021,7 +1092,15 @@ export default {
             engravedAt:
               String(s.engravedAt || matched?.engravedAt || new Date().toISOString().slice(0, 16)),
           };
+
+          if (!replaceAll && matchIdx >= 0) {
+            nextList[matchIdx] = mergedEntry;
+          } else {
+            nextList.push(mergedEntry);
+          }
         });
+
+        return nextList;
       };
 
       // 解包对象、顶层裸角色键、数组与 RFC 6902 JSON Patch
@@ -1200,8 +1279,43 @@ export default {
           }
         }
 
+        const petBucket = unwrap(stat?.灵宠);
+        const petNames = new Set();
+        const petNorms = new Set();
+        if (petBucket && typeof petBucket === 'object') {
+          for (const pk of Object.keys(petBucket)) {
+            if (pk && !pk.startsWith('$')) {
+              petNames.add(pk);
+              const pn = normalizeVariant(pk);
+              if (pn) petNorms.add(pn);
+            }
+          }
+        }
+        const heroGenderRaw = String(unwrap(stat?.主角?.性别) || '').trim();
+        const heroIsFemaleIngest = /女|坤|雌|female/i.test(heroGenderRaw) && !/男/.test(heroGenderRaw);
+        const isDisallowedContractTarget = (targetName) => {
+          const tn = String(targetName || '').trim();
+          if (!tn) return true;
+          const tNorm = normalizeVariant(tn);
+          if (petNames.has(tn) || (tNorm && petNorms.has(tNorm))) return true;
+          const daoLvObj = unwrap(stat?.道侣)?.[tn];
+          const charObj = daoLvObj || unwrap(stat?.人物)?.[tn];
+          if (!charObj || typeof charObj !== 'object') return false;
+          const raceText = String(unwrap(charObj.种族) || '').trim();
+          if (/(?:灵宠|灵兽|妖兽|异兽|神兽|凶兽|仙禽|灵禽|兽族|妖宠)/.test(raceText)) return true;
+          const gText = String(unwrap(charObj.性别) || '').trim();
+          const descText = `${String(unwrap(charObj.状态) || '')} ${String(unwrap(charObj.外观) || '')} ${String(unwrap(charObj.描述) || '')}`;
+          const targetIsMale =
+            /男|乾|雄|male/i.test(gText) &&
+            !/女|坤|雌|female/i.test(gText) &&
+            !/(?:性转女|女体化|化作.{0,6}女|雌堕|变为女子|女儿身)/.test(descText);
+          if (targetIsMale && !heroIsFemaleIngest) return true;
+          return false;
+        };
+
         const nextContracts = JSON.parse(JSON.stringify(cur.contracts || {}));
         for (const [name, patch] of Object.entries(extractedContracts)) {
+          if (isDisallowedContractTarget(name)) continue;
           const key = `char::${name}`;
           const existing = nextContracts[key] || {
             targetName: name,
@@ -3012,7 +3126,7 @@ export default {
             <div class="dyw-fylq-title-wrap">
               <div class="dyw-fylq-title">绯印灵契 · ${esc(charName || '未选目标')}</div>
               <div class="dyw-fylq-meta">
-                ${target ? `${esc(target.realm)} · ${esc(target.bondLabel)} ${target.bond} · 道心 ${target.daoHeart}` : '待识别在场目标'} · ${outputMode === 'extra-api' ? '⚡ 额外API即时' : '✦ 随AI直出'}
+                ${target ? `${esc(target.realm)} · ${esc(target.bondLabel)} ${target.bond} · 道心 ${target.daoHeart}` : '待识别在场目标'} · ${outputMode === 'extra-api' ? '⚡ 分神推演' : '✦ 随卷直出'}
               </div>
             </div>
           </div>
@@ -3275,7 +3389,7 @@ export default {
             <div class="dyw-fylq-title-wrap">
               <div class="dyw-fylq-title">绯印灵契 · ${esc(heroName)}总枢</div>
               <div class="dyw-fylq-meta">
-                ${heroIsFemale ? '坤泽道躯视界' : '血脉污染名录'} · ${outputMode === 'extra-api' ? '⚡ 额外API即时' : '✦ 随AI直出'}
+                ${heroIsFemale ? '坤泽道躯视界' : '血脉污染名录'} · ${outputMode === 'extra-api' ? '⚡ 分神推演' : '✦ 随卷直出'}
               </div>
             </div>
           </div>
@@ -3593,7 +3707,7 @@ export default {
           kind: 'sync_resonance',
           targetName: heroName,
           summary: '感应淫纹共鸣灵网（同步持纹女修状态）',
-          text: '催动「淫纹共鸣」感应当前所有身怀淫纹或淫纹诅咒的女修，在侧车回传她们最新的交合对象（currentPartner）、性爱快感百分比（pleasurePercent）与状态简评（pleasureState）。',
+          text: '催动「淫纹共鸣」感应当前所有身怀淫纹或淫纹诅咒的女修，在天机洞察中回传她们最新的交合对象（currentPartner）、性爱快感百分比（pleasurePercent）与状态简评（pleasureState）。',
         });
         return;
       }

@@ -13,6 +13,7 @@
 import {
   getExtraApiProviderLabel,
   normalizeExtraApiConfig,
+  switchExtraApiProviderProfile,
   validateExtraApiCredentials,
 } from '../core/extraApiEngine.js';
 import {
@@ -441,6 +442,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
   const deferredPassiveCharWidgetKeys = new Set();
   let focusOutFlushTimer = null;
   let isApiPopoverOpen = false;
+  let apiPopoverMaskEl = null;
   let apiPopoverActiveTab = 'api';
   let apiPopoverCleanup = null;
   let apiPopoverModels = [];
@@ -1056,9 +1058,21 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       apiPopoverCleanup();
       apiPopoverCleanup = null;
     }
+    if (apiPopoverMaskEl) {
+      try {
+        apiPopoverMaskEl.remove();
+      } catch (err) {
+        console.warn('[MysticEye] remove apiPopoverMaskEl warning:', err);
+      }
+      apiPopoverMaskEl = null;
+    }
     const mask = shadowRoot?.querySelector?.('.nyp-api-popover-mask');
     if (mask) {
-      try { mask.remove(); } catch {}
+      try {
+        mask.remove();
+      } catch (err) {
+        console.warn('[MysticEye] remove fallback popover mask warning:', err);
+      }
     }
   }
 
@@ -2589,7 +2603,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
   function buildOutputModeBtnState(settings, liveStatus, isMobileMode) {
     const apiCfg = normalizeExtraApiConfig(settings?.extraApi);
     const enabled = Boolean(apiCfg.enabled);
-    const running = liveStatus?.state === 'running';
+    const running = Boolean(liveStatus?.state === 'running' || liveStatus?.running);
     const chanLabel = getExtraApiProviderLabel(apiCfg.provider);
     if (!enabled) {
       return {
@@ -2597,7 +2611,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         active: false,
         running: false,
         label: isMobileMode ? '✦ 随AI' : '随AI直出',
-        title: '当前：随主对话 AI 一并直出侧车洞察；点击切换为额外 API 独立静默输出',
+        title: '当前「✦ 随卷直出」：随主对话 AI 一并附带天机洞察（0 额外请求）；点击切换为「⚡ 分神推演」独立模型',
       };
     }
     if (running) {
@@ -2605,16 +2619,16 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         mode: 'extra-api',
         active: true,
         running: true,
-        label: isMobileMode ? '⚡ 推演中' : '⚡ 推演中…',
-        title: `当前：额外 API 正在后台静默推演（通道：${chanLabel}）`,
+        label: isMobileMode ? '⚡ 推演中' : '⚡ 推演中',
+        title: `当前「⚡ 分神推演」正在后台静默推演天机洞察（通道：${chanLabel}）`,
       };
     }
     return {
       mode: 'extra-api',
       active: true,
       running: false,
-      label: '⚡ 额外API',
-      title: `当前：额外 API 独立静默输出（通道：${chanLabel}）；点击切回随主对话 AI 直出`,
+      label: isMobileMode ? '⚡ 独立' : '独立模型',
+      title: `当前「⚡ 分神推演」：独立模型后台静默推演天机洞察（通道：${chanLabel}）；点击切回「✦ 随卷直出」`,
     };
   }
 
@@ -2650,10 +2664,6 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         segBtn.classList.toggle('is-extra', isExtraBtn && isAct);
         segBtn.setAttribute('aria-pressed', isAct ? 'true' : 'false');
       });
-      const popEnabledChk = apiPopoverMaskEl.querySelector('[data-api-field="enabled"]');
-      if (popEnabledChk && popEnabledChk !== shadowRoot.activeElement) {
-        popEnabledChk.checked = Boolean(apiCfg.enabled);
-      }
       const popAutoChk = apiPopoverMaskEl.querySelector('[data-api-field="autoParseOnMissing"]');
       if (popAutoChk && popAutoChk !== shadowRoot.activeElement) {
         popAutoChk.checked = Boolean(apiCfg.autoParseOnMissing);
@@ -2686,7 +2696,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     const scrollHost = shadowRoot.querySelector('.nyp-hud-scroll');
     if (!scrollHost) return;
     closeApiPopover();
-    apiPopoverActiveTab = initialTab === 'prompts' ? 'prompts' : 'api';
+    apiPopoverActiveTab =
+      initialTab === 'prompts' || initialTab === 'maint' ? initialTab : 'api';
 
     const snap = hostAdapter.getSnapshot();
     const curApi = normalizeExtraApiConfig(snap.settings?.extraApi);
@@ -2718,8 +2729,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       customOpenNotice ||
       liveStatus?.message ||
       (curApi.enabled
-        ? `当前通道：${curApi.provider === 'st-native' ? '酒馆原生通道' : `${curApi.provider} · ${curApi.model || '未指定模型'}`}（超时 ${curApi.timeoutSec || 180}s）`
-        : '独立解析未启用；开启后可由独立 API 异步补全当层侧车洞察。');
+        ? `当前法阵：${curApi.provider === 'st-native' ? '复用酒馆主模型连接' : `${curApi.provider} · ${curApi.model || '未指定模型'}`}（超时 ${curApi.timeoutSec || 180}s）`
+        : '当前为「✦ 随卷直出」：主 AI 写剧情时顺带附带天机洞察；配置并切换「⚡ 分神推演」后将由独立模型后台静默补算。');
 
     const readReprocessStatus = () => {
       if (typeof hostAdapter.getReprocessFloorStatus === 'function') {
@@ -2735,7 +2746,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           swipeId: 0,
           reason:
             typeof hostAdapter.reprocessLatestFloorVariables === 'function'
-              ? `将以 #${floorNum - 1} 楼为基线重算 #${floorNum} 楼 MVU 变量与侧车`
+              ? `将以 #${floorNum - 1} 楼为基线重算 #${floorNum} 楼 MVU 变量与天机洞察`
               : '当前宿主未挂载本层变量重算接口',
         };
       }
@@ -2762,50 +2773,47 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
     const mask = doc.createElement('div');
     mask.className = 'nyp-api-popover-mask';
-    mask.innerHTML = `<div class="nyp-api-popover" role="dialog" aria-label="道渊枢机：API 通道与提示词管理">
+    mask.innerHTML = `<div class="nyp-api-popover" role="dialog" aria-label="道渊枢机：推演法阵与律令管理">
       <div class="nyp-api-pop-top">
         <div class="nyp-api-pop-head">
-          <span class="nyp-api-pop-title">⚙ 道渊枢机 · 通道与提示词</span>
-          <button type="button" class="nyp-hud-btn" data-api-act="close">关闭 ✕</button>
-        </div>
-        <div class="nyp-api-maint-bar" data-reprocess-bar>
-          <div class="nyp-api-maint-meta">
-            <span class="nyp-api-maint-title" data-reprocess-title>${escapeHtml(formatReprocessMetaTitle(initReprocess))}</span>
-            <span class="nyp-api-maint-sub" data-reprocess-sub title="${escapeHtml(initReprocess.reason || '')}">${escapeHtml(initReprocess.reason || '')}</span>
+          <span class="nyp-api-pop-title">⚙ 道渊枢机 · 推演法阵与律令</span>
+          <div class="nyp-api-pop-head-ops">
+            <button type="button" class="nyp-hud-btn" data-api-act="open-fate" title="打开天命造化台（原卡难度 / 破境抽取 / 气运强化 / 红鸾心印）">✦ 造化台</button>
+            <button type="button" class="nyp-hud-btn" data-api-act="close">关闭 ✕</button>
           </div>
-          <button type="button" class="nyp-hud-btn" data-api-act="open-fate" title="打开天命造化台（原卡难度 / 破境抽取 / 气运强化 / 红鸾心印）">✦ 天命造化台${snap.fateState?.difficulty ? ` (${escapeHtml(snap.fateState.difficulty)})` : ''}</button>
-          <button type="button" class="nyp-hud-btn nyp-reprocess-btn${initReprocess.running ? ' is-running' : ''}" data-api-act="reprocess-vars"${initReprocess.canReprocess ? '' : ' disabled'} title="${escapeHtml(initReprocess.reason || '')}">${escapeHtml(formatReprocessBtnLabel(initReprocess))}</button>
         </div>
         <div class="nyp-api-tabs" role="tablist">
-          <button type="button" class="nyp-api-tab${apiPopoverActiveTab === 'api' ? ' is-active' : ''}" data-pop-tab="api" role="tab" aria-selected="${apiPopoverActiveTab === 'api' ? 'true' : 'false'}">⚙ API 通道</button>
-          <button type="button" class="nyp-api-tab${apiPopoverActiveTab === 'prompts' ? ' is-active' : ''}" data-pop-tab="prompts" role="tab" aria-selected="${apiPopoverActiveTab === 'prompts' ? 'true' : 'false'}">📜 提示词与预设</button>
+          <button type="button" class="nyp-api-tab${apiPopoverActiveTab === 'api' ? ' is-active' : ''}" data-pop-tab="api" role="tab" aria-selected="${apiPopoverActiveTab === 'api' ? 'true' : 'false'}">⚙ 推演法阵</button>
+          <button type="button" class="nyp-api-tab${apiPopoverActiveTab === 'prompts' ? ' is-active' : ''}" data-pop-tab="prompts" role="tab" aria-selected="${apiPopoverActiveTab === 'prompts' ? 'true' : 'false'}">📜 律令预设</button>
+          <button type="button" class="nyp-api-tab${apiPopoverActiveTab === 'maint' ? ' is-active' : ''}" data-pop-tab="maint" role="tab" aria-selected="${apiPopoverActiveTab === 'maint' ? 'true' : 'false'}">🔧 维护扩展</button>
         </div>
       </div>
 
       <div class="nyp-api-pop-body">
-        <!-- Tab 1: API 通道（含 Google Vertex AI 原生直连） -->
+        <!-- Tab 1: 推演法阵（含 Google Vertex AI 原生直连） -->
         <div class="nyp-api-tab-panel${apiPopoverActiveTab === 'api' ? ' is-active' : ''}" data-pop-panel="api">
           <div class="nyp-output-mode-row">
-            <span class="nyp-api-pop-lbl">侧车输出模式</span>
-            <div class="nyp-output-mode-seg" role="group" aria-label="侧车输出模式切换">
-              <button type="button" class="nyp-output-mode-seg-btn${!curApi.enabled ? ' is-active' : ''}" data-api-output-mode="main-chat" aria-pressed="${!curApi.enabled ? 'true' : 'false'}">✦ 随 AI 直出</button>
-              <button type="button" class="nyp-output-mode-seg-btn${curApi.enabled ? ' is-active is-extra' : ''}" data-api-output-mode="extra-api" aria-pressed="${curApi.enabled ? 'true' : 'false'}">⚡ 额外 API 输出</button>
+            <span class="nyp-api-pop-lbl">天机洞察推演方式</span>
+            <div class="nyp-output-mode-seg" role="group" aria-label="天机洞察推演方式切换">
+              <button type="button" class="nyp-output-mode-seg-btn${!curApi.enabled ? ' is-active' : ''}" data-api-output-mode="main-chat" aria-pressed="${!curApi.enabled ? 'true' : 'false'}">✦ 随卷直出</button>
+              <button type="button" class="nyp-output-mode-seg-btn${curApi.enabled ? ' is-active is-extra' : ''}" data-api-output-mode="extra-api" aria-pressed="${curApi.enabled ? 'true' : 'false'}">⚡ 分神推演</button>
             </div>
+            <div class="nyp-api-pop-note" data-output-mode-hint>${
+              curApi.enabled
+                ? '分神推演：主 AI 专心写剧情，后台由下方独立模型静默补算天机洞察，不占主对话正文。'
+                : '随卷直出：由当前主 AI 写完剧情顺手附带天机洞察（省心 · 0 额外请求）。'
+            }</div>
           </div>
           <div class="nyp-api-pop-row is-inline">
-            <label class="nyp-api-pop-lbl"><input type="checkbox" data-api-field="enabled"${curApi.enabled ? ' checked' : ''} /> 启用独立解析 API</label>
-            <label class="nyp-api-pop-lbl"><input type="checkbox" data-api-field="autoParseOnMissing"${curApi.autoParseOnMissing ? ' checked' : ''} /> 缺侧车时自动补全</label>
-          </div>
-          <div class="nyp-api-pop-row is-inline">
-            <label class="nyp-api-pop-lbl"><input type="checkbox" data-api-field="debugForceUnlock"${(hostAdapter.getDebugForceUnlock?.() ?? Boolean(snap.settings?.debugForceUnlock) ?? getL2WidgetDebugForceUnlock()) ? ' checked' : ''} /> 调试强开全部二级扩展组件（跳过气运门控，保留性别/灵宠裁剪）</label>
+            <label class="nyp-api-pop-lbl"><input type="checkbox" data-api-field="autoParseOnMissing"${curApi.autoParseOnMissing ? ' checked' : ''} /> 本楼层漏出天机洞察时自动后台补全（分神推演生效）</label>
           </div>
           <div class="nyp-api-pop-row">
-            <span class="nyp-api-pop-lbl">通道类型</span>
+            <span class="nyp-api-pop-lbl">分神推演通道（OpenAI / Gemini / Vertex 各自独立保存配置，切换不串味）</span>
             <select class="nyp-api-pop-sel" data-api-field="provider">
-              <option value="st-native"${curApi.provider === 'st-native' ? ' selected' : ''}>酒馆原生通道 (TavernHelper.generateRaw)</option>
-              <option value="openai"${curApi.provider === 'openai' ? ' selected' : ''}>OpenAI 兼容接口 (/v1/chat/completions)</option>
-              <option value="gemini"${curApi.provider === 'gemini' ? ' selected' : ''}>Gemini REST 接口 (v1beta generateContent)</option>
-              <option value="vertex"${curApi.provider === 'vertex' ? ' selected' : ''}>Google Vertex AI 原生接口 (generateContent)</option>
+              <option value="st-native"${curApi.provider === 'st-native' ? ' selected' : ''}>复用酒馆当前主模型连接（免填 Key · 会多消耗一次主模型额度）</option>
+              <option value="openai"${curApi.provider === 'openai' ? ' selected' : ''}>OpenAI 兼容副模型接口（/v1/chat/completions）</option>
+              <option value="gemini"${curApi.provider === 'gemini' ? ' selected' : ''}>Gemini 原生副模型接口（v1beta generateContent）</option>
+              <option value="vertex"${curApi.provider === 'vertex' ? ' selected' : ''}>Google Vertex AI 原生接口（generateContent）</option>
             </select>
           </div>
 
@@ -2887,13 +2895,37 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
               <button type="button" class="nyp-hud-btn" data-api-act="fetch-models">拉取模型</button>
             </div>
           </div>
-          <div class="nyp-api-pop-row is-inline">
-            <span class="nyp-api-pop-lbl">请求超时上限（秒，推荐 ≥180 兼容长思考模型）</span>
-            <input type="number" min="15" max="600" class="nyp-api-pop-inp" style="width:92px;" data-api-field="timeoutSec" value="${escapeHtml(curApi.timeoutSec || 180)}" />
+          <details class="nyp-api-adv-fold">
+            <summary class="nyp-api-adv-summary">高级参数（超时上限 ${escapeHtml(curApi.timeoutSec || 180)}s · 兼容长思考模型）</summary>
+            <div class="nyp-api-adv-body">
+              <div class="nyp-api-pop-row is-inline">
+                <span class="nyp-api-pop-lbl">请求超时上限（秒，推荐 ≥180 兼容长思考模型）</span>
+                <input type="number" min="15" max="600" class="nyp-api-pop-inp" style="width:92px;" data-api-field="timeoutSec" value="${escapeHtml(curApi.timeoutSec || 180)}" />
+              </div>
+              <div class="nyp-api-pop-note">提示：分神推演结果会自动持久化保存在当前聊天中，刷新页面不丢失；删楼或重 roll 会自动回滚清理。</div>
+            </div>
+          </details>
+        </div>
+
+        <!-- Tab 2: 律令与酒馆预设联动 -->
+        <div class="nyp-api-tab-panel${apiPopoverActiveTab === 'prompts' ? ' is-active' : ''}" data-pop-panel="prompts"></div>
+
+        <!-- Tab 3: 维护与扩展组件 -->
+        <div class="nyp-api-tab-panel${apiPopoverActiveTab === 'maint' ? ' is-active' : ''}" data-pop-panel="maint">
+          <div class="nyp-maint-card">
+            <div class="nyp-api-maint-bar" data-reprocess-bar>
+              <div class="nyp-api-maint-meta">
+                <span class="nyp-api-maint-title" data-reprocess-title>${escapeHtml(formatReprocessMetaTitle(initReprocess))}</span>
+                <span class="nyp-api-maint-sub" data-reprocess-sub title="${escapeHtml(initReprocess.reason || '')}">${escapeHtml(initReprocess.reason || '')}</span>
+              </div>
+              <button type="button" class="nyp-hud-btn nyp-reprocess-btn${initReprocess.running ? ' is-running' : ''}" data-api-act="reprocess-vars"${initReprocess.canReprocess ? '' : ' disabled'} title="${escapeHtml(initReprocess.reason || '')}">${escapeHtml(formatReprocessBtnLabel(initReprocess))}</button>
+            </div>
+            <div class="nyp-api-pop-note">当本回合修为/好感漏算，或手动修改了最新楼层文本后，点此按钮可基于上一层重新演算本层 MVU 变量与天机洞察。</div>
           </div>
+
           <div class="nyp-cloud-l2-box" data-cloud-l2-box>
             <div class="nyp-cloud-l2-head">
-              <span class="nyp-cloud-l2-title">☁ 二级扩展组件 · 懒加载与云端源</span>
+              <span class="nyp-cloud-l2-title">☁ 二级扩展组件 · 按需加载与云端源</span>
               <span class="nyp-cloud-l2-sub" data-cloud-l2-summary>按需门控加载</span>
             </div>
             <div class="nyp-api-pop-grid2">
@@ -2917,11 +2949,12 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             </div>
             <div class="nyp-cloud-l2-list" data-cloud-l2-list></div>
           </div>
-          <div class="nyp-api-pop-note">全局脚本接口已挂载：<code>window.DaoyuanMysticEye</code>（支持外部脚本读取状态、切人、重扫立绘、中止请求与独立解析）。</div>
-        </div>
 
-        <!-- Tab 2: 提示词与酒馆预设联动 -->
-        <div class="nyp-api-tab-panel${apiPopoverActiveTab === 'prompts' ? ' is-active' : ''}" data-pop-panel="prompts"></div>
+          <div class="nyp-maint-card">
+            <label class="nyp-api-pop-lbl"><input type="checkbox" data-api-field="debugForceUnlock"${(hostAdapter.getDebugForceUnlock?.() ?? Boolean(snap.settings?.debugForceUnlock) ?? getL2WidgetDebugForceUnlock()) ? ' checked' : ''} /> 调试强开全部二级扩展组件（跳过气运门控，保留性别/灵宠裁剪）</label>
+            <div class="nyp-api-pop-note">开发者全局脚本桥接：<code>window.DaoyuanMysticEye</code>（支持外部脚本读取状态、切人、重扫立绘、中止请求与独立推演）。</div>
+          </div>
+        </div>
       </div>
 
       <div class="nyp-api-pop-foot">
@@ -2932,7 +2965,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           <button type="button" class="nyp-hud-btn is-abort" data-api-act="abort" style="${liveStatus?.state === 'running' ? '' : 'display:none;'}">⏹ 中止请求</button>
         </div>
         <div class="nyp-api-pop-ops" data-foot-ops="prompts" style="${apiPopoverActiveTab === 'prompts' ? '' : 'display:none;'}">
-          <button type="button" class="nyp-hud-btn is-api-active" data-pm-foot-act="toggle-preview">👁 预览实发报文</button>
+          <button type="button" class="nyp-hud-btn is-api-active" data-pm-foot-act="toggle-preview">👁 预览实发内容</button>
           <button type="button" class="nyp-hud-btn" data-pm-foot-act="export-pm">📤 导出 JSON</button>
           <button type="button" class="nyp-hud-btn" data-pm-foot-act="import-pm">📥 导入 JSON</button>
         </div>
@@ -2997,8 +3030,72 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       }
     };
 
+    const stdBaseUrlInp = mask.querySelector('[data-api-field="baseUrl"]');
+    const stdApiKeyInp = mask.querySelector('[data-api-field="apiKey"]');
+    const vertexBaseUrlInp = mask.querySelector('[data-api-field="vertexBaseUrl"]');
+    const vertexExpressKeyInp = mask.querySelector('[data-api-field="vertexExpressApiKey"]');
+    const outputModeHintEl = mask.querySelector('[data-output-mode-hint]');
+    const workingProfiles = {
+      openai: { ...(curApi.providerProfiles?.openai || { baseUrl: '', apiKey: '', model: '' }) },
+      gemini: { ...(curApi.providerProfiles?.gemini || { baseUrl: '', apiKey: '', model: '' }) },
+      vertex: { ...(curApi.providerProfiles?.vertex || { baseUrl: '', apiKey: '', model: '' }) },
+    };
+    let activeFormProvider = curApi.provider;
+
+    const captureActiveProviderDraftToProfiles = () => {
+      if (activeFormProvider !== 'openai' && activeFormProvider !== 'gemini' && activeFormProvider !== 'vertex') {
+        return;
+      }
+      const prevSlot = workingProfiles[activeFormProvider] || { baseUrl: '', apiKey: '', model: '' };
+      const nextUrl =
+        activeFormProvider === 'vertex'
+          ? String(vertexBaseUrlInp?.value || '').trim()
+          : String(stdBaseUrlInp?.value || '').trim();
+      const enteredKey =
+        activeFormProvider === 'vertex'
+          ? String(vertexExpressKeyInp?.value || '').trim()
+          : String(stdApiKeyInp?.value || '').trim();
+      const nextModel = String(modelInput?.value || '').trim();
+      workingProfiles[activeFormProvider] = {
+        baseUrl: nextUrl,
+        apiKey: enteredKey || prevSlot.apiKey || '',
+        model: nextModel,
+      };
+    };
+
+    const hydrateInputsFromProviderProfile = (prov) => {
+      if (prov !== 'openai' && prov !== 'gemini' && prov !== 'vertex') return;
+      const slot = workingProfiles[prov] || { baseUrl: '', apiKey: '', model: '' };
+      const slotHasKey = Boolean(slot.apiKey && slot.apiKey.trim().length > 0);
+      if (prov === 'vertex') {
+        if (vertexBaseUrlInp) vertexBaseUrlInp.value = slot.baseUrl || '';
+        if (vertexExpressKeyInp) {
+          vertexExpressKeyInp.value = '';
+          vertexExpressKeyInp.placeholder = slotHasKey
+            ? '已保存 Vertex Express 本地密钥（留空保留）'
+            : 'AQ.Ab8RN6... 或 Vertex API Key';
+        }
+      } else {
+        if (stdBaseUrlInp) stdBaseUrlInp.value = slot.baseUrl || '';
+        if (stdApiKeyInp) {
+          stdApiKeyInp.value = '';
+          stdApiKeyInp.placeholder = slotHasKey
+            ? `已保存 ${prov === 'gemini' ? 'Gemini' : 'OpenAI'} 本地密钥（留空保留，输入则更新）`
+            : prov === 'gemini'
+              ? 'AIza...（Gemini API Key）'
+              : 'sk-...（OpenAI 兼容 API Key）';
+        }
+      }
+      if (modelInput) modelInput.value = slot.model || '';
+    };
+
     const syncProviderVisibility = () => {
       const prov = String(providerSel?.value || 'st-native');
+      if (prov !== activeFormProvider) {
+        captureActiveProviderDraftToProfiles();
+        activeFormProvider = prov;
+        hydrateInputsFromProviderProfile(prov);
+      }
       const isNative = prov === 'st-native';
       const isVertex = prov === 'vertex';
       stdRows.forEach((row) => {
@@ -3023,12 +3120,15 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         });
       }
     };
+    hydrateInputsFromProviderProfile(activeFormProvider);
     syncProviderVisibility();
-    providerSel?.addEventListener('change', syncProviderVisibility);
+    providerSel?.addEventListener('change', () => {
+      syncProviderVisibility();
+      if (apiPopoverActiveTab === 'prompts') renderPromptsTab();
+    });
     vertexModeSel?.addEventListener('change', syncProviderVisibility);
     vertexAuthSel?.addEventListener('change', syncProviderVisibility);
 
-    const enabledChk = mask.querySelector('[data-api-field="enabled"]');
     const autoParseChk = mask.querySelector('[data-api-field="autoParseOnMissing"]');
     const syncPopoverOutputModeSeg = (isExtra) => {
       mask.querySelectorAll('[data-api-output-mode]').forEach((b) => {
@@ -3038,10 +3138,12 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         b.classList.toggle('is-extra', isExtraBtn && active);
         b.setAttribute('aria-pressed', active ? 'true' : 'false');
       });
+      if (outputModeHintEl) {
+        outputModeHintEl.textContent = isExtra
+          ? '分神推演：主 AI 专心写剧情，后台由下方独立模型静默补算天机洞察，不占主对话正文。'
+          : '随卷直出：由当前主 AI 写完剧情顺手附带天机洞察（省心 · 0 额外请求）。';
+      }
     };
-    enabledChk?.addEventListener('change', () => {
-      syncPopoverOutputModeSeg(Boolean(enabledChk.checked));
-    });
 
     const cloudRepoInp = mask.querySelector('[data-cloud-l2-field="repo"]');
     const cloudBranchInp = mask.querySelector('[data-cloud-l2-field="branch"]');
@@ -3168,27 +3270,28 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
     const readFormConfig = () => {
       const latestSaved = normalizeExtraApiConfig(hostAdapter.getSnapshot()?.settings?.extraApi || curApi);
+      captureActiveProviderDraftToProfiles();
       const prov = String(providerSel?.value || 'st-native');
-      const enteredStdKey = String(mask.querySelector('[data-api-field="apiKey"]')?.value || '').trim();
-      const enteredVertexKey = String(mask.querySelector('[data-api-field="vertexExpressApiKey"]')?.value || '').trim();
       const enteredVertexToken = String(mask.querySelector('[data-api-field="vertexAccessToken"]')?.value || '').trim();
       const enteredVertexSa = String(mask.querySelector('[data-api-field="vertexServiceAccountJson"]')?.value || '').trim();
       const timeoutVal = Number(mask.querySelector('[data-api-field="timeoutSec"]')?.value);
-      const baseUrl =
-        prov === 'vertex'
-          ? String(mask.querySelector('[data-api-field="vertexBaseUrl"]')?.value || '').trim()
-          : String(mask.querySelector('[data-api-field="baseUrl"]')?.value || '').trim();
-      const apiKey =
-        prov === 'vertex'
-          ? enteredVertexKey || latestSaved.apiKey
-          : enteredStdKey || latestSaved.apiKey;
+      const slot =
+        prov === 'openai' || prov === 'gemini' || prov === 'vertex'
+          ? workingProfiles[prov] || { baseUrl: '', apiKey: '', model: '' }
+          : { baseUrl: '', apiKey: '', model: '' };
       return normalizeExtraApiConfig({
-        enabled: Boolean(mask.querySelector('[data-api-field="enabled"]')?.checked),
+        enabled: Boolean(latestSaved.enabled),
+        stNativeConfirmed: Boolean(latestSaved.stNativeConfirmed),
         autoParseOnMissing: Boolean(mask.querySelector('[data-api-field="autoParseOnMissing"]')?.checked),
         provider: prov,
-        baseUrl,
-        apiKey,
-        model: String(modelInput?.value || '').trim(),
+        baseUrl: slot.baseUrl,
+        apiKey: slot.apiKey,
+        model: slot.model,
+        providerProfiles: {
+          openai: { ...workingProfiles.openai },
+          gemini: { ...workingProfiles.gemini },
+          vertex: { ...workingProfiles.vertex },
+        },
         timeoutSec: Number.isFinite(timeoutVal) ? Math.max(15, Math.min(600, Math.round(timeoutVal))) : 180,
         vertexMode: String(vertexModeSel?.value || latestSaved.vertexMode || 'express'),
         vertexAuthType: String(vertexAuthSel?.value || latestSaved.vertexAuthType || 'service-account'),
@@ -3252,14 +3355,21 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             }
           : null;
 
+      const currentProviderForPm = String(providerSel?.value || curApi.provider || 'st-native');
+      const isMode3Available = currentProviderForPm === 'st-native';
       const modeCardsHtml = [
-        { id: 'builtin-stack', title: '模式 1 · 内置条目栈', sub: '自定义多条目顺序与 @D 深度' },
-        { id: 'st-preset-inherit', title: '模式 2 · 破限继承', sub: '自动挑酒馆破限/NSFW 跨通道生效' },
-        { id: 'st-preset-native-pipeline', title: '模式 3 · 原生管线', sub: '酒馆原生预设管线（零覆盖）' },
+        { id: 'builtin-stack', title: '模式 1 · 内置律令栈', sub: '自定义多条目顺序与 @D 深度', disabled: false },
+        { id: 'st-preset-inherit', title: '模式 2 · 破限继承', sub: '自动挑酒馆破限/NSFW 跨通道生效', disabled: false },
+        {
+          id: 'st-preset-native-pipeline',
+          title: '模式 3 · 原生管线',
+          sub: isMode3Available ? '复用酒馆当前预设管线（零覆盖）' : '仅「复用酒馆主模型」通道可用',
+          disabled: !isMode3Available,
+        },
       ]
         .map(
           (m) =>
-            `<button type="button" class="nyp-pm-mode-btn${curPm.mode === m.id ? ' is-active' : ''}" data-pm-mode="${m.id}">
+            `<button type="button" class="nyp-pm-mode-btn${curPm.mode === m.id ? ' is-active' : ''}${m.disabled ? ' is-disabled' : ''}" data-pm-mode="${m.id}"${m.disabled ? ' disabled title="模式 3 仅在「复用酒馆当前主模型连接」时可用；使用 OpenAI/Gemini/Vertex 副模型请选模式 1 或模式 2"' : ''}>
               <span class="nyp-pm-mode-title">${m.title}</span>
               <span class="nyp-pm-mode-sub">${m.sub}</span>
             </button>`
@@ -3290,7 +3400,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       ].join('');
 
       const selectedSet = new Set(curPm.selectedPresetPromptIds || []);
-      const useAutoSelect = selectedSet.size === 0;
+      const useAutoSelect = curPm.presetSelectionMode !== 'manual' && selectedSet.size === 0;
       const presetChecklistHtml =
         curPm.mode === 'st-preset-inherit'
           ? `<div class="nyp-pm-section">
@@ -3328,11 +3438,16 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       const mode3Html =
         curPm.mode === 'st-preset-native-pipeline'
           ? `<div class="nyp-pm-section">
+              ${
+                !isMode3Available
+                  ? '<div class="nyp-api-pop-note" style="color:#f2a299;">⚠ 当前分神推演通道为外部独立接口，原生管线（模式 3）不会生效，实发时会自动按「模式 2 · 破限继承」组装。</div>'
+                  : ''
+              }
               <div class="nyp-api-pop-row is-inline">
-                <span class="nyp-api-pop-lbl">携带最近历史消息条数 (max_chat_history)</span>
-                <input type="number" min="0" max="24" class="nyp-api-pop-inp" style="width:78px;" data-pm-field="nativeMaxChatHistory" value="${escapeHtml(curPm.nativeMaxChatHistory)}" />
+                <span class="nyp-api-pop-lbl">携带最近历史消息条数</span>
+                <input type="number" min="0" max="24" class="nyp-api-pop-inp" style="width:78px;" data-pm-field="nativeMaxChatHistory" value="${escapeHtml(curPm.nativeMaxChatHistory)}"${!isMode3Available ? ' disabled' : ''} />
               </div>
-              <div class="nyp-api-pop-note">当前选择「当前启用预设」时走 <code>TavernHelper.generate</code> 原生管线；选择其他命名预设时走只读 <code>getPreset + generateRaw</code> 复现，绝不覆盖切换用户的酒馆预设。</div>
+              <div class="nyp-api-pop-note">当前选择「当前启用预设」时走酒馆原生管线；选择其他命名预设时走只读隔离复现，绝不覆盖切换你的酒馆主预设。</div>
             </div>`
           : '';
 
@@ -3411,7 +3526,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                 </select>
               </div>
             </div>
-            <div class="nyp-api-pop-grid2">
+            <div class="nyp-api-pop-grid2" data-pm-ed-pos-row style="${editingEntry.scope === 'extra' || editingEntry.scope === 'extra-api' ? 'display:none;' : ''}">
               <div class="nyp-api-pop-row">
                 <span class="nyp-api-pop-lbl">插入位置</span>
                 <select class="nyp-api-pop-sel" data-pm-ed="position">
@@ -3424,6 +3539,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                 <input type="number" min="0" max="20" class="nyp-api-pop-inp" data-pm-ed="depth" value="${escapeHtml(editingEntry.depth ?? 1)}" />
               </div>
             </div>
+            <div class="nyp-api-pop-note" data-pm-ed-extra-order-note style="${editingEntry.scope === 'extra' || editingEntry.scope === 'extra-api' ? '' : 'display:none;'}">分神推演条目按列表从上到下顺序发送，无需设置 @D 深度（仅「随卷直出」主对话注入时生效）。</div>
             <div class="nyp-api-pop-row">
               <span class="nyp-api-pop-lbl">一键插入实时宏</span>
               <div class="nyp-api-pop-chips">
@@ -3571,8 +3687,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             const triggerLabel = eff.triggerMode === 'on_demand' ? '有动作触发(闲置0Tok)' : '门控解锁每轮生效';
             const injectLabel =
               eff.injectMode === 'standalone_depth'
-                ? `独立@D${eff.depth}·${eff.scope === 'chat' ? '主对话' : eff.scope === 'extra' ? '独立解析' : '双端'}`
-                : '随侧车聚合';
+                ? `独立@D${eff.depth}·${eff.scope === 'chat' ? '随卷直出' : eff.scope === 'extra' ? '分神推演' : '双端'}`
+                : '随天机合卷输出';
 
             const editorBlock = isEditingThis
               ? `<div class="nyp-pm-weditor" data-pm-weditor="${escapeHtml(w.id)}">
@@ -3580,15 +3696,15 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                     <div class="nyp-api-pop-row">
                       <span class="nyp-pm-weditor-lbl">触发时机</span>
                       <select class="nyp-api-pop-sel" data-pm-wed="triggerMode">
-                        <option value="on_demand"${eff.triggerMode === 'on_demand' ? ' selected' : ''}>有待结算动作 / 即时请求时注入（平时 0 Token）</option>
+                        <option value="on_demand"${eff.triggerMode === 'on_demand' ? ' selected' : ''}>有待结算动作 / 即时请求时注入（平时 0 额外消耗）</option>
                         <option value="when_unlocked"${eff.triggerMode === 'when_unlocked' ? ' selected' : ''}>门控解锁即每轮自动注入</option>
                       </select>
                     </div>
                     <div class="nyp-api-pop-row">
                       <span class="nyp-pm-weditor-lbl">注入方式</span>
                       <select class="nyp-api-pop-sel" data-pm-wed="injectMode">
-                        <option value="protocol_merge"${eff.injectMode === 'protocol_merge' ? ' selected' : ''}>随侧车协议聚合 (protocol_merge)</option>
-                        <option value="standalone_depth"${eff.injectMode === 'standalone_depth' ? ' selected' : ''}>独立按 @D 深度插入 (standalone_depth)</option>
+                        <option value="protocol_merge"${eff.injectMode === 'protocol_merge' ? ' selected' : ''}>随天机合卷输出（合并进统一洞察 · 推荐）</option>
+                        <option value="standalone_depth"${eff.injectMode === 'standalone_depth' ? ' selected' : ''}>独立按 @D 深度插入</option>
                       </select>
                     </div>
                   </div>
@@ -3634,7 +3750,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                     <textarea class="nyp-pm-weditor-ta" data-pm-wed="content" placeholder="编写该插件的专属指令，可使用 {{widget_context}}、{{widget_pending}}、{{widget_schema}} 等动态宏...">${escapeHtml(eff.content || '')}</textarea>
                   </div>
                   <div class="nyp-pm-weditor-note">
-                    宿主路由保底：在「随侧车聚合」与「免推楼层即时请求」通道下，宿主会自动在外层附加 <code>l2Widgets["${escapeHtml(w.id)}"]</code> 路由归属头，你可放心改写提示词正文而不会破坏回包落盘。
+                    宿主路由保底：在「随天机合卷输出」与「免推楼层即时推演」通道下，宿主会自动在外层附加 <code>l2Widgets["${escapeHtml(w.id)}"]</code> 路由归属头，你可放心改写律令正文而不会破坏回包落盘。
                   </div>
                   <div class="nyp-api-pop-ops">
                     <button type="button" class="nyp-pm-wbtn is-primary" data-pm-wact="save:${escapeHtml(w.id)}">保存该插件提示词</button>
@@ -3784,7 +3900,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         ${previewHtml}
       `;
       if (footPreviewBtn) {
-        footPreviewBtn.textContent = previewOpen ? '👁 收起预览报文' : '👁 预览实发报文';
+        footPreviewBtn.textContent = previewOpen ? '👁 收起预览内容' : '👁 预览实发内容';
       }
       if (apiPopoverActiveTab === 'prompts' && pmStatusMsg) {
         setPopStatus(pmStatusMsg, pmStatusIsErr);
@@ -3841,7 +3957,19 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         const checkedIds = Array.from(promptsPanelEl.querySelectorAll('[data-pm-preset-id]:checked'))
           .map((inp) => inp.getAttribute('data-pm-preset-id'))
           .filter(Boolean);
-        persistPm({ ...curPm, selectedPresetPromptIds: checkedIds }, `已自定义勾选 ${checkedIds.length} 条破限/预设条目`);
+        persistPm(
+          { ...curPm, presetSelectionMode: 'manual', selectedPresetPromptIds: checkedIds },
+          checkedIds.length > 0
+            ? `已自定义勾选 ${checkedIds.length} 条破限/预设条目`
+            : '已手动取消全部预设继承条目（0 条）'
+        );
+      } else if (t.matches('[data-pm-ed="scope"]')) {
+        const editorEl = t.closest?.('[data-pm-editor-id]');
+        const isExtraOnly = t.value === 'extra' || t.value === 'extra-api';
+        const posRow = editorEl?.querySelector?.('[data-pm-ed-pos-row]');
+        const noteEl = editorEl?.querySelector?.('[data-pm-ed-extra-order-note]');
+        if (posRow) posRow.style.display = isExtraOnly ? 'none' : '';
+        if (noteEl) noteEl.style.display = isExtraOnly ? '' : 'none';
       } else if (t.matches('[data-pm-wtoggle]')) {
         const wid = String(t.getAttribute('data-pm-wtoggle') || '').trim();
         const w = getL2Widget(wid);
@@ -4124,7 +4252,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         pmStatusIsErr = false;
         renderPromptsTab();
       } else if (act === 'reset-preset-pick') {
-        persistPm({ ...curPm, selectedPresetPromptIds: [] }, '已重置为智能破限/NSFW 筛选');
+        persistPm(
+          { ...curPm, presetSelectionMode: 'auto', selectedPresetPromptIds: null },
+          '已重置为智能破限/NSFW 筛选'
+        );
       } else if (act === 'refresh-presets') {
         const refreshed = readNormalizedPresetInfo();
         const activeLabel = refreshed.activeName ? ` · 当前启用：${refreshed.activeName}` : '';
@@ -4209,7 +4340,9 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       }
       const tabBtn = ev.target.closest?.('[data-pop-tab]');
       if (tabBtn) {
-        apiPopoverActiveTab = tabBtn.getAttribute('data-pop-tab') === 'prompts' ? 'prompts' : 'api';
+        const nextTabRaw = tabBtn.getAttribute('data-pop-tab');
+        apiPopoverActiveTab =
+          nextTabRaw === 'prompts' || nextTabRaw === 'maint' ? nextTabRaw : 'api';
         mask.querySelectorAll('[data-pop-tab]').forEach((b) => {
           const active = b.getAttribute('data-pop-tab') === apiPopoverActiveTab;
           b.classList.toggle('is-active', active);
@@ -4221,6 +4354,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         if (apiFootOps) apiFootOps.style.display = apiPopoverActiveTab === 'api' ? '' : 'none';
         if (pmFootOps) pmFootOps.style.display = apiPopoverActiveTab === 'prompts' ? '' : 'none';
         if (apiPopoverActiveTab === 'prompts') renderPromptsTab();
+        if (apiPopoverActiveTab === 'maint') {
+          syncReprocessBtnState(false);
+          renderCloudL2Box(false);
+        }
         return;
       }
       const pmFootBtn = ev.target.closest?.('[data-pm-foot-act]');
@@ -4274,7 +4411,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         const draftCfg = readFormConfig();
         let res = null;
         if (typeof hostAdapter.setOutputMode === 'function') {
-          res = hostAdapter.setOutputMode(targetMode, { draftExtraApi: draftCfg });
+          res = hostAdapter.setOutputMode(targetMode, {
+            draftExtraApi: draftCfg,
+            confirmStNative: true,
+          });
         } else if (targetMode === 'extra-api') {
           const check = validateExtraApiCredentials(draftCfg);
           if (!check.ready) {
@@ -4282,28 +4422,31 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             res = { ok: false, switched: false, reason: check.reason, message: check.reason };
           } else {
             hostAdapter.onUpdateSettings?.({
-              extraApi: normalizeExtraApiConfig({ ...draftCfg, enabled: true, autoParseOnMissing: true }),
+              extraApi: normalizeExtraApiConfig({
+                ...draftCfg,
+                enabled: true,
+                autoParseOnMissing: true,
+                stNativeConfirmed: draftCfg.provider === 'st-native' ? true : draftCfg.stNativeConfirmed,
+              }),
             });
-            res = { ok: true, switched: true, mode: 'extra-api', message: '已切换为「额外 API 输出」' };
+            res = { ok: true, switched: true, mode: 'extra-api', message: '已切换为「⚡ 分神推演」' };
           }
         } else {
           hostAdapter.onUpdateSettings?.({
             extraApi: normalizeExtraApiConfig({ ...draftCfg, enabled: false }),
           });
-          res = { ok: true, switched: true, mode: 'main-chat', message: '已切换为「随 AI 直出」' };
+          res = { ok: true, switched: true, mode: 'main-chat', message: '已切换为「✦ 随卷直出」' };
         }
         if (res?.switched) {
           const isExtraNow = targetMode === 'extra-api';
-          if (enabledChk) enabledChk.checked = isExtraNow;
           if (autoParseChk && isExtraNow) autoParseChk.checked = true;
           syncPopoverOutputModeSeg(isExtraNow);
           syncApiHeaderBtnVisual();
-          setPopStatus(res.message || (isExtraNow ? '已切换为「额外 API 输出」' : '已切换为「随 AI 直出」'), false);
+          setPopStatus(res.message || (isExtraNow ? '已切换为「⚡ 分神推演」' : '已切换为「✦ 随卷直出」'), false);
         } else {
-          if (enabledChk) enabledChk.checked = false;
           syncPopoverOutputModeSeg(false);
           syncApiHeaderBtnVisual();
-          setPopStatus(res?.reason || res?.message || '当前通道缺少必填配置，已保持「随 AI 直出」', true);
+          setPopStatus(res?.reason || res?.message || '当前通道缺少必填配置，已保持「✦ 随卷直出」', true);
         }
         return;
       }
@@ -4421,14 +4564,14 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         }
         setBusyUi(true);
         syncReprocessBtnState(true);
-        setPopStatus('正在以基线楼层重新解析本层 MVU 变量与魔眼侧车…');
+        setPopStatus('正在以基线楼层重新解析本层 MVU 变量与天机洞察…');
         try {
           const res = await hostAdapter.reprocessLatestFloorVariables();
           if (res?.ok) {
             refreshAllMountedL2Widgets();
             await refresh(true);
             setPopStatus(
-              res.message || `✓ 已重算 #${res.targetIdx} 楼 MVU 变量与魔眼侧车`,
+              res.message || `✓ 已重算 #${res.targetIdx} 楼 MVU 变量与天机洞察`,
               false
             );
           } else {
@@ -4452,10 +4595,23 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         } else {
           setL2WidgetDebugForceUnlock(debugVal);
         }
-        hostAdapter.onUpdateSettings?.({ extraApi: nextCfg, debugForceUnlock: debugVal });
+        const cfgToSave = normalizeExtraApiConfig({
+          ...nextCfg,
+          stNativeConfirmed:
+            nextCfg.provider === 'st-native' ? true : nextCfg.stNativeConfirmed,
+        });
+        const credCheck = validateExtraApiCredentials(cfgToSave);
+        let fallbackNotice = '';
+        if (cfgToSave.enabled && !credCheck.ready) {
+          cfgToSave.enabled = false;
+          fallbackNotice = `（${credCheck.reason}）`;
+        }
+        hostAdapter.onUpdateSettings?.({ extraApi: cfgToSave, debugForceUnlock: debugVal });
+        syncPopoverOutputModeSeg(Boolean(cfgToSave.enabled));
         syncApiHeaderBtnVisual();
         setPopStatus(
-          `已保存配置（通道：${nextCfg.provider}${nextCfg.provider === 'vertex' ? `·${nextCfg.vertexMode}/${nextCfg.vertexLocation}` : ''} · 超时 ${nextCfg.timeoutSec}s）`
+          `已保存法阵配置（通道：${cfgToSave.provider}${cfgToSave.provider === 'vertex' ? `·${cfgToSave.vertexMode}/${cfgToSave.vertexLocation}` : ''} · 超时 ${cfgToSave.timeoutSec}s）${fallbackNotice}`,
+          Boolean(fallbackNotice)
         );
       } else if (act === 'fetch-models') {
         if (typeof hostAdapter.fetchExtraApiModels !== 'function') {
@@ -4509,7 +4665,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         hostAdapter.onUpdateSettings?.({ extraApi: nextCfg });
         syncApiHeaderBtnVisual();
         setBusyUi(true);
-        setPopStatus('正在异步推演当前楼层侧车洞察…（不干扰主对话，可随时点击「⏹ 中止请求」）');
+        setPopStatus('正在后台推演当前楼层天机洞察…（不干扰主对话，可随时点击「⏹ 中止请求」）');
         try {
           const res = await hostAdapter.runExtraSidecarAnalysis({ force: true, overrideConfig: nextCfg });
           if (res?.aborted) {
@@ -4570,6 +4726,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     };
 
     scrollHost.appendChild(mask);
+    apiPopoverMaskEl = mask;
     isApiPopoverOpen = true;
   }
 
@@ -5409,6 +5566,18 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     const bonuses = computeRealHeroBonuses(heroRealm, qiyunMap, sidecarData, statData);
     const widgetHostDeps = buildWidgetHostDeps();
     const lingxiHudMeta = resolveLiveLingxiHudMeta(statData);
+    if (lingxiHudMeta) {
+      const lingxiChar = chars.find((c) => c.name === '灵汐');
+      if (lingxiChar) {
+        if (lingxiHudMeta.isCondensed) {
+          lingxiChar.inSidecar = true;
+        }
+        if (!lingxiChar.heartVoice) {
+          const liveVoice = String(lingxiHudMeta.moodLine || lingxiHudMeta.latestSpiritLine || '').trim();
+          if (liveVoice) lingxiChar.heartVoice = liveVoice;
+        }
+      }
+    }
     const hasCondensedLingxi = Boolean(
       lingxiHudMeta?.isCondensed && chars.some((c) => c.name === '灵汐')
     );
@@ -6004,8 +6173,14 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         : '';
 
     const shadowCss = buildNypShadowCss(themeKey, { isLatestFloor });
-    const wasApiPopoverOpen = isApiPopoverOpen;
-    closeApiPopover();
+    // Preserve live API/Prompt popover DOM & unsaved form drafts across HUD refreshes
+    const preservedApiPopoverMask =
+      isApiPopoverOpen && apiPopoverMaskEl ? apiPopoverMaskEl : null;
+    if (preservedApiPopoverMask) {
+      preservedApiPopoverMask.remove();
+    } else if (isApiPopoverOpen) {
+      closeApiPopover();
+    }
 
     shadowRoot.innerHTML = `<style>${shadowCss}</style>
       <div class="nyp-hud-shell">
@@ -6062,7 +6237,9 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                         </div>
                         ${(() => {
                           const rawSpiritLine =
-                            spiritLines.length > 0 ? String(spiritLines[spiritLines.length - 1] || '').trim() : '';
+                            spiritLines.length > 0
+                              ? String(spiritLines[spiritLines.length - 1] || '').trim()
+                              : String(lingxiHudMeta?.moodLine || '').trim();
                           if (rawSpiritLine) {
                             const strippedSpiritLine =
                               rawSpiritLine.replace(/^(?:[【\[（(]?\s*灵汐\s*[】\]）)]?\s*[:：—\-]\s*)+/, '').trim() ||
@@ -6303,8 +6480,16 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       });
     }
 
-    if (wasApiPopoverOpen) {
-      openApiPopover();
+    if (preservedApiPopoverMask) {
+      const nextScrollHost = shadowRoot.querySelector('.nyp-hud-scroll');
+      if (nextScrollHost) {
+        nextScrollHost.appendChild(preservedApiPopoverMask);
+        apiPopoverMaskEl = preservedApiPopoverMask;
+        isApiPopoverOpen = true;
+        syncApiHeaderBtnVisual();
+      } else {
+        closeApiPopover();
+      }
     }
 
     // Desktop Floating Drawer Topbar Pointer Drag (works identically in ST & AIS Sandbox!)
