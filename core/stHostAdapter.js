@@ -96,6 +96,7 @@ import {
   prepareRegularStrengthenExecution,
   prunePersistedFateLedgers,
   rollbackFloorQiyunOps,
+  setIncludeHeavyEroPreference,
   stripTrueFortunePrefix,
   syncFateLedgerWithState,
 } from './fateProgressionEngine.js';
@@ -1711,14 +1712,36 @@ export function createStHostAdapter(opts = {}) {
     };
   }
 
-  function generateBreakthroughTriple() {
+  function setHeavyEroEnabled(enabled) {
     const ctx = getStContext();
     const snap = getSnapshot();
     if (!snap.activeOnDaoyuan) {
       return { ok: false, reason: '当前非《道渊》角色卡会话' };
     }
     const ledger = syncAndPersistFateLedger(ctx, snap.statData, snap.sidecarData);
-    const res = generateBreakthroughTripleOffer(ledger, snap.statData);
+    const res = setIncludeHeavyEroPreference(ledger, enabled);
+    persistFateLedger(ctx, res.ledger);
+    return {
+      ...res,
+      fateState: buildFateSummaryView(res.ledger, snap.statData, {
+        pluginDrivingFortunes: collectPluginDrivingFortuneNames(snap.statData),
+      }),
+    };
+  }
+
+  function generateBreakthroughTriple(opts = {}) {
+    const ctx = getStContext();
+    const snap = getSnapshot();
+    if (!snap.activeOnDaoyuan) {
+      return { ok: false, reason: '当前非《道渊》角色卡会话' };
+    }
+    const ledger = syncAndPersistFateLedger(ctx, snap.statData, snap.sidecarData);
+    const floorKey = getCurrentFloorOpsKey(ctx);
+    const res = generateBreakthroughTripleOffer(ledger, snap.statData, {
+      forceReroll: Boolean(opts?.forceReroll),
+      floorKey,
+      rng: typeof opts?.rng === 'function' ? opts.rng : Math.random,
+    });
     if (!res.ok) {
       notifyHost('warning', res.reason);
       return res;
@@ -1800,9 +1823,14 @@ export function createStHostAdapter(opts = {}) {
       targetName: prep.targetName,
       resultFortuneName: prep.resultFortuneName,
       newLevel: prep.newLevel,
+      baseRate: prep.baseRate,
+      pityBonus: prep.pityBonus,
       rate: prep.rate,
       roll: prep.roll,
+      pityTrigger: prep.pityTrigger,
+      pullsSpent: prep.pullsSpent,
       consumedFodders: prep.consumedFodders,
+      furnaceState: prep.furnaceState,
       summary: prep.summary,
       statData: nextStat,
       fateState: buildFateSummaryView(prep.ledger, nextStat, {
@@ -3769,6 +3797,7 @@ export function createStHostAdapter(opts = {}) {
     isReprocessingVariables: () => reprocessingVariables,
     getFateState,
     upgradeDifficulty,
+    setHeavyEroEnabled,
     generateBreakthroughTriple,
     executeBreakthroughDraw,
     executeRegularStrengthen,

@@ -28,7 +28,9 @@ import {
   HEART_SEAL_SPECIAL_POOL_NAMES,
   HEART_SEAL_UNIVERSAL_INSIGHT_NAMES,
   getCanonicalTrueCounterpart,
+  isFortuneCompatibleWithHeroGender,
   isHeartSealSpecialFortune,
+  isHeavyEroFortune,
   isTrueFortuneName,
   lookupCanonical749Fortune,
   stripTrueFortunePrefix,
@@ -44,6 +46,19 @@ export const MAX_TRUE_EVOLVE_STEP = 3; // +1, +2, then 3rd success -> 真·
 export const MAX_PURE_NUMERIC_LEVEL = 5; // +1 .. +5 for fortunes without authentic 真· pair
 export const FODDER_RATE_NORMAL = 5;
 export const FODDER_RATE_TRUE = 15;
+export const FODDER_PULLS_NORMAL = 1;
+export const FODDER_PULLS_TRUE = 3;
+export const FURNACE_SMALL_PITY = 14; // 14 pulls small pity (+50% extra rate on top of fodder base rate)
+export const FURNACE_BIG_PITY = 28; // 28 pulls big pity (100% guaranteed success)
+export const FURNACE_SMALL_PITY_BONUS = 50; // +50% bonus rate when crossing small pity
+export const FURNACE_HARD_PITY = FURNACE_SMALL_PITY; // backward-compatible alias
+export const FURNACE_SOFT_PITY_START = 14; // backward-compatible alias
+export const FURNACE_BASE_GOLD_RATE = 0.05;
+export const FURNACE_SOFT_PITY_STEP = 0;
+export const FURNACE_SMALL_PITY_WIN_RATE = 0.5;
+export const FURNACE_MINGUANG_STREAK = 2;
+export const DEFAULT_INITIAL_REROLLS = 1;
+export const SECONDED_FORTUNE_STATUS = '造化台借调';
 
 export const CANONICAL_DIFFICULTIES = Object.freeze(['简单', '普通', '困难']);
 
@@ -58,8 +73,8 @@ export const DIFFICULTY_PROFILES = Object.freeze({
     id: '简单',
     order: 0,
     label: '简单',
-    trueRate: 0.18,
-    summary: '顺遂问道 · 常规突破池真气运基础出率 18%',
+    trueRate: 0.08,
+    summary: '顺遂问道 · 破境直抽真命 8%（三选一 22.1%）',
     fallbackRule:
       '【原卡难度：简单】当前存档执行《道渊 v5.6》「简单」难度基准：奇遇机缘更为丰厚，敌修攻势与天劫检定相对宽容，主角破境与化解危机阻力较低。',
   }),
@@ -67,8 +82,8 @@ export const DIFFICULTY_PROFILES = Object.freeze({
     id: '普通',
     order: 1,
     label: '普通',
-    trueRate: 0.12,
-    summary: '原卡常道 · 常规突破池真气运基础出率 12%',
+    trueRate: 0.04,
+    summary: '原卡常道 · 破境直抽真命 4%（三选一 11.5%）',
     fallbackRule:
       '【原卡难度：普通】当前存档执行《道渊 v5.6》「普通」难度基准：世界危机、敌修博弈、资源消耗与突破天劫严格遵循玄天界/仙界常规天道法则，机缘与凶险并存。',
   }),
@@ -76,8 +91,8 @@ export const DIFFICULTY_PROFILES = Object.freeze({
     id: '困难',
     order: 2,
     label: '困难',
-    trueRate: 0.07,
-    summary: '天劫严苛 · 常规突破池真气运基础出率 7%',
+    trueRate: 0,
+    summary: '天劫严苛 · 破境禁绝先天真命（0%），唯凭乾坤炉淬炼化真',
     fallbackRule:
       '【原卡难度：困难】当前存档执行《道渊 v5.6》「困难」难度基准：敌修智计深沉且绝不降智放水，宗门与秘境危机演化加速、杀机频发，越阶斗法与破境天劫反噬严苛，主角必须步步为营方能存活。',
   }),
@@ -142,6 +157,23 @@ export function canUpgradeDifficulty(currentDiff, targetDiff) {
 
 export function getDifficultyProfile(diff) {
   return DIFFICULTY_PROFILES[normalizeDifficultyTier(diff)] || DIFFICULTY_PROFILES.普通;
+}
+
+export function computeTripleTrueRate(directRate) {
+  const p = Number.isFinite(Number(directRate)) ? Math.max(0, Math.min(1, Number(directRate))) : 0;
+  return 1 - Math.pow(1 - p, 3);
+}
+
+export function getFurnaceGoldRateAtPull(pullNum) {
+  const p = Math.max(1, Math.floor(Number(pullNum) || 1));
+  if (p >= FURNACE_BIG_PITY) return 1;
+  if (p === FURNACE_SMALL_PITY) return Math.min(1, (FODDER_RATE_NORMAL + FURNACE_SMALL_PITY_BONUS) / 100);
+  return FODDER_RATE_NORMAL / 100;
+}
+
+export function isFortuneSecondedByZaohua(fortuneObj) {
+  if (!fortuneObj || typeof fortuneObj !== 'object') return false;
+  return String(safeVal(fortuneObj?.压制状态) || '').includes(SECONDED_FORTUNE_STATUS);
 }
 
 /**
@@ -522,6 +554,7 @@ export function inspectFortuneStrengthenTarget(fortuneName, fortuneObj, ledger, 
   const trueCounterpart = getCanonicalTrueCounterpart(name);
   const effect = String(safeVal(fortuneObj?.效果) || '').trim();
   const level = readFortuneEnhanceLevel(name, effect, ledger);
+  const isSeconded = isFortuneSecondedByZaohua(fortuneObj);
 
   if (isTrue) {
     return {
@@ -534,6 +567,7 @@ export function inspectFortuneStrengthenTarget(fortuneName, fortuneObj, ledger, 
       trueCounterpartName: '',
       isHeartSeal,
       isTrue: true,
+      isSeconded,
       nextPreviewLabel: '已满阶（不可强化）',
     };
   }
@@ -549,6 +583,7 @@ export function inspectFortuneStrengthenTarget(fortuneName, fortuneObj, ledger, 
       trueCounterpartName: trueCounterpart?.name || '',
       isHeartSeal: true,
       isTrue: false,
+      isSeconded,
       nextPreviewLabel: '红鸾心印专属（常规炉锁定）',
     };
   }
@@ -564,6 +599,7 @@ export function inspectFortuneStrengthenTarget(fortuneName, fortuneObj, ledger, 
       trueCounterpartName: trueCounterpart?.name || '',
       isHeartSeal: false,
       isTrue: false,
+      isSeconded,
       nextPreviewLabel: '常规池词条',
     };
   }
@@ -580,6 +616,7 @@ export function inspectFortuneStrengthenTarget(fortuneName, fortuneObj, ledger, 
       trueCounterpartName: trueCounterpart?.name || '',
       isHeartSeal,
       isTrue: false,
+      isSeconded,
       nextPreviewLabel: `已满阶（+${maxLevel}）`,
     };
   }
@@ -606,12 +643,13 @@ export function inspectFortuneStrengthenTarget(fortuneName, fortuneObj, ledger, 
     willEvolveTrue,
     isHeartSeal,
     isTrue: false,
+    isSeconded,
     nextPreviewLabel,
   };
 }
 
 /**
- * Computes fodder success rate (`普通 5% / 真· 15%`, capped at 100%).
+ * Computes fodder success rate (`普通 5% / 真· 15%`, capped at 100%) — retained for backward compatibility.
  */
 export function computeFodderSuccessRate(fodderNames = []) {
   let total = 0;
@@ -640,6 +678,83 @@ export function computeFodderSuccessRate(fodderNames = []) {
 }
 
 /**
+ * Computes furnace rate & 14/28 pity preview:
+ *  - Normal fodder: +5% base rate (1 pity pull)
+ *  - `真·` fodder: +15% base rate (3 pity pulls)
+ *  - Crossing 14 pulls (small pity, when startPity < 14): +50% extra rate on top of fodder base rate
+ *  - Reaching 28 pulls (big pity): 100% guaranteed success
+ */
+export function computeFodderPullPreview(fodderNames = [], furnaceState = {}) {
+  let totalPulls = 0;
+  let rawBaseRate = 0;
+  let normalCount = 0;
+  let trueCount = 0;
+  const unique = new Set();
+  for (const raw of Array.isArray(fodderNames) ? fodderNames : []) {
+    const n = String(raw || '').trim();
+    if (!n || unique.has(n)) continue;
+    unique.add(n);
+    if (isTrueFortuneName(n)) {
+      trueCount += 1;
+      totalPulls += FODDER_PULLS_TRUE;
+      rawBaseRate += FODDER_RATE_TRUE;
+    } else {
+      normalCount += 1;
+      totalPulls += FODDER_PULLS_NORMAL;
+      rawBaseRate += FODDER_RATE_NORMAL;
+    }
+  }
+  const rawPity = Math.floor(Number(furnaceState?.pity) || 0);
+  const startPity = Math.max(0, Math.min(FURNACE_BIG_PITY - 1, rawPity));
+  const inBigPityPhase = startPity >= FURNACE_SMALL_PITY || Boolean(furnaceState?.guaranteed);
+  const effectiveStartPity = inBigPityPhase && startPity < FURNACE_SMALL_PITY
+    ? Math.min(FURNACE_BIG_PITY - 1, FURNACE_SMALL_PITY + startPity)
+    : startPity;
+  const projectedPity = effectiveStartPity + totalPulls;
+  const baseRate = Math.min(100, rawBaseRate);
+
+  let pityTrigger = 'none'; // 'none' | 'small' | 'big'
+  let pityBonus = 0;
+  let rawFinalRate = rawBaseRate;
+  if (totalPulls > 0 && projectedPity >= FURNACE_BIG_PITY) {
+    pityTrigger = 'big';
+    pityBonus = 100;
+    rawFinalRate = 100;
+  } else if (totalPulls > 0 && effectiveStartPity < FURNACE_SMALL_PITY && projectedPity >= FURNACE_SMALL_PITY) {
+    pityTrigger = 'small';
+    pityBonus = FURNACE_SMALL_PITY_BONUS;
+    rawFinalRate = rawBaseRate + FURNACE_SMALL_PITY_BONUS;
+  }
+  const finalRate = pityTrigger === 'big' ? 100 : Math.min(100, rawFinalRate);
+  const overflowRate =
+    pityTrigger === 'big'
+      ? Math.max(0, projectedPity - FURNACE_BIG_PITY) * FODDER_RATE_NORMAL
+      : Math.max(0, rawFinalRate - 100);
+
+  return {
+    totalPulls,
+    normalCount,
+    trueCount,
+    totalCount: normalCount + trueCount,
+    baseRate,
+    rawBaseRate,
+    pityTrigger,
+    pityBonus,
+    finalRate,
+    overflowRate,
+    startPity: effectiveStartPity,
+    inBigPityPhase,
+    projectedPity,
+    cappedProjectedPity: Math.min(FURNACE_BIG_PITY, projectedPity),
+    remainToSmallPity: Math.max(0, FURNACE_SMALL_PITY - effectiveStartPity),
+    remainToBigPity: Math.max(0, FURNACE_BIG_PITY - effectiveStartPity),
+    willHitSmallPity: pityTrigger === 'small',
+    willHitBigPity: pityTrigger === 'big',
+    willHitHardPity: pityTrigger === 'big',
+  };
+}
+
+/**
  * Creates a fresh session fate ledger.
  */
 export function createDefaultFateLedger(init = {}) {
@@ -647,6 +762,11 @@ export function createDefaultFateLedger(init = {}) {
   const curDiff = normalizeDifficultyTier(init.difficulty || openingDiff);
   const finalDiff =
     DIFFICULTY_ORDER[curDiff] >= DIFFICULTY_ORDER[openingDiff] ? curDiff : openingDiff;
+  const rawFurnacePity = Math.max(0, Math.min(FURNACE_BIG_PITY - 1, Math.floor(Number(init.furnacePity) || 0)));
+  const migratedFurnacePity =
+    Boolean(init.furnaceGuaranteed) && rawFurnacePity < FURNACE_SMALL_PITY
+      ? Math.min(FURNACE_BIG_PITY - 1, FURNACE_SMALL_PITY + rawFurnacePity)
+      : rawFurnacePity;
   return {
     version: FATE_LEDGER_SCHEMA_VERSION,
     chatId: String(init.chatId || 'default'),
@@ -660,6 +780,14 @@ export function createDefaultFateLedger(init = {}) {
       ? Number(init.highestClaimedRealmIndex)
       : 0,
     availableBreakthroughDraws: Math.max(0, Number(init.availableBreakthroughDraws) || 0),
+    availableRerolls:
+      init.availableRerolls === undefined
+        ? DEFAULT_INITIAL_REROLLS
+        : Math.max(0, Math.floor(Number(init.availableRerolls) || 0)),
+    includeHeavyEro: Boolean(init.includeHeavyEro),
+    furnacePity: migratedFurnacePity,
+    furnaceGuaranteed: migratedFurnacePity >= FURNACE_SMALL_PITY,
+    furnaceStreakLoss: Math.max(0, Math.floor(Number(init.furnaceStreakLoss) || 0)),
     pendingTripleOffer: Array.isArray(init.pendingTripleOffer) ? init.pendingTripleOffer.slice(0, 3) : null,
     fortuneEnhanceLevels:
       init.fortuneEnhanceLevels && typeof init.fortuneEnhanceLevels === 'object'
@@ -858,6 +986,7 @@ export function syncFateLedgerWithState(rawLedger, params = {}) {
   if (realmInfo.index > ledger.highestClaimedRealmIndex) {
     let addedDraws = 0;
     const crossedRealms = [];
+    const crossedCount = realmInfo.index - ledger.highestClaimedRealmIndex;
     for (let r = ledger.highestClaimedRealmIndex + 1; r <= realmInfo.index; r += 1) {
       const grant = computeBreakthroughDrawsForRealm(r);
       addedDraws += grant;
@@ -865,13 +994,20 @@ export function syncFateLedgerWithState(rawLedger, params = {}) {
     }
     ledger.highestClaimedRealmIndex = realmInfo.index;
     ledger.availableBreakthroughDraws += addedDraws;
+    ledger.availableRerolls += crossedCount;
     ledger.historyLog.push({
       ts: Date.now(),
       type: 'breakthrough',
-      text: `突破至「${realmInfo.name}」，获得 ${addedDraws} 次突破抽取（${crossedRealms.join(' · ')}）`,
+      text: `突破至「${realmInfo.name}」，获得 ${addedDraws} 次突破抽取与 ${crossedCount} 次逆天改命（${crossedRealms.join(' · ')}）`,
     });
     if (ledger.historyLog.length > 30) ledger.historyLog = ledger.historyLog.slice(-30);
-    events.push({ type: 'breakthrough', addedDraws, realmName: realmInfo.name, realmIndex: realmInfo.index });
+    events.push({
+      type: 'breakthrough',
+      addedDraws,
+      addedRerolls: crossedCount,
+      realmName: realmInfo.name,
+      realmIndex: realmInfo.index,
+    });
     changed = true;
   }
 
@@ -1016,6 +1152,10 @@ export function applyDifficultyUpgrade(rawLedger, targetDifficulty) {
   const prev = ledger.difficulty;
   ledger.difficulty = next;
   ledger.difficultyUpgraded = true;
+  // Prevent carrying a pre-rolled `真·` triple offer into Hard mode (0% true rate)
+  if (next === '困难' && Array.isArray(ledger.pendingTripleOffer) && ledger.pendingTripleOffer.some((c) => c?.isTrue)) {
+    ledger.pendingTripleOffer = null;
+  }
   ledger.historyLog.push({
     ts: Date.now(),
     type: 'difficulty-upgrade',
@@ -1025,10 +1165,22 @@ export function applyDifficultyUpgrade(rawLedger, targetDifficulty) {
   return { ok: true, ledger, prevDifficulty: prev, difficulty: next };
 }
 
-function resolveHeroGenderKind(statData) {
+/**
+ * Toggles whether heavy-ero fortunes (`heavy_general` / `heavy_female`, gender-purified) are eligible
+ * in the regular breakthrough pool. Deliberately keeps any existing `pendingTripleOffer` intact to prevent free reroll abuse.
+ */
+export function setIncludeHeavyEroPreference(rawLedger, enabled) {
+  const ledger = normalizeFateLedger(rawLedger, rawLedger?.chatId);
+  const nextVal = Boolean(enabled);
+  ledger.includeHeavyEro = nextVal;
+  ledger.updatedAt = Date.now();
+  return { ok: true, ledger, includeHeavyEro: nextVal };
+}
+
+export function resolveHeroGenderKind(statData) {
   const g = String(safeVal(statData?.主角?.性别) || '').trim();
-  if (/女/.test(g)) return 'female';
-  if (/男/.test(g)) return 'male';
+  if (/女|坤泽|仙子|姑娘|圣女|魔女|师姐|师妹|公主|王妃/.test(g)) return 'female';
+  if (/男|乾元|公子|少侠|道子|师兄|师弟|皇子/.test(g)) return 'male';
   return 'unknown';
 }
 
@@ -1050,10 +1202,16 @@ function buildOwnedBaseNameSet(statData) {
  *  - 100% strictly authentic 749 catalog
  *  - Excludes ALL Heart-Seal special pool fortunes AND their authentic `真·` pairs (e.g. `真·重瞳者`)
  *  - Excludes negative flaws (`NEGATIVE_FORTUNE_RE`)
- *  - Excludes hero-gender incompatible erotic pools
+ *  - Excludes ALL `真·` fortunes at source when `difficulty === '困难'`
+ *  - Excludes heavy-ero pools unless `includeHeavyEro === true`
+ *  - Strict entry-level gender compatibility (`genderScope` across ero_male / ero_female / ero_neutral / heavy_general / heavy_female)
  *  - Excludes already-owned fortunes (bidirectional `base <-> 真·` deduplication)
  */
-export function getEligibleBreakthroughPool(statData) {
+export function getEligibleBreakthroughPool(statData, opts = {}) {
+  const diffTier = normalizeDifficultyTier(
+    typeof opts === 'string' ? opts : opts?.difficulty || '普通'
+  );
+  const includeHeavyEro = Boolean(typeof opts === 'object' && opts ? opts.includeHeavyEro : false);
   const gender = resolveHeroGenderKind(statData);
   const { ownedExact, ownedBase } = buildOwnedBaseNameSet(statData);
   const seen = new Set();
@@ -1066,14 +1224,19 @@ export function getEligibleBreakthroughPool(statData) {
     // 1) Bidirectional physical isolation of Heart-Seal special pool (incl. 真·重瞳者)
     if (HEART_SEAL_ISOLATED_ALL_NAMES.has(item.name)) continue;
 
-    // 2) Exclude already owned (both exact and bidirectional base<->真·)
+    // 2) Physical ban on innate `真·` fortunes in Hard mode
+    if (diffTier === '困难' && item.isTrue) continue;
+
+    // 3) Exclude already owned (both exact and bidirectional base<->真·)
     if (ownedExact.has(item.name) || ownedBase.has(stripTrueFortunePrefix(item.name))) continue;
 
-    // 3) Gender compatibility
-    if (gender === 'male' && (item.poolId === 'ero_female' || item.poolId === 'heavy_female')) continue;
-    if (gender === 'female' && item.poolId === 'ero_male') continue;
+    // 4) Heavy-ero toggle gate (default OFF)
+    if (!includeHeavyEro && isHeavyEroFortune(item)) continue;
 
-    // 4) Purify negative flaws from breakthrough rewards
+    // 5) Entry-level gender compatibility (prevents male/female cross-leak across ALL ero/heavy pools)
+    if (!isFortuneCompatibleWithHeroGender(item, gender)) continue;
+
+    // 6) Purify negative flaws from breakthrough rewards
     const slot = classifyFortuneHeavenlyDaoSlot(item.name, item.desc, '被动');
     if (slot.slot === 'negative_flaw') continue;
 
@@ -1096,8 +1259,7 @@ export function getEligibleHeartSealDrawPool(statData) {
     if (ownedExact.has(name) || ownedBase.has(name)) continue;
 
     if (!HEART_SEAL_UNIVERSAL_INSIGHT_NAMES.has(name)) {
-      if (gender === 'male' && (entry.poolId === 'ero_female' || entry.poolId === 'heavy_female')) continue;
-      if (gender === 'female' && entry.poolId === 'ero_male') continue;
+      if (!isFortuneCompatibleWithHeroGender(entry, gender)) continue;
     }
     out.push(entry);
   }
@@ -1105,11 +1267,14 @@ export function getEligibleHeartSealDrawPool(statData) {
 }
 
 function pickWeightedFromPool(pool, trueRate, rng) {
+  const rate = Number.isFinite(Number(trueRate)) ? Math.max(0, Math.min(1, Number(trueRate))) : 0;
   const trueItems = pool.filter((x) => x.isTrue);
   const normalItems = pool.filter((x) => !x.isTrue);
   let bucket = pool;
-  if (trueItems.length > 0 && normalItems.length > 0) {
-    bucket = rng() < trueRate ? trueItems : normalItems;
+  if (rate <= 0) {
+    bucket = normalItems;
+  } else if (trueItems.length > 0 && normalItems.length > 0) {
+    bucket = rng() < rate ? trueItems : normalItems;
   } else if (trueItems.length > 0) {
     bucket = trueItems;
   } else {
@@ -1363,22 +1528,52 @@ export function rollbackFloorQiyunOps(rawLedger, opts = {}) {
 }
 
 /**
- * Prepares a 3-choice offer (or returns existing pending offer) for breakthrough draws.
- * Consumes 1 draw only when the player confirms a choice (or executes single draw).
+ * Prepares a 3-choice offer (or returns locked pending offer) for breakthrough draws.
+ * Anti-exploit lock: once generated, `pendingTripleOffer` stays locked until confirmed OR explicitly
+ * rerolled via `{ forceReroll: true }` which consumes 1 `availableRerolls` (floor-rollback safe).
  */
-export function generateBreakthroughTripleOffer(rawLedger, statData, rng = Math.random) {
+export function generateBreakthroughTripleOffer(rawLedger, statData, optsOrRng = Math.random) {
+  const opts = typeof optsOrRng === 'function' ? { rng: optsOrRng } : optsOrRng || {};
+  const forceReroll = Boolean(opts.forceReroll);
+  const floorKey = String(opts.floorKey || '');
+  const rng = typeof opts.rng === 'function' ? opts.rng : Math.random;
+
   const ledger = normalizeFateLedger(rawLedger, rawLedger?.chatId);
   if (ledger.availableBreakthroughDraws <= 0) {
     return { ok: false, ledger, reason: '当前没有剩余突破抽取次数' };
   }
-  const pool = getEligibleBreakthroughPool(statData);
+
+  const hasPending = Array.isArray(ledger.pendingTripleOffer) && ledger.pendingTripleOffer.length > 0;
+  if (hasPending && !forceReroll) {
+    return {
+      ok: true,
+      ledger,
+      choices: clonePlainSafe(ledger.pendingTripleOffer),
+      reusedPending: true,
+      rerolled: false,
+    };
+  }
+
+  const pool = getEligibleBreakthroughPool(statData, {
+    difficulty: ledger.difficulty,
+    includeHeavyEro: ledger.includeHeavyEro,
+  });
   if (pool.length === 0) {
     return { ok: false, ledger, reason: '原卡常规突破气运池已全部集齐' };
   }
+
+  const isConsumingReroll = hasPending && forceReroll;
+  if (isConsumingReroll && ledger.availableRerolls <= 0) {
+    return { ok: false, ledger, reason: '逆天改命次数已耗尽（每突破一大境额外获赠 1 次）' };
+  }
+
+  const prevCore = isConsumingReroll ? snapshotLedgerCoreWithoutOps(ledger) : null;
+  const prevNames = new Set(isConsumingReroll ? ledger.pendingTripleOffer.map((c) => c.name) : []);
   const profile = getDifficultyProfile(ledger.difficulty);
   const picks = [];
   const chosenNames = new Set();
-  const working = [...pool];
+  const nonDupPool = prevNames.size > 0 ? pool.filter((x) => !prevNames.has(x.name)) : pool;
+  const working = nonDupPool.length >= Math.min(3, pool.length) ? [...nonDupPool] : [...pool];
   const targetCount = Math.min(3, working.length);
 
   for (let i = 0; i < targetCount; i += 1) {
@@ -1395,9 +1590,29 @@ export function generateBreakthroughTripleOffer(rawLedger, statData, rng = Math.
     });
   }
 
+  if (isConsumingReroll) {
+    ledger.availableRerolls = Math.max(0, ledger.availableRerolls - 1);
+    ledger.historyLog.push({
+      ts: Date.now(),
+      type: 'triple-reroll',
+      text: `发动「逆天改命」重演三生卜筮（余 ${ledger.availableRerolls} 次改命）`,
+    });
+    if (ledger.historyLog.length > 30) ledger.historyLog = ledger.historyLog.slice(-30);
+  }
   ledger.pendingTripleOffer = picks;
   ledger.updatedAt = Date.now();
-  return { ok: true, ledger, choices: picks };
+
+  if (isConsumingReroll && prevCore) {
+    recordFloorQiyunOperation(ledger, floorKey, prevCore, {});
+  }
+
+  return {
+    ok: true,
+    ledger,
+    choices: picks,
+    reusedPending: false,
+    rerolled: isConsumingReroll,
+  };
 }
 
 /**
@@ -1416,7 +1631,10 @@ export function prepareBreakthroughDrawExecution(rawLedger, statData, opts = {})
     return { ok: false, ledger, reason: '当前没有剩余突破抽取次数' };
   }
 
-  const pool = getEligibleBreakthroughPool(statData);
+  const pool = getEligibleBreakthroughPool(statData, {
+    difficulty: ledger.difficulty,
+    includeHeavyEro: ledger.includeHeavyEro,
+  });
   if (pool.length === 0) {
     return { ok: false, ledger, reason: '原卡常规突破气运池已全部集齐' };
   }
@@ -1427,6 +1645,9 @@ export function prepareBreakthroughDrawExecution(rawLedger, statData, opts = {})
     selected = (offerMatch && lookupCanonical749Fortune(offerMatch.name)) || pool.find((x) => x.name === chosenName) || null;
     if (!selected || HEART_SEAL_ISOLATED_ALL_NAMES.has(selected.name)) {
       return { ok: false, ledger, reason: `所选气运「${chosenName}」不在当前有效突破池内` };
+    }
+    if (normalizeDifficultyTier(ledger.difficulty) === '困难' && selected.isTrue) {
+      return { ok: false, ledger, reason: '困难天道禁绝破境直取先天真命，请重新卜筮择取凡品' };
     }
   } else {
     const profile = getDifficultyProfile(ledger.difficulty);
@@ -1474,13 +1695,13 @@ export function prepareBreakthroughDrawExecution(rawLedger, statData, opts = {})
 }
 
 /**
- * Executes ordinary breakthrough furnace strengthening:
+ * Executes ordinary breakthrough furnace strengthening (`5%/15% base + 14/28 pity`):
  *  - Strictly blocks `真·` fortunes AND Heart-Seal special pool fortunes as targets.
- *  - Accepts any other owned fortune (including opening negative flaws!) as fodder (`5%` normal / `15%` true).
- *  - Consumes ALL fodder regardless of success or failure.
- *  - On success:
- *      - Authentic `真·` pair exists: `+1 -> +2 -> evolve into authentic 真·<name>` (removes old base key).
- *      - No authentic `真·` pair: pure numeric `+1 .. +5` keeping original key name + `ΔDC≤42..110` tail note.
+ *  - Each normal fodder provides `+5%` base rate (`1` pity pull); each `真·` fodder provides `+15%` base rate (`3` pity pulls).
+ *  - Small pity (reaching 14 cumulative pulls while < 14): grants `+50%` extra rate on top of fodder base rate (capped at 100%).
+ *  - Big pity (reaching 28 cumulative pulls): `100%` guaranteed success.
+ *  - On success: upgrades +1 step (or evolves to authentic `真·<name>` at step 3) and resets pity to `0/14`.
+ *  - On failure: consumes fodder, preserves target level, and accumulates `furnacePity` toward 14/28 (entering big-pity phase once >= 14).
  */
 export function prepareRegularStrengthenExecution(rawLedger, statData, opts = {}) {
   const {
@@ -1513,11 +1734,21 @@ export function prepareRegularStrengthenExecution(rawLedger, statData, opts = {}
     return { ok: false, ledger, reason: '请至少勾选 1 项其他气运作为献祭耗材' };
   }
 
-  const rateInfo = computeFodderSuccessRate(cleanFodders);
-  const roll = Math.floor(rng() * 10000) / 100; // 0.00 .. 99.99
-  const succeeded = roll < rateInfo.rate;
-
   const prevCore = snapshotLedgerCoreWithoutOps(ledger);
+  const preview = computeFodderPullPreview(cleanFodders, {
+    pity: ledger.furnacePity,
+    guaranteed: ledger.furnaceGuaranteed,
+  });
+
+  const roll = Math.floor(rng() * 10000) / 100; // 0.00 .. 99.99
+  const succeeded = preview.finalRate >= 100 || roll < preview.finalRate;
+
+  const nextPity = succeeded ? 0 : Math.min(FURNACE_BIG_PITY - 1, preview.projectedPity);
+  const nextGuaranteed = !succeeded && nextPity >= FURNACE_SMALL_PITY;
+  ledger.furnacePity = nextPity;
+  ledger.furnaceGuaranteed = nextGuaranteed;
+  ledger.furnaceStreakLoss = 0;
+
   const removedMap = {};
   for (const fName of cleanFodders) {
     removedMap[fName] = clonePlainSafe(qMap[fName]);
@@ -1537,7 +1768,6 @@ export function prepareRegularStrengthenExecution(rawLedger, statData, opts = {}
     const nextLv = targetInfo.level + 1;
     const truePair = getCanonicalTrueCounterpart(cleanTarget);
     if (truePair && nextLv >= MAX_TRUE_EVOLVE_STEP) {
-      // Evolve into authentic original-card `真·` fortune!
       evolvedToTrue = true;
       resultFortuneName = truePair.name;
       newLevel = MAX_TRUE_EVOLVE_STEP;
@@ -1548,18 +1778,17 @@ export function prepareRegularStrengthenExecution(rawLedger, statData, opts = {}
       delete ledger.fortuneEnhanceLevels[cleanTarget];
       delete ledger.fortuneBaseEffects[cleanTarget];
     } else {
-      // Pure numeric strengthening keeping original key name
-      newLevel = nextLv;
+      newLevel = Math.min(targetInfo.maxLevel, nextLv);
       const baseEff =
         ledger.fortuneBaseEffects[cleanTarget] ||
         lookupCanonical749Fortune(cleanTarget)?.desc ||
         stripEnhanceMarkersFromEffect(safeVal(beforeTargetObj?.效果));
       ledger.fortuneBaseEffects[cleanTarget] = baseEff;
-      ledger.fortuneEnhanceLevels[cleanTarget] = nextLv;
+      ledger.fortuneEnhanceLevels[cleanTarget] = newLevel;
 
       const updatedObj = {
         类型: String(safeVal(beforeTargetObj?.类型) || '被动'),
-        效果: buildEnhancedEffectText(cleanTarget, baseEff, nextLv),
+        效果: buildEnhancedEffectText(cleanTarget, baseEff, newLevel),
         使用状态: String(safeVal(beforeTargetObj?.使用状态) || '常驻'),
         压制状态: String(safeVal(beforeTargetObj?.压制状态) || '正常'),
       };
@@ -1568,11 +1797,25 @@ export function prepareRegularStrengthenExecution(rawLedger, statData, opts = {}
     }
   }
 
+  const rateDesc =
+    preview.pityTrigger === 'big'
+      ? `大保底 100% 必成`
+      : preview.pityTrigger === 'small'
+        ? `基础 ${preview.baseRate}% + 小保底 50% = ${preview.finalRate}%`
+        : `成算 ${preview.finalRate}%`;
+  const pityTail = succeeded
+    ? `保底水位已重置 0/${FURNACE_SMALL_PITY}`
+    : nextGuaranteed
+      ? `已入【太一定命】大保底蓄势 ${nextPity}/${FURNACE_BIG_PITY}（满 28 必成）`
+      : `当前保底水位 ${nextPity}/${FURNACE_SMALL_PITY}（满 14 小保底 +50%）`;
+
   const outcomeSummary = succeeded
     ? evolvedToTrue
-      ? `淬炼化真成功！「${cleanTarget}」晋升为原卡「${resultFortuneName}」（成功率 ${rateInfo.rate}%，消耗 ${cleanFodders.length} 项耗材）`
-      : `强化成功！「${cleanTarget}」升至 +${newLevel}（成功率 ${rateInfo.rate}%，消耗 ${cleanFodders.length} 项耗材）`
-    : `强化未成（掷骰 ${roll.toFixed(1)} ≥ ${rateInfo.rate}%），「${cleanTarget}」保持原状，已消耗 ${cleanFodders.length} 项耗材`;
+      ? `淬炼化真成功！「${cleanTarget}」晋升原卡「${resultFortuneName}」（${rateDesc} · 耗 ${cleanFodders.length} 枚祭品 / ${preview.totalPulls} 抽 · ${pityTail}）`
+      : `淬炼成功！「${cleanTarget}」升至 +${newLevel}（${rateDesc} · 耗 ${cleanFodders.length} 枚祭品 / ${preview.totalPulls} 抽 · ${pityTail}）`
+    : preview.pityTrigger === 'small'
+      ? `小保底劫雷走岔（${rateDesc}，掷骰 ${roll.toFixed(1)}）！「${cleanTarget}」保持原状，${pityTail}`
+      : `淬炼未成（${rateDesc}，掷骰 ${roll.toFixed(1)}），「${cleanTarget}」保持原状 · 耗 ${cleanFodders.length} 枚祭品 / ${preview.totalPulls} 抽 · ${pityTail}`;
 
   ledger.historyLog.push({
     ts: Date.now(),
@@ -1613,9 +1856,23 @@ export function prepareRegularStrengthenExecution(rawLedger, statData, opts = {}
     targetName: cleanTarget,
     resultFortuneName,
     newLevel,
-    rate: rateInfo.rate,
+    baseRate: preview.baseRate,
+    pityBonus: preview.pityBonus,
+    rate: preview.finalRate,
     roll,
+    pityTrigger: preview.pityTrigger,
+    pullsSpent: preview.totalPulls,
     consumedFodders: cleanFodders,
+    furnaceState: {
+      pity: nextPity,
+      smallPity: FURNACE_SMALL_PITY,
+      bigPity: FURNACE_BIG_PITY,
+      hardPity: FURNACE_SMALL_PITY,
+      smallPityBonus: FURNACE_SMALL_PITY_BONUS,
+      guaranteed: nextGuaranteed,
+      remainToSmallPity: Math.max(0, FURNACE_SMALL_PITY - nextPity),
+      remainToBigPity: Math.max(0, FURNACE_BIG_PITY - nextPity),
+    },
     summary: outcomeSummary,
     statMutator,
   };
@@ -1855,20 +2112,40 @@ export function buildFateSummaryView(rawLedger, statData, opts = {}) {
     });
   }
 
+  const secondedFortunes = ownedEntries
+    .filter(([, obj]) => isFortuneSecondedByZaohua(obj))
+    .map(([name]) => name);
+
   return {
     chatId: ledger.chatId,
     difficulty: ledger.difficulty,
     openingDifficulty: ledger.openingDifficulty,
     difficultyUpgraded: ledger.difficultyUpgraded,
     difficultyProfile: getDifficultyProfile(ledger.difficulty),
+    heroGenderKind: resolveHeroGenderKind(statData),
+    includeHeavyEro: Boolean(ledger.includeHeavyEro),
     realmInfo,
     nextRealmName,
     nextRealmDraws,
     highestClaimedRealmIndex: ledger.highestClaimedRealmIndex,
     availableBreakthroughDraws: ledger.availableBreakthroughDraws,
+    availableRerolls: ledger.availableRerolls,
     pendingTripleOffer: ledger.pendingTripleOffer || null,
-    eligibleBreakthroughCount: getEligibleBreakthroughPool(statData).length,
+    eligibleBreakthroughCount: getEligibleBreakthroughPool(statData, {
+      difficulty: ledger.difficulty,
+      includeHeavyEro: ledger.includeHeavyEro,
+    }).length,
     eligibleHeartSealCount: getEligibleHeartSealDrawPool(statData).length,
+    furnaceState: {
+      pity: ledger.furnacePity,
+      smallPity: FURNACE_SMALL_PITY,
+      bigPity: FURNACE_BIG_PITY,
+      hardPity: FURNACE_SMALL_PITY,
+      smallPityBonus: FURNACE_SMALL_PITY_BONUS,
+      guaranteed: ledger.furnacePity >= FURNACE_SMALL_PITY,
+      remainToSmallPity: Math.max(0, FURNACE_SMALL_PITY - ledger.furnacePity),
+      remainToBigPity: Math.max(0, FURNACE_BIG_PITY - ledger.furnacePity),
+    },
     regularTargets,
     heartSealTargets,
     pendingSeals,
@@ -1876,6 +2153,7 @@ export function buildFateSummaryView(rawLedger, statData, opts = {}) {
     usedSealsCount: (ledger.companionSeals || []).filter((s) => s.status === 'used').length,
     manualClaimCandidates,
     historyLog: (ledger.historyLog || []).slice(-12).reverse(),
+    secondedFortunes,
     pluginDrivingFortunes: opts.pluginDrivingFortunes instanceof Set
       ? Array.from(opts.pluginDrivingFortunes)
       : Array.isArray(opts.pluginDrivingFortunes)

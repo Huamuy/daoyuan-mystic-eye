@@ -33,13 +33,11 @@ export const HEART_SEAL_UNIVERSAL_INSIGHT_NAMES = new Set([
   '好感度显示',
   '弱点识破',
   '弱点看破',
-  '弱点暴露',
   '透视神眼',
   '心音共鸣',
   '阴阳眼',
   '重瞳者',
   '思想广播',
-  '采阴补阳',
 ]);
 
 export const HEART_SEAL_SPECIAL_POOL_NAMES = new Set([
@@ -47,12 +45,87 @@ export const HEART_SEAL_SPECIAL_POOL_NAMES = new Set([
   '鉴女无数',
   '双修帝皇',
   '阳精灌顶',
+  '弱点暴露',
+  '采阴补阳',
   '贞洁掠夺者',
   '欲望数据库',
   '媚骨天成',
   '完美炉鼎',
   '天生名器',
 ]);
+
+export const HEAVY_ERO_POOL_IDS = new Set(['heavy_general', 'heavy_female']);
+
+const HEAVY_GENERAL_FEMALE_NAMES = new Set([
+  '排泄管理',
+  '扩孔改造',
+  '肉便器转世',
+  '精血饲主',
+]);
+
+const HEAVY_GENERAL_NEUTRAL_NAMES = new Set([
+  '情丝傀儡',
+  '情感蒸发',
+  '痛苦共鸣',
+  '血肉迷宫',
+  '灵魂分割',
+  '众生相',
+  '活体乐园',
+]);
+
+const ERO_NEUTRAL_FEMALE_NAMES = new Set([
+  '扶她之身',
+  '双性支配',
+  '采阴补阳',
+  '百合乱入',
+  '欲望花园',
+  '淫纹画家',
+  '器官共享',
+  '感知共享',
+  '记忆编织者',
+]);
+
+const ERO_NEUTRAL_MALE_NAMES = new Set([
+  '变身伪娘',
+  '性别转换',
+  '雌堕射线',
+  '雌堕改造',
+  '反向采补',
+  '寄生性转',
+  '催眠常识',
+  '灵魂互换',
+]);
+
+export function resolveFortuneGenderScope(poolId, rawName) {
+  const name = String(rawName || '').trim();
+  if (poolId === 'ero_male') return 'male';
+  if (poolId === 'ero_female' || poolId === 'heavy_female') return 'female';
+  if (poolId === 'heavy_general') {
+    if (HEAVY_GENERAL_FEMALE_NAMES.has(name)) return 'female';
+    if (HEAVY_GENERAL_NEUTRAL_NAMES.has(name)) return 'all';
+    return 'male';
+  }
+  if (poolId === 'ero_neutral') {
+    if (ERO_NEUTRAL_FEMALE_NAMES.has(name)) return 'female';
+    if (ERO_NEUTRAL_MALE_NAMES.has(name)) return 'male';
+    return 'all';
+  }
+  return 'all';
+}
+
+export function isHeavyEroFortune(entry) {
+  if (!entry || typeof entry !== 'object') return false;
+  if (typeof entry.isHeavyEro === 'boolean') return entry.isHeavyEro;
+  return HEAVY_ERO_POOL_IDS.has(entry.poolId);
+}
+
+export function isFortuneCompatibleWithHeroGender(entry, heroGenderKind = 'unknown') {
+  if (!entry || typeof entry !== 'object') return true;
+  const scope = entry.genderScope || resolveFortuneGenderScope(entry.poolId, entry.name);
+  if (heroGenderKind === 'male') return scope !== 'female';
+  if (heroGenderKind === 'female') return scope !== 'male';
+  return true;
+}
 
 /**
  * Compact encoded rows: [poolCode, name, desc] — verbatim 749 entries from《道渊 v5.5.5》.
@@ -71,6 +144,8 @@ export const CANONICAL_749_FORTUNES = Object.freeze(
       name,
       desc,
       isTrue: /^真[·・]/.test(name),
+      genderScope: resolveFortuneGenderScope(poolId, name),
+      isHeavyEro: HEAVY_ERO_POOL_IDS.has(poolId),
     });
   })
 );

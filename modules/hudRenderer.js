@@ -19,8 +19,12 @@ import {
 import {
   CANONICAL_DIFFICULTIES,
   CANONICAL_MAJOR_REALMS,
+  FURNACE_BIG_PITY,
+  FURNACE_SMALL_PITY,
+  FURNACE_SMALL_PITY_BONUS,
   canUpgradeDifficulty,
-  computeFodderSuccessRate,
+  computeFodderPullPreview,
+  computeTripleTrueRate,
   getDifficultyProfile,
   isTrueFortuneName,
   parseMajorRealmInfo,
@@ -1205,6 +1209,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     subModalStack.push({
       id: modalId,
       widgetId: String(opts.widgetId || ''),
+      chatId: String(opts.chatId || ''),
       maskEl: mask,
       onClose: typeof opts.onClose === 'function' ? opts.onClose : null,
       stacked: isStacked,
@@ -1283,6 +1288,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     openSubModal({
       title: '✦ 天命造化台 · 天道命格枢机',
       widgetId: 'fate-progression',
+      chatId: String(readLatestFateState()?.chatId || ''),
       render: (bodyEl) => {
         // Guard form controls inside Fate Modal from leaking keystrokes to host ST shortcuts/chat
         const guardInputKeyEvent = (ev) => {
@@ -1300,7 +1306,19 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         bodyEl.addEventListener('keyup', guardInputKeyEvent);
         bodyEl.addEventListener('keypress', guardInputKeyEvent);
 
-        const renderContent = () => {
+        const renderContent = (renderOpts = {}) => {
+          const resetScroll = Boolean(renderOpts?.resetScroll);
+          const prevBodyScrollTop = resetScroll ? 0 : Number(bodyEl.scrollTop) || 0;
+          const prevTargetListScrollTop = resetScroll
+            ? 0
+            : Number(bodyEl.querySelector('.nyp-fate-col-target .nyp-fate-list')?.scrollTop) || 0;
+          const prevFodderListScrollTop = resetScroll
+            ? 0
+            : Number(bodyEl.querySelector('.nyp-fate-col-fodder .nyp-fate-list')?.scrollTop) || 0;
+          const prevListScrollTops = resetScroll
+            ? []
+            : Array.from(bodyEl.querySelectorAll('.nyp-fate-list')).map((el) => Number(el.scrollTop) || 0);
+
           const fate = readLatestFateState();
           if (!fate) {
             bodyEl.innerHTML =
@@ -1311,6 +1329,9 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           const diffProfile = fate.difficultyProfile || getDifficultyProfile(fate.difficulty);
           const pluginDrivingSet = new Set(
             Array.isArray(fate.pluginDrivingFortunes) ? fate.pluginDrivingFortunes : []
+          );
+          const secondedSet = new Set(
+            Array.isArray(fate.secondedFortunes) ? fate.secondedFortunes : []
           );
           const regularTargets = Array.isArray(fate.regularTargets) ? fate.regularTargets : [];
           const heartSealTargets = Array.isArray(fate.heartSealTargets) ? fate.heartSealTargets : [];
@@ -1364,12 +1385,14 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             const canUp = canUpgradeDifficulty(curDiffKey, tier);
             const isPassed = !isCur && !canUp;
             const tierProf = getDifficultyProfile(tier);
-            const ratePct = Math.round((tierProf.trueRate || 0.12) * 100);
+            const tierRate = Number.isFinite(tierProf.trueRate) ? tierProf.trueRate : 0.04;
+            const ratePct = Math.round(tierRate * 100);
+            const isZeroTrue = tierRate <= 0;
             const meta = DIFF_STELE_META[tier] || DIFF_STELE_META.普通;
             const sealTxt = isPassed ? meta.sealLocked : meta.sealActive;
             const steleSealCls = isPassed ? 'is-muted' : meta.sealCls;
             const titleTxt = isCur
-              ? `当前天道难度：${tier}（真气运出率 ${ratePct}%）`
+              ? `当前天道难度：${tier}（${isZeroTrue ? '禁抽先天真命 0%' : `直抽真命 ${ratePct}%`}）`
               : canUp
                 ? `点击立誓单向升阶至「${tier}」（不可回退）`
                 : '天道难度仅可单向调高，不可回退';
@@ -1381,7 +1404,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                 <div class="nyp-fate-stele-body">
                   <div class="nyp-fate-stele-top">
                     <span class="nyp-fate-stele-name">${escapeHtml(meta.deskTitle)}</span>
-                    <span class="nyp-fate-jewel-pill${tier === '困难' ? ' is-crimson' : isCur ? ' is-gold' : ' is-jade'}">真气运 ${ratePct}%${isCur ? ' · 当前' : ''}</span>
+                    <span class="nyp-fate-jewel-pill${tier === '困难' ? ' is-crimson' : isCur ? ' is-gold' : ' is-jade'}">${isZeroTrue ? '禁真 0%' : `真命 ${ratePct}%`}${isCur ? ' · 当前' : ''}</span>
                   </div>
                   <div class="nyp-fate-stele-foot">
                     <span class="nyp-fate-stele-lore">${escapeHtml(meta.lore)}${isPassed ? ' · 已越过不可逆' : ''}</span>
@@ -1391,7 +1414,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
               </div>
               <div class="nyp-fate-stele-mob">
                 <span class="nyp-fate-stele-m-name">${escapeHtml(tier)}</span>
-                <span class="nyp-fate-stele-m-rate">真命${ratePct}%</span>
+                <span class="nyp-fate-stele-m-rate">${isZeroTrue ? '禁真0%' : `真命${ratePct}%`}</span>
                 <span class="nyp-fate-stele-m-state ${mobStateCls}">${escapeHtml(mobStateText)}</span>
               </div>
             </div>`;
@@ -1400,9 +1423,14 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           const diffConfirmHtml = pendingDiffUpgrade
             ? (() => {
                 const nextProf = getDifficultyProfile(pendingDiffUpgrade);
+                const nextRate = Number.isFinite(nextProf.trueRate) ? nextProf.trueRate : 0.04;
+                const nextRateDesc =
+                  nextRate <= 0
+                    ? '0%（破境禁绝先天真命，唯凭乾坤炉淬炼化真）'
+                    : `直抽 ${Math.round(nextRate * 100)}% / 三选一 ${(computeTripleTrueRate(nextRate) * 100).toFixed(1)}%`;
                 return `<div class="nyp-fate-confirm-box">
                   <div class="nyp-fate-confirm-title">✦ 确认立誓将此世天道拔高至「${escapeHtml(pendingDiffUpgrade)}」？</div>
-                  <div class="nyp-fate-item-sub">天律一经升阶<strong>永不可逆</strong>：主对话将自动按原卡世界书注入「${escapeHtml(pendingDiffUpgrade)}」法则，破境真气运出率调整为 <strong>${Math.round(nextProf.trueRate * 100)}%</strong>。</div>
+                  <div class="nyp-fate-item-sub">天律一经升阶<strong>永不可逆</strong>：主对话将自动按原卡世界书注入「${escapeHtml(pendingDiffUpgrade)}」法则，破境真命出率调整为 <strong>${escapeHtml(nextRateDesc)}</strong>。</div>
                   <div class="nyp-fate-confirm-ops">
                     <button type="button" class="nyp-fate-btn is-oct-compact" data-fate-act="confirm-diff" data-diff-target="${escapeHtml(pendingDiffUpgrade)}"${busyAction ? ' disabled' : ''}>立誓升阶</button>
                     <button type="button" class="nyp-fate-btn" data-fate-act="cancel-diff">暂缓立誓</button>
@@ -1453,12 +1481,21 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             }).join('');
 
             const choices = Array.isArray(fate.pendingTripleOffer) ? fate.pendingTripleOffer : [];
+            const rerollsLeft = Math.max(0, Number(fate.availableRerolls) || 0);
+            const directRate = Number.isFinite(diffProfile.trueRate) ? diffProfile.trueRate : 0.04;
+            const triplePctTxt = (computeTripleTrueRate(directRate) * 100).toFixed(1);
+            const genderLabel =
+              fate.heroGenderKind === 'male'
+                ? '男主净池'
+                : fate.heroGenderKind === 'female'
+                  ? '女主净池'
+                  : '待辨性别';
             const tripleHtml =
               choices.length > 0
                 ? `<div class="nyp-fate-card nyp-fate-triple-panel">
                     <div class="nyp-fate-card-head">
-                      <span class="nyp-fate-card-title">✦ 三生命牒 · 请择一纳为本命（确认后消耗 1 次）</span>
-                      <span class="nyp-fate-jewel-pill is-gold">三选一待定</span>
+                      <span class="nyp-fate-card-title">✦ 三生命牒 · 请择一纳命（确认耗 1 次）</span>
+                      <button type="button" class="nyp-fate-reroll-btn" data-fate-act="reroll-triple"${busyAction || rerollsLeft <= 0 ? ' disabled' : ''} title="消耗 1 次逆天改命重新卜筮三选一（每破一大境额外 +1 次）">↻ 逆天改命（余 ${rerollsLeft}）</button>
                     </div>
                     <div class="nyp-fate-choice-grid">
                       ${choices
@@ -1499,22 +1536,38 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                   <span class="nyp-fate-stat-dot">·</span>
                   <span>下境「${escapeHtml(fate.nextRealmName || '超脱')}」：<strong>+${fate.nextRealmDraws || 0} 次</strong></span>
                   <span class="nyp-fate-stat-dot">·</span>
-                  <span>真命出率：<strong>${Math.round((diffProfile.trueRate || 0.12) * 100)}%</strong></span>
+                  <span>${directRate <= 0 ? '真命：<strong>禁真 0%</strong>' : `真命：<strong>${Math.round(directRate * 100)}%</strong>（三选一 ${triplePctTxt}%）`}</span>
                   <span class="nyp-fate-stat-dot">·</span>
-                  <span>常规池余：<strong>${fate.eligibleBreakthroughCount || 0}</strong></span>
+                  <span>${escapeHtml(genderLabel)}余：<strong>${fate.eligibleBreakthroughCount || 0}</strong></span>
+                </div>
+                <div class="nyp-fate-pool-opts-row">
+                  <button type="button" class="nyp-fate-heavy-toggle${fate.includeHeavyEro ? ' is-on' : ''}" data-fate-act="toggle-heavy-ero" aria-pressed="${fate.includeHeavyEro ? 'true' : 'false'}"${busyAction ? ' disabled' : ''} title="默认关闭，开启后按主角性别纳入重口合欢气运池（不影响当前已锁定命牒）">
+                    <span class="nyp-fate-toggle-dot" aria-hidden="true"></span>
+                    <span>重口合欢池：${fate.includeHeavyEro ? '开' : '关（默认）'}</span>
+                  </button>
+                  <span class="nyp-fate-reroll-meta">改命符余 <strong>${rerollsLeft}</strong> 次</span>
                 </div>
                 <div class="nyp-fate-draw-btns">
                   <button type="button" class="nyp-fate-btn is-oct-compact" data-fate-act="draw-single"${busyAction || fate.availableBreakthroughDraws <= 0 ? ' disabled' : ''}>✦ 叩问天命 · 直抽壹次</button>
-                  <button type="button" class="nyp-fate-btn is-oct-compact is-alt" data-fate-act="draw-triple"${busyAction || fate.availableBreakthroughDraws <= 0 ? ' disabled' : ''}>◈ 三生卜筮 · 择一纳命</button>
+                  <button type="button" class="nyp-fate-btn is-oct-compact is-alt" data-fate-act="draw-triple"${busyAction || fate.availableBreakthroughDraws <= 0 || choices.length > 0 ? ' disabled' : ''}>${choices.length > 0 ? '◈ 三生命牒待择（见下方）' : '◈ 三生卜筮 · 择一纳命'}</button>
                 </div>
               </div>
               ${silentZeroDrawHintHtml}
             </div>${tripleHtml}`;
           } else if (activeTab === 'strengthen') {
-            const fodderRateInfo = computeFodderSuccessRate(Array.from(selectedFodders));
+            const furnace = fate.furnaceState || {
+              pity: 0,
+              smallPity: FURNACE_SMALL_PITY,
+              bigPity: FURNACE_BIG_PITY,
+              smallPityBonus: FURNACE_SMALL_PITY_BONUS,
+              guaranteed: false,
+              remainToSmallPity: FURNACE_SMALL_PITY,
+              remainToBigPity: FURNACE_BIG_PITY,
+            };
+            const pullPreview = computeFodderPullPreview(Array.from(selectedFodders), furnace);
             const activeTargetObj = regularTargets.find((t) => t.name === selectedTargetName) || null;
-            const selectedPluginFodders = Array.from(selectedFodders).filter((n) =>
-              pluginDrivingSet.has(n)
+            const selectedProtectedFodders = Array.from(selectedFodders).filter(
+              (n) => pluginDrivingSet.has(n) || secondedSet.has(n)
             );
             const fodderCandidates = regularTargets.filter((t) => t.name !== selectedTargetName);
 
@@ -1576,15 +1629,17 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                       const checked = selectedFodders.has(f.name);
                       const isTrue = isTrueFortuneName(f.name);
                       const isPluginCore = pluginDrivingSet.has(f.name);
-                      return `<button type="button" class="nyp-fate-fodder-item${checked ? ' is-selected' : ''}${isPluginCore ? ' is-plugin-locked' : ''}" data-fate-fodder="${escapeHtml(f.name)}">
+                      const isSeconded = Boolean(f.isSeconded) || secondedSet.has(f.name);
+                      return `<button type="button" class="nyp-fate-fodder-item${checked ? ' is-selected' : ''}${isPluginCore || isSeconded ? ' is-plugin-locked' : ''}" data-fate-fodder="${escapeHtml(f.name)}">
                         <div class="nyp-fate-fodder-row">
                           <span class="nyp-fate-fodder-left">
                             <span class="nyp-fate-chk${checked ? ' is-checked' : ''}" aria-hidden="true"></span>
                             <span class="nyp-fate-fodder-name">${escapeHtml(f.name)}</span>
                           </span>
                           <span class="nyp-fate-fodder-right">
+                            ${isSeconded ? '<span class="nyp-fate-core-lock" title="此气运正在《寸阴灵阙》阵眼借调供能，献祭前将二次确认">🔒借调</span>' : ''}
                             ${isPluginCore ? '<span class="nyp-fate-core-lock" title="此词条驱动魔眼核心视界仪或独立面板，献祭前将二次确认">🔒核心</span>' : ''}
-                            <span class="nyp-fate-jewel-pill ${isTrue ? 'is-violet' : 'is-jade'}">${isTrue ? '真命 +15%' : '凡命 +5%'}</span>
+                            <span class="nyp-fate-jewel-pill ${isTrue ? 'is-violet' : 'is-jade'}" title="${isTrue ? '基础成算 +15%，推进 3 抽保底水位' : '基础成算 +5%，推进 1 抽保底水位'}">${isTrue ? '真命 +15%' : '凡命 +5%'}</span>
                           </span>
                         </div>
                       </button>`;
@@ -1626,15 +1681,56 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                 .join('')}</div>`;
             })();
 
-            const clampedRate = Math.max(0, Math.min(100, Number(fodderRateInfo.rate || 0)));
+            const smallPity = furnace.smallPity || FURNACE_SMALL_PITY;
+            const bigPity = furnace.bigPity || FURNACE_BIG_PITY;
+            const curPity = Math.max(0, Math.min(bigPity - 1, Number(furnace.pity) || 0));
+            const inBigPhase = curPity >= smallPity || Boolean(furnace.guaranteed);
+            const phaseCap = inBigPhase ? bigPity : smallPity;
+            const hasSelection = pullPreview.totalCount > 0;
+            const dialPct = hasSelection
+              ? Math.max(0, Math.min(100, pullPreview.finalRate))
+              : Math.max(0, Math.min(100, Math.round((curPity / phaseCap) * 100)));
+            const isSmallTriggered = pullPreview.pityTrigger === 'small';
+            const isBigTriggered = pullPreview.pityTrigger === 'big';
+            const dialMainTxt = hasSelection ? `${pullPreview.finalRate}%` : `${curPity}/${phaseCap}`;
+            const dialSubTxt = isBigTriggered
+              ? '大保底·必成'
+              : isSmallTriggered
+                ? '小保底+50%'
+                : hasSelection
+                  ? `水位 ${curPity}→${pullPreview.cappedProjectedPity}/${phaseCap}`
+                  : inBigPhase
+                    ? '太一定命·大保底'
+                    : '小保底蓄势';
+            const headerPillTxt = inBigPhase
+              ? `大保底 ${curPity}/${bigPity}`
+              : `小保底 ${curPity}/${smallPity}`;
+            const pityDetailTxt = isBigTriggered
+              ? `触发 ${bigPity} 抽大保底 · 100% 必成`
+              : isSmallTriggered
+                ? `基础 ${pullPreview.baseRate}% + 小保底 ${FURNACE_SMALL_PITY_BONUS}% = ${pullPreview.finalRate}%`
+                : hasSelection
+                  ? `基础 ${pullPreview.baseRate}% · 水位 ${curPity}→${pullPreview.projectedPity}/${phaseCap}`
+                  : inBigPhase
+                    ? `已入大保底蓄势，距 ${bigPity} 抽必成还差 ${Math.max(0, bigPity - curPity)} 抽`
+                    : `距 ${smallPity} 抽小保底（额外 +50%）还差 ${Math.max(0, smallPity - curPity)} 抽`;
+            const overflowWarnTxt =
+              pullPreview.overflowRate > 0
+                ? `⚠ 成算已溢出 +${pullPreview.overflowRate}%（可取消多余祭品免致浪费）`
+                : '凡命 +5%(1抽) · 真命 +15%(3抽) · 14抽小保底+50% · 28抽大保底必成';
+            const ctaSuffix = isBigTriggered
+              ? '（大保底）'
+              : isSmallTriggered
+                ? '（小保底）'
+                : '';
 
             const pluginConfirmHtml =
-              pendingPluginFodderConfirm && selectedPluginFodders.length > 0
+              pendingPluginFodderConfirm && selectedProtectedFodders.length > 0
                 ? `<div class="nyp-fate-confirm-box is-danger">
-                    <div class="nyp-fate-confirm-title">⚠ 即将献祭核心视界驱动气运</div>
-                    <div class="nyp-fate-item-sub">已选祭品包含：<strong>${escapeHtml(selectedPluginFodders.join('、'))}</strong>。无论本次祭炼成败，上述祭品均会永久焚毁，可能关闭对应的视界仪或独立面板。</div>
+                    <div class="nyp-fate-confirm-title">⚠ 即将献祭核心视界或阵眼借调气运</div>
+                    <div class="nyp-fate-item-sub">已选祭品包含受保护词条：<strong>${escapeHtml(selectedProtectedFodders.join('、'))}</strong>。无论本次淬炼成败，上述祭品均会永久焚毁，可能影响视界仪或《寸阴灵阙》阵眼供能。</div>
                     <div class="nyp-fate-confirm-ops">
-                      <button type="button" class="nyp-fate-btn is-danger" data-fate-act="confirm-strengthen"${busyAction ? ' disabled' : ''}>确认永久献祭并启炉</button>
+                      <button type="button" class="nyp-fate-btn is-danger" data-fate-act="confirm-strengthen"${busyAction ? ' disabled' : ''}>确认献祭并启炉</button>
                       <button type="button" class="nyp-fate-btn" data-fate-act="cancel-strengthen">取消献祭</button>
                     </div>
                   </div>`
@@ -1648,7 +1744,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                 </button>
                 <button type="button" class="nyp-fate-seg-btn${mobileFurnacePane === 'fodder' ? ' is-active' : ''}" data-fate-furnace-seg="fodder" role="tab" aria-selected="${mobileFurnacePane === 'fodder' ? 'true' : 'false'}">
                   <span class="nyp-fate-seg-title">2. 投祭品</span>
-                  <span class="nyp-fate-seg-sub">已选${fodderRateInfo.totalCount}枚 +${clampedRate}%</span>
+                  <span class="nyp-fate-seg-sub">已选${pullPreview.totalCount}枚 · ${pullPreview.finalRate}%</span>
                 </button>
               </div>
 
@@ -1662,37 +1758,38 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
               <div class="nyp-fate-card nyp-fate-col-core">
                 <div class="nyp-fate-card-head is-core-head">
-                  <span class="nyp-fate-card-title">乾坤祭炼枢</span>
-                  <span class="nyp-fate-jewel-pill is-jade">${activeTargetObj ? escapeHtml(activeTargetObj.name) : '待择本命'}</span>
+                  <span class="nyp-fate-card-title">乾坤祭炼枢 · 14/28保底</span>
+                  <span class="nyp-fate-jewel-pill ${inBigPhase || isBigTriggered ? 'is-gold' : isSmallTriggered ? 'is-gold' : 'is-jade'}">${escapeHtml(headerPillTxt)}</span>
                 </div>
                 <div class="nyp-fate-core-top">
-                  <div class="nyp-fate-bagua-dial" role="img" aria-label="先天八卦祭炼成算 ${clampedRate}%">
+                  <div class="nyp-fate-bagua-dial${inBigPhase || isBigTriggered ? ' is-guaranteed' : isSmallTriggered ? ' is-boiling' : ''}" role="img" aria-label="祭炼成算 ${dialMainTxt} ${dialSubTxt}">
                     <svg class="nyp-fate-bagua-svg" viewBox="0 0 120 120" aria-hidden="true">
                       <circle class="nyp-fate-bagua-track" cx="60" cy="60" r="35" pathLength="100" />
-                      <circle class="nyp-fate-bagua-arc" cx="60" cy="60" r="35" pathLength="100" stroke-dasharray="${clampedRate} 100" />
+                      <circle class="nyp-fate-bagua-arc" cx="60" cy="60" r="35" pathLength="100" stroke-dasharray="${dialPct} 100" />
                     </svg>
                     <div class="nyp-fate-bagua-readout">
-                      <span class="nyp-fate-bagua-pct">${clampedRate}%</span>
-                      <span class="nyp-fate-bagua-lbl">祭炼成算</span>
+                      <span class="nyp-fate-bagua-pct">${escapeHtml(dialMainTxt)}</span>
+                      <span class="nyp-fate-bagua-lbl">${escapeHtml(dialSubTxt)}</span>
                     </div>
                   </div>
                   <div class="nyp-fate-core-meta">
                     ${pathTrackHtml}
                     <div class="nyp-fate-preview-box">
                       <div class="nyp-fate-preview-line">蜕变：<strong>${escapeHtml(activeTargetObj?.nextPreviewLabel || '择取凡品本命查看')}</strong></div>
-                      <div class="nyp-fate-preview-sub">已投祭品 <strong>${fodderRateInfo.totalCount}</strong> 枚（凡命×${fodderRateInfo.normalCount} · 真命×${fodderRateInfo.trueCount}）</div>
+                      <div class="nyp-fate-preview-sub">已选 <strong>${pullPreview.totalCount}</strong> 枚（凡×${pullPreview.normalCount} · 真×${pullPreview.trueCount}，+${pullPreview.totalPulls}抽） · <strong>${escapeHtml(pityDetailTxt)}</strong></div>
+                      <div class="nyp-fate-preview-hint">${escapeHtml(overflowWarnTxt)}</div>
                     </div>
                   </div>
                 </div>
                 <div class="nyp-fate-core-cta-wrap">
-                  <button type="button" class="nyp-fate-btn is-oct-wide" data-fate-act="run-strengthen"${busyAction || !selectedTargetName || fodderRateInfo.totalCount === 0 ? ' disabled' : ''}>✦ 启炉祭炼 · ${clampedRate}%</button>
+                  <button type="button" class="nyp-fate-btn is-oct-wide" data-fate-act="run-strengthen"${busyAction || !selectedTargetName || pullPreview.totalCount === 0 ? ' disabled' : ''}>✦ 启炉淬命 · ${pullPreview.finalRate}%${escapeHtml(ctaSuffix)}</button>
                 </div>
               </div>
 
               <div class="nyp-fate-card nyp-fate-col-fodder">
                 <div class="nyp-fate-card-head">
                   <span class="nyp-fate-card-title">贰 · 投祭品 · 成败皆焚</span>
-                  <span class="nyp-fate-jewel-pill is-jade">凡+5% · 真+15%</span>
+                  <span class="nyp-fate-jewel-pill is-jade">凡+5%(1抽) · 真+15%(3抽)</span>
                 </div>
                 <div class="nyp-fate-list">${fodderListHtml}</div>
               </div>
@@ -1844,6 +1941,34 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             ${tabPanelHtml}
           </div>`;
 
+          const restoreScrollPositions = () => {
+            if (resetScroll) {
+              bodyEl.scrollTop = 0;
+              return;
+            }
+            const nextTargetList = bodyEl.querySelector('.nyp-fate-col-target .nyp-fate-list');
+            const nextFodderList = bodyEl.querySelector('.nyp-fate-col-fodder .nyp-fate-list');
+            if (nextTargetList && prevTargetListScrollTop > 0) {
+              nextTargetList.scrollTop = prevTargetListScrollTop;
+            }
+            if (nextFodderList && prevFodderListScrollTop > 0) {
+              nextFodderList.scrollTop = prevFodderListScrollTop;
+            }
+            if (!nextTargetList && !nextFodderList && prevListScrollTops.length > 0) {
+              const lists = bodyEl.querySelectorAll('.nyp-fate-list');
+              lists.forEach((el, idx) => {
+                if (prevListScrollTops[idx] > 0) el.scrollTop = prevListScrollTops[idx];
+              });
+            }
+            if (prevBodyScrollTop > 0) {
+              bodyEl.scrollTop = prevBodyScrollTop;
+            }
+          };
+          restoreScrollPositions();
+          if (!resetScroll && typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(restoreScrollPositions);
+          }
+
           // Auto-center current major realm inside internal scroll container smoothly (never scrollIntoView!)
           if (activeTab === 'draw') {
             const centerRealmRail = () => {
@@ -1888,7 +2013,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           if (tabAttr) {
             activeTab = tabAttr;
             pendingPluginFodderConfirm = false;
-            renderContent();
+            renderContent({ resetScroll: true });
             return;
           }
 
@@ -1967,10 +2092,33 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             renderContent();
             return;
           }
-          if (act === 'draw-triple') {
-            const res = hostAdapter.generateBreakthroughTriple?.();
+          if (act === 'toggle-heavy-ero') {
+            const curFate = readLatestFateState();
+            const nextVal = !Boolean(curFate?.includeHeavyEro);
+            const res = hostAdapter.setHeavyEroEnabled?.(nextVal);
             resultBanner = res?.ok
-              ? { tone: 'ok', text: '天机已化三象，请任选其一纳为本命（择取后消耗 1 次破境抽取）。' }
+              ? {
+                  tone: 'ok',
+                  text: nextVal
+                    ? '已开启重口合欢池（已按主角性别净化，后续卜筮与直抽生效）。'
+                    : '已关闭重口合欢池（后续卜筮与直抽不再出现重口合欢词条）。',
+                }
+              : { tone: 'error', text: res?.reason || '切换重口合欢池失败' };
+            renderContent();
+            return;
+          }
+          if (act === 'draw-triple' || act === 'reroll-triple') {
+            const forceReroll = act === 'reroll-triple';
+            const res = hostAdapter.generateBreakthroughTriple?.({ forceReroll });
+            resultBanner = res?.ok
+              ? {
+                  tone: 'ok',
+                  text: res.rerolled
+                    ? `↻ 逆天改命已成，三生命牒已重演（余 ${res.fateState?.availableRerolls ?? 0} 次改命）。`
+                    : res.reusedPending
+                      ? '当前三生命牒已锁定，请择一纳命或点击「逆天改命」重演。'
+                      : '天机已化三象，请任选其一纳为本命（确认后消耗 1 次破境抽取）。',
+                }
               : { tone: 'error', text: res?.reason || '生成三生卜筮失败' };
             renderContent();
             return;
@@ -2001,10 +2149,13 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           }
           if (act === 'run-strengthen' || act === 'confirm-strengthen') {
             const curFate = readLatestFateState();
-            const pluginSet = new Set(curFate?.pluginDrivingFortunes || []);
+            const protectedSet = new Set([
+              ...(curFate?.pluginDrivingFortunes || []),
+              ...(curFate?.secondedFortunes || []),
+            ]);
             const fodderArr = Array.from(selectedFodders);
-            const hasPluginFodder = fodderArr.some((n) => pluginSet.has(n));
-            if (act === 'run-strengthen' && hasPluginFodder && !pendingPluginFodderConfirm) {
+            const hasProtectedFodder = fodderArr.some((n) => protectedSet.has(n));
+            if (act === 'run-strengthen' && hasProtectedFodder && !pendingPluginFodderConfirm) {
               pendingPluginFodderConfirm = true;
               renderContent();
               return;
@@ -5549,10 +5700,24 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     // Snapshot L2 & scroll state before rebuilding ShadowRoot (Constraint #3)
     snapshotScrollAndOpenState();
     const preservedFateModals = [];
-    if (refreshOpts?.preserveFateModal && subModalStack.length > 0) {
+    if (refreshOpts?.closeFateModal !== true && activeOnDaoyuan && subModalStack.length > 0) {
+      const currentFateChatId = String(
+        snap?.fateState?.chatId || hostAdapter.getFateState?.()?.chatId || ''
+      );
       for (let i = subModalStack.length - 1; i >= 0; i -= 1) {
-        if (subModalStack[i]?.widgetId === 'fate-progression') {
+        const entry = subModalStack[i];
+        const sameChat =
+          !entry?.chatId || !currentFateChatId || entry.chatId === currentFateChatId;
+        if (entry?.widgetId === 'fate-progression' && sameChat) {
           const [detached] = subModalStack.splice(i, 1);
+          const mBody = detached?.maskEl?.querySelector?.('.nyp-widget-submodal-body');
+          detached._savedScroll = mBody
+            ? {
+                bodyTop: Number(mBody.scrollTop) || 0,
+                targetTop: Number(mBody.querySelector('.nyp-fate-col-target .nyp-fate-list')?.scrollTop) || 0,
+                fodderTop: Number(mBody.querySelector('.nyp-fate-col-fodder .nyp-fate-list')?.scrollTop) || 0,
+              }
+            : null;
           try { detached.maskEl?.remove?.(); } catch {}
           preservedFateModals.unshift(detached);
         }
@@ -6578,6 +6743,17 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           item.maskEl.classList.toggle('is-mobile-mode', isMobile);
           item.maskEl.classList.toggle('is-desktop-mode', !isMobile);
           nextScrollHost.appendChild(item.maskEl);
+          if (item._savedScroll) {
+            const mBody = item.maskEl.querySelector?.('.nyp-widget-submodal-body');
+            if (mBody) {
+              const tList = mBody.querySelector('.nyp-fate-col-target .nyp-fate-list');
+              const fList = mBody.querySelector('.nyp-fate-col-fodder .nyp-fate-list');
+              if (tList && item._savedScroll.targetTop > 0) tList.scrollTop = item._savedScroll.targetTop;
+              if (fList && item._savedScroll.fodderTop > 0) fList.scrollTop = item._savedScroll.fodderTop;
+              if (item._savedScroll.bodyTop > 0) mBody.scrollTop = item._savedScroll.bodyTop;
+            }
+            delete item._savedScroll;
+          }
           subModalStack.push(item);
         }
         ensureSubModalEscListener();

@@ -3099,14 +3099,16 @@ export function buildNypShadowCss(themeKey, opts = {}) {
     display: flex;
     align-items: center;
     justify-content: center;
-    flex-wrap: nowrap;
-    overflow: hidden;
-    gap: 3px;
+    flex-wrap: wrap;
+    row-gap: 4px;
+    column-gap: 3px;
     padding: 5px 6px;
     border-radius: 6px;
     background: rgba(5, 13, 12, 0.78);
     border: 1px solid rgba(${accentGoldRgb}, 0.2);
     min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
   }
   .nyp-fate-path-node {
     flex-shrink: 0;
@@ -3158,6 +3160,77 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   }
   .nyp-fate-preview-line strong {
     color: ${palette.accentFav};
+  }
+  .nyp-fate-bagua-dial.is-boiling .nyp-fate-bagua-arc {
+    stroke: #F5B841;
+  }
+  .nyp-fate-bagua-dial.is-guaranteed .nyp-fate-bagua-arc {
+    stroke: ${palette.accentFav};
+  }
+  .nyp-fate-bagua-dial.is-guaranteed .nyp-fate-bagua-lbl {
+    color: ${palette.goldText};
+    font-weight: 700;
+  }
+  .nyp-fate-preview-hint {
+    font-size: 11.5px;
+    color: #93B1AA;
+  }
+  .nyp-fate-pool-opts-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+  .nyp-fate-heavy-toggle,
+  .nyp-fate-reroll-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 1px solid rgba(${accentGoldRgb}, 0.34);
+    background: rgba(8, 19, 18, 0.85);
+    color: #BFD3CE;
+    font-size: 12px;
+    line-height: 1.3;
+    cursor: pointer;
+    box-sizing: border-box;
+    max-width: 100%;
+  }
+  .nyp-fate-heavy-toggle.is-on {
+    border-color: rgba(214, 92, 114, 0.65);
+    color: #F4C4CE;
+    background: rgba(68, 18, 30, 0.52);
+  }
+  .nyp-fate-toggle-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #6D8580;
+    flex-shrink: 0;
+  }
+  .nyp-fate-heavy-toggle.is-on .nyp-fate-toggle-dot {
+    background: #F0738A;
+  }
+  .nyp-fate-reroll-btn {
+    color: ${palette.goldText};
+    border-color: rgba(${accentGoldRgb}, 0.52);
+  }
+  .nyp-fate-reroll-btn:disabled,
+  .nyp-fate-heavy-toggle:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .nyp-fate-reroll-meta {
+    font-size: 12px;
+    color: #A7C0BA;
+  }
+  .nyp-fate-reroll-meta strong {
+    color: ${palette.goldText};
   }
   .nyp-fate-preview-sub strong {
     color: ${palette.goldText};
