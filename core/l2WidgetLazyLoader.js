@@ -1096,6 +1096,10 @@ export async function waitForInFlightLazyWidgets(timeoutMs = 2500) {
   return { awaited: count, timedOut };
 }
 
+export function isLazyWidgetLoaded(status) {
+  return ['loaded-local', 'loaded-cloud', 'loaded'].includes(status?.state);
+}
+
 /**
  * Returns formatted status summaries for every manifest widget (used by ⚙ 枢机 & settings.html).
  * @param {any[]} manifestEntries
@@ -1107,7 +1111,8 @@ export function getLazyWidgetStatusList(manifestEntries = []) {
     .map((entry) => {
       const reg = getL2Widget(entry.id);
       const st = widgetRuntimeStatus.get(entry.id);
-      const isLoading = inFlightWidgetLoads.has(entry.id) || st?.state === 'loading';
+      // Status listeners run before the in-flight promise is removed in finally.
+      const isLoading = st ? st.state === 'loading' : inFlightWidgetLoads.has(entry.id);
       let state = 'dormant';
       let label = '休眠省流';
       let error = '';
@@ -1141,6 +1146,7 @@ export function getLazyWidgetStatusList(manifestEntries = []) {
         label,
         error,
         source,
+        matchFortunes: entry.matchFortunes,
         bundledLocal: entry.bundledLocal,
         isRegistered: Boolean(reg),
       };

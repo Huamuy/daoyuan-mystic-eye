@@ -1217,6 +1217,7 @@ export function createStHostAdapter(opts = {}) {
   let focusedSystemFortune = '';
   let mvuExtraAnalysisLock = false;
   let hostStreaming = false;
+  let drawInProgress = false;
   let reprocessingVariables = false;
   let reconcilingL2Widgets = false;
   let selfMutatingMvuDepth = 0;
@@ -1690,6 +1691,7 @@ export function createStHostAdapter(opts = {}) {
   }
 
   function upgradeDifficulty(targetDifficulty) {
+    if (drawInProgress) return { ok: false, reason: '破境抽取正在结算，请稍候' };
     const ctx = getStContext();
     const snap = getSnapshot();
     if (!snap.activeOnDaoyuan) {
@@ -1730,6 +1732,7 @@ export function createStHostAdapter(opts = {}) {
   }
 
   function generateBreakthroughTriple(opts = {}) {
+    if (drawInProgress) return { ok: false, reason: '破境抽取正在结算，请稍候' };
     const ctx = getStContext();
     const snap = getSnapshot();
     if (!snap.activeOnDaoyuan) {
@@ -1756,6 +1759,16 @@ export function createStHostAdapter(opts = {}) {
   }
 
   async function executeBreakthroughDraw(opts = {}) {
+    if (drawInProgress) return { ok: false, reason: '破境抽取正在结算，请稍候' };
+    drawInProgress = true;
+    try {
+      return await settleBreakthroughDraw(opts);
+    } finally {
+      drawInProgress = false;
+    }
+  }
+
+  async function settleBreakthroughDraw(opts) {
     const ctx = getStContext();
     const snap = getSnapshot();
     if (!snap.activeOnDaoyuan) {
@@ -1798,9 +1811,18 @@ export function createStHostAdapter(opts = {}) {
     }
     const ledger = syncAndPersistFateLedger(ctx, snap.statData, snap.sidecarData);
     const floorKey = getCurrentFloorOpsKey(ctx);
+    const protectedNames = new Set([
+      ...(snap.fateState?.pluginDrivingFortunes || []),
+      ...(snap.fateState?.secondedFortunes || []),
+    ]);
+    const confirmed = new Set(Array.isArray(opts?.confirmedProtectedFodders) ? opts.confirmedProtectedFodders : []);
+    const fodderNames = Array.isArray(opts?.fodderNames) ? opts.fodderNames.map((name) => String(name).trim()) : [];
+    if (fodderNames.some((name) => protectedNames.has(name) && !confirmed.has(name))) {
+      return { ok: false, reason: '请先明确确认献祭受保护的气运' };
+    }
     const prep = prepareRegularStrengthenExecution(ledger, snap.statData, {
       targetName: opts?.targetName || '',
-      fodderNames: Array.isArray(opts?.fodderNames) ? opts.fodderNames : [],
+      fodderNames,
       floorKey,
       rng: typeof opts?.rng === 'function' ? opts.rng : Math.random,
     });

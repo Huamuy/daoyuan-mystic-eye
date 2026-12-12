@@ -301,7 +301,7 @@ export function normalizeCompanionCanonicalName(rawName) {
 export function detectOpeningDifficulty(stContext, statData = null) {
   const chat = Array.isArray(stContext?.chat) ? stContext.chat : [];
   const texts = [];
-  for (let i = 0; i < Math.min(chat.length, 3); i += 1) {
+  for (let i = 0; i < Math.min(chat.length, 10); i += 1) {
     const m = chat[i];
     if (!m) continue;
     const t =
@@ -312,6 +312,10 @@ export function detectOpeningDifficulty(stContext, statData = null) {
   }
   const worldCrisis = String(safeVal(statData?.世界?.危机程度) || '').trim();
   const joined = `${texts.join('\n')}\n${worldCrisis}`;
+
+  // v5.6 emits this system message after character creation, sometimes several floors in.
+  const creation = joined.match(/[【\[]\s*仙缘已定\s*[-—–:：]\s*(简单|普通|困难)模式\s*[】\]]/);
+  if (creation) return { difficulty: creation[1], detected: true };
 
   const explicit = joined.match(
     /(?:开局|游戏|当前|选择|世界|剧本)?难度\s*[:：为是]?\s*[【\["「]?\s*(简单|普通|困难)/
@@ -788,7 +792,9 @@ export function createDefaultFateLedger(init = {}) {
     furnacePity: migratedFurnacePity,
     furnaceGuaranteed: migratedFurnacePity >= FURNACE_SMALL_PITY,
     furnaceStreakLoss: Math.max(0, Math.floor(Number(init.furnaceStreakLoss) || 0)),
-    pendingTripleOffer: Array.isArray(init.pendingTripleOffer) ? init.pendingTripleOffer.slice(0, 3) : null,
+    pendingTripleOffer: Array.isArray(init.pendingTripleOffer)
+      ? clonePlainSafe(init.pendingTripleOffer.slice(0, 3))
+      : null,
     fortuneEnhanceLevels:
       init.fortuneEnhanceLevels && typeof init.fortuneEnhanceLevels === 'object'
         ? { ...init.fortuneEnhanceLevels }
@@ -933,14 +939,22 @@ export function syncFateLedgerWithState(rawLedger, params = {}) {
         ? stContext.chat.length
         : 0;
 
-  // 1) First-time initialization for this chat session
-  if (!ledger.initialized) {
+  // An early MVU snapshot may precede the opening message. Retry unresolved saves
+  // without resetting rewards, companion baselines or an explicit upgrade.
+  if (!ledger.openingDifficultyDetected) {
     const opening = detectOpeningDifficulty(stContext, statData);
-    ledger.openingDifficulty = opening.difficulty;
-    ledger.openingDifficultyDetected = opening.detected;
-    if (DIFFICULTY_ORDER[opening.difficulty] > DIFFICULTY_ORDER[ledger.difficulty] || !ledger.difficultyUpgraded) {
-      ledger.difficulty = opening.difficulty;
+    if (opening.detected) {
+      ledger.openingDifficulty = opening.difficulty;
+      ledger.openingDifficultyDetected = true;
+      if (!ledger.difficultyUpgraded || canUpgradeDifficulty(ledger.difficulty, opening.difficulty)) {
+        ledger.difficulty = opening.difficulty;
+      }
+      discardIncompatibleOffer(ledger);
+      changed = true;
     }
+  }
+
+  if (!ledger.initialized) {
     ledger.highestClaimedRealmIndex = realmInfo.index;
     ledger.initialized = true;
 
@@ -1136,6 +1150,12 @@ export function claimLegacyCompanionSeal(rawLedger, charName, realmStr = '凡人
   return { ok: true, ledger, seal: ticket };
 }
 
+function discardIncompatibleOffer(ledger) {
+  if (ledger.difficulty === '困难' && ledger.pendingTripleOffer?.some((c) => c?.isTrue || isTrueFortuneName(c?.name))) {
+    ledger.pendingTripleOffer = null;
+  }
+}
+
 /**
  * Upgrades difficulty strictly upward (`简单 -> 普通 -> 困难`).
  */
@@ -1152,10 +1172,7 @@ export function applyDifficultyUpgrade(rawLedger, targetDifficulty) {
   const prev = ledger.difficulty;
   ledger.difficulty = next;
   ledger.difficultyUpgraded = true;
-  // Prevent carrying a pre-rolled `真·` triple offer into Hard mode (0% true rate)
-  if (next === '困难' && Array.isArray(ledger.pendingTripleOffer) && ledger.pendingTripleOffer.some((c) => c?.isTrue)) {
-    ledger.pendingTripleOffer = null;
-  }
+  discardIncompatibleOffer(ledger);
   ledger.historyLog.push({
     ts: Date.now(),
     type: 'difficulty-upgrade',
@@ -1503,6 +1520,11 @@ export function rollbackFloorQiyunOps(rawLedger, opts = {}) {
   const restoredLedger = prevState
     ? createDefaultFateLedger({
         ...prevState,
+        // Difficulty belongs to the chat, not the reversible floor operation.
+        openingDifficulty: ledger.openingDifficulty,
+        openingDifficultyDetected: ledger.openingDifficultyDetected,
+        difficulty: ledger.difficulty,
+        difficultyUpgraded: ledger.difficultyUpgraded,
         chatId,
         floorQiyunOps: remainingOps,
         floorInstantOps: remainingInstantOps,
@@ -1514,6 +1536,13 @@ export function rollbackFloorQiyunOps(rawLedger, opts = {}) {
         floorInstantOps: remainingInstantOps,
         updatedAt: Date.now(),
       });
+
+  if (prevState && ledger.difficultyUpgraded) {
+    const upgrades = ledger.historyLog.filter((entry) => entry?.type === 'difficulty-upgrade');
+    const prior = restoredLedger.historyLog.filter((entry) => entry?.type !== 'difficulty-upgrade');
+    restoredLedger.historyLog = [...prior, ...upgrades].sort((a, b) => a.ts - b.ts).slice(-30);
+  }
+  discardIncompatibleOffer(restoredLedger);
 
   return {
     rolledBack: true,
@@ -1631,9 +1660,17 @@ export function prepareBreakthroughDrawExecution(rawLedger, statData, opts = {})
     return { ok: false, ledger, reason: '当前没有剩余突破抽取次数' };
   }
 
+  const pending = ledger.pendingTripleOffer;
+  if (chosenName && !pending?.some((c) => c?.name === chosenName)) {
+    return { ok: false, ledger, reason: '只能领取当前三生命牒中的候选气运' };
+  }
+  if (!chosenName && pending?.length) {
+    return { ok: false, ledger, reason: '三生命牒已锁定，请先择一纳命或逆天改命' };
+  }
   const pool = getEligibleBreakthroughPool(statData, {
     difficulty: ledger.difficulty,
-    includeHeavyEro: ledger.includeHeavyEro,
+    // Changing pool preferences affects future rolls, not an already locked offer.
+    includeHeavyEro: ledger.includeHeavyEro || Boolean(chosenName),
   });
   if (pool.length === 0) {
     return { ok: false, ledger, reason: '原卡常规突破气运池已全部集齐' };
@@ -1641,13 +1678,9 @@ export function prepareBreakthroughDrawExecution(rawLedger, statData, opts = {})
 
   let selected = null;
   if (chosenName) {
-    const offerMatch = (ledger.pendingTripleOffer || []).find((c) => c.name === chosenName);
-    selected = (offerMatch && lookupCanonical749Fortune(offerMatch.name)) || pool.find((x) => x.name === chosenName) || null;
-    if (!selected || HEART_SEAL_ISOLATED_ALL_NAMES.has(selected.name)) {
-      return { ok: false, ledger, reason: `所选气运「${chosenName}」不在当前有效突破池内` };
-    }
-    if (normalizeDifficultyTier(ledger.difficulty) === '困难' && selected.isTrue) {
-      return { ok: false, ledger, reason: '困难天道禁绝破境直取先天真命，请重新卜筮择取凡品' };
+    selected = pool.find((item) => item.name === chosenName);
+    if (!selected) {
+      return { ok: false, ledger, reason: '所选气运已拥有或不再符合当前突破条件' };
     }
   } else {
     const profile = getDifficultyProfile(ledger.difficulty);

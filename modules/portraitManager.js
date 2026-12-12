@@ -75,10 +75,22 @@ export const DEFAULT_LINGXI_FEIYAN_PORTRAIT_URL =
 export const DEFAULT_LINGXI_TAICHU_PORTRAIT_URL =
   'https://cdn.jsdelivr.net/gh/Huamuy/daoyuan-mystic-eye@user.img/lingxi.taichu.png';
 
+// Last verified originals before user.img renamed the files. The current
+// Taichu PNG can return HTTP 200 with only two bytes, so rely on image decoding.
+const LINGXI_ARCHIVE_REV = '91e9db51f8b93836c12fde6401677a9ea2a5de3a';
+
+function archivedLingxiMirrors(file) {
+  return [
+    'https://raw.githubusercontent.com/Huamuy/daoyuan-mystic-eye/' + LINGXI_ARCHIVE_REV + '/' + file,
+    'https://cdn.jsdelivr.net/gh/Huamuy/daoyuan-mystic-eye@' + LINGXI_ARCHIVE_REV + '/' + file,
+  ];
+}
+
 export const DEFAULT_LINGXI_QINGLING_PORTRAIT_MIRRORS = [
   'https://cdn.jsdelivr.net/gh/Huamuy/daoyuan-mystic-eye@user.img/lingxi.qingling.png',
   'https://testingcf.jsdelivr.net/gh/Huamuy/daoyuan-mystic-eye@user.img/lingxi.qingling.png',
   'https://raw.githubusercontent.com/Huamuy/daoyuan-mystic-eye/user.img/lingxi.qingling.png',
+  ...archivedLingxiMirrors('lingxi.qingling.jpg'),
 ];
 
 export const DEFAULT_LINGXI_FEIYAN_PORTRAIT_MIRRORS = [
@@ -88,7 +100,8 @@ export const DEFAULT_LINGXI_FEIYAN_PORTRAIT_MIRRORS = [
 ];
 
 export const DEFAULT_LINGXI_TAICHU_PORTRAIT_MIRRORS = [
-  'https://cdn.jsdelivr.net/gh/Huamuy/daoyuan-mystic-eye@user.img/lingxi.taichu.png',
+  DEFAULT_LINGXI_TAICHU_PORTRAIT_URL,
+  ...archivedLingxiMirrors('lingxi.taichu.png.png'),
   'https://testingcf.jsdelivr.net/gh/Huamuy/daoyuan-mystic-eye@user.img/lingxi.taichu.png',
   'https://raw.githubusercontent.com/Huamuy/daoyuan-mystic-eye/user.img/lingxi.taichu.png',
 ];
@@ -651,7 +664,7 @@ export function buildXianxiaCrestSvgDataUri(label, opts = {}) {
   const bg1 = isUser ? '#172d29' : isDaolv ? '#241b2a' : '#132421';
   const bg2 = isUser ? '#0b1715' : isDaolv ? '#130e18' : '#0b1614';
   const ring = isDaolv ? '#E88378' : '#E2C285';
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" data-nyp-crest="nyp-crest-svg" viewBox="0 0 240 240">
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" data-nyp-crest="nyp-crest-svg" width="128" height="128" viewBox="0 0 240 240">
     <defs>
       <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
         <stop offset="0%" stop-color="${bg1}"/>
@@ -1109,6 +1122,8 @@ export function createPortraitManager(opts = {}) {
   const nativeApiMap = new Map();
   /** @type {Map<string, any>} */
   const officialCacheMap = new Map();
+  let catalogRequest = null;
+  let catalogRetryAfter = 0;
   /** @type {Map<string, any>} */
   const siblingPoolMap = new Map();
   /** @type {Map<string, string>} */
@@ -2133,6 +2148,13 @@ export function createPortraitManager(opts = {}) {
     if ((!forceRefetch && officialCacheMap.size > 0) || typeof fetchApi !== 'function' || opts.disableRemoteFetch) {
       return false;
     }
+    if (catalogRequest) return catalogRequest;
+    if (Date.now() < catalogRetryAfter) return false;
+    catalogRequest = loadOfficialCatalog().finally(() => { catalogRequest = null; });
+    return catalogRequest;
+  }
+
+  async function loadOfficialCatalog() {
     const urls = resolveOrderedOfficialUrls();
     for (const url of urls) {
       let timer = null;
@@ -2140,7 +2162,6 @@ export function createPortraitManager(opts = {}) {
         const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
         if (ctrl) timer = setTimeout(() => ctrl.abort(), 8000);
         const resp = await fetchApi(url, { signal: ctrl?.signal, cache: 'default' });
-        if (timer) clearTimeout(timer);
         if (!resp || !resp.ok) continue;
         const json = await resp.json();
         const prevCount = officialCacheMap.size;
@@ -2162,9 +2183,13 @@ export function createPortraitManager(opts = {}) {
           return true;
         }
       } catch {
+        // A timeout, invalid JSON or a network error only disqualifies this mirror.
+      } finally {
         if (timer) clearTimeout(timer);
       }
     }
+    // Avoid repeating all three failed downloads on every rendered message.
+    catalogRetryAfter = Date.now() + 60000;
     return false;
   }
 
@@ -2501,10 +2526,14 @@ export function createPortraitManager(opts = {}) {
       for (const key of keysToCheck) {
         if (!mapObj.has(key)) continue;
         const raw = mapObj.get(key);
-        const url = typeof raw === 'object' && raw?.url
-          ? raw.url
-          : pickBestVariantPortrait(raw, { ...charMeta, name: normName || baseRawName }, userPortraitPrefs);
-        if (url && isValidPortraitSrc(url) && !deadUrlSet.has(url)) {
+        // Keep the preferred theme/index stable until its actual image fails.
+        const meta = { ...charMeta, name: normName || baseRawName };
+        let url = raw?.url || pickBestVariantPortrait(raw, meta, userPortraitPrefs);
+        if (url && deadUrlSet.has(url)) {
+          const alternatives = extractPortraitVariants(raw).filter((item) => !deadUrlSet.has(item.url));
+          url = pickBestVariantPortrait(alternatives, meta, userPortraitPrefs);
+        }
+        if (url && isValidPortraitSrc(url)) {
           if (sourceType !== 'custom') {
             if (isGenericBannerOrCoverPortrait(url, baseRawName)) continue;
             if (detectConflictingCharacterInAsset(url, baseRawName, knownNames).conflict) continue;
@@ -2701,7 +2730,7 @@ export function createPortraitManager(opts = {}) {
    * Dead-link self-healer called when any `<img>` fires `error`.
    */
   function evictDeadLocalBlobAndHeal(failedUrl, charMeta = {}, heroContext = {}) {
-    if (failedUrl && !isPlaceholderPortraitSrc(failedUrl)) {
+    if (failedUrl && !isPlaceholderPortraitSrc(failedUrl) && !deadUrlSet.has(failedUrl)) {
       deadUrlSet.add(failedUrl);
       for (const [k, u] of domSniffMap.entries()) {
         if (u === failedUrl) domSniffMap.delete(k);

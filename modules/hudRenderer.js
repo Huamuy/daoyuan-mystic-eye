@@ -30,7 +30,7 @@ import {
   parseMajorRealmInfo,
 } from '../core/fateProgressionEngine.js';
 import { SANDBOX_HUD_STORAGE_KEY } from '../core/legacyMigration.js';
-import { parseL2WidgetRepoSpec } from '../core/l2WidgetLazyLoader.js';
+import { isLazyWidgetLoaded, parseL2WidgetRepoSpec } from '../core/l2WidgetLazyLoader.js';
 import {
   PROMPT_MANAGER_MACROS,
   WIDGET_PROMPT_LIVE_MACROS,
@@ -1230,7 +1230,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     let pendingDiffUpgrade = '';
     let selectedTargetName = '';
     const selectedFodders = new Set();
-    let pendingPluginFodderConfirm = false;
+    let pendingFodderKey = '';
     let selectedSealId = '';
     let selectedSealAction = 'draw';
     let selectedSealTarget = '';
@@ -1345,7 +1345,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             const found = regularTargets.find((t) => t.name === selectedTargetName && t.eligible);
             if (!found) {
               selectedTargetName = '';
-              pendingPluginFodderConfirm = false;
+              pendingFodderKey = '';
             }
           }
           if (!selectedTargetName) {
@@ -1356,6 +1356,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           for (const fn of Array.from(selectedFodders)) {
             if (!ownedNamesSet.has(fn) || fn === selectedTargetName) {
               selectedFodders.delete(fn);
+              pendingFodderKey = '';
             }
           }
 
@@ -1548,7 +1549,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                   <span class="nyp-fate-reroll-meta">改命符余 <strong>${rerollsLeft}</strong> 次</span>
                 </div>
                 <div class="nyp-fate-draw-btns">
-                  <button type="button" class="nyp-fate-btn is-oct-compact" data-fate-act="draw-single"${busyAction || fate.availableBreakthroughDraws <= 0 ? ' disabled' : ''}>✦ 叩问天命 · 直抽壹次</button>
+                  <button type="button" class="nyp-fate-btn is-oct-compact" data-fate-act="draw-single"${busyAction || choices.length > 0 || fate.availableBreakthroughDraws <= 0 ? ' disabled' : ''}>✦ 叩问天命 · 直抽壹次</button>
                   <button type="button" class="nyp-fate-btn is-oct-compact is-alt" data-fate-act="draw-triple"${busyAction || fate.availableBreakthroughDraws <= 0 || choices.length > 0 ? ' disabled' : ''}>${choices.length > 0 ? '◈ 三生命牒待择（见下方）' : '◈ 三生卜筮 · 择一纳命'}</button>
                 </div>
               </div>
@@ -1569,6 +1570,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             const selectedProtectedFodders = Array.from(selectedFodders).filter(
               (n) => pluginDrivingSet.has(n) || secondedSet.has(n)
             );
+            if (!selectedProtectedFodders.length) pendingFodderKey = '';
             const fodderCandidates = regularTargets.filter((t) => t.name !== selectedTargetName);
 
             const targetListHtml =
@@ -1725,7 +1727,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                 : '';
 
             const pluginConfirmHtml =
-              pendingPluginFodderConfirm && selectedProtectedFodders.length > 0
+              pendingFodderKey && selectedProtectedFodders.length > 0
                 ? `<div class="nyp-fate-confirm-box is-danger">
                     <div class="nyp-fate-confirm-title">⚠ 即将献祭核心视界或阵眼借调气运</div>
                     <div class="nyp-fate-item-sub">已选祭品包含受保护词条：<strong>${escapeHtml(selectedProtectedFodders.join('、'))}</strong>。无论本次淬炼成败，上述祭品均会永久焚毁，可能影响视界仪或《寸阴灵阙》阵眼供能。</div>
@@ -1782,7 +1784,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                   </div>
                 </div>
                 <div class="nyp-fate-core-cta-wrap">
-                  <button type="button" class="nyp-fate-btn is-oct-wide" data-fate-act="run-strengthen"${busyAction || !selectedTargetName || pullPreview.totalCount === 0 ? ' disabled' : ''}>✦ 启炉淬命 · ${pullPreview.finalRate}%${escapeHtml(ctaSuffix)}</button>
+                  <button type="button" class="nyp-fate-btn is-oct-wide" data-fate-act="run-strengthen"${busyAction || pendingFodderKey || !selectedTargetName || pullPreview.totalCount === 0 ? ' disabled' : ''}>✦ 启炉淬命 · ${pullPreview.finalRate}%${escapeHtml(ctaSuffix)}</button>
                 </div>
               </div>
 
@@ -2012,7 +2014,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           const tabAttr = targetEl.getAttribute('data-fate-tab');
           if (tabAttr) {
             activeTab = tabAttr;
-            pendingPluginFodderConfirm = false;
+            pendingFodderKey = '';
             renderContent({ resetScroll: true });
             return;
           }
@@ -2038,7 +2040,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           if (targetFortuneAttr) {
             selectedTargetName = targetFortuneAttr;
             selectedFodders.delete(targetFortuneAttr);
-            pendingPluginFodderConfirm = false;
+            pendingFodderKey = '';
             renderContent();
             return;
           }
@@ -2047,7 +2049,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           if (fodderAttr) {
             if (selectedFodders.has(fodderAttr)) selectedFodders.delete(fodderAttr);
             else selectedFodders.add(fodderAttr);
-            pendingPluginFodderConfirm = false;
+            pendingFodderKey = '';
             renderContent();
             return;
           }
@@ -2143,7 +2145,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             return;
           }
           if (act === 'cancel-strengthen') {
-            pendingPluginFodderConfirm = false;
+            pendingFodderKey = '';
             renderContent();
             return;
           }
@@ -2154,19 +2156,26 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
               ...(curFate?.secondedFortunes || []),
             ]);
             const fodderArr = Array.from(selectedFodders);
-            const hasProtectedFodder = fodderArr.some((n) => protectedSet.has(n));
-            if (act === 'run-strengthen' && hasProtectedFodder && !pendingPluginFodderConfirm) {
-              pendingPluginFodderConfirm = true;
+            const protectedNames = fodderArr.filter((name) => protectedSet.has(name));
+            const confirmationKey = JSON.stringify([curFate?.chatId, selectedTargetName, fodderArr, protectedNames]);
+            if (act === 'confirm-strengthen' && pendingFodderKey !== confirmationKey) {
+              pendingFodderKey = '';
               renderContent();
               return;
             }
-            pendingPluginFodderConfirm = false;
+            if (act === 'run-strengthen' && protectedNames.length) {
+              pendingFodderKey = confirmationKey;
+              renderContent();
+              return;
+            }
+            pendingFodderKey = '';
             busyAction = true;
             renderContent();
             try {
               const res = await hostAdapter.executeRegularStrengthen?.({
                 targetName: selectedTargetName,
                 fodderNames: fodderArr,
+                confirmedProtectedFodders: act === 'confirm-strengthen' ? protectedNames : [],
               });
               selectedFodders.clear();
               resultBanner = res?.ok
@@ -3321,7 +3330,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         }
       }
       const statuses = hostAdapter.getLazyWidgetStatuses?.() || [];
-      const loadedCnt = statuses.filter((s) => s.state === 'loaded').length;
+      const loadedCnt = statuses.filter(isLazyWidgetLoaded).length;
       if (cloudSummaryEl) {
         cloudSummaryEl.textContent =
           statuses.length > 0 ? `已载 ${loadedCnt} / 清单 ${statuses.length}` : '无门控清单';
@@ -3339,11 +3348,11 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           if (item.state === 'loading') {
             badgeTxt = '下载中…';
             badgeCls = 'is-loading';
-          } else if (item.state === 'loaded') {
-            if (item.source === 'local-chunk') {
+          } else if (isLazyWidgetLoaded(item)) {
+            if (item.state === 'loaded-local' || item.source === 'local-chunk') {
               badgeTxt = `本地已载 v${item.version}`;
               badgeCls = 'is-local';
-            } else if (item.source === 'idb-cache' || item.source === 'remote-cdn') {
+            } else if (item.state === 'loaded-cloud' || item.source === 'idb-cache' || item.source === 'remote-cdn') {
               badgeTxt = `云端已缓存 v${item.version}`;
               badgeCls = 'is-cached';
             } else {
@@ -4719,7 +4728,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         try {
           const res = await hostAdapter.reprocessLatestFloorVariables();
           if (res?.ok) {
-            refreshAllMountedL2Widgets();
+            refreshAllMountedL2WidgetsPassive({ includeBadges: true });
             await refresh(true);
             setPopStatus(
               res.message || `✓ 已重算 #${res.targetIdx} 楼 MVU 变量与天机洞察`,

@@ -12,6 +12,7 @@
 
 import { getLoadedChunkNames } from './core/chunkLoader.js';
 import { normalizeExtraApiConfig } from './core/extraApiEngine.js';
+import { isLazyWidgetLoaded } from './core/l2WidgetLazyLoader.js';
 import { activateNativeTakeoverAndSweepLegacy } from './core/legacyMigration.js';
 import { createPluginApiBridge } from './core/pluginApiBridge.js';
 import {
@@ -174,7 +175,7 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
     if (statusEl) {
       const chunks = getLoadedChunkNames();
       const lazyList = adapter.getLazyWidgetStatuses?.() || [];
-      const loadedLazyCount = lazyList.filter((w) => w.state === 'loaded').length;
+      const loadedLazyCount = lazyList.filter(isLazyWidgetLoaded).length;
       statusEl.textContent = snap.activeOnDaoyuan
         ? `当前状态：《道渊》作用域已激活 · ${snap.floorLabel || '最新楼层'} · 已挂载 ${chunks.length} 个分片 · 二级组件 ${loadedLazyCount}/${lazyList.length} 已载`
         : '当前状态：非《道渊》角色卡 · 已自动休眠并清空提示词注入';
@@ -632,7 +633,9 @@ export async function bootDaoyuanMysticEyeExtension() {
   }, 320);
 
   // Streaming gate: zero JS DOM purification while tokens are streaming (pure CSS hides custom sidecar tags at 0ms)
-  const onHostStreamingStart = () => {
+  const onHostStreamingStart = (_type, options, dryRun) => {
+    // Prompt previews have no matching GENERATION_ENDED event.
+    if (dryRun === true || options?.dryRun === true) return;
     setStreamingState(true);
   };
   const onHostStreamingEnd = () => {

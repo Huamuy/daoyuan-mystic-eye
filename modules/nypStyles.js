@@ -1071,7 +1071,13 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-user-l1:hover .nyp-user-l1-img { transform: scale(1.02); }
   .nyp-user-l1-fade { position: absolute; left: 0; right: 0; top: 0; height: 82%; pointer-events: none; z-index: 2; background: linear-gradient(180deg, transparent 0%, transparent 50%, rgba(var(--nyp-head-scrim-rgb), 0.40) 75%, ${palette.bgEnd} 96%, ${palette.bgEnd} 100%), linear-gradient(90deg, rgba(var(--nyp-head-scrim-rgb), 0.24) 0%, transparent 14%, transparent 100%); }
   .nyp-user-l1-badge-top { position: absolute; top: 10px; right: 12px; z-index: 3; display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 6px; background: rgba(12,23,21,0.78); border: 1px solid rgba(198,174,126,0.34); font-size: 11.5px; color: ${palette.goldText}; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
-  img[src*="nyp-crest-svg"] { object-position: center center !important; }
+  img[src*="nyp-crest-svg"] { object-fit: contain !important; object-position: center center !important; }
+  .nyp-wrap.is-mobile-mode :is(.nyp-user-l1-img, .nyp-char-art-img, .nyp-rail-card-img)[src*="nyp-crest-svg"] {
+    object-fit: scale-down !important;
+    box-sizing: border-box;
+    padding: 12px;
+    mask-image: none !important;
+  }
 
   .nyp-user-l1-summary { position: relative; z-index: 4; height: 22%; min-height: 98px; padding: 9px 14px; background: linear-gradient(180deg, ${palette.bgEnd} 0%, ${palette.bgStart} 100%); border-top: 1px solid rgba(198,174,126,0.28); display: flex; flex-direction: column; justify-content: center; gap: 4px; }
   .nyp-user-sum-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 8px; }
