@@ -1,4 +1,99 @@
+import { L2_WIDGET_LAZY_MANIFEST } from './l2Widgets/index.js';
+import { createFortuneSession, snapshotAccess } from './fortuneSession.js';
+import { readFortuneView, visibleSidecar } from './fortuneView.js';
+import { bindFortunePanel } from './fortunePanel.js';
+import { invalidateFortuneActions, getL2Widget, getUnlockedL2Widgets as unlocked } from './l2WidgetRegistry.js';
+import { liveWidgetAccess, restrictedWidget } from './l2WidgetAccess.js';
+import { orderLazyWidgetTabs } from '../core/l2WidgetLazyLoader.js';
+import { disposeWidget } from '../core/runtimeGuards.js';
 import { bindHudTabs } from './hudTabs.js';
+
+const hudState = new WeakMap();
+const tabOrder = new WeakMap();
+
+export function getUnlockedL2Widgets(side, stat, opts) {
+  return orderLazyWidgetTabs(unlocked(side, stat, opts), tabOrder.get(stat) || L2_WIDGET_LAZY_MANIFEST);
+}
+
+// Filter the editor view, not the stored overrides. A disabled descriptor
+// remains configurable once its own keys and subject qualify again.
+export function visibleWidgetOptions(host, options) {
+  const stat = host.getSnapshot?.()?.statData;
+  const selected = snapshotAccess(stat)?.selected;
+  return (options || []).filter(option => {
+    const id = typeof option === 'string' ? option : option?.id;
+    if (!restrictedWidget(id)) return true;
+    const widget = getL2Widget(id);
+    if (!widget) return false;
+    const eligible = (side, charName) => liveWidgetAccess({ ...widget, enabled:true }, stat, {side, charName}, true).panel;
+    return eligible('user') || (selected && eligible('char', selected));
+  });
+}
+
+// Hiding the drawer alone leaves editors, listeners and private rows in its
+// shadow tree. Dispose them on a card switch without persisting a preference.
+export function clearInactiveHud(root, closeDrawer, unmountWidgets) {
+  if (!root?.firstChild) return;
+  closeDrawer(false);
+  unmountWidgets();
+  root.querySelector('.nyp-wrap')?.__nypDestroy?.();
+  root.replaceChildren();
+}
+
+export function prepareHudSnapshot(host, memory, closeSettings) {
+  const snap = host.getSnapshot();
+  let state = hudState.get(host);
+  if (!state) {
+    state = { revision: 0 };
+    hudState.set(host, state);
+  }
+  const stat = snap.statData || {};
+  let binding = snapshotAccess(stat);
+  // Embedded hosts do not all implement a consent store. Keep one per
+  // adapter instance, never a module-wide "current character".
+  if (!binding || state.local) {
+    state.local ??= createFortuneSession(invalidateFortuneActions);
+    binding = state.local.attach(stat, {
+      chatId: snap.fateState?.chatId || snap.chatId, floor: snap.floorId, swipe: snap.swipeId,
+      isDaoyuan: snap.activeOnDaoyuan === true && snap.settings?.enabled !== false, inScene: snap.sidecarData?.在场,
+    });
+  }
+  const view = readFortuneView(stat, { side: 'user' });
+  tabOrder.set(view.stat, host.getEffectiveL2LazyManifest?.() ?? L2_WIDGET_LAZY_MANIFEST);
+  const selection = JSON.stringify([binding.revision, binding.swipe,
+    [...view.records, ...view.shadowed].map(e => [e.name, e.route?.id, e.use, e.pressure, e.effect, e.suppressed])]);
+  const accessChanged = state.sessionId !== binding.sessionId || state.selection !== selection;
+  if (memory && state.sessionId && accessChanged) {
+    closeSettings?.();
+    const changedChat = state.sessionId !== binding.sessionId;
+    const visible = new Set(view.records.filter(e => !e.suppressed).map(e => e.name));
+    if (changedChat) {
+      memory.activeCharKey = memory.activeCharName = '';
+      memory.qyFilter = memory.leftL1PresenceFilter = 'all';
+      memory.restrictedFoldOpen = memory.jadeSpiritFoldOpen = false;
+    }
+    if (changedChat || !visible.has(memory.activeSysFortune)) memory.activeSysFortune = '';
+    for (const name of memory.openQyKeys) if (changedChat || !visible.has(name)) memory.openQyKeys.delete(name);
+    memory.activeVisionByChar = {};
+    if (changedChat || !binding.permission) memory.activeUserL2Tab = 'qiyun';
+  }
+  state.selection = selection;
+  state.sessionId = binding.sessionId;
+  return {
+    ...snap, statData: view.stat, sidecarData: visibleSidecar(stat, snap.sidecarData),
+    fortuneView: view, accessChanged, hudState: state,
+  };
+}
+
+// Only an opaque revision belongs in the DOM, never a serialized inventory.
+export function hudRevision(snap, signature) {
+  const state = snap.hudState;
+  if (snap.accessChanged || state.signature !== signature) {
+    state.signature = signature;
+    state.revision++;
+  }
+  return String(state.revision);
+}
 
 // The protocol owns combat arithmetic. Only older callers of the standalone
 // instrument omit fields. Don't default a genuine zero to a higher track.
@@ -151,7 +246,7 @@ function bindHints(shell, row, signal) {
   return { show, hide, refresh };
 }
 
-export function bindHudLayout(wrap, fullTitle) {
+export function bindHudLayout(wrap, fullTitle, options) {
   const shell = wrap.closest('.nyp-hud-shell');
   const bar = shell.querySelector('.nyp-hud-bar');
   const row = bar.querySelector('.nyp-hud-meta, .nyp-hud-row2');
@@ -185,9 +280,26 @@ export function bindHudLayout(wrap, fullTitle) {
   }, { signal });
 
   const tabs = bindHudTabs(wrap, hints, signal);
+  const info = snapshotAccess(options.snap.statData);
+  wrap.__nypSelectFortuneTarget = name => {
+    if (!info?.valid() || info.selected === name) return;
+    info.selectTarget(name);
+    // Legacy editors capture their first bridge and draft inside mount().
+    // Discard those closures before the new selection receives its callbacks.
+    for (const [key, entry] of options.mountedCharWidgets || []) {
+      if (entry.ctx?.charName === name) continue;
+      options.mountedCharWidgets.delete(key);
+      disposeWidget(entry);
+      entry.rootEl?.replaceChildren();
+    }
+    for (const modal of [...(options.subModalStack || [])]) {
+      if (restrictedWidget(modal.widgetId)) options.closeSubModal?.({id:modal.id});
+    }
+  };
   return {
     hydrate(side) {
       const pane = wrap.querySelector(side === 'left' ? '.is-left-l2' : '.is-right-l2');
+      if (side === 'right') bindFortunePanel(pane, options, signal);
       tabs.register(pane);
       // Reuse the original click handler for both pointer and keyboard.
       pane.querySelectorAll('.nyp-orbit-quote, .nyp-orbit-quote-only').forEach(quote => {
@@ -206,6 +318,7 @@ export function bindHudLayout(wrap, fullTitle) {
       });
     },
     destroy() {
+      delete wrap.__nypSelectFortuneTarget;
       controller.abort();
       observer?.disconnect();
       tabs.destroy();

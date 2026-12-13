@@ -16,7 +16,7 @@ import {
   switchExtraApiProviderProfile,
   validateExtraApiCredentials,
 } from '../core/extraApiEngine.js';
-import { bindHudLayout, renderDcSummary } from './hudLayout.js';
+import { bindHudLayout, clearInactiveHud, getUnlockedL2Widgets, hudRevision, prepareHudSnapshot, renderDcSummary, visibleWidgetOptions } from './hudLayout.js';
 import {
   CANONICAL_DIFFICULTIES,
   CANONICAL_MAJOR_REALMS,
@@ -30,10 +30,9 @@ import {
   isTrueFortuneName,
   parseMajorRealmInfo,
 } from '../core/fateProgressionEngine.js';
-import { capturePointer, releasePointer, runCleanup, warnOnce } from '../core/runtimeGuards.js';
+import { capturePointer, disposeWidget, releasePointer, runCleanup, warnOnce } from '../core/runtimeGuards.js';
 import { SANDBOX_HUD_STORAGE_KEY } from '../core/legacyMigration.js';
-import { isLazyWidgetLoaded, orderLazyWidgetTabs, parseL2WidgetRepoSpec } from '../core/l2WidgetLazyLoader.js';
-import { L2_WIDGET_LAZY_MANIFEST } from './l2Widgets/index.js';
+import { isLazyWidgetLoaded, parseL2WidgetRepoSpec } from '../core/l2WidgetLazyLoader.js';
 import {
   PROMPT_MANAGER_MACROS,
   WIDGET_PROMPT_LIVE_MACROS,
@@ -88,7 +87,6 @@ import {
   getL2Widget,
   getL2WidgetDebugForceUnlock,
   getPendingActionBuffersSignature,
-  getUnlockedL2Widgets,
   getWidgetPendingBuffer,
   isL2WidgetUnlocked,
   isWidgetFormControlElement,
@@ -2240,11 +2238,6 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     });
   }
 
-  function disposeWidget(entry) {
-    runCleanup('组件清理回调失败', () => entry.cleanup?.());
-    runCleanup('组件卸载失败', () => entry.widget?.unmount?.(entry.rootEl, entry.ctx));
-  }
-
   function unmountAllL2Widgets() {
     for (const entry of mountedUserWidgets.values()) {
       disposeWidget(entry);
@@ -3333,7 +3326,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           cloudCdnInp.value = cfg.customCdnBaseUrl || '';
         }
       }
-      const statuses = hostAdapter.getLazyWidgetStatuses?.() || [];
+      const statuses = visibleWidgetOptions(hostAdapter, hostAdapter.getLazyWidgetStatuses?.());
       const loadedCnt = statuses.filter(isLazyWidgetLoaded).length;
       if (cloudSummaryEl) {
         cloudSummaryEl.textContent =
@@ -3783,16 +3776,16 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         </div>`;
       }
 
-      const allRegisteredWidgets = listL2Widgets({ side: 'all' });
+      const allRegisteredWidgets = visibleWidgetOptions(hostAdapter, listL2Widgets({ side: 'all' }));
       const liveSnapForPm = hostAdapter.getSnapshot?.() || snap || {};
       const debugUnlockNow = getL2WidgetDebugForceUnlock();
       const registeredIdSet = new Set(allRegisteredWidgets.map((w) => w.id));
-      const allLazyStatuses = hostAdapter.getLazyWidgetStatuses?.() || [];
+      const allLazyStatuses = visibleWidgetOptions(hostAdapter, hostAdapter.getLazyWidgetStatuses?.());
       const dormantLazyWidgets = allLazyStatuses.filter(
         (item) => item && item.id && !registeredIdSet.has(item.id)
       );
       const dormantIdSet = new Set(dormantLazyWidgets.map((item) => item.id));
-      const orphanedWidgetIds = Object.keys(curPm.widgetPrompts || {}).filter(
+      const orphanedWidgetIds = visibleWidgetOptions(hostAdapter, Object.keys(curPm.widgetPrompts || {})).filter(
         (wid) => wid && !registeredIdSet.has(wid) && !dormantIdSet.has(wid)
       );
       const totalWidgetsCount = allRegisteredWidgets.length + dormantLazyWidgets.length;
@@ -5597,7 +5590,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
   async function refresh(forceRedraw = false, refreshOpts = {}) {
     if (!doc || destroyed) return;
-    const snap = hostAdapter.getSnapshot();
+    const snap = prepareHudSnapshot(hostAdapter, uiMem, closeApiPopover);
     const {
       statData,
       prevStatData,
@@ -5613,6 +5606,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     const enabled = settings?.enabled !== false;
 
     if (!embedded && (!activeOnDaoyuan || !enabled)) {
+      clearInactiveHud(shadowRoot, closeFloatingDrawer, unmountAllL2Widgets);
       if (floatingOrbEl) floatingOrbEl.style.display = 'none';
       if (floatingDrawerEl) floatingDrawerEl.classList.remove('is-open');
       if (floatingBackdropEl) floatingBackdropEl.classList.remove('is-open', 'is-clickable');
@@ -5644,7 +5638,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     }
 
     const modeChanged = lastDeviceMode !== null && lastDeviceMode !== mode;
-    const nextSig = computeHudSignature(snap, mode, portraitRev);
+    const nextSig = hudRevision(snap, computeHudSignature(snap, mode, portraitRev));
 
     const hero = statData?.主角 || {};
     const world = statData?.世界 || {};
@@ -5700,7 +5694,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     // Focus-protection guard: defer passive full-DOM host refreshes while user is actively typing
     // inside any mounted L2 widget or submodal form control; auto-flushed on `focusout`.
     if (
-      !refreshOpts?.bypassFocusGuard &&
+      !refreshOpts?.bypassFocusGuard && !snap.accessChanged &&
       !modeChanged &&
       shadowRoot?.querySelector('.nyp-wrap') &&
       hasAnyActiveWidgetInput()
@@ -5763,9 +5757,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       uiMem.leftL1PresenceFilter = 'all';
     }
     lastCollectedCharsByName = new Map(chars.map((c) => [c.name, c]));
-    const tabOrder = hostAdapter.getEffectiveL2LazyManifest?.() ?? L2_WIDGET_LAZY_MANIFEST;
-    const userWidgets = getUnlockedL2Widgets('user', statData);
-    const unlockedUserWidgets = orderLazyWidgetTabs(userWidgets, tabOrder).sort((a, b) => {
+    const unlockedUserWidgets = getUnlockedL2Widgets('user', statData).sort((a, b) => {
       if (a.id === 'tianming-zaohua-tai' && b.id !== 'tianming-zaohua-tai') return 1;
       if (b.id === 'tianming-zaohua-tai' && a.id !== 'tianming-zaohua-tai') return -1;
       return 0;
@@ -5970,13 +5962,13 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       let visionHtml = '';
       let visionCount = 0;
       if (!suppressed) {
-        const charWidgets = getUnlockedL2Widgets('char', statData, {
+        const perCharUnlockedWidgets = getUnlockedL2Widgets('char', statData, {
+          condensed: hasCondensedLingxi,
           charName: c.name,
           charData: c.rawObj,
           charItem: c,
           isSpiritPet: c.isSpiritPet,
-        });
-        const perCharUnlockedWidgets = orderLazyWidgetTabs(charWidgets, tabOrder).map((w) => ({
+        }).map((w) => ({
           id: w.id,
           title: w.title,
           icon: w.icon,
@@ -6492,7 +6484,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       </div>`;
 
     const wrapEl = shadowRoot.querySelector('.nyp-wrap');
-    const layout = bindHudLayout(wrapEl, `${floorTag} · ${metaTitlePlain}`);
+    const layout = bindHudLayout(wrapEl, `${floorTag} · ${metaTitlePlain}`, { snap, hostAdapter, refresh, mountedCharWidgets, subModalStack, closeSubModal });
     bindDualPaneInteractions(shadowRoot, {
       onDestroy: layout.destroy,
       onL2Hydrated: (side) => {

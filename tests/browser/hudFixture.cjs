@@ -136,6 +136,9 @@ async function render(browser, width = 1280, height = 900, conf = {}) {
       loc: '玄天界·南域·春夜微凉宫·临水阁',
       ...conf,
     };
+    const { createFortuneSession, eligibleTargets } = await import('./modules/fortuneSession.js');
+    const { invalidateFortuneActions } = await import('./modules/l2WidgetRegistry.js');
+    const session = createFortuneSession(invalidateFortuneActions);
     const makeSnapshot = (opts) => {
       const people = names.slice(0, opts.n);
       if (opts.long && people.length) people[0] = '云舒长名测试'.repeat(3);
@@ -205,12 +208,26 @@ async function render(browser, width = 1280, height = 900, conf = {}) {
           people.slice(0, 3).map((name) => [name, { 唤醒: 42, 状态简评: quote, 性别: '女' }]),
         ),
       };
+      if (opts.fortunes) statData.主角.气运 = opts.fortunes;
+      if (opts.people) statData.道侣 = opts.people;
+      if (opts.pets) statData.灵宠 = opts.pets;
+      const meta = { chatId: opts.chatId || 'TEST', floor: 25, swipe: 0, inScene: sidecarData.在场,
+        isDaoyuan: opts.active !== false };
+      if (!opts.manualAccess) {
+        // 1A layout comparisons explicitly authorize synthetic adults here.
+        // Production snapshots never default to permission.
+        const binding = session.attach(statData, meta);
+        binding.apply(opts.permission === false ? null : {
+          permission: true, heroAdult: true, targets: eligibleTargets(statData).map(t => t.ref),
+        });
+      }
       return {
         statData,
+        bindingMeta: meta,
         sidecarData,
         settings: { theme: opts.theme, minimized: false, enabled: true },
         isLatestFloor: true,
-        activeOnDaoyuan: true,
+        activeOnDaoyuan: opts.active !== false,
         floorLabel: '#25 · 最新楼层',
       };
     };
@@ -239,7 +256,10 @@ async function render(browser, width = 1280, height = 900, conf = {}) {
       },
     };
     const adapter = {
-      getSnapshot: () => snap,
+      getSnapshot() {
+        session.attach(snap.statData, snap.bindingMeta);
+        return snap;
+      },
       getPortraitManager: () => pm,
       getL2WidgetState: (id) => meta[id] || {},
       getL2WidgetUiSettings: () => ({}),
@@ -264,7 +284,7 @@ async function render(browser, width = 1280, height = 900, conf = {}) {
       window.$ = (sel) => s.querySelector(sel);
       window.$$ = (sel) => [...s.querySelectorAll(sel)];
     };
-    window.ctx = {
+    window.ctx = { adapter,
       themes: Object.keys(NYP_THEME_PALETTES),
       start,
       writes,
@@ -274,7 +294,7 @@ async function render(browser, width = 1280, height = 900, conf = {}) {
       update: async (changes) => {
         Object.assign(config, changes);
         snap = makeSnapshot(config);
-        await hud.refresh(true);
+        await hud.refresh(!changes.passive);
       },
     };
     await start();

@@ -11,7 +11,9 @@
  *  - Enforces 2x2 Yin-Yang quadrant prose + 100% silent erotic/humiliation pruning on Straight Male NPCs & Spirit Pets.
  */
 
-import { lookupCanonical749Fortune } from './canonicalFortuneCatalog.js';
+import { ROWS } from './fortuneRouteData.js';
+import { safeVal } from '../core/vwd.js';
+import { CANONICAL_749_FORTUNES, lookupCanonical749Fortune } from './canonicalFortuneCatalog.js';
 
 export const USER_SYSTEM_TEMPLATE_META = {
   u1_point_idle: {
@@ -639,21 +641,23 @@ export const KUNZE_SELF_BODY_NAMES = new Set([
   '抖M体质',
 ]);
 
-/**
- * Checks whether a fortune item in `stat_data.主角.气运` is currently restricted/sealed/exhausted.
- * @param {any} qItem
- * @returns {boolean}
- */
+// Preserve existing aliases, but complete both lists from the ID mapping.
+// The two pools differ by scope and cannot be inferred from a name suffix.
+const bodyScopes = new Map(ROWS.filter(row => row[1] === 'REG-A').map(row => [row[0], row[4]]));
+for (const { id, name } of CANONICAL_749_FORTUNES) {
+  const scope = bodyScopes.get(id);
+  if (scope === 'male') QIANYUAN_SELF_BODY_NAMES.add(name);
+  if (scope === 'female') KUNZE_SELF_BODY_NAMES.add(name);
+}
+
 export function isQiyunItemSuppressed(qItem) {
-  if (!qItem || typeof qItem !== 'object') return false;
-  const rawSup = Array.isArray(qItem.压制状态) ? qItem.压制状态[0] : qItem.压制状态;
-  const rawUse = Array.isArray(qItem.使用状态) ? qItem.使用状态[0] : qItem.使用状态;
-  const sup = String(rawSup || '正常').trim();
-  const use = String(rawUse || '常驻').trim();
-  return (
-    /(?:压制|封印|受损|禁锢|失效|借调)/.test(sup) ||
-    /(?:未激活|已耗尽|失效|封印)/.test(use)
-  );
+  const item = safeVal(qItem);
+  if (!item || typeof item !== 'object') return false;
+  return [item.压制状态, item.使用状态, item.状态].some(value => {
+    const text = String(safeVal(value) || '').trim();
+    return !/^(?:未压制|未受压制|无压制|未封印|未受损|未借调|未耗尽)$/.test(text)
+      && /压制|封印|受损|损坏|禁锢|失效|借调|耗尽|未激活/.test(text);
+  });
 }
 
 /**

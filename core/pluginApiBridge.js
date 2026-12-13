@@ -25,6 +25,8 @@ import {
   unregisterL2Widget,
 } from '../modules/l2WidgetRegistry.js';
 
+import { publicHudData } from '../modules/fortuneView.js';
+
 export const DAOYUAN_API_VERSION = '1.3.0';
 
 function safeCloneJson(val) {
@@ -62,8 +64,7 @@ export function createPluginApiBridge({ win, adapter, hud }) {
   function getSafeSnapshot() {
     const snap = adapter?.getSnapshot?.() || {};
     const cloned = safeCloneJson({
-      statData: snap.statData || {},
-      sidecarData: snap.sidecarData || {},
+      ...publicHudData(snap),
       activeOnDaoyuan: Boolean(snap.activeOnDaoyuan),
       floorId: snap.floorId ?? 'latest',
       floorLabel: snap.floorLabel || '',

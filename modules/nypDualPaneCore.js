@@ -5,9 +5,11 @@
  * with zero chat-input writes and full `.nyp-sys-cabin` / `.nyp-sys-tabs` L2 integration.
  */
 
-import { capturePointer, releasePointer, warnOnce } from '../core/runtimeGuards.js';
+import { displayItem, readHeldFortunes } from './fortuneRoutes.js';
+import { dragScrollRail, warnOnce } from '../core/runtimeGuards.js';
 import { readDcTracks, renderActiveDcTrack, renderDcRules } from './hudLayout.js';
 import {
+  isQiyunItemSuppressed,
   KUNZE_SELF_BODY_NAMES,
   QIANYUAN_SELF_BODY_NAMES,
 } from './fortuneUiRegistry.js';
@@ -728,15 +730,16 @@ export function renderSymmetricDaoBodyCabin(heroGender, qiyunMap, openState = tr
         : new Set();
   const entries = [];
 
-  for (const [name, q] of Object.entries(qiyunMap)) {
-    if (!name || name.startsWith('$') || !q || typeof q !== 'object') continue;
+  for (const record of readHeldFortunes({ 主角: { 气运: qiyunMap } })) {
+    const { name } = record;
+    const q = displayItem(record);
     if (supersededSet.has(name)) continue;
     const desc = String(q.效果 || '').trim();
     const isHit = targetSet.has(name) || (isFemale && /[（(]M[)）]/i.test(`${name} ${desc}`));
     if (!isHit) continue;
     const useState = String(q.使用状态 || '常驻').trim() || '常驻';
     const supState = String(q.压制状态 || '正常').trim() || '正常';
-    const isSup = /压制|封印|受损|失效|禁锢/.test(supState) || /耗尽|失效|封印/.test(useState);
+    const isSup = isQiyunItemSuppressed(q);
     let subdomain = isFemale ? '受动共鸣' : '纯阳圣体';
     if (isFemale) {
       if (/淫纹|烙印|刻印|图腾|奴隶印记|低贱之证/.test(name)) subdomain = '灵纹烙印';
@@ -1571,25 +1574,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
         ev.stopPropagation();
         ev.preventDefault();
         railEl.classList.add('is-dragging');
-        const captured = capturePointer(track, ev.pointerId);
-        const target = captured ? track : track.ownerDocument?.defaultView || track;
-        seekFromClientY(ev.clientY);
-        const onMove = (me) => {
-          if (me.pointerId === ev.pointerId) seekFromClientY(me.clientY);
-        };
-        const onEnd = (end) => {
-          if (end.pointerId !== ev.pointerId) return;
-          railEl.classList.remove('is-dragging');
-          target.removeEventListener('pointermove', onMove);
-          target.removeEventListener('pointerup', onEnd);
-          target.removeEventListener('pointercancel', onEnd);
-          track.removeEventListener('lostpointercapture', onEnd);
-          if (captured) releasePointer(track, ev.pointerId);
-        };
-        target.addEventListener('pointermove', onMove);
-        target.addEventListener('pointerup', onEnd);
-        target.addEventListener('pointercancel', onEnd);
-        if (captured) track.addEventListener('lostpointercapture', onEnd);
+        dragScrollRail(track, railEl, ev, seekFromClientY);
       });
     }
 
@@ -2232,6 +2217,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
             '';
         }
         if (shouldAnimate) scheduleSwitchClass(view, seq);
+        wrap.__nypSelectFortuneTarget?.(view.getAttribute('data-char-name') || '');
         callbacks.onCharActiveChange?.(view.getAttribute('data-char-name') || '', charKey, {
           charActivated: true,
           visionId: resolvedVisionId,
@@ -2643,6 +2629,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
         if (leftL2 && leftL2.getAttribute('data-nyp-hydrated') === '1') {
           activateCharNodes(nextKey, false);
         } else {
+          wrap.__nypSelectFortuneTarget?.(nextName);
           callbacks.onCharActiveChange?.(nextName, nextKey, { charActivated: false, fromFilter: true });
         }
       }

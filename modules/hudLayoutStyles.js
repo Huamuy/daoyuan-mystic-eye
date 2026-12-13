@@ -290,4 +290,67 @@ export const HUD_LAYOUT_CSS = `
   }
   .nyp-picker-item[aria-current] { border-color: var(--nyp-gold); color: var(--nyp-gold); background-color: #d6b47123; }
   .nyp-picker-item small { display: block; margin-top: 3px; color: var(--nyp-jade); font: 400 11.5px/1.35 sans-serif; }
+
+  .nyp-sys-cabin .nyp-sys-title-group { flex-wrap: wrap; gap: 4px 8px; }
+  .nyp-sys-cabin .nyp-sys-sum { flex-wrap: wrap; }
+  .nyp-sys-cabin .nyp-sys-sum-right { margin-inline-start: auto; }
+  .nyp-sys-cabin :is(.nyp-sys-title, .nyp-sys-submeta, .nyp-sys-name, .nyp-sys-subtitle) {
+    white-space: normal; overflow-wrap: anywhere; font-size: 12.5px; line-height: 1.55;
+  }
+  .nyp-l2-original { color: var(--nyp-text, #efece0); }
+  .nyp-wrap [data-l2-covered], .nyp-wrap .nyp-l2-debts [hidden], .nyp-wrap .nyp-l2-debts[hidden] {
+    display: none !important;
+  }
+  .nyp-user-l2-qiyun-wrap .nyp-qy-filter-group:has(.nyp-l2-combat) {
+    display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; max-width: 100%;
+  }
+  .nyp-user-l2-qiyun-wrap .nyp-qy-filter-bar:has(.nyp-l2-combat) {
+    flex-wrap: wrap; gap: 6px; overflow: visible;
+  }
+  .nyp-l2-kind, .nyp-l2-duel {
+    font: 500 12px/1.45 "Noto Serif SC",serif;
+    flex: none; color: var(--nyp-jade); white-space: nowrap;
+    padding-inline-end: 5px; border-inline-end: 1px solid #80cdbc48;
+  }
+  .nyp-l2-duel { color: var(--nyp-gold); border-color: #d6b47148; }
+  .nyp-l2-rule, .nyp-l2-original {
+    overflow-wrap: anywhere; white-space: pre-wrap; margin: 0;
+    line-height: 1.65; font-size: 13px;
+  }
+  .nyp-l2-rule { color: var(--nyp-jade); font-size: 12px; }
+  .nyp-l2-access, .nyp-l2-debts, .nyp-l2-archive {
+    font-size: 13px; line-height: 1.55; border: 1px solid #80cdbc40;
+    background: #58a29009; padding: 0 12px; margin-bottom: 9px; border-radius: 9px;
+    min-width: 0; overflow-wrap: anywhere; color: var(--nyp-jade);
+  }
+  .nyp-l2-debts { color: var(--nyp-gold); border-color: #d6b47148; }
+  .nyp-wrap .nyp-l2-archive[hidden] { display: none !important; }
+  .nyp-l2-archive details { border-top: 1px solid #91c5b921; }
+  .nyp-l2-archive p { margin-bottom: 8px; }
+  .nyp-l2-archive summary::after { content: '▾'; margin-inline-start: auto; }
+  .nyp-l2-archive[open] > summary::after, .nyp-l2-past[open] > summary::after { content: '▴'; }
+  .nyp-l2-access > summary, .nyp-l2-debts > summary, .nyp-l2-archive summary {
+    display: flex; align-items: center; gap: 7px; min-height: 44px; cursor: pointer;
+    flex-wrap: wrap; font-weight: 600; list-style: none;
+  }
+  .nyp-l2-access summary span { margin-inline-start: auto; font-size: 12px; font-weight: 400; }
+  .nyp-l2-access > summary::after, .nyp-l2-debts > summary::after { content: '▾'; }
+  .nyp-l2-access[open] > summary::after, .nyp-l2-debts[open] > summary::after { content: '▴'; }
+  .nyp-l2-debts .nyp-qy-list, .nyp-l2-access-body { padding-bottom: 10px; }
+  .nyp-l2-access-body { color: var(--nyp-text, #f3e9d2); }
+  .nyp-l2-access-body p { font-size: 12px; margin: 5px 0 6px; color: var(--nyp-jade); }
+  .nyp-l2-access-body label {
+    display: flex; align-items: center; gap: 8px;
+    min-height: 44px; border-top: 1px solid #91c5b921; cursor: pointer;
+  }
+  .nyp-l2-access-body label:has(:disabled) { opacity: .65; }
+  .nyp-l2-access-body input { accent-color: var(--nyp-jade); width: 17px; height: 17px; flex: none; }
+  .nyp-l2-access-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+  .nyp-l2-access-actions button {
+    font: inherit; min-height: 44px; flex: 1 0 82px; background: #72cdb915;
+    border: 1px solid #72cdb96b; border-radius: 7px; color: var(--nyp-jade); cursor: pointer;
+  }
+  .nyp-l2-access-actions button + button { background: transparent; border-color: #d6b47160; color: var(--nyp-gold); }
+  .nyp-l2-access-actions button:disabled { opacity: .55; cursor: default; }
+  .nyp-l2-access :focus-visible, .nyp-l2-debts > summary:focus-visible { outline: 2px solid var(--nyp-gold); outline-offset: 1px; }
 `;

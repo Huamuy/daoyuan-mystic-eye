@@ -24,6 +24,10 @@
  */
 
 import { buildS012MysticEyePrompt, safeVal } from './s012Protocol.js';
+import { readFortuneView } from '../modules/fortuneView.js';
+import { snapshotAccess } from '../modules/fortuneSession.js';
+import { listOnly } from '../modules/l2ScopedState.js';
+import { restrictedWidget } from '../modules/l2WidgetAccess.js';
 import { isQiyunItemSuppressed } from '../modules/fortuneUiRegistry.js';
 import {
   VALID_WIDGET_PROMPT_INJECT_MODES,
@@ -35,8 +39,8 @@ import {
   createHeadlessL2WidgetBridge,
   formatWidgetPendingActions,
   getL2Widget,
-  getWidgetPendingBuffer,
-  isL2WidgetUnlocked,
+  resolveDispatchAccess,
+  prepareMainChatActions,
   listL2Widgets,
   normalizeSchemaHintValue,
 } from '../modules/l2WidgetRegistry.js';
@@ -1111,8 +1115,8 @@ export function denoiseNarrativeForMacro(rawNarrative, maxLen = 2400) {
  * Builds the 6 live macro values from current 《道渊 5.5》 state.
  */
 export function buildPromptMacroMap(ctx = {}) {
-  const statData = ctx.statData || {};
-  const hero = statData?.主角 || {};
+  const { stat: statData } = readFortuneView(ctx.statData, { publicOnly: true, activeOnly: true });
+  const hero = statData.主角;
   const world = statData?.世界 || {};
   const heroName = String(safeVal(hero.姓名) || '道友').trim();
   const heroGender = String(safeVal(hero.性别) || '男').trim();
@@ -1283,8 +1287,14 @@ export function compileWidgetPromptsForChannel(rawPromptCfg, opts = {}) {
 
   for (const w of allWidgets) {
     const eff = resolveEffectiveWidgetPromptConfig(w, cfg);
-    const pending = getWidgetPendingBuffer(w.id);
-    const unlocked = isL2WidgetUnlocked(w, statData, { debugForceUnlock, side: 'prompt' });
+    const { pending, allowed: unlocked, deps, access } = resolveDispatchAccess(w, statData, opts);
+    if (!unlocked || listOnly(access)) {
+      if (!restrictedWidget(w.id)) compiledWidgets.push({
+        widgetId: w.id, title: w.title, ...eff, active: false, unlocked,
+        reason: '气运门控未解锁（闲置 0 Token）', pendingCount: 0, estimatedTokens: 0,
+      });
+      continue;
+    }
 
     if (w.enabled === false) {
       compiledWidgets.push({
@@ -1324,19 +1334,6 @@ export function compileWidgetPromptsForChannel(rawPromptCfg, opts = {}) {
       (forceActivateTarget && isTargeted);
 
     if (!isForcedRun) {
-      if (!unlocked && pending.length === 0) {
-        compiledWidgets.push({
-          widgetId: w.id,
-          title: w.title,
-          active: false,
-          reason: '气运门控未解锁（闲置 0 Token）',
-          ...eff,
-          unlocked,
-          pendingCount: pending.length,
-          estimatedTokens: 0,
-        });
-        continue;
-      }
       if (eff.triggerMode === 'on_demand' && pending.length === 0) {
         compiledWidgets.push({
           widgetId: w.id,
@@ -1374,10 +1371,7 @@ export function compileWidgetPromptsForChannel(rawPromptCfg, opts = {}) {
     }
 
     // Build headless read-only safe bridge (supports unmounted widgets + isMobile + error isolation)
-    const bridge = createHeadlessL2WidgetBridge(w, {
-      ...hostDeps,
-      getStatData: hostDeps.getStatData || (() => statData),
-    });
+    const bridge = createHeadlessL2WidgetBridge(w, deps);
 
     let widgetContext = '';
     if (typeof w.promptSpec?.buildContext === 'function') {
@@ -1413,7 +1407,10 @@ export function compileWidgetPromptsForChannel(rawPromptCfg, opts = {}) {
       '{{widget_legacy_hint}}': legacyHint,
     };
 
-    const expandedBody = expandWidgetPromptMacros(eff.content, baseGlobalMacroMap, widgetMacroMap).trim();
+    const macros = restrictedWidget(w.id)
+      ? buildPromptMacroMap({ ...opts, statData: { ...access.stat }, l2WidgetsPromptAddon: '' })
+      : baseGlobalMacroMap;
+    const expandedBody = expandWidgetPromptMacros(eff.content, macros, widgetMacroMap).trim();
     const hasPendingMacroInTpl = eff.content.includes('{{widget_pending}}');
 
     // Zero-token empty guard
@@ -1494,7 +1491,7 @@ export function compileWidgetPromptsForChannel(rawPromptCfg, opts = {}) {
 
   const protocolMergeHeader =
     channel === 'main-chat'
-      ? '若本轮剧情涉及以下已激活子系统或待结算动作，请在 `</UpdateVariable>` 闭合之后的同一个 `<MysticEyeData>{...}</MysticEyeData>` JSON 根对象下追加 `"l2Widgets": { "<组件id>": { ... } }` 字段回传结算数据（严禁将 `l2Widgets`、`daoqu-yudie`（道躯玉牒）或 `在场` 写入 `<UpdateVariable>` / `<json_patch>` 的 JSON Patch 数组中，也严禁将组件 ID 写入 `"在场"` 人物表或用顶层数组 `[...]` 包裹）：'
+      ? '若本轮剧情涉及以下已激活子系统或待结算动作，请在 `</UpdateVariable>` 闭合之后的同一个 `<MysticEyeData>{...}</MysticEyeData>` JSON 根对象下追加 `"l2Widgets": { "<组件id>": { ... } }` 字段回传结算数据（严禁将 `l2Widgets`或 `在场` 写入 `<UpdateVariable>` / `<json_patch>` 的 JSON Patch 数组中，也严禁将组件 ID 写入 `"在场"` 人物表或用顶层数组 `[...]` 包裹）：'
       : '若本轮剧情涉及以下已激活子系统或待结算动作，请在 `<MysticEyeData>{...}</MysticEyeData>` JSON 根对象下追加 `"l2Widgets": { "<组件id>": { ... } }` 字段回传结算数据（严禁将组件 ID 写入 `"在场"` 人物表或用顶层数组 `[...]` 包裹）：';
 
   const protocolMergeAddon =
@@ -1647,7 +1644,7 @@ export function assembleExtraModelMessages(rawPromptCfg, ctx = {}) {
     hostDeps: ctx.hostDeps,
     debugForceUnlock: Boolean(ctx.debugForceUnlock),
   });
-  const explicitAddon = typeof ctx.l2WidgetsPromptAddon === 'string' ? ctx.l2WidgetsPromptAddon.trim() : '';
+  const explicitAddon = !snapshotAccess(ctx.statData) && typeof ctx.l2WidgetsPromptAddon === 'string' ? ctx.l2WidgetsPromptAddon.trim() : '';
   const l2Addon = compiledWidgets.protocolMergeAddon || explicitAddon;
   const macroMap = buildPromptMacroMap({
     ...ctx,
@@ -1811,7 +1808,7 @@ export function buildMode3NativeGeneratePayload(rawPromptCfg, ctx = {}) {
     hostDeps: ctx.hostDeps,
     debugForceUnlock: Boolean(ctx.debugForceUnlock),
   });
-  const explicitAddon = typeof ctx.l2WidgetsPromptAddon === 'string' ? ctx.l2WidgetsPromptAddon.trim() : '';
+  const explicitAddon = !snapshotAccess(ctx.statData) && typeof ctx.l2WidgetsPromptAddon === 'string' ? ctx.l2WidgetsPromptAddon.trim() : '';
   const l2Addon = compiledWidgets.protocolMergeAddon || explicitAddon;
   const macroMap = buildPromptMacroMap({
     ...ctx,
@@ -2065,7 +2062,8 @@ function buildImmediateInSceneCharsSnapshot(statData, sidecarData, recentText = 
       const val = safeVal(rawVal);
       if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
       seen.add(cleanName);
-      allEntries.push({ name: cleanName, category, data: cleanPlainStatEntry(val) });
+      const { 气运, ...profile } = val;
+      allEntries.push({ name: cleanName, category, data: cleanPlainStatEntry(profile) });
     }
   }
   if (allEntries.length === 0) return '';
@@ -2104,8 +2102,14 @@ function buildImmediateInSceneCharsSnapshot(statData, sidecarData, recentText = 
 export function buildImmediateL2ActionMessages(ctx = {}) {
   const cfg = normalizePromptManagerConfig(ctx.promptManager || ctx.promptConfig || null);
   const targetWidgetId = String(ctx.widgetId || ctx.targetWidgetId || '').trim();
+  const target = targetWidgetId && resolveDispatchAccess(getL2Widget(targetWidgetId), ctx.statData, ctx);
+  if (targetWidgetId && (!target.allowed || listOnly(target.access))) return [];
+  const privateTarget = targetWidgetId && restrictedWidget(targetWidgetId);
+  if (privateTarget && ctx.meta?.requestId && !target.pending.length) return [];
+  const sceneStat = privateTarget ? { ...target.access.stat } : ctx.statData;
   const macroMap = buildPromptMacroMap({
     ...ctx,
+    statData: sceneStat,
     channel: 'immediate',
     l2WidgetsPromptAddon: '',
   });
@@ -2125,16 +2129,21 @@ export function buildImmediateL2ActionMessages(ctx = {}) {
     hostDeps: ctx.hostDeps,
     debugForceUnlock: Boolean(ctx.debugForceUnlock),
     targetWidgetId,
+    targetCharName: ctx.targetCharName,
+    meta: ctx.meta,
+    actualSide: ctx.actualSide,
+    isDaoyuan: ctx.isDaoyuan,
+    access: ctx.access,
     forceActivateTarget: true,
     _baseMacroMap: macroMap,
   });
 
-  const explicitAddon = String(ctx.l2WidgetsPromptAddon || '').trim();
-  const effectiveAddon = compiled.protocolMergeAddon || explicitAddon;
+  if (!compiled.immediateBlocks.length) return [];
+  const effectiveAddon = compiled.protocolMergeAddon;
   const recentText = buildImmediateRecentNarrativeContext(ctx, macroMap['{{latest_mes}}'] || '');
   const statSnap = String(macroMap['{{stat_snapshot}}'] || '');
   const inSceneFullSnap = buildImmediateInSceneCharsSnapshot(
-    ctx.statData,
+    sceneStat,
     ctx.sidecarData,
     recentText,
     ctx.targetCharName || ''
@@ -2205,7 +2214,7 @@ export function buildMainChatTransientInjections(rawPromptCfg, extraApiEnabled =
   });
 
   const explicitAddon =
-    typeof effectiveCtx.l2WidgetsPromptAddon === 'string'
+    !snapshotAccess(effectiveCtx.statData) && typeof effectiveCtx.l2WidgetsPromptAddon === 'string'
       ? effectiveCtx.l2WidgetsPromptAddon.trim()
       : '';
   const effectiveProtocolMergeAddon = suppressCore
@@ -2287,6 +2296,7 @@ export function buildMainChatTransientInjections(rawPromptCfg, extraApiEnabled =
     });
   }
 
+  prepareMainChatActions(effectiveCtx.statData, out, compiledWidgets.compiledWidgets);
   return out;
 }
 

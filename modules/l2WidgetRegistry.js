@@ -47,14 +47,22 @@ import {
   stripTrueFortunePrefix as stripCanonicalTruePrefix,
 } from './canonicalFortuneCatalog.js';
 import {
-  isQiyunItemSuppressed,
   lookupFortuneUiEntry as lookupRawFortuneUiEntry,
 } from './fortuneUiRegistry.js';
 import {
   prepareGrantRewardsExecution,
   readFortuneEnhanceLevel,
 } from '../core/fateProgressionEngine.js';
-import { NON_VWD_ARRAY_KEYS, safeVal } from '../core/s012Protocol.js';
+import { NON_VWD_ARRAY_KEYS, safeVal } from '../core/vwd.js';
+import { activeSubFortunes, checkFortuneAction } from './l2Access.js';
+import { namedRoutes, readHeldFortunes, widgetGroup } from './fortuneRoutes.js';
+import { fortuneContext, snapshotAccess } from './fortuneSession.js';
+import { sourceStat } from './fortuneView.js';
+import {
+  accessToken, liveWidgetAccess, matchesChat, restrictedWidget, sameAccess, targetOptions,
+} from './l2WidgetAccess.js';
+import { listOnly, matchesActionTargets, rollbackStatePatch, scopedStatePatch, scopeWidgetState } from './l2ScopedState.js';
+import { bindBridgeAccess, compatibleTakeover, coveredBy, releaseCoverage, trackWidgetCoverage } from './l2Coverage.js';
 
 export const L2_WIDGET_METADATA_KEY = 'daoyuan_l2_widgets_v1';
 export const VALID_L2_WIDGET_SIDES = ['user', 'char', 'both'];
@@ -107,7 +115,7 @@ function stripFortuneEnhanceSuffix(rawName) {
 export function resolveCanonicalFortuneForBridge(rawName) {
   const cleanRaw = String(rawName || '').trim();
   const stripped = stripFortuneEnhanceSuffix(cleanRaw);
-  const entry = stripped ? lookupCanonical749Fortune(stripped) : null;
+  const entry = stripped && namedRoutes(stripped).length === 1 ? lookupCanonical749Fortune(stripped) : null;
   if (entry) {
     const poolId = String(entry.poolId || 'normal');
     const category = poolId === 'true' ? 'true' : poolId === 'normal' ? 'normal' : 'ero';
@@ -218,49 +226,14 @@ export function normalizeExternalVisionTabId(tabId) {
 
 /**
  * Collects all active (non-suppressed) fortune names from `stat_data.主角.气运` (unwrapping VWD tuples)
- * and builds a bidirectional `真·`-aware `isFortuneActive(name)` matcher.
+ * and returns an exact-name matcher for lazy loading only.
  * @param {any} statData
  * @returns {{ activeFortunes: string[], isFortuneActive: (name: string) => boolean }}
  */
 export function extractActiveHeroFortunes(statData) {
-  const qiyunMap = safeVal(statData?.主角?.气运);
-  const activeFortunes = [];
-  const activeExactSet = new Set();
-  const activeBaseSet = new Set();
-
-  if (qiyunMap && typeof qiyunMap === 'object') {
-    for (const [rawName, rawItem] of Object.entries(qiyunMap)) {
-      const qName = String(rawName || '').trim();
-      if (!qName || qName.startsWith('$') || rawItem === null || rawItem === undefined) continue;
-      const unwrapped = safeVal(rawItem);
-      let isActive = false;
-      if (typeof unwrapped === 'string') {
-        isActive = true;
-      } else if (unwrapped && typeof unwrapped === 'object') {
-        const statusObj = {
-          使用状态: String(safeVal(unwrapped.使用状态) || safeVal(unwrapped.状态) || '常驻').trim(),
-          压制状态: String(safeVal(unwrapped.压制状态) || '正常').trim(),
-        };
-        isActive = !isQiyunItemSuppressed(statusObj);
-      }
-      if (isActive) {
-        activeFortunes.push(qName);
-        activeExactSet.add(qName);
-        const base = stripTrueFortunePrefix(qName);
-        if (base) activeBaseSet.add(base);
-      }
-    }
-  }
-
-  const isFortuneActive = (fortuneName) => {
-    const clean = String(fortuneName || '').trim();
-    if (!clean) return false;
-    if (activeExactSet.has(clean)) return true;
-    const base = stripTrueFortunePrefix(clean);
-    return Boolean(base && activeBaseSet.has(base));
-  };
-
-  return { activeFortunes, isFortuneActive };
+  const activeFortunes = readHeldFortunes(statData).filter(r => !r.suppressed && !r.ambiguous).map(r => r.name);
+  const active = new Set(activeFortunes);
+  return { activeFortunes, isFortuneActive: name => active.has(String(name || '').trim()) };
 }
 
 // Re-use canonical `NON_VWD_ARRAY_KEYS` imported from `../core/s012Protocol.js`
@@ -629,7 +602,9 @@ export function registerL2Widget(rawWidget) {
   if (!checked.ok || !checked.widget) {
     throw new Error(checked.error || '无效的 L2Widget 组件定义');
   }
-  widgetRegistry.set(checked.widget.id, checked.widget);
+  releaseCoverage(widgetRegistry.get(checked.widget.id));
+  pendingActionBuffers.delete(checked.widget.id);
+  widgetRegistry.set(checked.widget.id, trackWidgetCoverage(checked.widget));
   notifyRegistryChanged('register', checked.widget.id);
   return checked.widget;
 }
@@ -640,6 +615,7 @@ export function registerL2Widget(rawWidget) {
 export function unregisterL2Widget(id) {
   const cleanId = String(id || '').trim();
   if (!cleanId || !widgetRegistry.has(cleanId)) return false;
+  releaseCoverage(widgetRegistry.get(cleanId));
   widgetRegistry.delete(cleanId);
   pendingActionBuffers.delete(cleanId);
   notifyRegistryChanged('unregister', cleanId);
@@ -650,6 +626,7 @@ export function unregisterL2Widget(id) {
  * Clears all registered L2Widgets (primarily for test isolation or clean reloads).
  */
 export function clearL2Widgets() {
+  for (const widget of widgetRegistry.values()) releaseCoverage(widget);
   widgetRegistry.clear();
   pendingActionBuffers.clear();
   ingestedSidecarKeys.clear();
@@ -674,6 +651,11 @@ export function setL2WidgetEnabled(id, enabled) {
   if (!widget) return false;
   const next = Boolean(enabled);
   if (widget.enabled === next) return true;
+  if (!next) {
+    releaseCoverage(widget);
+    widgetLifetimes.set(widget, Symbol('disabled'));
+    pendingActionBuffers.delete(cleanId);
+  }
   widget.enabled = next;
   notifyRegistryChanged('toggle', cleanId);
   return true;
@@ -741,180 +723,63 @@ export function getL2WidgetDebugForceUnlock() {
  * @param {{ activeFortunes: string[], isFortuneActive: (name: string) => boolean } | null} [fortuneInfo]
  * @returns {boolean}
  */
-export function evaluateL2WidgetCanShow(widget, statData, opts = {}, fortuneInfo = null) {
-  if (!widget || typeof widget.canShow !== 'function') return true;
-  const side =
-    opts?.side === 'char' || opts?.side === 'user' || opts?.side === 'prompt'
-      ? opts.side
-      : 'prompt';
-  const resolvedFortune = fortuneInfo || extractActiveHeroFortunes(statData);
-  const isCharSide = side === 'char';
-  const ctx = {
-    side,
-    charName: isCharSide ? String(opts?.charName || opts?.charItem?.name || '').trim() : '',
-    charData: isCharSide ? (opts?.charData ?? opts?.charItem?.rawObj ?? null) : null,
-    charItem: isCharSide ? (opts?.charItem ?? null) : null,
-    isSpiritPet: isCharSide ? Boolean(opts?.isSpiritPet ?? opts?.charItem?.isSpiritPet) : false,
-    statData: statData || {},
-    activeFortunes: [...resolvedFortune.activeFortunes],
-    isFortuneActive: resolvedFortune.isFortuneActive,
-    debugForceUnlock: Boolean(opts?.debugForceUnlock || globalDebugForceUnlock),
-  };
-  try {
-    return widget.canShow(ctx) !== false;
-  } catch {
-    return false;
-  }
+export function evaluateL2WidgetCanShow(widget, statData, opts = {}) {
+  return isL2WidgetUnlocked(widget, statData, opts);
 }
 
-/**
- * Checks whether an L2Widget is unlocked for the given `statData` and target context:
- *  - Supports `matchMode: 'any' | 'all'` (default `'any'`).
- *  - Supports bidirectional base <-> `真·` prefix equivalence when matching fortunes.
- *  - Unwraps MVU VWD `[value, desc]` tuples via `safeVal` and excludes suppressed/sealed fortunes.
- *  - `debugForceUnlock` bypasses `matchFortunes` gating ONLY; `canShow(ctx)` still executes to
- *    preserve gender / spirit-pet / side safety boundaries.
- */
+/** One host-controlled decision for UI, prompts, sidecars and bridges. */
+export function resolveWidgetAccess(widget, statData, opts = {}) {
+  const stored = widgetRegistry.get(widget?.id);
+  if (widget?.id === 'tianming-zaohua-tai' && opts.side === 'char' && opts.hostDeps) {
+    try {
+      opts = widgetOptions(widget, statData, opts.hostDeps, targetOptions(opts.hostDeps, opts));
+    } catch {
+      opts = { ...opts, condensed: false };
+    }
+  }
+  return liveWidgetAccess(widget, statData, opts, !!stored && stored === widget);
+}
+
 export function isL2WidgetUnlocked(widget, statData, opts = {}) {
-  if (!widget || widget.enabled === false) return false;
-  const forceUnlock = Boolean(opts?.debugForceUnlock || globalDebugForceUnlock);
-  const fortuneInfo = extractActiveHeroFortunes(statData);
-
-  if (!forceUnlock) {
-    const required = Array.isArray(widget.matchFortunes)
-      ? widget.matchFortunes.map((n) => String(n || '').trim()).filter(Boolean)
-      : [];
-    if (required.length > 0) {
-      const mode = widget.matchMode === 'all' ? 'all' : 'any';
-      const fortuneMatched =
-        mode === 'all'
-          ? required.every((name) => fortuneInfo.isFortuneActive(name))
-          : required.some((name) => fortuneInfo.isFortuneActive(name));
-      if (!fortuneMatched) return false;
-    }
-  }
-
-  if (opts?.skipCanShow !== true && typeof widget.canShow === 'function') {
-    if (!evaluateL2WidgetCanShow(widget, statData, opts, fortuneInfo)) {
-      return false;
-    }
-  }
-
-  return true;
+  return resolveWidgetAccess(widget, statData, opts).panel;
 }
 
-/**
- * Resolves all unlocked widgets for a given pane side ('user' | 'char').
- * Automatically passes `side` into `isL2WidgetUnlocked` so `canShow(ctx)` receives the exact side.
- */
 export function getUnlockedL2Widgets(side, statData, opts = {}) {
-  const normalizedSide =
-    side === 'user' || side === 'char' || side === 'prompt'
-      ? side
-      : opts?.side || 'prompt';
-  const nextOpts = { ...(opts || {}), side: normalizedSide };
-  return listL2Widgets({ side }).filter((w) => isL2WidgetUnlocked(w, statData, nextOpts));
-}
-
-function isExactFortuneItemSuppressedInStatData(qiyunMap, exactName) {
-  if (!qiyunMap || typeof qiyunMap !== 'object') return false;
-  if (!Object.prototype.hasOwnProperty.call(qiyunMap, exactName)) return false;
-  const rawItem = qiyunMap[exactName];
-  if (rawItem === null || rawItem === undefined) return false;
-  const unwrapped = safeVal(rawItem);
-  if (!unwrapped || typeof unwrapped !== 'object') return false;
-  return isQiyunItemSuppressed({
-    使用状态: String(safeVal(unwrapped.使用状态) || safeVal(unwrapped.状态) || '常驻').trim(),
-    压制状态: String(safeVal(unwrapped.压制状态) || '正常').trim(),
-  });
+  return listL2Widgets({ side }).filter(w => isL2WidgetUnlocked(w, statData, { ...opts, side }));
 }
 
 /**
- * Computes the live Dynamic Supersede fortune sets from all currently registered, enabled,
- * and gate-unlocked external `.js` L2 widgets (unless opted out via `supersedeBuiltin: false`).
- *
- * Rules:
- *  - Widgets with `supersedeBuiltin === false` NEVER supersede any built-in fortune.
- *  - Widgets with empty `matchFortunes: []` NEVER supersede any built-in fortune.
- *  - Disabled (`enabled === false`) or gate-locked widgets NEVER supersede any built-in fortune.
- *  - Evaluated independently per side (`user` vs `char`) so a widget hidden on `user` via
- *    `canShow({ side: 'user' }) === false` NEVER hides built-in User panels.
- *  - Individual fortunes currently in a suppressed/sealed state (when not `debugForceUnlock`)
- *    are excluded from supersede so built-in panels continue showing their `[封印]` / `[受限]` fallback.
- *
- * @param {any} statData
- * @param {{ debugForceUnlock?: boolean, charName?: string, charData?: any, charItem?: any, isSpiritPet?: boolean }} [opts]
- * @returns {{
- *   supersededUserFortunes: Set<string>,
- *   supersededCharFortunes: Set<string>,
- *   userFortuneToWidget: Map<string, { id: string, title: string, icon: string }>,
- * }}
+ * Only a successful, current render can take over an owned key. For a host
+ * that renders outside this registry, an explicit per-widget set of verified
+ * IDs may be supplied in coverage. No expansion by the 真· prefix is allowed.
  */
 export function resolveSupersededFortuneSets(statData, opts = {}) {
   const supersededUserFortunes = new Set();
   const supersededCharFortunes = new Set();
   const userFortuneToWidget = new Map();
-
-  const forceUnlock = Boolean(opts?.debugForceUnlock || globalDebugForceUnlock);
-  const qiyunMap = safeVal(statData?.主角?.气运);
-  const hasExplicitCharCtx = Boolean(opts?.charName || opts?.charItem || opts?.charData);
-
-  for (const w of widgetRegistry.values()) {
-    if (!w || w.enabled === false) continue;
-    if (w.supersedeBuiltin === false) continue;
-    const matchList = Array.isArray(w.matchFortunes) ? w.matchFortunes : [];
-    if (matchList.length === 0) continue;
-
-    const coversUser =
-      (w.side === 'user' || w.side === 'both') &&
-      isL2WidgetUnlocked(w, statData, { ...(opts || {}), side: 'user' });
-    const coversChar =
-      (w.side === 'char' || w.side === 'both') &&
-      isL2WidgetUnlocked(w, statData, {
-        ...(opts || {}),
-        side: hasExplicitCharCtx ? 'char' : 'prompt',
-      });
-    if (!coversUser && !coversChar) continue;
-
-    for (const rawName of matchList) {
-      const fName = String(rawName || '').trim();
-      if (!fName || fName.startsWith('$')) continue;
-      const namesToMark = [fName];
-      if (qiyunMap && typeof qiyunMap === 'object') {
-        for (const ownedKey of Object.keys(qiyunMap)) {
-          const cleanOwned = String(ownedKey || '').trim();
-          if (cleanOwned && !cleanOwned.startsWith('$') && areFortuneNamesEquivalent(cleanOwned, fName)) {
-            if (!namesToMark.includes(cleanOwned)) namesToMark.push(cleanOwned);
-          }
-        }
-      }
-      for (const markName of namesToMark) {
-        // Suppressed individual fortunes fall back to built-in panels to display [封印]/[受限]
-        if (!forceUnlock && isExactFortuneItemSuppressedInStatData(qiyunMap, markName)) {
-          continue;
-        }
-        if (coversUser) {
-          supersededUserFortunes.add(markName);
-          if (!userFortuneToWidget.has(markName)) {
-            userFortuneToWidget.set(markName, {
-              id: w.id,
-              title: w.title,
-              icon: w.icon || '◈',
-            });
-          }
-        }
-        if (coversChar) {
-          supersededCharFortunes.add(markName);
+  for (const widget of widgetRegistry.values()) {
+    const group = widgetGroup(widget.id);
+    if (!group || !compatibleTakeover(widget) || !widget.supersedeBuiltin || ['L2-01','L2-03','L2-04'].includes(group.group)) continue;
+    const sides = widget.side === 'both' ? ['user','char'] : [widget.side];
+    for (const side of sides) {
+      if (side === 'char' && !opts.charName && !opts.charItem && !opts.targetCharName) continue;
+      const access = resolveWidgetAccess(widget, statData, { ...opts, side });
+      if (!access.panel) continue;
+      const verified = opts.coverage?.get?.(widget.id)?.[side] ?? coveredBy(widget, access);
+      const covered = new Set(verified);
+      for (const row of access.records) {
+        const id = row.route?.id;
+        if (!id || row.custom || row.suppressed || !covered.has(id)) continue;
+        if (!access.main.includes(id) && !access.chips.includes(id)) continue;
+        if (side === 'char') supersededCharFortunes.add(row.key);
+        else {
+          supersededUserFortunes.add(row.key);
+          userFortuneToWidget.set(row.key, { id: widget.id, title: widget.title, icon: widget.icon || '◈' });
         }
       }
     }
   }
-
-  return {
-    supersededUserFortunes,
-    supersededCharFortunes,
-    userFortuneToWidget,
-  };
+  return { supersededUserFortunes, supersededCharFortunes, userFortuneToWidget };
 }
 
 /**
@@ -1084,6 +949,212 @@ export function mutateStatDataSafe(rawStatData, mutatorFn) {
   return rewrapTreeWithVwdMeta(mutatedDraft, '', vwdMetaMap, '');
 }
 
+// Bind requests to their original context outside serializable payloads.
+// Neither a saved card nor a response can provide this object.
+const actionScopes = new WeakMap();
+const widgetLifetimes = new WeakMap();
+const rollbackKey = Symbol('rollback');
+
+export function widgetRequestVersion(widget) {
+  return {
+    lifetime: widgetLifetimes.get(widget),
+    actions: (pendingActionBuffers.get(widget?.id) || []).map(item => item.id).join('|'),
+  };
+}
+
+// Keep delivery bindings outside the model payload and saved metadata. A
+// preview is not a send, and a saved or reparsed object is not a live reply.
+const preparedPrompts = new WeakMap();
+const extraReplies = new WeakMap();
+
+export function prepareMainChatActions(stat, entries, compiled) {
+  const info = snapshotAccess(sourceStat(stat));
+  if (!info?.valid() || !Number.isInteger(info.nextFloor)) return;
+  const matches = [];
+  for (const { widgetId, active, pendingCount, compiledText } of compiled) {
+    if (!restrictedWidget(widgetId) || !active || !pendingCount || !compiledText) continue;
+    const entry = entries.find(e => e.content.includes(compiledText));
+    if (!entry) continue;
+    const result = resolveDispatchAccess(getL2Widget(widgetId), stat);
+    const pendingIds = new Set(result.pending.map(r => r.id));
+    for (const item of pendingActionBuffers.get(widgetId) || []) {
+      if (pendingIds.has(item.id)) matches.push({ entry, compiledText, scope: actionScopes.get(item) });
+    }
+  }
+  if (matches.length) preparedPrompts.set(entries, { info, matches });
+}
+
+export function confirmMainChatActions(entries) {
+  const send = preparedPrompts.get(entries);
+  preparedPrompts.delete(entries);
+  if (!send?.info.valid()) return;
+  for (const { entry, compiledText, scope } of send.matches) {
+    if (entries.includes(entry) && entry.content?.includes(compiledText)) scope.mainFloor = String(send.info.nextFloor);
+  }
+}
+
+export function bindExtraReply(parsed, pending) {
+  const ids = extraReplies.get(parsed) || new Set();
+  for (const action of pending) ids.add(action.id);
+  extraReplies.set(parsed, ids);
+}
+
+function matchingReplyIds(widget, pending, parsed, requestId, messageId, reprocess) {
+  if (reprocess) return [];
+  const ids = new Set(pending.map(item => item.id));
+  const received = extraReplies.get(parsed);
+  return (pendingActionBuffers.get(widget.id) || []).filter(item => {
+    if (!ids.has(item.id)) return false;
+    const scope = actionScopes.get(item);
+    if (requestId.startsWith('act_')) return item.id === requestId && scope.floor === messageId;
+    if (received?.has(item.id)) return true;
+    return !requestId && scope.mainFloor === messageId && scope.floor !== messageId;
+  }).map(item => item.id);
+}
+
+export function invalidateFortuneActions(sessionId, { onlyTargets = false, group, activeFloor, present } = {}) {
+  for (const [id, list] of pendingActionBuffers) {
+    const keep = list.filter(r => {
+      const scope = actionScopes.get(r);
+      if (scope?.sessionId !== sessionId) return true;
+      if (activeFloor !== undefined) {
+        if (scope.presence && !present(scope.target)) return false;
+        return !restrictedWidget(id) || scope.floor === activeFloor || scope.mainFloor === activeFloor;
+      }
+      return (onlyTargets && !scope.target) || (group && group !== scope.group);
+    });
+    if (!keep.length) pendingActionBuffers.delete(id);
+    else if (keep.length !== list.length) pendingActionBuffers.set(id, keep);
+  }
+}
+
+function pendingFor(widget, access) {
+  const all = pendingActionBuffers.get(widget.id) || [];
+  if (!all.length || !access) return [];
+  const activeIds = new Set([...access.main, ...access.chips]);
+  const valid = [];
+  const remaining = all.filter(item => {
+    const scope = actionScopes.get(item);
+    if (!sameAccess(scope, access.context)) return true;
+    if (scope.presence && access.context.awaitingScene && !access.context.inScene) return true;
+    if (!access.panel || !scope.ids.every(id => activeIds.has(id))
+      || !canQueue(widget, access, item)) return false;
+    valid.push(item);
+    return true;
+  });
+  if (!remaining.length) pendingActionBuffers.delete(widget.id);
+  else if (all.length !== remaining.length) pendingActionBuffers.set(widget.id, remaining);
+  return valid;
+}
+
+function removeScopedPending(widget, access, ids = null) {
+  const cleared = new Set(pendingFor(widget, access).filter(r => !ids || ids.includes(r.id)));
+  const left = (pendingActionBuffers.get(widget.id) || []).filter(item => !cleared.has(item));
+  if (left.length) pendingActionBuffers.set(widget.id, left);
+  else pendingActionBuffers.delete(widget.id);
+}
+
+function widgetOptions(widget, snapshot, host, opts) {
+  if (widget.id !== 'tianming-zaohua-tai' || opts.side !== 'char') return opts;
+  let condensed = false;
+  if (opts.targetCharName === '灵汐' && typeof widget.getLingxiMeta === 'function') {
+    const bridge = createHeadlessL2WidgetBridge(widget, {
+      ...host, side: 'user', actualSide: 'user', targetCharName: '', charName: '',
+      hasExternalTarget: false, getStatData: () => snapshot,
+    });
+    condensed = widget.getLingxiMeta(bridge)?.isCondensed === true;
+  }
+  return { ...opts, condensed };
+}
+
+export function resolveDispatchAccess(widget, statData, params = {}) {
+  const host = params.hostDeps || {};
+  const denied = { allowed: false, pending: [], deps: {}, access: null };
+  if (!widget || !matchesChat(statData, params.meta)) return denied;
+  const previous = snapshotAccess(sourceStat(statData));
+  let snapshot = statData;
+  try {
+    if (host.getStatData) snapshot = host.getStatData();
+  } catch {
+    return denied;
+  }
+  const token = snapshotAccess(sourceStat(snapshot));
+  if (!matchesChat(snapshot, params.meta) || (previous && (!previous.valid() || !token
+    || previous.sessionId !== token.sessionId || previous.revision !== token.revision
+    || previous.floor !== token.floor || previous.swipe !== token.swipe))) return denied;
+  const request = String(params.meta?.requestId || '');
+  const currentAction = request.startsWith('act_');
+  const buffer = pendingActionBuffers.get(widget.id) || [];
+  const bound = buffer.filter(r => !currentAction || r.id === request).map(r => actionScopes.get(r)).find(s =>
+    s && (token ? s.sessionId === token.sessionId : s.chatId === String(host.chatId ?? params.chatId ?? '')));
+  const explicit = params.targetCharName || params.charName || host.targetCharName;
+  const selfName = String(safeVal(safeVal(snapshot?.主角)?.姓名) || '').trim();
+  const selfAlias = bound?.side === 'user' && !bound.target && (explicit === selfName ||
+    (widget.id === 'tianming-zaohua-tai' && explicit === '灵汐'));
+  if ((currentAction && !bound) || (bound && explicit && bound.target !== explicit && !selfAlias)
+    || (bound && params.actualSide && params.actualSide !== bound.side)) return denied;
+  const proposed = targetOptions(host, bound
+    ? { ...params, actualSide: bound.side, targetCharName: bound.target, charName: bound.target } : params);
+  let opts;
+  try {
+    opts = widgetOptions(widget, snapshot, host, proposed);
+  } catch {
+    return denied;
+  }
+  const access = resolveWidgetAccess(widget, snapshot, opts);
+  const pending = pendingFor(widget, access);
+  if (!access.panel || (bound && (!sameAccess(bound, access.context) || !pending.length))
+    || (currentAction && !pending.some(r => r.id === request))) return denied;
+  const deps = {
+    ...host, side: opts.side, actualSide: opts.side, targetCharName: opts.targetCharName,
+    hasExternalTarget: opts.hasExternalTarget, access: host.access || params.access,
+    isDaoyuan: host.isDaoyuan ?? params.isDaoyuan, getStatData: host.getStatData || (() => snapshot),
+  };
+  const requested = currentAction ? pending.filter(item => item.id === request) : pending;
+  return { allowed: true, access, pending: clonePlain(requested), deps };
+}
+
+function bridgeReader(widget, host) {
+  const opts = { ...targetOptions(host), group: widgetGroup(widget?.id)?.group };
+  const lifetime = widgetLifetimes.get(widget);
+  const stat = () => host.getStatData?.() || {};
+  let initial;
+  try {
+    initial = accessToken(fortuneContext(sourceStat(stat()), opts));
+  } catch {
+    return () => null;
+  }
+  return (inventoryOnly = false) => {
+    try {
+      if (widgetLifetimes.get(widget) !== lifetime) return null;
+      const snapshot = stat();
+      const result = resolveWidgetAccess(widget, snapshot, widgetOptions(widget, snapshot, host, opts));
+      // Read the refreshed chip list, but never reuse the old writer after
+      // its effective keys changed. A re-render supplies a fresh bridge.
+      const token = inventoryOnly ? { ...initial, groupEpoch: result.context.groupEpoch } : initial;
+      if (!sameAccess(token, result.context)) return null;
+      pendingFor(widget, result);
+      return result.panel ? result : null;
+    } catch {
+      return null;
+    }
+  };
+}
+
+function requiresScene(access, record) {
+  return record?.requiresPresence === true ||
+    (access.context.target && ['L2-03','L2-04'].includes(access.context.group));
+}
+
+function canQueue(widget, access, record) {
+  if (!access?.panel || listOnly(access)) return false;
+  if ((record?.feature || record?.sourceIds || record?.settle) && !checkFortuneAction(access, record)) return false;
+  if (requiresScene(access, record) && access.context.inScene !== true) return false;
+  if (!restrictedWidget(widget.id)) return true;
+  if (access.context.target && access.context.selected && access.context.target !== access.context.selected) return false;
+  return matchesActionTargets(access, record);
+}
+
 /**
  * Returns a copy of pending actions queued for a specific widget id.
  */
@@ -1193,8 +1264,26 @@ function resolveBridgeOutputMode(hostDeps) {
  */
 export function createL2WidgetBridge(widget, hostDeps = {}) {
   const widgetId = widget?.id || 'unknown-widget';
+  const getAccess = bridgeReader(widget, hostDeps);
+  const rollback = hostDeps[rollbackKey];
+  const cleaning = () => rollback?.active === true;
+  const denied = () => ({ ok: false, blocked: true, reason: '当前条件不允许此操作' });
+  const allowsWrite = () => {
+    const access = getAccess();
+    return !rollback && !!access && !listOnly(access) &&
+      (!requiresScene(access) || access.context.inScene === true);
+  };
 
+  // Only the existing 01/02 components have settlement code. A report,
+  // directory or a future routing descriptor has no authority over MVU.
+  const allowsSettlement = () => {
+    const group = widgetGroup(widgetId)?.group;
+    return (!group || group === 'L2-01' || group === 'L2-02') && allowsWrite();
+  };
+
+  const liveUi = () => !rollback && (!restrictedWidget(widgetId) || !!getAccess());
   const safeNotify = (level, msg) => {
+    if (!liveUi()) return;
     const cleanLevel = ['info', 'success', 'warning', 'error'].includes(level) ? level : 'info';
     const text = String(msg || '').trim();
     if (!text) return;
@@ -1218,8 +1307,9 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
     console.info(`[L2Widget:${widgetId}][${cleanLevel}] ${text}`);
   };
 
-  return {
+  const bridge = {
     widgetId,
+    getActiveSubFortunes: () => activeSubFortunes(getAccess(true)),
     side: String(hostDeps?.side || ''),
     targetCharName: String(hostDeps?.targetCharName || ''),
     get isMobile() {
@@ -1228,14 +1318,14 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
     getOutputMode: () => resolveBridgeOutputMode(hostDeps),
     getStatData: () => {
       try {
-        const raw = typeof hostDeps.getStatData === 'function' ? hostDeps.getStatData() : {};
-        return clonePlain(raw || {});
+        return clonePlain(getAccess()?.stat || {});
       } catch (err) {
         safeNotify('error', `读取 stat_data 失败：${err?.message || '未知异常'}`);
         return {};
       }
     },
     mutateStatData: async (fn) => {
+      if (!allowsSettlement()) return denied();
       if (typeof hostDeps.mutateStatData !== 'function') {
         safeNotify('warning', '当前宿主环境不支持直接修改 stat_data');
         return { ok: false, reason: '当前宿主不支持修改 stat_data' };
@@ -1248,6 +1338,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       }
     },
     grantRewards: async (batchSpec = {}, opts = {}) => {
+      if (!allowsSettlement()) return denied();
       if (typeof hostDeps.grantRewards === 'function') {
         try {
           return await hostDeps.grantRewards(batchSpec, {
@@ -1307,6 +1398,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       }
     },
     grantFortune: async (fortuneInput, opts = {}) => {
+      if (!allowsSettlement()) return denied();
       if (typeof hostDeps.grantFortune === 'function') {
         try {
           return await hostDeps.grantFortune(fortuneInput, {
@@ -1329,6 +1421,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       };
     },
     grantItem: async (itemInput, opts = {}) => {
+      if (!allowsSettlement()) return denied();
       if (typeof hostDeps.grantItem === 'function') {
         try {
           return await hostDeps.grantItem(itemInput, {
@@ -1352,9 +1445,12 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
     },
     getWidgetState: () => {
       try {
+        const access = getAccess();
+        if (rollback ? !cleaning() : !access) return {};
         const st =
           typeof hostDeps.getWidgetState === 'function' ? hostDeps.getWidgetState(widgetId) : {};
-        return clonePlain(st && typeof st === 'object' ? st : {});
+        const state = st && typeof st === 'object' ? st : {};
+        return clonePlain(cleaning() ? state : scopeWidgetState(state, access, pendingFor(widget, access)));
       } catch (err) {
         safeNotify('error', `读取组件状态失败：${err?.message || '未知异常'}`);
         return {};
@@ -1362,10 +1458,16 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
     },
     setWidgetState: (patchOrFn) => {
       try {
+        if (rollback ? !cleaning() : !allowsWrite()) return {};
         if (typeof hostDeps.setWidgetState === 'function') {
-          const next = hostDeps.setWidgetState(widgetId, patchOrFn);
+          const access = getAccess();
+          if (!cleaning() && !access) return {};
+          const pending = pendingFor(widget, access);
+          const patch = cleaning() ? rollbackStatePatch(widgetGroup(widgetId)?.group, patchOrFn)
+            : scopedStatePatch(patchOrFn, access, pending);
+          const next = hostDeps.setWidgetState(widgetId, patch) || {};
           hostDeps.onWidgetStateChanged?.(widgetId);
-          return clonePlain(next || {});
+          return clonePlain(cleaning() ? next : scopeWidgetState(next, access, pending));
         }
         return {};
       } catch (err) {
@@ -1374,6 +1476,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       }
     },
     getUiSettings: () => {
+      if (!getAccess()) return {};
       try {
         const st =
           typeof hostDeps.getUiSettings === 'function' ? hostDeps.getUiSettings(widgetId) : {};
@@ -1384,6 +1487,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       }
     },
     setUiSettings: (patch) => {
+      if (!allowsWrite()) return {};
       try {
         if (typeof hostDeps.setUiSettings === 'function') {
           return clonePlain(hostDeps.setUiSettings(widgetId, patch) || {});
@@ -1394,9 +1498,11 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
         return {};
       }
     },
-    getPendingActions: () => getWidgetPendingBuffer(widgetId),
+    getPendingActions: () => clonePlain(pendingFor(widget, getAccess())),
     clearPendingActions: () => {
-      clearWidgetPendingBuffer(widgetId);
+      const access = getAccess();
+      if (!access) return;
+      removeScopedPending(widget, access);
       try {
         hostDeps.onWidgetStateChanged?.(widgetId);
       } catch {
@@ -1404,16 +1510,26 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       }
     },
     enqueueAction: async (record, opts = {}) => {
+      const access = getAccess();
+      if (rollback || !canQueue(widget, access, record)) return denied();
+      const cur = pendingActionBuffers.get(widgetId) || [];
+      if (cur.length >= 20) return { ok: false, reason: '待办已满，请先处理已有操作' };
       actionSeq += 1;
       const normalized = {
+        ...(record && typeof record === 'object' ? clonePlain(record) : { text: String(record || '') }),
         id: `act_${Date.now()}_${actionSeq.toString(36)}`,
         widgetId,
         timestamp: Date.now(),
-        ...(record && typeof record === 'object' ? clonePlain(record) : { text: String(record || '') }),
       };
-      const cur = pendingActionBuffers.get(widgetId) || [];
+      actionScopes.set(normalized, {
+        ...accessToken(access.context),
+        floor: access.context.floor,
+        presence: !!access.context.target && requiresScene(access, record),
+        ids: [...access.main, ...(record?.sourceIds || [])],
+      });
+      // Keep the private buffer independent from callers and host listeners.
+      const queued = clonePlain(normalized);
       cur.push(normalized);
-      if (cur.length > 20) cur.splice(0, cur.length - 20);
       pendingActionBuffers.set(widgetId, cur);
       try {
         hostDeps.onWidgetStateChanged?.(widgetId);
@@ -1424,7 +1540,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       if (opts?.immediate) {
         if (typeof hostDeps.triggerImmediateAction === 'function') {
           try {
-            const triggerRes = await hostDeps.triggerImmediateAction(widgetId, normalized);
+            const triggerRes = await hostDeps.triggerImmediateAction(widgetId, clonePlain(normalized));
             if (triggerRes && triggerRes.ok === false) {
               const errMsg = String(triggerRes.error || triggerRes.reason || '即时推演请求失败');
               if (!triggerRes.notified) {
@@ -1432,24 +1548,25 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
               }
               return {
                 ok: false,
-                queued: normalized,
+                queued,
                 immediate: true,
                 triggerRes,
                 error: errMsg,
               };
             }
-            return { ok: true, queued: normalized, immediate: true, triggerRes };
+            return { ok: true, queued, immediate: true, triggerRes };
           } catch (err) {
             const errMsg = err?.message || '未知异常';
             safeNotify('error', `即时触发推演失败：${errMsg}`);
-            return { ok: false, queued: normalized, immediate: true, error: errMsg };
+            return { ok: false, queued, immediate: true, error: errMsg };
           }
         }
         safeNotify('info', `已入队「${widget?.title || widgetId}」即时操作（当前宿主未挂载自动发送）`);
       }
-      return { ok: true, queued: normalized, immediate: Boolean(opts?.immediate) };
+      return { ok: true, queued, immediate: Boolean(opts?.immediate) };
     },
     openSubModal: (opts) => {
+      if (!liveUi()) return;
       if (typeof hostDeps.openSubModal === 'function') {
         hostDeps.openSubModal({ ...(opts || {}), widgetId });
       } else {
@@ -1457,9 +1574,11 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       }
     },
     closeSubModal: (closeOpts) => {
+      if (!liveUi()) return;
       hostDeps.closeSubModal?.(closeOpts);
     },
     navigateToPeer: (opts) => {
+      if (!liveUi()) return;
       if (typeof hostDeps.navigateToPeer === 'function') {
         hostDeps.navigateToPeer(opts || {});
       } else {
@@ -1467,7 +1586,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       }
     },
     resolvePortrait: (name, opts = {}) => {
-      if (typeof hostDeps.resolvePortrait === 'function') {
+      if (liveUi() && typeof hostDeps.resolvePortrait === 'function') {
         return hostDeps.resolvePortrait(name, opts);
       }
       return {
@@ -1478,7 +1597,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       };
     },
     evictDeadPortrait: (failedUrl, name, lingxiForm = '') => {
-      if (typeof hostDeps.evictDeadPortrait === 'function') {
+      if (liveUi() && typeof hostDeps.evictDeadPortrait === 'function') {
         try {
           return hostDeps.evictDeadPortrait(failedUrl, name, lingxiForm);
         } catch (err) {
@@ -1488,6 +1607,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       return null;
     },
     openPortraitLightbox: (payload = {}) => {
+      if (!liveUi()) return;
       if (typeof hostDeps.openPortraitLightbox === 'function') {
         hostDeps.openPortraitLightbox(payload || {});
       } else {
@@ -1495,6 +1615,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       }
     },
     getFateState: () => {
+      if (!getAccess()) return null;
       if (typeof hostDeps.getFateState === 'function') {
         try {
           const st = hostDeps.getFateState();
@@ -1507,6 +1628,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       return null;
     },
     openFateWorkbench: (tabKey = 'draw') => {
+      if (!liveUi()) return;
       if (typeof hostDeps.openFateWorkbench === 'function') {
         hostDeps.openFateWorkbench(tabKey);
       } else {
@@ -1521,9 +1643,10 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
         qItem,
         statData ?? (typeof hostDeps.getStatData === 'function' ? hostDeps.getStatData() : null)
       ),
-    abortExtraApiRequest: (reason) => hostDeps.abortExtraApiRequest?.(reason),
+    abortExtraApiRequest: (reason) => liveUi() && hostDeps.abortExtraApiRequest?.(reason),
     notify: safeNotify,
   };
+  return bindBridgeAccess(bridge, getAccess);
 }
 
 /**
@@ -1548,6 +1671,7 @@ export function createHeadlessL2WidgetBridge(widget, hostDeps = {}) {
       return base.isMobile;
     },
     isHeadless: true,
+    getActiveSubFortunes: base.getActiveSubFortunes,
     getOutputMode: base.getOutputMode,
     getStatData: base.getStatData,
     getWidgetState: base.getWidgetState,
@@ -1647,20 +1771,15 @@ export function buildActiveL2WidgetsPromptAddon(params = {}) {
   const hintBlocks = [];
   for (const w of allWidgets) {
     if (w.enabled === false) continue;
-    const pending = getWidgetPendingBuffer(w.id);
+    const { allowed, pending, deps, access } = resolveDispatchAccess(w, statData, params);
+    if (!allowed || listOnly(access)) continue;
     if (onlyPending && pending.length === 0 && (!cleanTargetId || w.id !== cleanTargetId)) {
       continue;
     }
     if (cleanTargetId && onlyPending && w.id !== cleanTargetId && pending.length === 0) {
       continue;
     }
-    const unlocked = isL2WidgetUnlocked(w, statData, { debugForceUnlock, side: 'prompt' });
-    if (!unlocked && pending.length === 0) continue;
-
-    const bridge = createHeadlessL2WidgetBridge(w, {
-      ...(hostDeps || {}),
-      getStatData: hostDeps?.getStatData || (() => statData || {}),
-    });
+    const bridge = createHeadlessL2WidgetBridge(w, deps);
     let hintText = '';
 
     // Strict priority: if promptSpec is declared, NEVER duplicate legacy buildPromptHint
@@ -1694,7 +1813,7 @@ export function buildActiveL2WidgetsPromptAddon(params = {}) {
         .replace(/\{\{widget_schema\}\}/g, defCfg.schemaHint || '')
         .replace(/\{\{widget_legacy_hint\}\}/g, legacyStr)
         .trim();
-    } else if ((unlocked || pending.length > 0) && typeof w.sidecarSpec?.buildPromptHint === 'function') {
+    } else if (typeof w.sidecarSpec?.buildPromptHint === 'function') {
       try {
         hintText = String(w.sidecarSpec.buildPromptHint(bridge) || '').trim();
       } catch (err) {
@@ -1787,10 +1906,19 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
           : extBag[w.id] !== undefined
             ? extBag[w.id]
             : undefined;
-    if (payload === undefined) continue;
+    if (payload === undefined || (meta.widgetId && meta.widgetId !== w.id)) continue;
+    const { allowed, pending, deps, access } = resolveDispatchAccess(w, statData, params);
+    if (!allowed || listOnly(access)) continue;
+    let replyIds = null;
+    if (restrictedWidget(w.id)) {
+      const applicable = pending.filter(item => matchesActionTargets(access, payload, item));
+      replyIds = matchingReplyIds(w, applicable, parsedSidecar, reqId, messageId, isReprocess);
+      if (!replyIds.length) continue;
+    }
 
-    const idemKey = JSON.stringify([chatId, messageId, swipeId, w.id, reqId || '']);
-    const floorKey = JSON.stringify([chatId, messageId, swipeId, w.id]);
+    const { side, targetRef } = access.context;
+    const idemKey = JSON.stringify([chatId, messageId, swipeId, w.id, side, targetRef, reqId || '']);
+    const floorKey = JSON.stringify([chatId, messageId, swipeId, w.id, side, targetRef]);
     const payloadFingerprint = stableSerializeSidecarPayload(payload);
     const prevFingerprint = ingestedSidecarPayloads.get(floorKey);
     const isAppendOnly = Boolean(
@@ -1813,11 +1941,8 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
       continue;
     }
 
-    const unlocked = isL2WidgetUnlocked(w, statData, { debugForceUnlock, side: 'prompt' });
-    const hasPending = getWidgetPendingBuffer(w.id).length > 0;
-    if (!unlocked && !hasPending) continue;
-
-    const bridge = createL2WidgetBridge(w, hostDeps);
+    const hasPending = pending.length > 0;
+    const bridge = createL2WidgetBridge(w, deps);
     try {
       const ingestMeta = isReprocess
         ? { chatId, messageId, swipeId, ...meta, isReprocess: true }
@@ -1841,7 +1966,7 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
         ingestResult && typeof ingestResult === 'object' && ingestResult.keepPending === true
       );
       if (hasPending && !shouldKeepPending) {
-        clearWidgetPendingBuffer(w.id);
+        removeScopedPending(w, access, replyIds);
       }
       dispatchedIds.push(w.id);
     } catch (err) {
@@ -1864,6 +1989,10 @@ export function dispatchL2WidgetsRollbackFloor(params = {}) {
     debugForceUnlock = false,
   } = params || {};
   const chatId = String(meta.chatId ?? 'default');
+  const liveStat = hostDeps.getStatData?.() ?? statData;
+  if (!matchesChat(statData, { chatId: meta.chatId }) || !matchesChat(liveStat, { chatId: meta.chatId })) {
+    return { notifiedIds: [] };
+  }
   const targetMsgNum = Number(meta.messageId);
   const hasNum = Number.isFinite(targetMsgNum);
 
@@ -1900,18 +2029,20 @@ export function dispatchL2WidgetsRollbackFloor(params = {}) {
 
   const notifiedIds = [];
   for (const w of listL2Widgets({ side: 'all' })) {
-    if (w.enabled === false) continue;
+    if (!matchesChat(statData, { chatId: meta.chatId })) continue;
     if (typeof w.sidecarSpec?.onRollbackFloor !== 'function') continue;
-    const unlocked = isL2WidgetUnlocked(w, statData, { debugForceUnlock, side: 'prompt' });
-    if (!unlocked) continue;
-    const bridge = createL2WidgetBridge(w, hostDeps);
+    const rollback = { active: true };
+    const bridge = createL2WidgetBridge(w, { ...hostDeps, [rollbackKey]: rollback });
     try {
       w.sidecarSpec.onRollbackFloor({ chatId, ...meta }, bridge);
       notifiedIds.push(w.id);
     } catch (err) {
-      bridge.notify('warning', `组件「${w.title}」楼层回滚回调异常：${err?.message || '未知错误'}`);
+      bridge.notify('warning', '组件楼层回滚未完成');
+    } finally {
+      rollback.active = false;
     }
   }
+  snapshotAccess(sourceStat(liveStat))?.invalidate?.();
   return { notifiedIds };
 }
 
@@ -1941,16 +2072,9 @@ export function collectL2VirtualCharacters(params = {}) {
   for (const w of listL2Widgets({ side: 'all' })) {
     if (w.enabled === false) continue;
     if (typeof w.getVirtualCharacters !== 'function') continue;
-    const unlocked = isL2WidgetUnlocked(w, statData, {
-      debugForceUnlock,
-      side: 'user',
-    });
-    if (!unlocked) continue;
-    const bridge = createHeadlessL2WidgetBridge(w, {
-      ...(hostDeps || {}),
-      getStatData: hostDeps?.getStatData || (() => statData || {}),
-      side: 'char',
-    });
+    const { allowed, deps } = resolveDispatchAccess(w, statData, { ...params, side: 'user' });
+    if (!allowed) continue;
+    const bridge = createHeadlessL2WidgetBridge(w, deps);
     try {
       const list = w.getVirtualCharacters(bridge);
       if (!Array.isArray(list)) continue;
@@ -1982,16 +2106,9 @@ export function collectL2MainChatContexts(params = {}) {
   for (const w of listL2Widgets({ side: 'all' })) {
     if (w.enabled === false) continue;
     if (typeof w.buildMainChatContext !== 'function') continue;
-    const unlocked = isL2WidgetUnlocked(w, statData, {
-      debugForceUnlock,
-      side: 'prompt',
-    });
-    if (!unlocked) continue;
-    const bridge = createHeadlessL2WidgetBridge(w, {
-      ...(hostDeps || {}),
-      getStatData: hostDeps?.getStatData || (() => statData || {}),
-      side: 'prompt',
-    });
+    const { allowed, access, deps } = resolveDispatchAccess(w, statData, params);
+    if (!allowed || listOnly(access)) continue;
+    const bridge = createHeadlessL2WidgetBridge(w, deps);
     try {
       const rawText = String(w.buildMainChatContext(bridge) || '').trim();
       if (!rawText) continue;
@@ -2025,16 +2142,9 @@ export async function dispatchL2WidgetsReconcileStatData(params = {}) {
   for (const w of listL2Widgets({ side: 'all' })) {
     if (w.enabled === false) continue;
     if (typeof w.sidecarSpec?.onReconcileStatData !== 'function') continue;
-    const unlocked = isL2WidgetUnlocked(w, statData, {
-      debugForceUnlock,
-      side: 'prompt',
-    });
-    if (!unlocked) continue;
-    const bridge = createL2WidgetBridge(w, {
-      ...(hostDeps || {}),
-      getStatData: hostDeps?.getStatData || (() => statData || {}),
-      side: 'user',
-    });
+    const { allowed, access, deps } = resolveDispatchAccess(w, statData, params);
+    if (!allowed || listOnly(access)) continue;
+    const bridge = createL2WidgetBridge(w, deps);
     try {
       await w.sidecarSpec.onReconcileStatData(meta || {}, bridge);
       reconciledIds.push(w.id);

@@ -25,6 +25,7 @@
  *  - Zero npm/Node dependencies (100% isomorphic browser + Node unit test runtime).
  */
 
+import { captureL2Request } from '../modules/l2Requests.js';
 import {
   assembleExtraModelMessages,
   buildImmediateL2ActionMessages,
@@ -1822,6 +1823,7 @@ export function createExtraApiEngine(opts) {
       }
     }
 
+    const accept = captureL2Request(snap);
     isRunning = true;
     const controller = beginAbortableScope('analyze');
     const providerLabel =
@@ -1950,6 +1952,10 @@ export function createExtraApiEngine(opts) {
         cfg.provider === 'st-native'
           ? 'st-native'
           : cfg.model || (cfg.provider === 'vertex' ? DEFAULT_VERTEX_MODEL : cfg.provider);
+      if (!accept(getSnapshot?.() || {}, parsed)) {
+        emitStatus({ state:'aborted', phase:'', message:'请求已失效' });
+        return { ok:false, blocked:true, reason:'请求已失效' };
+      }
       const analysisRequestId =
         String(runOpts.requestId || '').trim() ||
         `extra_${force ? 'force' : 'auto'}_${Date.now()}_${++extraAnalysisReqSeq}`;
@@ -2011,6 +2017,7 @@ export function createExtraApiEngine(opts) {
     const immSignal = immCtrl?.signal || null;
     const widgetId = String(runOpts.widgetId || '').trim();
     const requestId = String(runOpts.requestId || `imm_${Date.now()}`).trim();
+    const accept = captureL2Request(snap, widgetId, requestId);
     const timeoutMs = Math.min(180_000, Math.max(15_000, (Number(cfg.timeoutSec) || 120) * 1000));
 
     try {
@@ -2030,6 +2037,7 @@ export function createExtraApiEngine(opts) {
         typeof runOpts.l2WidgetsPromptAddon === 'string' ? runOpts.l2WidgetsPromptAddon : '';
 
       const messages = buildImmediateL2ActionMessages({
+        meta: { requestId },
         promptManager: promptCfg,
         statData: snap.statData || {},
         sidecarData: snap.sidecarData || {},
@@ -2044,6 +2052,7 @@ export function createExtraApiEngine(opts) {
         stContext: stCtx,
       });
 
+      if (!messages.length) return { ok: false, blocked: true, reason: '当前条件不允许此操作' };
       let rawOutput = '';
       if (cfg.provider === 'st-native') {
         rawOutput = await sendStNativeRequest({
@@ -2119,6 +2128,7 @@ export function createExtraApiEngine(opts) {
         cfg.provider === 'st-native'
           ? 'st-native'
           : cfg.model || (cfg.provider === 'vertex' ? DEFAULT_VERTEX_MODEL : cfg.provider);
+      if (!accept(getSnapshot?.() || {}, parsed)) return { ok:false, blocked:true, reason:'请求已失效' };
       onSidecarParsed?.(parsed, {
         floorId: snap.floorId ?? 'latest',
         model: modelLabel,

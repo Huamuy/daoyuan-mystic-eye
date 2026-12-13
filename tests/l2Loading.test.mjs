@@ -17,7 +17,14 @@ const cloud = { ...chat, bundledLocal: false };
 const missing = async () => { throw Error('missing'); };
 const offline = async () => { throw Error('offline'); };
 const stat = { 主角: { 气运: { 诸天聊天群: { 使用状态: '常驻' } } } };
-const hidden = () => resolveSupersededFortuneSets(stat).supersededUserFortunes.has('诸天聊天群');
+const hidden = () => {
+  const ctx = { isDaoyuan: true };
+  // Registration alone no longer conceals the old panel. Simulate the
+  // host confirming actual coverage, and also check the pre-render state.
+  assert.equal(resolveSupersededFortuneSets(stat, ctx).supersededUserFortunes.size, 0);
+  const coverage = new Map([[chat.id, { user: ['dy555_normal_211'] }]]);
+  return resolveSupersededFortuneSets(stat, { ...ctx, coverage }).supersededUserFortunes.has('诸天聊天群');
+};
 
 beforeEach(() => {
   clearL2Widgets();

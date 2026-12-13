@@ -20,9 +20,11 @@ import {
   resolveFortuneVisionDomains,
   resolveUserSystemSpec,
 } from '../modules/fortuneUiRegistry.js';
-import { listL2Widgets, resolveSupersededFortuneSets } from '../modules/l2WidgetRegistry.js';
+import { cacheableSidecar, readFortuneView } from '../modules/fortuneView.js';
+import { confirmMainChatActions, listL2Widgets, resolveSupersededFortuneSets } from '../modules/l2WidgetRegistry.js';
 
-export { isQiyunItemSuppressed };
+import { NON_VWD_ARRAY_KEYS, safeVal } from './vwd.js';
+export { NON_VWD_ARRAY_KEYS, safeVal, isQiyunItemSuppressed };
 
 export const MAX_S2_EXT_PANEL_SLOTS = 3;
 
@@ -46,43 +48,6 @@ export const LOCKED_S1_INSIGHT_KEYS = [
 const SIDE_TAG_BLOCK_RE = /<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)\b[^>]*>[\s\S]*?<\/(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)>/gi;
 const SIDE_TAG_UNCLOSED_RE = /<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)\b[^>]*>[\s\S]*$/gi;
 const SIDE_TAG_OPEN_RE = /<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)\b/i;
-
-// Plain list keys that must NEVER be mistaken for MVU VWD `[value, description]` 2-element tuples
-export const NON_VWD_ARRAY_KEYS = new Set([
-  '$器灵台词',
-  '弱点识破',
-  '天机洞察',
-  '破防建议',
-  '剧本剧透',
-  '灵根鉴识',
-  '弱点',
-  'tags',
-  'entries',
-]);
-
-/**
- * Unwraps VWD `[value, description]` tuples cleanly (including plain-object VWD tuples `[obj, desc]`)
- * while leaving regular arrays and protected list keys (`NON_VWD_ARRAY_KEYS`) intact.
- * @param {any} val
- * @param {string} [keyName]
- */
-export function safeVal(val, keyName = '') {
-  if (keyName && NON_VWD_ARRAY_KEYS.has(keyName)) {
-    return val;
-  }
-  if (Array.isArray(val) && val.length === 2 && typeof val[1] === 'string') {
-    const v0 = val[0];
-    if (
-      typeof v0 === 'number' ||
-      typeof v0 === 'string' ||
-      typeof v0 === 'boolean' ||
-      (v0 !== null && typeof v0 === 'object' && !Array.isArray(v0))
-    ) {
-      return v0;
-    }
-  }
-  return val;
-}
 
 /**
  * Strips MVU internal meta keys (`$meta`, `$internal`, `$__META_EXTENSIBLE__$`, etc.) recursively,
@@ -2541,6 +2506,7 @@ export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 
   let latestFloorL2Widgets = {};
   let latestFloorUserSystems = {};
   let latestFloorNames = [];
+  let currentFloorNames = [];
   let latestFloorHasSidecar = false;
   let lastKnownHeroName = '';
 
@@ -2578,16 +2544,17 @@ export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 
         if (!msg.extra.nyp_mystic_eye || typeof msg.extra.nyp_mystic_eye !== 'object') {
           msg.extra.nyp_mystic_eye = {};
         }
-        msg.extra.nyp_mystic_eye[String(swipeId)] = parsed;
+        msg.extra.nyp_mystic_eye[String(swipeId)] = cacheableSidecar(parsed);
       } catch {
         // ignore frozen chat item
       }
     } else if (msg?.extra?.nyp_mystic_eye?.[String(swipeId)]) {
-      parsed = msg.extra.nyp_mystic_eye[String(swipeId)];
+      parsed = cacheableSidecar(msg.extra.nyp_mystic_eye[String(swipeId)]);
     }
 
     if (!parsed) continue;
     const namesHere = Object.keys(parsed.在场 || {}).filter((k) => !isReservedNonCharSidecarKey(k));
+    if (i === latestNonUserIdx) currentFloorNames = namesHere;
     if (namesHere.length > 0) latestFloorNames = namesHere;
 
     for (const [cName, cVal] of Object.entries(parsed.在场 || {})) {
@@ -2622,7 +2589,7 @@ export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 
     userSystems: mergedUserSystems,
     latestFloorL2Widgets,
     latestFloorUserSystems,
-    latestFloorNames,
+    latestFloorNames, currentFloorNames,
     latestFloorHasSidecar,
   };
 }
@@ -2757,7 +2724,8 @@ function toProtocolFortuneSet(val) {
  * delegates cleanly to the widget's own single-channel `sidecarSpec`.
  */
 export function selectFocusedS2Fortunes(qiyunMap, focusedFortuneName = '', opts = {}) {
-  const entries = qiyunMap && typeof qiyunMap === 'object' ? Object.entries(qiyunMap) : [];
+  const { fortunes } = readFortuneView({ 主角: { 气运: qiyunMap } }, { publicOnly: true, activeOnly: true });
+  const entries = Object.entries(fortunes);
   const supersededUserSet =
     opts && opts.supersededUserFortunes !== undefined
       ? toProtocolFortuneSet(opts.supersededUserFortunes)
@@ -2788,7 +2756,9 @@ export function selectFocusedS2Fortunes(qiyunMap, focusedFortuneName = '', opts 
  * Builds the compact S0/S1/S2 `<MysticEyeData>` instruction prompt for the current turn.
  */
 export function buildS012MysticEyePrompt(statData, opts = {}) {
-  const qiyunMap = statData?.主角?.气运;
+  // The general protocol has no verified per-person target. Only a scoped
+  // widget bridge can add private context for a selected subject.
+  const { fortunes: qiyunMap } = readFortuneView(statData, { publicOnly: true, activeOnly: true });
   if (!qiyunMap || typeof qiyunMap !== 'object') return '';
 
   const channel = opts?.channel === 'extra-api' || opts?.channel === 'immediate' ? 'extra-api' : 'main-chat';
@@ -2907,7 +2877,7 @@ export function buildS012MysticEyePrompt(statData, opts = {}) {
 
   return `<Daoyuan_MysticEye_Rule>
 【严格输出顺序与边界红线】你必须先完整输出并闭合原卡的 \`<UpdateVariable>...</UpdateVariable>\` 变量更新块（严禁省略、截断或替代原卡变量更新），再在整条回复的最末尾紧随追加单块紧凑 JSON 块 \`<MysticEyeData>...</MysticEyeData>\`（内部必须是单个 JSON 对象 \`{...}\`，切勿加代码块围栏，也勿以顶层数组 \`[...]\` 包裹）。
-- 【严禁越界混写】严禁将 \`l2Widgets\`、\`daoqu-yudie\`（道躯玉牒）、\`xiuzhen-chat-group\` 或 \`在场\` 等任何魔眼侧车字段写入 \`<UpdateVariable>\` 或 \`<json_patch>\` 的 JSON Patch 数组内，所有魔眼与二级扩展数据必须统一写在 \`</UpdateVariable>\` 闭合之后的 \`<MysticEyeData>{...}</MysticEyeData>\` 根对象中。
+- 【严禁越界混写】严禁将 \`l2Widgets\`、\`xiuzhen-chat-group\` 或 \`在场\` 等任何魔眼侧车字段写入 \`<UpdateVariable>\` 或 \`<json_patch>\` 的 JSON Patch 数组内，所有魔眼与二级扩展数据必须统一写在 \`</UpdateVariable>\` 闭合之后的 \`<MysticEyeData>{...}</MysticEyeData>\` 根对象中。
 ${lockedKeysLine}
 </Daoyuan_MysticEye_Rule>`;
 }
@@ -2974,6 +2944,7 @@ export function injectTransientMainChatPrompts(evData, entries, opts = {}) {
     injectedCount += 1;
   }
 
+  if (injectedCount) confirmMainChatActions(entries);
   return injectedCount;
 }
 

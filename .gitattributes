@@ -1,2 +1,6 @@
 # The published widget manifest hashes the on-disk bytes on all platforms.
 modules/l2Widgets/*.js text eol=lf
+# Reproducible routes and acceptance cases on Windows.
+scripts/data/*.tsv text eol=lf
+modules/fortuneRouteData.js text eol=lf
+tests/fixtures/*.json text eol=lf

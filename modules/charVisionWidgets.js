@@ -12,6 +12,7 @@
  *  5. Mobile `~255px~275px` Narrow-Width Safe (`min-width: 0; max-width: 100%; box-sizing: border-box`, >=11.5px font floor).
  */
 
+import { targetFortunes } from './fortuneView.js';
 import {
   CHAR_VISION_DOMAIN_LABELS,
   CHAR_VISION_DOMAIN_ORDER,
@@ -123,7 +124,7 @@ export function resolveTargetActiveCharFortunes(qiyunMap, heroGender, charItem, 
   /** @type {Record<string, Array<{ name: string, reg: any, effect: string }>>} */
   const domainBuckets = {};
 
-  for (const [qName, rawQVal] of Object.entries(qiyunMap)) {
+  for (const [qName, rawQVal] of Object.entries(targetFortunes(qiyunMap, charItem, heroGender, opts))) {
     if (!qName || qName.startsWith('$') || rawQVal === null || rawQVal === undefined) continue;
     const qVal = safeVal(rawQVal);
     let eff = '';

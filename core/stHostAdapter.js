@@ -67,6 +67,7 @@ import {
   purifyMysticEyeDomNodes,
   syncExtensionPromptWithHost,
 } from './s012Protocol.js';
+import { createHostFortuneAccess } from '../modules/l2Requests.js';
 import {
   L2_WIDGET_METADATA_KEY,
   dispatchL2WidgetsReconcileStatData,
@@ -1213,6 +1214,7 @@ function mergeSidecarWithExtraOverride(baseSidecar, extraOverride) {
  * Creates the live SillyTavern host adapter consumed by `createDaoyuanExtensionHud`.
  */
 export function createStHostAdapter(opts = {}) {
+  const fortuneAccess = createHostFortuneAccess();
   const win = opts?.win || (typeof window !== 'undefined' ? window : globalThis);
   let focusedSystemFortune = '';
   let mvuExtraAnalysisLock = false;
@@ -1442,7 +1444,7 @@ export function createStHostAdapter(opts = {}) {
     const persisted = ctx?.chatMetadata?.[EXTRA_SIDECAR_CHAT_META_KEY]?.[cacheKey];
     const payload = persisted && typeof persisted === 'object' ? persisted.payload || persisted : null;
     if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
-      const cloned = clonePlainObjectSafe(payload);
+      const cloned = clonePlainObjectSafe(fortuneAccess.cache(payload));
       if (cloned) {
         extraSidecarCache.set(cacheKey, cloned);
         return cloned;
@@ -1454,7 +1456,7 @@ export function createStHostAdapter(opts = {}) {
   function writeCachedExtraSidecar(ctx, floorIdx, parsed) {
     const cacheKey = getChatFloorCacheKey(ctx, floorIdx);
     const prevCached = readCachedExtraSidecar(ctx, floorIdx);
-    const merged = prevCached ? mergeSidecarWithExtraOverride(prevCached, parsed) : parsed;
+    const merged = fortuneAccess.cache(prevCached ? mergeSidecarWithExtraOverride(prevCached, parsed) : parsed);
     extraSidecarCache.set(cacheKey, merged);
     if (extraSidecarCache.size > MAX_PERSISTED_EXTRA_SIDECARS) {
       const firstKey = extraSidecarCache.keys().next().value;
@@ -1572,6 +1574,9 @@ export function createStHostAdapter(opts = {}) {
       });
     }
 
+    fateState = fortuneAccess.attach(effectiveStatData, fateState, {
+      activeOnDaoyuan, settings, chatId: getActiveChatId(ctx), chat: ctx?.chat, hostStreaming, sidecarFloorIdx, sidecarData,
+    });
     return {
       statData: effectiveStatData,
       prevStatData,
@@ -2766,7 +2771,9 @@ export function createStHostAdapter(opts = {}) {
       // Channel 2: SillyTavern silent native generation (`TavernHelper.generateRaw` -> `stContext.generateQuietPrompt`)
       // STRICT REDLINE: Never touch the main chat composer DOM, never invoke `/trigger` or `generate('normal')`!
       const crossFrameTh = resolveCrossFrameMvuAndTavernHelper(win).primaryTavernHelper;
+      const accept = fortuneAccess.capture(snap, cleanWidgetId, requestId);
       const messages = buildImmediateL2ActionMessages({
+        meta: { requestId },
         promptManager: pmCfg,
         statData: snap.statData || {},
         sidecarData: snap.sidecarData || {},
@@ -2778,6 +2785,7 @@ export function createStHostAdapter(opts = {}) {
         tavernHelper: crossFrameTh || win?.TavernHelper || null,
         stContext: getStContext(),
       });
+      if (!messages.length) return { ok: false, blocked: true, reason: '当前条件不允许此操作' };
       const timeoutMs = Math.min(180_000, Math.max(15_000, (Number(extraCfg.timeoutSec) || 120) * 1000));
       const ch2Ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       silentImmediateController = ch2Ctrl;
@@ -2805,6 +2813,7 @@ export function createStHostAdapter(opts = {}) {
         return { ok: false, error: msg, channel: silentRes.channel, notified: true };
       }
 
+      if (!accept(getSnapshot(), parsed)) return { ok: false, blocked: true, reason: '请求已失效' };
       const ctx = getStContext();
       const resolved = resolveLatestValidFloorSnapshot(ctx, win);
       writeCachedExtraSidecar(ctx, resolved.sidecarFloorIdx, parsed);
@@ -3048,6 +3057,7 @@ export function createStHostAdapter(opts = {}) {
       }
     }
     const chatKey = String(cleanMeta.chatId || ctx?.chatId || ctx?.characterId || 'default');
+    if (chatKey !== getActiveChatId(ctx)) return { notifiedIds: [], fateRolledBack: false };
     const prefix = `${chatKey}::`;
     const hasExplicitNum =
       cleanMeta.messageId !== undefined &&

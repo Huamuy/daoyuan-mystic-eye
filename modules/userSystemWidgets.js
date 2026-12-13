@@ -22,6 +22,7 @@ import {
   extractRealFortuneClauses,
   parseRealBoundedPct,
 } from '../core/s012Protocol.js';
+import { readFortuneView } from './fortuneView.js';
 import { resolveSupersededFortuneSets } from './l2WidgetRegistry.js';
 
 function defaultEsc(val) {
@@ -589,7 +590,8 @@ export function renderUserSystemPivotCabin(
   opts = {}
 ) {
   const esc = typeof escapeFn === 'function' ? escapeFn : defaultEsc;
-  const qiyunMap = statData?.主角?.气运 || {};
+  const { fortunes: qiyunMap, records } = readFortuneView(statData);
+  for (const row of records) if (row.ambiguous) delete qiyunMap[row.name];
   const supersededUserFortunes =
     opts && opts.supersededUserFortunes !== undefined
       ? opts.supersededUserFortunes

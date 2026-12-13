@@ -40,3 +40,30 @@ export function releasePointer(element, pointerId) {
     if (err?.name !== 'NotFoundError') warnOnce('指针捕获释放失败');
   }
 }
+
+export function disposeWidget(entry) {
+  runCleanup('组件清理回调失败', () => entry.cleanup?.());
+  runCleanup('组件卸载失败', () => entry.widget?.unmount?.(entry.rootEl, entry.ctx));
+}
+
+export function dragScrollRail(track, railEl, ev, seekFromClientY) {
+  const captured = capturePointer(track, ev.pointerId);
+  const target = captured ? track : track.ownerDocument?.defaultView || track;
+  seekFromClientY(ev.clientY);
+  const onMove = (me) => {
+    if (me.pointerId === ev.pointerId) seekFromClientY(me.clientY);
+  };
+  const onEnd = (end) => {
+    if (end.pointerId !== ev.pointerId) return;
+    railEl.classList.remove('is-dragging');
+    target.removeEventListener('pointermove', onMove);
+    target.removeEventListener('pointerup', onEnd);
+    target.removeEventListener('pointercancel', onEnd);
+    track.removeEventListener('lostpointercapture', onEnd);
+    if (captured) releasePointer(track, ev.pointerId);
+  };
+  target.addEventListener('pointermove', onMove);
+  target.addEventListener('pointerup', onEnd);
+  target.addEventListener('pointercancel', onEnd);
+  if (captured) track.addEventListener('lostpointercapture', onEnd);
+}

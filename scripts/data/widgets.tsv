@@ -1,0 +1,22 @@
+group	name	id	glyph	side	tier	layout	stage	main	add	modify	limit	regular
+L2-01	寸阴灵阙	tianming-zaohua-tai	灵	both	S1/S2	A	2	0	0	0	0	0
+L2-02	诸天聊天群	xiuzhen-chat-group	讯	user	S2	B	2	2	4	1	1	0
+L2-03	道躯玉牒	daoqu-yudie	玉	both	S1/S2	D	2	4	22	19	5	0
+L2-04	绯印灵契	feiyin-lingqi	纹	both	S1	D	2	8	12	8	2	0
+L2-05	破妄天机眸	powang-tianji-mou	眸	char	S0/S1	A	4	11	7	8	1	0
+L2-06	天机命轨盘	tianji-minggui-pan	轨	char	S1/S2	A	4	7	9	9	0	0
+L2-07	天道敕令台	tiandao-chiling-tai	敕	char	S0/S1	C	4	7	10	0	0	0
+L2-08	摄魂控心仪	shehun-kongxin-yi	控	char	S1	D	5	30	36	24	1	0
+L2-09	乾坤交泰谱	qiankun-jiaotai-pu	谱	both	S1	D	5	18	52	14	3	0
+L2-10	玄微演法盘	xuanwei-yanfa-pan	演	user	S0	A	3	8	6	4	5	0
+L2-11	溯光因果镜	suguang-yinguo-jing	镜	user	S0/S2	C	3	7	5	4	1	0
+L2-12	天道签印碑	tiandao-qianyin-bei	碑	user	S0/S2	C	3	13	5	4	1	0
+L2-13	诸天水镜台	zhutian-shuijing-tai	幕	user	S2	B	4	3	5	4	2	0
+L2-14	万界奇珍行	wanjie-qizhen-hang	商	user	S0/S2	C	4	10	11	3	3	0
+L2-15	万象仙宗司	wanxiang-xianzong-si	宗	user	S0	C	3	11	9	2	7	0
+L2-16	镇狱秘匣录	zhenyu-mixia-lu	匣	user	S0/S1	C/D	5	14	18	5	0	0
+REG-A	道体铭牌		体	user	S0	条目	1	0	0	0	0	56
+REG-B	斗法神通		武	user	S0	条目	1	0	0	0	0	52
+REG-C	身世因果		缘	user	S0	条目	1	0	0	0	0	47
+REG-D	劫数因果		劫	user	S0	折叠	1	0	0	0	0	36
+REG-E	纯叙事		文	user	—	正文	1	0	0	0	0	53

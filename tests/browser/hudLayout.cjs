@@ -78,6 +78,7 @@ async function measure(page, root, name) {
   assert.ok(sample.width > 0, name);
   assert.deepEqual(sample.overflow, [], name + ' overflow');
   assert.deepEqual(sample.outside, [], name + ' outside');
+  return sample;
 }
 
 async function matrix(browser) {
@@ -670,7 +671,8 @@ async function main() {
   }
 }
 
-main().catch((err) => {
+module.exports = { measure };
+if (require.main === module) main().catch((err) => {
   console.error(err);
   process.exitCode = 1;
 });
