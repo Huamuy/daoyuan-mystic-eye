@@ -461,7 +461,7 @@ test('C1-05: invalidation on target switch, revoke+regrant, absence, suppression
   assert.equal(ingestCalls, 0);
 });
 
-test('C1-06: dual-bridge readonly guard, same-name conflict blocking, spirit pet/unknown-age/debugForceUnlock suppression with zero hidden leakage', async () => {
+test('C1-06: dual-bridge readonly guard, same-name conflict blocking, spirit pet/unknown-gender/debugForceUnlock suppression with zero hidden leakage', async () => {
   const w = registerL2Widget(makeWidget('daoqu-yudie', {
     side: 'both',
     matchMode: 'all',
@@ -471,21 +471,21 @@ test('C1-06: dual-bridge readonly guard, same-name conflict blocking, spirit pet
   const h = makeHarness({
     extraChars: {
       同名女: { 性别: '女', 年龄: 24, 在场: true },
-      未知龄: { 性别: '女', 年龄: '未知', 在场: true },
+      未知性: { 性别: '', 年龄: 24, 在场: true },
     },
   });
   // Create same-name conflict between 人物 and 道侣
   h.stat.道侣.同名女 = { 性别: '女', 年龄: 24, 在场: true };
   h.refresh();
 
-  // Even with debugForceUnlock, spirit pet / unknown age / conflicting name must be blocked
+  // Even with debugForceUnlock, spirit pet / unknown gender / conflicting name must be blocked
   const petBridge = createL2WidgetBridge(w, { ...h.hostDeps('char', '霜狐'), debugForceUnlock: true });
   const conflictBridge = createL2WidgetBridge(w, { ...h.hostDeps('char', '同名女'), debugForceUnlock: true });
-  const unknownAgeBridge = createL2WidgetBridge(w, { ...h.hostDeps('char', '未知龄'), debugForceUnlock: true });
+  const unknownGenderBridge = createL2WidgetBridge(w, { ...h.hostDeps('char', '未知性'), debugForceUnlock: true });
 
   assert.equal((await petBridge.enqueueAction({ targetName: '霜狐', targetSide: 'char' })).ok, false);
   assert.equal((await conflictBridge.enqueueAction({ targetName: '同名女', targetSide: 'char' })).ok, false);
-  assert.equal((await unknownAgeBridge.enqueueAction({ targetName: '未知龄', targetSide: 'char' })).ok, false);
+  assert.equal((await unknownGenderBridge.enqueueAction({ targetName: '未知性', targetSide: 'char' })).ok, false);
   assert.equal(petBridge.setDraft({ kind: 'scan' }).ok, false);
   assert.equal(conflictBridge.setDraft({ kind: 'scan' }).ok, false);
 

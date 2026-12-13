@@ -117,7 +117,7 @@ test('C6-UI-01: action bar renders plain text only (XSS-safe), wires single-item
     {
       onCancel: (item) => cancelled.push(item.actionId),
       onRetry: (item) => retried.push(item.actionId),
-      onReview: (item) => reviewed.push(item.actionId),
+      onReview: (item, spec) => reviewed.push([item.actionId, spec?.resolution]),
     }
   );
 
@@ -126,15 +126,17 @@ test('C6-UI-01: action bar renders plain text only (XSS-safe), wires single-item
   const summaries = bar.findAll((n) => n.className.includes('nyp-l2-action-summary'));
   assert.equal(summaries[0].textContent, '<img src=x onerror=alert(1)>普通纯文本');
 
-  // Trigger single-item cancel, retry, review
+  // Trigger single-item cancel, retry, and two-step explicit review (never silent discard on first click!)
   const buttons = bar.findAll((n) => n.tagName === 'BUTTON');
   buttons.find((b) => b.textContent === '撤销').click();
   buttons.find((b) => b.textContent === '重试').click();
-  buttons.find((b) => b.textContent === '核对恢复').click();
+  buttons.find((b) => b.textContent === '核对状态').click();
+  assert.equal(reviewed.length, 0);
+  buttons.find((b) => b.textContent === '确认未生效并释放').click();
 
   assert.deepEqual(cancelled, ['a-1']);
   assert.deepEqual(retried, ['a-2']);
-  assert.deepEqual(reviewed, ['a-3']);
+  assert.deepEqual(reviewed, [['a-3', 'discard']]);
 });
 
 test('C6-UI-02: unauthorized restricted actions NEVER leak into collectVisibleActionItems', async () => {

@@ -49,11 +49,8 @@ async function check(scale) {
       await show('lr');
       await checkBox('.is-left-l2','left');
       await checkBox('.is-right-l2','right');
-      const access = page.locator('.nyp-l2-access');
-      if (!await access.evaluate(el=>el.open)) await click('.nyp-l2-access > summary');
-      await checkBox('.nyp-l2-access','scope');
+      assert.equal(await page.locator('.nyp-l2-access').count(), 0);
       if (out && !index) await h.shot(path.join(out,'zoom-'+scale*100));
-      await click('.nyp-l2-access > summary');
       assert.equal(await page.evaluate(()=>ctx.read()),baseline);
       assert.deepEqual(h.unexpected,[]);
       assert.deepEqual(h.errors,[]);
@@ -68,6 +65,6 @@ async function check(scale) {
 (async () => {
   if (out) fs.mkdirSync(out,{recursive:true});
   for (const scale of [1.25,1.5]) await check(scale);
-  assert.equal(samples.length,32);
+  assert.equal(samples.length,24);
   if (out) fs.writeFileSync(path.join(out,'results.json'),JSON.stringify(samples,null,2)+'\n');
 })().catch(error=>{console.error(error);process.exitCode=1;});

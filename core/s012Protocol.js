@@ -21,7 +21,7 @@ import {
   resolveUserSystemSpec,
 } from '../modules/fortuneUiRegistry.js';
 import { cacheableSidecar, readFortuneView } from '../modules/fortuneView.js';
-import { confirmMainChatActions, listL2Widgets, resolveSupersededFortuneSets } from '../modules/l2WidgetRegistry.js';
+import { confirmMainChatActions, listL2Widgets, resolveSupersededFortuneSets, subscribeActionLedger } from '../modules/l2WidgetRegistry.js';
 
 import { NON_VWD_ARRAY_KEYS, safeVal } from './vwd.js';
 export { NON_VWD_ARRAY_KEYS, safeVal, isQiyunItemSuppressed };
@@ -2786,6 +2786,55 @@ export function selectS2DynamicSlots(qiyunMap, focusedFortuneName = '', opts = {
   return { selected, deferred, nextDeferred, notice };
 }
 
+const s2DeferredByScope = new Map();
+const pendingS2DeferralByEntries = new WeakMap();
+let s2ResetSubscribed = false;
+
+function ensureS2ResetSubscription() {
+  if (s2ResetSubscribed) return;
+  s2ResetSubscribed = true;
+  subscribeActionLedger((evt) => {
+    if (evt?.type === 'rollback' || evt?.type === 'clear') {
+      clearDeferredS2Names(evt.chatId || null);
+    }
+  });
+}
+
+function normalizeS2ScopeKey(chatId = 'default', swipeId = '0') {
+  return JSON.stringify([String(chatId || 'default').trim() || 'default', String(swipeId ?? '0').trim() || '0']);
+}
+
+export function getDeferredS2Names(chatId = 'default', swipeId = '0') {
+  ensureS2ResetSubscription();
+  const list = s2DeferredByScope.get(normalizeS2ScopeKey(chatId, swipeId));
+  return Array.isArray(list) ? [...list] : [];
+}
+
+export function preparePendingS2Deferral(entries, { chatId = 'default', swipeId = '0', nextDeferred = [] } = {}) {
+  ensureS2ResetSubscription();
+  if (!entries || typeof entries !== 'object') return;
+  pendingS2DeferralByEntries.set(entries, {
+    scopeKey: normalizeS2ScopeKey(chatId, swipeId),
+    nextDeferred: Array.isArray(nextDeferred) ? [...nextDeferred] : [],
+  });
+}
+
+export function clearDeferredS2Names(chatId = null) {
+  if (chatId === null || chatId === undefined) {
+    s2DeferredByScope.clear();
+    return;
+  }
+  const cleanChat = String(chatId || 'default').trim() || 'default';
+  for (const key of [...s2DeferredByScope.keys()]) {
+    try {
+      const [kChat] = JSON.parse(key);
+      if (kChat === cleanChat) s2DeferredByScope.delete(key);
+    } catch (err) {
+      console.warn('[MysticEye]', err);
+    }
+  }
+}
+
 export function selectFocusedS2Fortunes(qiyunMap, focusedFortuneName = '', opts = {}) {
   return selectS2DynamicSlots(qiyunMap, focusedFortuneName, opts).selected;
 }
@@ -2840,6 +2889,9 @@ export function buildS012MysticEyePrompt(statData, opts = {}) {
     supersededUserFortunes: supersededUserSet,
     deferredNames: opts.deferredS2Names,
   });
+  if (typeof opts.onS2Plan === 'function') {
+    opts.onS2Plan(s2Plan);
+  }
   const s2Focused = s2Plan.selected;
 
   if (!hasStarOrbit && activeDomains.size === 0 && s2Focused.length === 0 && missingEffectNames.length === 0) {
@@ -2984,7 +3036,18 @@ export function injectTransientMainChatPrompts(evData, entries, opts = {}) {
     injectedCount += 1;
   }
 
-  if (injectedCount) confirmMainChatActions(entries);
+  if (injectedCount) {
+    confirmMainChatActions(entries);
+    const pendingDeferral = pendingS2DeferralByEntries.get(entries);
+    if (pendingDeferral) {
+      pendingS2DeferralByEntries.delete(entries);
+      if (pendingDeferral.nextDeferred.length > 0) {
+        s2DeferredByScope.set(pendingDeferral.scopeKey, pendingDeferral.nextDeferred);
+      } else {
+        s2DeferredByScope.delete(pendingDeferral.scopeKey);
+      }
+    }
+  }
   return injectedCount;
 }
 

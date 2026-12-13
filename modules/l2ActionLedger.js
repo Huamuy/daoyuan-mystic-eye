@@ -792,18 +792,26 @@ export function invalidateLedgerActions(state, predicate, reason = 'context-inva
 
       const attId = action.activeRequestId;
       if (attId && nextState.attemptsById[attId]?.status === 'sending') {
-        nextState = {
-          ...nextState,
-          attemptsById: {
-            ...nextState.attemptsById,
-            [attId]: {
-              ...nextState.attemptsById[attId],
-              status: 'invalidated',
-              endedAt: now,
-              reason: cleanReason,
+        const attObj = nextState.attemptsById[attId];
+        const hasOtherSending = (attObj.actionIds || []).some((otherId) => {
+          if (otherId === id) return false;
+          const otherAct = nextState.actionsById[otherId];
+          return otherAct && otherAct.status === ACTION_STATUSES.SENDING && !predicate(otherAct);
+        });
+        if (!hasOtherSending) {
+          nextState = {
+            ...nextState,
+            attemptsById: {
+              ...nextState.attemptsById,
+              [attId]: {
+                ...attObj,
+                status: 'invalidated',
+                endedAt: now,
+                reason: cleanReason,
+              },
             },
-          },
-        };
+          };
+        }
       }
 
       if (action.status === ACTION_STATUSES.SETTLING || action.status === ACTION_STATUSES.NEEDS_REVIEW || action.externalWriteRisk) {
@@ -855,13 +863,10 @@ export function serializePersistedLedger(state, chatId, widgetId) {
     feature: a.feature,
     sourceIds: [...(a.sourceIds || [])],
     kind: a.kind,
-    status:
-      a.status === ACTION_STATUSES.SENDING || a.status === ACTION_STATUSES.SETTLING || a.externalWriteRisk
-        ? ACTION_STATUSES.NEEDS_REVIEW
-        : a.status,
+    status: a.status,
     revision: a.revision,
     externalWriteRisk: Boolean(
-      a.externalWriteRisk || a.status === ACTION_STATUSES.SENDING || a.status === ACTION_STATUSES.SETTLING
+      a.externalWriteRisk || a.status === ACTION_STATUSES.SETTLING || a.status === ACTION_STATUSES.NEEDS_REVIEW
     ),
     lastError: a.lastError || '',
   }));
@@ -966,4 +971,42 @@ export function hydratePersistedLedger(state, persisted, { chatId, widgetId } = 
     }
   }
   return nextState;
+}
+
+/**
+ * Prunes in-memory receipts belonging to reverted floors (`floor >= targetFloor`)
+ * for a given chat (and optional widgetId) so floor deletion keeps receipts in sync with MVU.
+ */
+export function pruneReceiptsFromFloor(state, { chatId = 'default', targetFloor, widgetId = '' } = {}) {
+  const floorNum = Number(targetFloor);
+  if (!Number.isInteger(floorNum) || floorNum < 0) return { state, removedIds: [] };
+  const cleanChat = cleanStr(chatId, 'default');
+  const cleanWid = cleanStr(widgetId);
+  const removedIds = [];
+  const nextReceipts = { ...state.receiptsByActionId };
+  for (const [aid, r] of Object.entries(state.receiptsByActionId || {})) {
+    if (!r) continue;
+    if (cleanStr(r.chatId, 'default') !== cleanChat) continue;
+    if (cleanWid && cleanStr(r.widgetId) !== cleanWid) continue;
+    const rf = Number(r.floor);
+    if (Number.isInteger(rf) && rf >= floorNum) {
+      delete nextReceipts[aid];
+      removedIds.push(aid);
+    }
+  }
+  if (!removedIds.length) return { state, removedIds: [] };
+  const removedSet = new Set(removedIds);
+  const nextOrder = {};
+  for (const [qk, list] of Object.entries(state.receiptOrder || {})) {
+    const filtered = (Array.isArray(list) ? list : []).filter((id) => !removedSet.has(id));
+    if (filtered.length > 0) nextOrder[qk] = filtered;
+  }
+  return {
+    state: {
+      ...state,
+      receiptsByActionId: nextReceipts,
+      receiptOrder: nextOrder,
+    },
+    removedIds,
+  };
 }

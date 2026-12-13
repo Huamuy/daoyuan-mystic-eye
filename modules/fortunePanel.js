@@ -1,8 +1,6 @@
 import { explainFortuneRule, groupRoutes } from './fortuneRoutes.js';
 import { ruleForFortune } from './fortuneRules.js';
 import { allowsRoute } from './l2Access.js';
-import { adultPossible, eligibleTargets, genderOf, snapshotAccess } from './fortuneSession.js';
-import { safeVal } from '../core/vwd.js';
 
 const category = { 'REG-A': '道体', 'REG-B': '神通', 'REG-C': '身世', 'REG-D': '劫数' };
 const roleLabel = { main: '主运', add: '增益', modify: '修正', limit: '限制' };
@@ -12,81 +10,6 @@ const node = (doc, tag, cls, text) => {
   if (text) el.textContent = text;
   return el;
 };
-
-function accessControls(wrap, { snap, refresh, hostAdapter }, signal) {
-  const info = snapshotAccess(snap.statData);
-  if (!info?.isDaoyuan || !info.valid()) return;
-  const doc = wrap.ownerDocument;
-  const details = node(doc, 'details', 'nyp-l2-access');
-  const summary = node(doc, 'summary', '', '本次聊天 · 访问范围');
-  summary.append(node(doc, 'span', '', info.permission ? '已自定' : '仅普通'));
-  const form = node(doc, 'div', 'nyp-l2-access-body');
-  details.append(summary, form);
-  const hero = safeVal(snap.statData.主角);
-  const available = genderOf(hero) && adultPossible(hero);
-  const tip = available
-    ? '仅在当前聊天生效。切换聊天或刷新网页后恢复默认。'
-    : '主角资料不足或不符合条件，仅显示普通内容。';
-  form.append(node(doc, 'p', '', tip));
-  function checkbox(text, checked, field) {
-    const label = node(doc, 'label');
-    const box = node(doc, 'input');
-    box.type = 'checkbox';
-    box.name = field;
-    box.checked = checked;
-    label.append(box, node(doc, 'span', '', text));
-    form.append(label);
-    return box;
-  }
-  if (available) {
-    const adult = checkbox('确认主角已满 18 岁', info.heroAdult, 'heroAdult');
-    const allow = checkbox('允许显示主角的受限内容', info.permission, 'permission');
-    const targets = eligibleTargets(info.stat);
-    if (targets.length) form.append(node(doc, 'p', '', '仅勾选已满 18 岁、符合条件并已授权的人物。未选人物仅显示普通内容。'));
-    const choices = targets.map(t => {
-      const box = checkbox(t.name, info.targets.has(t.ref), 'target');
-      const extra = genderOf(hero) === 'male' && t.gender === 'male'
-        ? checkbox('确认「' + t.name + '」符合适用条件', !!info.targets.get(t.ref)?.orientationOK, 'orientation')
-        : null;
-      return [t.ref, box, extra];
-    });
-    const actions = node(doc, 'div', 'nyp-l2-access-actions');
-    const save = node(doc, 'button', '', '应用范围');
-    const revoke = node(doc, 'button', '', '撤销全部');
-    save.type = revoke.type = 'button';
-    actions.append(save, revoke);
-    form.append(actions);
-    const sync = () => {
-      allow.disabled = !adult.checked;
-      const enabled = adult.checked && allow.checked;
-      for (const [,input,extra] of choices) {
-        input.disabled = !enabled;
-        if (extra) extra.disabled = !enabled || !input.checked;
-      }
-      save.disabled = !enabled;
-      revoke.disabled = !info.permission;
-    };
-    sync();
-    form.addEventListener('change', sync, { signal });
-    const commit = async input => {
-      // Force the adapter to re-read the current card before applying a
-      // choice made in an older DOM. Stale controls cannot grant access.
-      hostAdapter.getSnapshot();
-      if (!info.apply(input)) return;
-      if (info.permission) hostAdapter.abortExtraApiRequest?.('访问范围已变更');
-      const next = wrap.getRootNode();
-      await refresh(true, { bypassFocusGuard: true, closeFateModal: true });
-      if (next.host) next.querySelector('.nyp-l2-access summary')?.focus({ preventScroll: true });
-    };
-    save.addEventListener('click', () => commit({
-      heroAdult: adult.checked, permission: allow.checked,
-      orientations: choices.filter(([,box,extra]) => box.checked && extra?.checked).map(([ref]) => ref),
-      targets: choices.filter(([,box]) => box.checked).map(([ref]) => ref),
-    }), { signal });
-    revoke.addEventListener('click', () => commit(null), { signal });
-  }
-  wrap.querySelector('.nyp-qy-filter-bar')?.before(details);
-}
 
 function routeNote(record, view) {
   const r = record.route;
@@ -229,5 +152,4 @@ export function bindFortunePanel(pane, options, signal) {
       }
     }, { signal });
   }
-  accessControls(wrap, options, signal);
 }

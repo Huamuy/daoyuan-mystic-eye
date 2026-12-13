@@ -19,20 +19,6 @@ export function genderOf(record) {
   return '';
 }
 
-export function adultPossible(record) {
-  if (!record || /^(?:false|否|0|未成年)$/i.test(value(record.成年))) return false;
-  // This is a veto only. Unknown age still requires the host's explicit
-  // adult confirmation. Do not infer age from a name, title or portrait.
-  const age = value(record.年龄).normalize('NFKC').replace(/\s/g, '');
-  if (/未成年|幼年|儿童|兒童|孩童|未[满滿](?:18|十八)/.test(age)) return false;
-  const prefix = /^(?:年[龄齡][:：]?)?(?:年满|约|約|滿|满|年方|年仅)?/;
-  const raw = age.replace(prefix, '');
-  const digits = /^(\d+)/.exec(raw);
-  if (digits) return Number(digits[1]) >= 18;
-  const chinese = /^(?:[零〇一二两兩三四五六七八九]|一?十[一二三四五六七]?)(?=$|周?[岁歲]|[年載载])/.test(raw);
-  return !chinese;
-}
-
 export function resolveTarget(stat, rawName) {
   const name = value(rawName);
   if (!name || name.startsWith('$')) return null;
@@ -54,7 +40,7 @@ export function resolveTarget(stat, rawName) {
 export function eligibleTargets(stat) {
   const names = new Set(rosterKeys.flatMap(branch => Object.keys(safeVal(stat?.[branch]) || {})));
   return [...names].map(name => resolveTarget(stat, name)).filter(t =>
-    t && !t.isPet && t.gender && adultPossible(t.record));
+    t && !t.isPet && t.gender);
 }
 
 function inScene(stat, meta, name) {
@@ -75,7 +61,7 @@ export function createFortuneSession(onInvalidate = () => {}) {
   let identity = '';
   let sessionId = Symbol('chat');
   let revision = 0;
-  let grants = null;
+  let grants = undefined;
   let current = null;
   let selected = '';
   let targetRevision = 0;
@@ -119,7 +105,7 @@ export function createFortuneSession(onInvalidate = () => {}) {
     if (!current?.isDaoyuan || !expected.valid()) return false;
     const hero = safeVal(current.stat.主角);
     grants = null;
-    if (input?.permission === true && input.heroAdult === true && genderOf(hero) && adultPossible(hero)) {
+    if (input?.permission === true && genderOf(hero)) {
       const selected = new Set(input.targets);
       const targets = new Map();
       for (const t of eligibleTargets(current.stat)) {
@@ -141,7 +127,7 @@ export function createFortuneSession(onInvalidate = () => {}) {
       if (identity) invalidate();
       identity = next;
       sessionId = Symbol('chat');
-      grants = null;
+      grants = undefined;
       selected = '';
       targetRevision = 0;
       presentNames = new Set();
@@ -159,10 +145,6 @@ export function createFortuneSession(onInvalidate = () => {}) {
       for (const name of Object.keys(safeVal(stat?.[branch]) || {})) {
         if (!legacyRefs.has(name)) legacyRefs.set(name, resolveTarget(stat, name)?.ref || 'ambiguous');
       }
-    }
-    if (grants && !adultPossible(hero)) {
-      grants = null;
-      invalidate();
     }
     if (grants?.targets.size) {
       const available = new Set(eligibleTargets(stat).map(t => t.ref));
@@ -204,8 +186,11 @@ export function createFortuneSession(onInvalidate = () => {}) {
       },
       nextFloor: meta.nextFloor, awaitingScene: meta.awaitingScene === true, presenceEpochs,
       floor: String(meta.floor ?? ''), swipe: String(meta.swipe ?? ''),
-      inScene: meta.inScene || {}, permission: !!grants, heroAdult: !!grants,
-      vaultAllowed: grants?.vaultAllowed === true, targets: grants?.targets || new Map(),
+      inScene: meta.inScene || {}, permission: grants === undefined ? (isDaoyuan && !!genderOf(hero)) : Boolean(grants),
+      vaultAllowed: grants === undefined ? (isDaoyuan && !!genderOf(hero)) : grants?.vaultAllowed === true,
+      targets: grants === undefined
+        ? new Map(eligibleTargets(stat).map(t => [t.ref, { orientationOK: false }]))
+        : (grants?.targets || new Map()),
       apply: input => apply(info, input),
       selectTarget: name => selectTarget(info, name),
       get selected() { return selected; },
@@ -240,14 +225,13 @@ export function fortuneContext(stat, opts = {}) {
     floor: a.floor, swipe: a.swipe, condensed: opts.condensed === true,
     targetRevision: external ? a.targetRevision : undefined, selected: a.selected,
     presenceEpoch: external ? a.presenceEpochs?.get(name) : undefined, awaitingScene: a.awaitingScene,
-    permission: a.permission === true, heroAdult: a.heroAdult === true && adultPossible(hero),
+    permission: a.permission === true,
     vaultAllowed: a.vaultAllowed === true, hasExternalTarget: side === 'user' && external,
     target: external ? name : '', targetRef: target?.ref || '', targetGender: target?.gender || '',
     legacyRef: target ? a.legacyRefs?.get(target.name) : undefined,
     targetRecord: target?.record, targetPresent: !!target || virtual,
     inScene: !external || inScene(stat, a, name) || (!!target && !binding && opts.inScene === true),
     isPet: !target || target.isPet || opts.isSpiritPet === true || opts.charItem?.isSpiritPet === true,
-    targetAdult: !!target && adultPossible(target.record) && (binding ? !!targetGrant : a.targetAdult === true),
     targetEligible: binding ? !!targetGrant : a.targetEligible === true,
     orientationOK: binding ? targetGrant?.orientationOK === true : a.orientationOK === true,
   };

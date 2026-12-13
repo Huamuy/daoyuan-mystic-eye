@@ -23,7 +23,12 @@
  *    `{{quadrant_rules}}`, `{{latest_mes}}`, `{{stat_snapshot}}`.
  */
 
-import { buildS012MysticEyePrompt, safeVal } from './s012Protocol.js';
+import {
+  buildS012MysticEyePrompt,
+  getDeferredS2Names,
+  preparePendingS2Deferral,
+  safeVal,
+} from './s012Protocol.js';
 import { readFortuneView } from '../modules/fortuneView.js';
 import { snapshotAccess } from '../modules/fortuneSession.js';
 import { listOnly } from '../modules/l2ScopedState.js';
@@ -1127,6 +1132,8 @@ export function buildPromptMacroMap(ctx = {}) {
   const rawBaseS012Prompt = buildS012MysticEyePrompt(statData, {
     focusedSystemFortune: ctx.focusedSystemFortune || '',
     channel,
+    deferredS2Names: ctx.deferredS2Names,
+    onS2Plan: ctx.onS2Plan,
   });
   const widgetAddon = typeof ctx.l2WidgetsPromptAddon === 'string' ? ctx.l2WidgetsPromptAddon.trim() : '';
   let s012Prompt = '';
@@ -2258,10 +2265,23 @@ export function buildMainChatTransientInjections(rawPromptCfg, extraApiEnabled =
     ? ''
     : compiledWidgets.protocolMergeAddon || explicitAddon;
 
+  const accessInfo = snapshotAccess(effectiveCtx.statData);
+  const s2ChatId = String(accessInfo?.chatId || effectiveCtx.chatId || 'default');
+  const s2SwipeId = String(accessInfo?.swipe ?? effectiveCtx.swipeId ?? '0');
+  const deferredS2Names =
+    Array.isArray(effectiveCtx.deferredS2Names)
+      ? effectiveCtx.deferredS2Names
+      : getDeferredS2Names(s2ChatId, s2SwipeId);
+  let capturedS2Plan = null;
+
   const macroMap = buildPromptMacroMap({
     ...effectiveCtx,
     channel: 'main-chat',
     l2WidgetsPromptAddon: effectiveProtocolMergeAddon,
+    deferredS2Names,
+    onS2Plan: (plan) => {
+      capturedS2Plan = plan;
+    },
   });
   const expandCtx = {
     ...effectiveCtx,
@@ -2335,6 +2355,13 @@ export function buildMainChatTransientInjections(rawPromptCfg, extraApiEnabled =
   }
 
   prepareMainChatActions(effectiveCtx.statData, out, compiledWidgets.compiledWidgets);
+  if (capturedS2Plan && !effectiveCtx.isPreview && !effectiveCtx.dryRun) {
+    preparePendingS2Deferral(out, {
+      chatId: s2ChatId,
+      swipeId: s2SwipeId,
+      nextDeferred: capturedS2Plan.nextDeferred,
+    });
+  }
   return out;
 }
 

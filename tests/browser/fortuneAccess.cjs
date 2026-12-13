@@ -8,9 +8,6 @@ const { launch, render } = require('./hudFixture.cjs');
 const out = process.env.EVIDENCE_DIR;
 if (out) fs.mkdirSync(out, { recursive: true });
 const checks = [];
-const control = '.nyp-l2-access';
-const toggle = control + ' > summary';
-const select = control + ' input[name=target]';
 const secret = /HIDDEN_EFFECT|dy555_heavy_female_738|STORY_ONLY|data-l2-widget-id="daoqu-yudie"|data-user-l2-tab="feiyin-lingqi"/;
 
 async function exercise(browser, width, name, options, run) {
@@ -38,22 +35,16 @@ async function exercise(browser, width, name, options, run) {
 }
 
 async function setAccess(h, grant) {
-  const { click, page, show } = h;
+  const { page, show } = h;
   await show('r');
-  if (!await page.locator(control).evaluate(el => el.open)) await click(toggle);
+  assert.equal(await page.locator('.nyp-l2-access').count(), 0);
   if (grant) {
-    const input = field => page.locator(control + ' input[name=' + field + ']');
-    await input('heroAdult').check();
-    await input('permission').check();
-    assert.equal(await page.locator(select).count(), 2);
-    await page.locator(select).first().check();
-    await h.capture('scope');
-    await click('.nyp-l2-access-actions button:first-child');
+    await page.evaluate(() => ctx.applyAccess({ permission: true, targetNames: ['云舒'] }));
   } else {
-    await click('.nyp-l2-access-actions button:last-child');
+    await page.evaluate(() => ctx.applyAccess(null));
   }
+  await h.settle();
   await show('r');
-  assert.match(await page.locator(toggle).innerText(), grant ? /已自定/ : /仅普通/);
 }
 
 async function main() {
@@ -66,12 +57,12 @@ async function main() {
   fortunes[rows[264].name].使用状态 = '借调';
   fortunes[rows[262].name].效果 = '每次生效受原卡限制。<b>存档末段</b>';
   const people = { 云舒: { 性别: '女', 年龄: 30 }, 苏清雪: { 性别: '女', 年龄: 25 },
-    未核验: { 性别: '未知' }, 不合格: { 年龄: '17 岁', 性别: '女' } };
+    未核验: { 性别: '未知' }, 直男丙: { 性别: '男', 年龄: 26 } };
   const pets = { 灵鹿: { 性别: '女', 年龄: 110 } };
   const browser = await launch();
   try {
     for (const width of [1280, 375, 320]) {
-      await exercise(browser, width, 'permission', { fortunes, people, pets }, async h => {
+      await exercise(browser, width, 'permission', { fortunes, people, pets, permission: false }, async h => {
         const { page, show, click, update } = h;
         const html = () => page.evaluate(() => s.innerHTML);
         const before = await h.raw();
@@ -98,7 +89,7 @@ async function main() {
         assert.equal(await page.locator('.nyp-l2-debts .nyp-qy-card-off').count(), 1);
         assert.match(await page.locator('[data-route-id="' + rows[122].id + '"]').textContent(), /需主气运/);
         const overflow = await page.evaluate(() =>
-          $$('.nyp-l2-access,.nyp-l2-debts,.nyp-qy-filter-group,.nyp-qy-sum,.nyp-qy-drawer')
+          $$('.nyp-l2-debts,.nyp-qy-filter-group,.nyp-qy-sum,.nyp-qy-drawer')
             .filter(el => el.clientWidth && el.scrollWidth > el.clientWidth + 1)
             .map(el => [el.className, el.scrollWidth, el.clientWidth]));
         assert.deepEqual(overflow, []);
@@ -113,10 +104,10 @@ async function main() {
         assert.doesNotMatch(await html(), secret);
         assert.equal(await h.raw(), before);
         await setAccess(h, true);
-        await update({ chatId: 'OTHER' });
+        await update({ chatId: 'OTHER', permission: false });
         await show('r');
         assert.doesNotMatch(await html(), secret);
-        assert.match(await page.locator(toggle).innerText(), /仅普通/);
+        assert.equal(await page.locator('.nyp-l2-access').count(), 0);
         assert.deepEqual(await page.evaluate(() => ctx.writes), []);
       });
     }
@@ -169,7 +160,7 @@ async function main() {
         assert.equal(await input.inputValue(),'');
         await input.fill('OLD_CHAT_ONLY');
         // A real change must bypass the passive focus guard.
-        await update({chatId:'OTHER',passive:true});
+        await update({chatId:'OTHER',passive:true,permission:false});
         assert.equal(await page.locator(focus).count(),0);
         assert.doesNotMatch(await page.evaluate(()=>s.innerHTML),secret);
         assert.deepEqual(await page.evaluate(()=>ctx.writes),[]);

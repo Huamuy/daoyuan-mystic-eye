@@ -16,8 +16,8 @@ import { clearL2Widgets, registerL2Widget, getL2Widget, resolveWidgetAccess, res
 const cases = JSON.parse(readFileSync(new URL('fixtures/fortune-cases.json', import.meta.url), 'utf8'));
 const id = n => rows[n].id;
 const setup = { isDaoyuan: true, enabled: true, registered: true, renderable: true, canShow: true,
-  target: '测试对象', targetPresent: true, targetGender: 'female', permission: true, heroAdult: true,
-  targetAdult: true, targetEligible: true, isPet: false, vaultAllowed: true };
+  target: '测试对象', targetPresent: true, targetGender: 'female', permission: true,
+  targetEligible: true, isPet: false, vaultAllowed: true };
 const groupOf = n => 'L2-' + String(n).padStart(2,'0');
 function statFor(held, gender = 'female', off = [], cause = '借调') {
   const records = held.map(key => {
@@ -31,10 +31,10 @@ function statFor(held, gender = 'female', off = [], cause = '借调') {
 function attach(stat, permission = true) {
   const session = createFortuneSession();
   const a = session.attach(stat, setup);
-  if (permission) {
-    a.apply({ permission, heroAdult: true, vaultAllowed: true, targets: eligibleTargets(stat).map(t => t.ref) });
-    session.attach(stat, setup);
-  }
+  a.apply(permission
+    ? { permission: true, vaultAllowed: true, targets: eligibleTargets(stat).map(t => t.ref) }
+    : null);
+  session.attach(stat, setup);
 }
 
 test('generator verifies the route source against the original unmodified catalogue', () => {

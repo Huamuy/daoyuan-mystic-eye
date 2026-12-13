@@ -213,12 +213,16 @@ async function render(browser, width = 1280, height = 900, conf = {}) {
       if (opts.pets) statData.灵宠 = opts.pets;
       const meta = { chatId: opts.chatId || 'TEST', floor: 25, swipe: 0, inScene: sidecarData.在场,
         isDaoyuan: opts.active !== false };
-      if (!opts.manualAccess) {
-        // 1A layout comparisons explicitly authorize synthetic adults here.
-        // Production snapshots never default to permission.
+      if (opts.permission === false) {
         const binding = session.attach(statData, meta);
-        binding.apply(opts.permission === false ? null : {
-          permission: true, heroAdult: true, targets: eligibleTargets(statData).map(t => t.ref),
+        binding.apply(null);
+      } else if (Array.isArray(opts.allowedTargets)) {
+        const binding = session.attach(statData, meta);
+        binding.apply({
+          permission: true,
+          targets: eligibleTargets(statData)
+            .filter((t) => opts.allowedTargets.includes(t.name))
+            .map((t) => t.ref),
         });
       }
       return {
@@ -295,6 +299,18 @@ async function render(browser, width = 1280, height = 900, conf = {}) {
         Object.assign(config, changes);
         snap = makeSnapshot(config);
         await hud.refresh(!changes.passive);
+      },
+      applyAccess: async (input) => {
+        const binding = session.attach(snap.statData, snap.bindingMeta);
+        if (input && Array.isArray(input.targetNames)) {
+          const targets = eligibleTargets(snap.statData)
+            .filter((t) => input.targetNames.includes(t.name))
+            .map((t) => t.ref);
+          binding.apply({ permission: input.permission !== false, targets, vaultAllowed: input.vaultAllowed === true });
+        } else {
+          binding.apply(input);
+        }
+        await hud.refresh(true);
       },
     };
     await start();

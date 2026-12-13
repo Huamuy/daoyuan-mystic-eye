@@ -6,7 +6,7 @@ import scan from '../modules/l2Widgets/daoqu-yudie.js';
 import crest from '../modules/l2Widgets/feiyin-lingqi.js';
 import { FORTUNE_ROUTES as rows, fortuneGroup } from '../modules/fortuneRoutes.js';
 import { readFortuneView, cacheableSidecar } from '../modules/fortuneView.js';
-import { adultPossible, createFortuneSession, eligibleTargets } from '../modules/fortuneSession.js';
+import { createFortuneSession, eligibleTargets } from '../modules/fortuneSession.js';
 import { compileWidgetPromptsForChannel, buildImmediateL2ActionMessages, assembleExtraModelMessages,
   buildMode3NativeGeneratePayload, buildMainChatTransientInjections } from '../core/promptManager.js';
 import {
@@ -60,12 +60,12 @@ function harness(held, sex = '女', permission = true) {
     return session.attach(stat, Object.assign(meta, change));
   };
   const authorize = (targets = ['甲','乙','丙','云'], vaultAllowed = false) => {
-    assert.ok(refresh().apply(targets && { permission: true, heroAdult: true,
+    assert.ok(refresh().apply(targets && { permission: true,
       vaultAllowed, targets: eligibleTargets(stat).filter(t => targets.includes(t.name)).map(t => t.ref) }));
     refresh();
   };
   if (permission) authorize();
-  else refresh();
+  else authorize(null);
   const packet = (widget, payload, overrides = {}) => ({
     statData: stat, hostDeps: deps, parsedSidecar: { l2Widgets: { [widget.id]: payload } },
     meta: { chatId: meta.chatId, messageId: meta.floor, swipeId: meta.swipe, ...overrides },
@@ -145,7 +145,7 @@ test('03 evaluates each missing key, fourth male key, real targets, side, debug,
     const panel = opts => resolveWidgetAccess(w,h.stat,{ ...opts, skipCanShow:true,debugForceUnlock:true }).panel;
     assert.equal(panel(internal), sex === '女');
     assert.equal(panel(subject('甲')),true);
-    for (const name of ['幼','丙','丁','未知','已删除','']) assert.equal(panel(subject(name)),false, name);
+    for (const name of ['丙','丁','未知','已删除','']) assert.equal(panel(subject(name)),false, name);
     for (const n of all) {
       h.setHeld(all.filter(k => k !== n));
       assert.equal(panel(subject('甲')),false, String(n));
@@ -443,21 +443,14 @@ test('cache excludes every private alias without mutating the source', () => {
 });
 
 
-test('an explicit age or status indicating a minor overrides the session checkbox', () => {
-  for (const age of ['17 岁半','十七岁','未满十八岁','年龄：16周岁','１６ 歲','15 years','12','零岁','约十六','未成年']) {
-    assert.equal(adultPossible(actor('女',age)),false,age);
-  }
-  for (const age of [18,'成年','一百一十七岁','三十岁','十八岁','117 岁','不详']) {
-    assert.equal(adultPossible(actor('女',age)),true,String(age));
-  }
+test('age field no longer blocks access while spirit pets and male-on-male straight NPCs remain blocked', () => {
   const w = registerL2Widget(scan);
-  const h = harness(keys);
+  const h = harness([...keys, 332], '男');
   h.stat.人物.甲.年龄 = '十七岁';
-  h.authorize(['甲']);
-  assert.equal(resolveWidgetAccess(w,h.stat,subject('甲')).panel,false);
-  h.stat.主角.年龄 = '十七岁';
-  h.authorize();
-  assert.equal(resolveWidgetAccess(w,h.stat,internal).panel,false);
+  h.authorize(['甲', '丙']);
+  assert.equal(resolveWidgetAccess(w, h.stat, subject('甲')).panel, true);
+  assert.equal(resolveWidgetAccess(w, h.stat, subject('丙')).panel, false);
+  assert.equal(resolveWidgetAccess(w, h.stat, subject('丁')).panel, false);
 });
 
 test('a visible report never authorizes direct item, fortune, stat or batch settlement', async () => {

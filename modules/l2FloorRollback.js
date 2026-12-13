@@ -16,6 +16,38 @@
 
 export const ROLLBACK_WINDOW_FLOORS = 16;
 const L2_WIDGET_METADATA_KEY = 'daoyuan_l2_widgets_v1';
+const frozenRollbackWidgets = new Set();
+
+function freezeKey(chatId, widgetId) {
+  return JSON.stringify([cleanStr(chatId, 'default'), cleanStr(widgetId)]);
+}
+
+export function markWidgetRollbackFrozen(chatId, widgetId) {
+  const cleanWid = cleanStr(widgetId);
+  if (!cleanWid) return;
+  frozenRollbackWidgets.add(freezeKey(chatId, cleanWid));
+}
+
+export function isWidgetRollbackFrozen(chatId, widgetId) {
+  const cleanWid = cleanStr(widgetId);
+  if (!cleanWid) return false;
+  return frozenRollbackWidgets.has(freezeKey(chatId, cleanWid));
+}
+
+export function clearWidgetRollbackFrozen(chatId = null, widgetId = null) {
+  if (chatId === null && widgetId === null) {
+    frozenRollbackWidgets.clear();
+    return;
+  }
+  const cleanChat = chatId !== null ? cleanStr(chatId, 'default') : null;
+  const cleanWid = widgetId !== null ? cleanStr(widgetId) : null;
+  for (const key of [...frozenRollbackWidgets]) {
+    const [kChat, kWid] = JSON.parse(key);
+    if ((cleanChat === null || kChat === cleanChat) && (cleanWid === null || kWid === cleanWid)) {
+      frozenRollbackWidgets.delete(key);
+    }
+  }
+}
 
 function clonePlain(val) {
   if (val === null || val === undefined || typeof val !== 'object') return val;
@@ -79,24 +111,38 @@ export function resolveHostFloorPosition(ctx, meta = {}, activeChatId = '') {
       };
     }
 
-    // Non-numeric ID: must locate exact index in host chat array
+    // Non-numeric ID: must locate a single unambiguous index in host chat array
     const needle = String(rawMsgId).trim();
-    const idx = chatArr.findIndex((msg) => {
-      if (!msg || typeof msg !== 'object') return false;
-      return (
+    const matches = [];
+    for (let i = 0; i < chatArr.length; i += 1) {
+      const msg = chatArr[i];
+      if (!msg || typeof msg !== 'object') continue;
+      if (
         String(msg.id ?? '') === needle ||
         String(msg.mesId ?? '') === needle ||
         String(msg.uid ?? '') === needle ||
         String(msg.extra?.id ?? '') === needle ||
         String(msg.send_date ?? '') === needle
-      );
-    });
-    if (idx >= 0) {
+      ) {
+        matches.push(i);
+      }
+    }
+    if (matches.length === 1) {
+      const idx = matches[0];
       return {
         ok: true,
         floorIndex: idx,
         latestHostFloor: Math.max(latestHostFloor, idx),
         resolvedFrom: 'host-order',
+      };
+    }
+    if (matches.length > 1) {
+      return {
+        ok: false,
+        unresolvable: true,
+        ambiguous: true,
+        readonly: true,
+        reason: `宿主消息列表中存在多个相同楼层标识「${needle}」，无法唯一定位，已保持只读并保留缓存`,
       };
     }
     return {
@@ -107,15 +153,7 @@ export function resolveHostFloorPosition(ctx, meta = {}, activeChatId = '') {
     };
   }
 
-  // Omitted messageId: only safe if host chat array is present (uses latest concrete index)
-  if (latestHostFloor >= 0) {
-    return {
-      ok: true,
-      floorIndex: latestHostFloor,
-      latestHostFloor,
-      resolvedFrom: 'tail-fallback',
-    };
-  }
+  // Omitted messageId MUST NOT guess latest floor on destructive rollback
   return {
     ok: false,
     unresolvable: true,
@@ -317,8 +355,8 @@ export function applyHostFloorRollback(
     };
   }
 
-  const next = clonePlain(before);
-  // Restore preState fields cleanly without wiping unrelated v2 metadata or preMigrationBackup
+  const next = {};
+  // Restore top-level non-v2 fields strictly from anchorEntry.preState
   for (const [k, v] of Object.entries(anchorEntry.preState)) {
     if (k === 'v2') continue;
     next[k] = clonePlain(v);
@@ -336,26 +374,38 @@ export function applyHostFloorRollback(
   const remainingFloors = Object.keys(nextJournal.entries).map(Number).filter(Number.isInteger);
   nextJournal.latestFloor = remainingFloors.length > 0 ? Math.max(...remainingFloors) : Math.max(0, Number(targetFloor) - 1);
 
-  if (!next.v2 || typeof next.v2 !== 'object') next.v2 = { version: 2, rev: 0 };
-  next.v2.floorJournal = nextJournal;
+  const restoredV2 =
+    anchorEntry.preState.v2 && typeof anchorEntry.preState.v2 === 'object'
+      ? clonePlain(anchorEntry.preState.v2)
+      : {};
+  restoredV2.version = before.v2?.version ?? restoredV2.version ?? 2;
+  restoredV2.rev = (Number.isFinite(Number(before.v2?.rev)) ? Number(before.v2.rev) : 0) + 1;
+  restoredV2.lastOpId = `rollback::floor-${Number(targetFloor)}`;
+  if (before.v2?.preMigrationBackup) {
+    restoredV2.preMigrationBackup = clonePlain(before.v2.preMigrationBackup);
+  }
+  restoredV2.floorJournal = nextJournal;
 
   // Prune receipts and active actions belonging to reverted floors / actions
-  if (next.v2.actionLedger && typeof next.v2.actionLedger === 'object') {
-    if (Array.isArray(next.v2.actionLedger.receipts)) {
-      next.v2.actionLedger.receipts = next.v2.actionLedger.receipts.filter((r) => {
+  if (before.v2?.actionLedger && typeof before.v2.actionLedger === 'object') {
+    const prunedLedger = clonePlain(before.v2.actionLedger);
+    if (Array.isArray(prunedLedger.receipts)) {
+      prunedLedger.receipts = prunedLedger.receipts.filter((r) => {
         if (removedActionIds.has(r?.actionId)) return false;
         const rf = Number(r?.floor);
         return !Number.isInteger(rf) || rf < Number(targetFloor);
       });
     }
-    if (Array.isArray(next.v2.actionLedger.active)) {
-      next.v2.actionLedger.active = next.v2.actionLedger.active.filter((a) => {
+    if (Array.isArray(prunedLedger.active)) {
+      prunedLedger.active = prunedLedger.active.filter((a) => {
         if (removedActionIds.has(a?.actionId)) return false;
         const af = Number(a?.messageId);
         return !Number.isInteger(af) || af < Number(targetFloor);
       });
     }
+    restoredV2.actionLedger = prunedLedger;
   }
+  next.v2 = restoredV2;
 
   return {
     ok: true,
@@ -396,7 +446,32 @@ export function rollbackPersistedWidgetsInChat(
     const raw = isCustomStore
       ? hostStoreOrCtx.getWidgetState(wid)
       : hostStoreOrCtx?.chatMetadata?.[L2_WIDGET_METADATA_KEY]?.[wid];
-    if (!raw || typeof raw !== 'object' || !raw.v2?.floorJournal) continue;
+    if (!raw || typeof raw !== 'object') continue;
+    if (!raw.v2?.floorJournal) {
+      // Even without floorJournal, prune receipts/active actions from deleted floors >= targetFloor
+      if (raw.v2?.actionLedger && cleanStr(reason, 'delete') !== 'browse-history' && cleanStr(reason, 'delete') !== 'view-history') {
+        const nextCopy = clonePlain(raw);
+        let changed = false;
+        if (Array.isArray(nextCopy.v2.actionLedger.receipts)) {
+          const prevLen = nextCopy.v2.actionLedger.receipts.length;
+          nextCopy.v2.actionLedger.receipts = nextCopy.v2.actionLedger.receipts.filter((r) => {
+            const rf = Number(r?.floor);
+            return !Number.isInteger(rf) || rf < Number(targetFloor);
+          });
+          if (nextCopy.v2.actionLedger.receipts.length !== prevLen) changed = true;
+        }
+        if (Array.isArray(nextCopy.v2.actionLedger.active)) {
+          const prevLen = nextCopy.v2.actionLedger.active.length;
+          nextCopy.v2.actionLedger.active = nextCopy.v2.actionLedger.active.filter((a) => {
+            const af = Number(a?.messageId);
+            return !Number.isInteger(af) || af < Number(targetFloor);
+          });
+          if (nextCopy.v2.actionLedger.active.length !== prevLen) changed = true;
+        }
+        if (changed) staged.push({ wid, state: nextCopy });
+      }
+      continue;
+    }
 
     const res = applyHostFloorRollback(raw, {
       chatId,
@@ -417,6 +492,9 @@ export function rollbackPersistedWidgetsInChat(
   }
 
   if (readonlyIds.length > 0) {
+    for (const wid of readonlyIds) {
+      markWidgetRollbackFrozen(chatId, wid);
+    }
     return {
       ok: false,
       outOfWindow: outOfWindowIds.length > 0,

@@ -206,7 +206,7 @@ test('C4-02: partial reply for A and C settles only A and C while keeping B inta
     sidecarSpec: {
       onIngestSidecar(payload) {
         handledW1.push(payload);
-        return { consumedActionIds: payload.items.map((x) => x[0]) };
+        return { consumedActionIds: payload.items.map((x) => x[0]), readbackEvidence: { verified: true, mode: 'test-verified' } };
       },
     },
   });
@@ -222,7 +222,7 @@ test('C4-02: partial reply for A and C settles only A and C while keeping B inta
     sidecarSpec: {
       onIngestSidecar(payload) {
         handledW2.push(payload);
-        return { consumedActionIds: payload.items.map((x) => x[0]) };
+        return { consumedActionIds: payload.items.map((x) => x[0]), readbackEvidence: { verified: true, mode: 'test-verified' } };
       },
     },
   });
@@ -250,15 +250,24 @@ test('C4-02: partial reply for A and C settles only A and C while keeping B inta
   assert.equal(att1.ok, true);
   assert.equal(att2.ok, true);
 
-  // First reply returns ONLY A and C
+  // First reply returns ONLY A (att1) and C (att2)
   dispatchL2WidgetsSidecarIngest({
     parsedSidecar: {
       l2Widgets: {
         [w1.id]: { v: 2, items: [[qA.queued.actionId, 'choice.pick', 'C1', '已处理A']] },
-        [w2.id]: { v: 2, items: [[qC.queued.actionId, 'choice.pick', 'C3', '已处理C']] },
       },
     },
     meta: { chatId: 'chat-c4', messageId: '3', swipeId: '0', requestId: att1.attempt.requestId },
+    statData: h.stat,
+    hostDeps: h.hostDeps('user', ''),
+  });
+  dispatchL2WidgetsSidecarIngest({
+    parsedSidecar: {
+      l2Widgets: {
+        [w2.id]: { v: 2, items: [[qC.queued.actionId, 'choice.pick', 'C3', '已处理C']] },
+      },
+    },
+    meta: { chatId: 'chat-c4', messageId: '3', swipeId: '0', requestId: att2.attempt.requestId },
     statData: h.stat,
     hostDeps: h.hostDeps('user', ''),
   });
@@ -333,7 +342,7 @@ test('C4-04: two-level dedupe — timeout retry changes requestId with same acti
     sidecarSpec: {
       onIngestSidecar(payload) {
         execCount += 1;
-        return { consumedActionIds: payload.items.map((x) => x[0]) };
+        return { consumedActionIds: payload.items.map((x) => x[0]), readbackEvidence: { verified: true, mode: 'test-verified' } };
       },
     },
   });

@@ -6,10 +6,10 @@ const chipOrder = { limit: 0, modify: 1, add: 2 };
 const knownGender = gender => gender === 'male' || gender === 'female';
 
 export function allowsRestricted(c) {
-  if (c.isDaoyuan !== true || c.permission !== true || c.heroAdult !== true || !knownGender(c.hero)) return false;
+  if (c.isDaoyuan !== true || c.permission !== true || !knownGender(c.hero)) return false;
   if (c.side === 'user' && !c.hasExternalTarget) return true;
   return Boolean(c.target && c.targetPresent === true && c.isPet === false && knownGender(c.targetGender)
-    && c.targetAdult === true && c.targetEligible === true
+    && c.targetEligible === true
     && !(c.hero === 'male' && c.targetGender === 'male' && c.orientationOK !== true));
 }
 

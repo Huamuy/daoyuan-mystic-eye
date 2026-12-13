@@ -318,7 +318,7 @@ export const HUD_LAYOUT_CSS = `
     line-height: 1.65; font-size: 13px;
   }
   .nyp-l2-rule { color: var(--nyp-jade); font-size: 12px; }
-  .nyp-l2-access, .nyp-l2-debts, .nyp-l2-archive {
+  .nyp-l2-debts, .nyp-l2-archive {
     font-size: 13px; line-height: 1.55; border: 1px solid #80cdbc40;
     background: #58a29009; padding: 0 12px; margin-bottom: 9px; border-radius: 9px;
     min-width: 0; overflow-wrap: anywhere; color: var(--nyp-jade);
@@ -329,34 +329,26 @@ export const HUD_LAYOUT_CSS = `
   .nyp-l2-archive p { margin-bottom: 8px; }
   .nyp-l2-archive summary::after { content: '▾'; margin-inline-start: auto; }
   .nyp-l2-archive[open] > summary::after, .nyp-l2-past[open] > summary::after { content: '▴'; }
-  .nyp-l2-access > summary, .nyp-l2-debts > summary, .nyp-l2-archive summary {
+  .nyp-l2-debts > summary, .nyp-l2-archive summary {
     display: flex; align-items: center; gap: 7px; min-height: 44px; cursor: pointer;
     flex-wrap: wrap; font-weight: 600; list-style: none;
   }
-  .nyp-l2-access summary span { margin-inline-start: auto; font-size: 12px; font-weight: 400; }
-  .nyp-l2-access > summary::after, .nyp-l2-debts > summary::after { content: '▾'; }
-  .nyp-l2-access[open] > summary::after, .nyp-l2-debts[open] > summary::after { content: '▴'; }
-  .nyp-l2-debts .nyp-qy-list, .nyp-l2-access-body { padding-bottom: 10px; }
-  .nyp-l2-access-body { color: var(--nyp-text, #f3e9d2); }
-  .nyp-l2-access-body p { font-size: 12px; margin: 5px 0 6px; color: var(--nyp-jade); }
-  .nyp-l2-access-body label {
-    display: flex; align-items: center; gap: 8px;
-    min-height: 44px; border-top: 1px solid #91c5b921; cursor: pointer;
-  }
-  .nyp-l2-access-body label:has(:disabled) { opacity: .65; }
-  .nyp-l2-access-body input { accent-color: var(--nyp-jade); width: 17px; height: 17px; flex: none; }
-  .nyp-l2-access-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
-  .nyp-l2-access-actions button {
-    font: inherit; min-height: 44px; flex: 1 0 82px; background: #72cdb915;
-    border: 1px solid #72cdb96b; border-radius: 7px; color: var(--nyp-jade); cursor: pointer;
-  }
-  .nyp-l2-access-actions button + button { background: transparent; border-color: #d6b47160; color: var(--nyp-gold); }
-  .nyp-l2-access-actions button:disabled { opacity: .55; cursor: default; }
-  .nyp-l2-access :focus-visible, .nyp-l2-debts > summary:focus-visible { outline: 2px solid var(--nyp-gold); outline-offset: 1px; }
+  .nyp-l2-debts > summary::after { content: '▾'; }
+  .nyp-l2-debts[open] > summary::after { content: '▴'; }
+  .nyp-l2-debts .nyp-qy-list { padding-bottom: 10px; }
+  .nyp-l2-debts > summary:focus-visible { outline: 2px solid var(--nyp-gold); outline-offset: 1px; }
 
   /* Stage 1C: Authorized L2 Action Status Bar & A–D Shared Template Shells */
   .nyp-l2-actionbar, .nyp-l2-actionbar * { box-sizing: border-box; min-width: 0; max-width: 100%; }
   .nyp-l2-actionbar {
+    flex: 0 0 auto;
+    max-height: min(40%, 210px);
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    touch-action: pan-y;
+    scrollbar-width: thin;
+    scrollbar-color: var(--nyp-accent, #d6b471) transparent;
     margin: 0 0 8px; padding: 8px 10px; border-radius: 9px;
     border: 1px solid var(--nyp-border, rgba(198, 174, 126, .38));
     background: rgba(var(--nyp-head-scrim-rgb, 14, 28, 26), .86);
@@ -399,6 +391,15 @@ export const HUD_LAYOUT_CSS = `
   .nyp-l2-action-btn.is-warn { color: #f4b2a6; border-color: rgba(217, 108, 92, .75); }
   .nyp-l2-action-btn:disabled { opacity: .55; cursor: default; }
   .nyp-l2-action-btn:focus-visible { outline: 2px solid var(--nyp-gold, #e6cb94); outline-offset: 1px; }
+  .nyp-l2-review-box {
+    flex: 1 0 100%; margin-top: 6px; padding: 6px 8px; border-radius: 6px;
+    border: 1px solid rgba(217, 108, 92, .5);
+    background: rgba(var(--nyp-head-scrim-rgb, 14, 28, 26), .92);
+    display: grid; gap: 6px; font-size: 12px;
+  }
+  .nyp-l2-review-box[hidden] { display: none; }
+  .nyp-l2-review-note { color: #f4b2a6; overflow-wrap: anywhere; }
+  .nyp-l2-review-choices { display: flex; flex-wrap: wrap; gap: 6px; }
 
   .nyp-l2-tpl, .nyp-l2-tpl * { box-sizing: border-box; min-width: 0; max-width: 100%; }
   .nyp-l2-tpl {

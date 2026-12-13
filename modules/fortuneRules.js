@@ -39,8 +39,8 @@ const scopes = {
   legacy03:'女主三钥匙，男主另需第 332 项', legacy04:'依观察侧与目标身份',
 };
 const laneConditions = {
-  public:'普通范围', restricted:'须明确授权及成年确认',
-  vault:'须另行授权并持有有效暗匣主项', 'story-only':'不进入插件',
+  public:'普通范围', restricted:'道渊有效对象范围（排除灵宠与男对男直男）',
+  vault:'须持有有效暗匣主项', 'story-only':'不进入插件',
 };
 const behavior = {
   main:'只开放本项入口', add:'附加能力须随有效主项使用',

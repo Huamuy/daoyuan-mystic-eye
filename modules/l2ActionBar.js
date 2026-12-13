@@ -12,6 +12,7 @@ import {
   getActionLedgerSnapshot,
   getL2Widget,
   resolveDispatchAccess,
+  subscribeActionLedger,
 } from './l2WidgetRegistry.js';
 import { restrictedWidget } from './l2WidgetAccess.js';
 import { snapshotAccess } from './fortuneSession.js';
@@ -131,6 +132,7 @@ export function collectVisibleActionItems(statData, { side = 'user', targetCharN
 export function renderL2ActionBar(doc, items = [], handlers = {}) {
   if (!Array.isArray(items) || items.length === 0) return null;
   const bar = el(doc, 'section', 'nyp-l2-actionbar');
+  bar.tabIndex = 0;
   bar.setAttribute('aria-label', '当前动作状态与待办管理');
 
   const head = el(doc, 'div', 'nyp-l2-actionbar-head');
@@ -191,11 +193,64 @@ export function renderL2ActionBar(doc, items = [], handlers = {}) {
       ops.appendChild(btnRetry);
       ops.appendChild(btnDrop);
     } else if (item.status === ACTION_STATUSES.NEEDS_REVIEW) {
-      const btnReview = el(doc, 'button', 'nyp-l2-action-btn is-warn', '核对恢复');
-      btnReview.type = 'button';
-      btnReview.dataset.op = 'review';
-      btnReview.addEventListener('click', () => handlers.onReview?.(item));
-      ops.appendChild(btnReview);
+      // F08: Never silently discard on a single click; present evidence & explicit user choices
+      const btnToggle = el(doc, 'button', 'nyp-l2-action-btn is-warn', '核对状态');
+      btnToggle.type = 'button';
+      btnToggle.dataset.op = 'review-toggle';
+      btnToggle.setAttribute('aria-expanded', 'false');
+      ops.appendChild(btnToggle);
+      li.appendChild(ops);
+
+      const reviewBox = el(doc, 'div', 'nyp-l2-review-box');
+      reviewBox.hidden = true;
+      const evidenceText = item.lastError
+        ? `待核对依据：${item.lastError}（请先核实余额/存档后再选择，系统不会自动重发或自动丢弃）`
+        : '上次写入结果未确认，请先核实当前余额/存档后再选择处理方式：';
+      reviewBox.appendChild(el(doc, 'div', 'nyp-l2-review-note', evidenceText));
+
+      const choices = el(doc, 'div', 'nyp-l2-review-choices');
+      const btnConfirmSettled = el(doc, 'button', 'nyp-l2-action-btn is-primary', '确认已到账');
+      btnConfirmSettled.type = 'button';
+      btnConfirmSettled.dataset.op = 'review-confirm';
+      btnConfirmSettled.addEventListener('click', () =>
+        handlers.onReview?.(item, {
+          resolution: 'confirm_settled',
+          summary: '人工核对确认已到账',
+          readbackEvidence: { verified: true, mode: 'manual-review' },
+        })
+      );
+
+      const btnDiscard = el(doc, 'button', 'nyp-l2-action-btn is-warn', '确认未生效并释放');
+      btnDiscard.type = 'button';
+      btnDiscard.dataset.op = 'review-discard';
+      btnDiscard.addEventListener('click', () =>
+        handlers.onReview?.(item, {
+          resolution: 'discard',
+          summary: '人工核对未生效并释放',
+        })
+      );
+
+      const btnKeep = el(doc, 'button', 'nyp-l2-action-btn', '暂不处理');
+      btnKeep.type = 'button';
+      btnKeep.dataset.op = 'review-keep';
+      btnKeep.addEventListener('click', () => {
+        reviewBox.hidden = true;
+        btnToggle.setAttribute('aria-expanded', 'false');
+      });
+
+      choices.appendChild(btnConfirmSettled);
+      choices.appendChild(btnDiscard);
+      choices.appendChild(btnKeep);
+      reviewBox.appendChild(choices);
+      li.appendChild(reviewBox);
+
+      btnToggle.addEventListener('click', () => {
+        const nextOpen = reviewBox.hidden;
+        reviewBox.hidden = !nextOpen;
+        btnToggle.setAttribute('aria-expanded', String(nextOpen));
+      });
+      list.appendChild(li);
+      continue;
     }
     li.appendChild(ops);
     list.appendChild(li);
@@ -210,22 +265,24 @@ export function renderL2ActionBar(doc, items = [], handlers = {}) {
  */
 export function bindL2ActionStatusBar(pane, side, options = {}, signal = null) {
   if (!pane || !options?.snap?.statData) return;
-  pane.querySelectorAll(':scope > .nyp-l2-actionbar').forEach((node) => node.remove());
   const logicalSide = side === 'left' ? 'char' : 'user';
-  const targetName = logicalSide === 'char' ? String(options.selectedCharName || snapshotAccess(sourceStat(options.snap.statData))?.selected || '') : '';
-  const items = collectVisibleActionItems(options.snap.statData, {
-    side: logicalSide,
-    targetCharName: targetName,
-  });
-  if (!items.length) return;
+
+  const getLiveStatData = () => options.hostAdapter?.getSnapshot?.()?.statData || options.snap?.statData;
+  const getTargetName = (statData) =>
+    logicalSide === 'char'
+      ? String(options.selectedCharName || snapshotAccess(sourceStat(statData))?.selected || '')
+      : '';
 
   const runDefaultBridgeOp = async (item, operation) => {
     const widget = getL2Widget(item?.widgetId);
     if (!widget) return;
-    const latestSnap = options.hostAdapter?.getSnapshot?.() || options.snap;
-    const statData = latestSnap?.statData || options.snap?.statData;
+    const statData = getLiveStatData();
+    const targetName = getTargetName(statData);
     const bridge = createL2WidgetBridge(widget, {
       getStatData: () => statData,
+      getWidgetState: options.hostAdapter?.getL2WidgetState,
+      setWidgetState: options.hostAdapter?.setL2WidgetState,
+      triggerImmediateAction: options.hostAdapter?.triggerImmediateL2Action,
       side: logicalSide,
       actualSide: logicalSide,
       targetCharName: targetName,
@@ -238,62 +295,102 @@ export function bindL2ActionStatusBar(pane, side, options = {}, signal = null) {
   };
 
   const refreshView = async () => {
+    renderIntoPane();
     if (typeof options.refresh === 'function') {
       await options.refresh(true, { bypassFocusGuard: true });
     }
   };
 
-  const doc = pane.ownerDocument;
-  const bar = renderL2ActionBar(doc, items, {
-    onCancel: async (item) => {
-      try {
-        if (typeof options.onCancelAction === 'function') await options.onCancelAction(item);
-        else await runDefaultBridgeOp(item, (bridge) => bridge.cancelAction(item.actionId, 'user-cancelled'));
-        await refreshView();
-      } catch (err) {
-        console.warn('[MysticEye]', err);
-      }
-    },
-    onRetry: async (item) => {
-      try {
-        if (typeof options.onRetryAction === 'function') await options.onRetryAction(item);
-        else await runDefaultBridgeOp(item, (bridge) => bridge.retryAction(item.actionId));
-        await refreshView();
-      } catch (err) {
-        console.warn('[MysticEye]', err);
-      }
-    },
-    onReview: async (item) => {
-      try {
-        if (typeof options.onReviewAction === 'function') await options.onReviewAction(item);
-        else await runDefaultBridgeOp(item, (bridge) => bridge.resolveActionReview(item.actionId, { resolution: 'discard', summary: '已核对并释放' }));
-        await refreshView();
-      } catch (err) {
-        console.warn('[MysticEye]', err);
-      }
-    },
-    onDiscardDraft: async (item) => {
-      try {
-        if (typeof options.onDiscardDraft === 'function') await options.onDiscardDraft(item);
-        else await runDefaultBridgeOp(item, (bridge) => bridge.discardDraft());
-        await refreshView();
-      } catch (err) {
-        console.warn('[MysticEye]', err);
-      }
-    },
-  });
-  if (!bar) return;
+  const renderIntoPane = () => {
+    if (signal?.aborted) return;
+    const prevBar = pane.querySelector?.(':scope > .nyp-l2-actionbar') || null;
+    const prevScrollTop = prevBar ? prevBar.scrollTop : 0;
+    pane.querySelectorAll?.(':scope > .nyp-l2-actionbar')?.forEach((node) => node.remove());
 
-  // Guard keyboard propagation inside action bar while explicitly allowing Escape
-  bar.addEventListener(
-    'keydown',
-    (ev) => {
-      if (ev.key === 'Escape') return;
-      ev.stopPropagation();
-    },
-    signal ? { signal } : undefined
-  );
-  pane.prepend(bar);
+    const statData = getLiveStatData();
+    if (!statData) return;
+    const targetName = getTargetName(statData);
+    const items = collectVisibleActionItems(statData, {
+      side: logicalSide,
+      targetCharName: targetName,
+    });
+    if (!items.length) return;
+
+    const doc = pane.ownerDocument;
+    const bar = renderL2ActionBar(doc, items, {
+      onCancel: async (item) => {
+        try {
+          if (typeof options.onCancelAction === 'function') await options.onCancelAction(item);
+          else await runDefaultBridgeOp(item, (bridge) => bridge.cancelAction(item.actionId, 'user-cancelled'));
+          await refreshView();
+        } catch (err) {
+          console.warn('[MysticEye]', err);
+        }
+      },
+      onRetry: async (item) => {
+        try {
+          if (typeof options.onRetryAction === 'function') await options.onRetryAction(item);
+          else {
+            await runDefaultBridgeOp(item, (bridge) =>
+              bridge.retryAction(item.actionId, {
+                channel: options.hostAdapter?.triggerImmediateL2Action ? 'immediate' : undefined,
+                invokeTransport: Boolean(options.hostAdapter?.triggerImmediateL2Action),
+              })
+            );
+          }
+          await refreshView();
+        } catch (err) {
+          console.warn('[MysticEye]', err);
+        }
+      },
+      onReview: async (item, resolutionSpec) => {
+        try {
+          if (!resolutionSpec || !resolutionSpec.resolution) return;
+          if (typeof options.onReviewAction === 'function') await options.onReviewAction(item, resolutionSpec);
+          else await runDefaultBridgeOp(item, (bridge) => bridge.resolveActionReview(item.actionId, resolutionSpec));
+          await refreshView();
+        } catch (err) {
+          console.warn('[MysticEye]', err);
+        }
+      },
+      onDiscardDraft: async (item) => {
+        try {
+          if (typeof options.onDiscardDraft === 'function') await options.onDiscardDraft(item);
+          else await runDefaultBridgeOp(item, (bridge) => bridge.discardDraft());
+          await refreshView();
+        } catch (err) {
+          console.warn('[MysticEye]', err);
+        }
+      },
+    });
+    if (!bar) return;
+
+    // Guard keyboard propagation inside action bar while explicitly allowing Escape
+    bar.addEventListener(
+      'keydown',
+      (ev) => {
+        if (ev.key === 'Escape') return;
+        ev.stopPropagation();
+      },
+      signal ? { signal } : undefined
+    );
+    pane.prepend(bar);
+    if (prevScrollTop > 0) bar.scrollTop = prevScrollTop;
+  };
+
+  renderIntoPane();
+
+  // F11: Auto-re-render action bar in place whenever ledger changes (cleaned up via AbortSignal on destroy)
+  const unsubscribe = subscribeActionLedger(() => {
+    renderIntoPane();
+  });
+  if (signal) {
+    if (signal.aborted) {
+      unsubscribe();
+    } else {
+      signal.addEventListener('abort', unsubscribe, { once: true });
+    }
+  }
 }
 
 /**

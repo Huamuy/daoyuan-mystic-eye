@@ -17,6 +17,7 @@
 import { safeVal } from '../core/vwd.js';
 import { warnOnce } from '../core/runtimeGuards.js';
 import { ACTION_STATUSES, MAX_RECEIPTS_PER_QUEUE } from './l2ActionLedger.js';
+import { isWidgetRollbackFrozen, recordFloorMutation } from './l2FloorRollback.js';
 
 export const SUPPORTED_V2_VERSION = 2;
 const MAX_STATE_DEPTH = 24;
@@ -184,9 +185,17 @@ export async function commitVersionedWidgetState(
     chatId = 'default',
     widgetId = '',
     branch = '0',
+    floor = undefined,
+    actionId = '',
+    sourceIds = [],
+    recordFloorJournal = true,
     expectedRev = undefined,
     opId = '',
     update,
+    scopePrior = null,
+    scopeV2 = null,
+    mergeV2 = null,
+    projectResult = null,
   } = {}
 ) {
   const cleanWid = cleanStr(widgetId);
@@ -217,7 +226,31 @@ export async function commitVersionedWidgetState(
       };
     }
 
+    // Out-of-window rollback freeze: refuse further writes until explicit recovery
+    if (before.v2?.rollbackReadonly === true || isWidgetRollbackFrozen(chatId, cleanWid)) {
+      return {
+        ok: false,
+        readonly: true,
+        rollbackFrozen: true,
+        reason: '该组件已触发超窗回档只读保护，禁止继续写入',
+      };
+    }
+
+    // F01: Existing corrupt / oversized / duplicate-ID state MUST immediately enter read-only without mutating raw bytes
+    const beforeValidation = assertValidWidgetState(before);
+    if (!beforeValidation.ok) {
+      return {
+        ok: false,
+        readonly: true,
+        corruptExisting: true,
+        validationFailed: true,
+        reason: `旧档校验失败，已切换只读并保留原始数据：${beforeValidation.reason}`,
+      };
+    }
+
     const beforeRev = Number.isFinite(Number(before.v2?.rev)) ? Number(before.v2.rev) : 0;
+    const beforeLastOpId = cleanStr(before.v2?.lastOpId);
+    const beforeStable = stableJson(before);
     if (expectedRev !== undefined && expectedRev !== null && beforeRev !== Number(expectedRev)) {
       return {
         ok: false,
@@ -228,16 +261,21 @@ export async function commitVersionedWidgetState(
       };
     }
 
-    const beforeValidation = assertValidWidgetState(before);
-    const clonedBefore = beforeValidation.ok ? beforeValidation.safe : {};
+    const clonedBefore = beforeValidation.safe;
 
-    const hadV2 = Boolean(clonedBefore.v2 && typeof clonedBefore.v2 === 'object');
+    // F01: Identify first v2 write via version/backup marker (covers both legacy pre-v2 and 1B subjectSlices without v2.version)
+    const hasMigratedV2 = Boolean(
+      clonedBefore.v2 &&
+        typeof clonedBefore.v2 === 'object' &&
+        (Number(clonedBefore.v2.version) >= SUPPORTED_V2_VERSION || clonedBefore.v2.preMigrationBackup)
+    );
     let backedUp = false;
-    const baseV2 = hadV2
+    const baseV2 = hasMigratedV2
       ? { ...clonedBefore.v2 }
       : {
+          ...(clonedBefore.v2 && typeof clonedBefore.v2 === 'object' ? clonedBefore.v2 : {}),
           version: SUPPORTED_V2_VERSION,
-          rev: 0,
+          rev: beforeRev,
           preMigrationBackup: {
             chatId: cleanStr(chatId, 'default'),
             widgetId: cleanWid,
@@ -247,11 +285,18 @@ export async function commitVersionedWidgetState(
             raw: JSON.parse(JSON.stringify(clonedBefore)),
           },
         };
-    if (!hadV2) backedUp = true;
+    if (!hasMigratedV2) backedUp = true;
+
+    // F05: Project updater inputs when scoped bridge calls commitVersionedWidgetState
+    const v2Input = typeof scopeV2 === 'function' ? scopeV2(JSON.parse(JSON.stringify(baseV2))) : JSON.parse(JSON.stringify(baseV2));
+    const priorInput =
+      typeof scopePrior === 'function'
+        ? scopePrior(JSON.parse(JSON.stringify(clonedBefore)))
+        : JSON.parse(JSON.stringify(clonedBefore));
 
     let updatedV2;
     try {
-      updatedV2 = update(JSON.parse(JSON.stringify(baseV2)), JSON.parse(JSON.stringify(clonedBefore)));
+      updatedV2 = update(v2Input, priorInput);
     } catch (err) {
       return { ok: false, reason: `状态构造异常：${err?.message || '未知异常'}` };
     }
@@ -260,9 +305,15 @@ export async function commitVersionedWidgetState(
     }
 
     const nextRev = beforeRev + 1;
+    const rawMergedV2 =
+      typeof mergeV2 === 'function'
+        ? mergeV2(baseV2, updatedV2)
+        : {
+            ...baseV2,
+            ...updatedV2,
+          };
     const mergedV2 = {
-      ...baseV2,
-      ...updatedV2,
+      ...rawMergedV2,
       version: SUPPORTED_V2_VERSION,
       rev: nextRev,
       lastOpId: cleanOpId,
@@ -271,24 +322,61 @@ export async function commitVersionedWidgetState(
       mergedV2.preMigrationBackup = baseV2.preMigrationBackup;
     }
 
-    const candidate = {
+    let candidate = {
       ...clonedBefore,
       v2: mergedV2,
     };
+
+    // F04: Automatically record single-slot floor mutation journal when a concrete host floor is known
+    if (recordFloorJournal !== false && floor !== undefined && floor !== null && String(floor).trim() !== '') {
+      const floorNum = Number(floor);
+      if (Number.isInteger(floorNum) && floorNum >= 0) {
+        candidate = recordFloorMutation(candidate, {
+          chatId,
+          widgetId: cleanWid,
+          floor: floorNum,
+          swipeId: cleanStr(branch, '0'),
+          actionId: cleanStr(actionId),
+          sourceIds: Array.isArray(sourceIds) ? sourceIds : [],
+          beforeState: clonedBefore,
+          summary: cleanOpId,
+        });
+      }
+    }
 
     const checked = assertValidWidgetState(candidate);
     if (!checked.ok) {
       return { ok: false, validationFailed: true, reason: checked.reason };
     }
 
+    // F07: Re-verify expected version & content atomically inside host updater callback
+    let boundaryConflict = false;
     try {
-      hostStore.setWidgetState(cleanWid, () => checked.safe);
+      hostStore.setWidgetState(cleanWid, (liveCurrent) => {
+        const liveObj =
+          liveCurrent && typeof liveCurrent === 'object' && !Array.isArray(liveCurrent) ? liveCurrent : {};
+        const liveRev = Number.isFinite(Number(liveObj.v2?.rev)) ? Number(liveObj.v2.rev) : 0;
+        const liveOp = cleanStr(liveObj.v2?.lastOpId);
+        if (liveRev !== beforeRev || liveOp !== beforeLastOpId || stableJson(liveObj) !== beforeStable) {
+          boundaryConflict = true;
+          return liveCurrent;
+        }
+        return checked.safe;
+      });
     } catch (err) {
       return {
         ok: false,
         saveFailed: true,
         needsReview: true,
         reason: `保存组件状态失败：${err?.message || '未知异常'}`,
+      };
+    }
+
+    if (boundaryConflict) {
+      return {
+        ok: false,
+        conflict: true,
+        reason: '写入边界发生并发变更，已放弃覆盖并保留最新状态',
       };
     }
 
@@ -316,12 +404,13 @@ export async function commitVersionedWidgetState(
       };
     }
 
+    const resultState = typeof projectResult === 'function' ? projectResult(readback) : readback;
     return {
       ok: true,
       backedUp,
       rev: nextRev,
       opId: cleanOpId,
-      state: readback,
+      state: resultState,
       persistenceStatus: hostStore.hasConfirmedPersistence === true ? 'confirmed' : 'deferred',
     };
   });
@@ -433,6 +522,9 @@ export async function executeCrashSafeSettlement({
       chatId,
       widgetId: cleanWid,
       branch: swipeId,
+      floor,
+      actionId: cleanAid,
+      sourceIds: cleanSources,
       expectedRev: curRev,
       opId: intentOpId,
       update: (v2) => {
@@ -499,15 +591,27 @@ export async function executeCrashSafeSettlement({
       };
     }
 
-    const postStat = writeRes.statData ?? (typeof getStatData === 'function' ? getStatData() : {});
-    if (typeof verifyResourceReadback === 'function' && verifyResourceReadback(postStat) !== true) {
+    // F03: Always re-read authoritative host stat_data (NEVER trust writer return payload alone)
+    // and require a concrete readback verifier before minting a settlement receipt.
+    const postStat = typeof getStatData === 'function' ? getStatData() : null;
+    if (typeof verifyResourceReadback !== 'function' || !postStat || verifyResourceReadback(postStat) !== true) {
       await markPersistedActionNeedsReview(hostStore, {
         chatId,
         widgetId: cleanWid,
         actionId: cleanAid,
-        reason: '资源写入后 MVU 读回不符',
+        reason:
+          typeof verifyResourceReadback !== 'function'
+            ? '缺少权威宿主读回校验函数，已转待核对'
+            : '资源写入后权威 MVU 读回不符',
       });
-      return { ok: false, needsReview: true, reason: 'MVU 读回校验不一致，已转待核对' };
+      return {
+        ok: false,
+        needsReview: true,
+        reason:
+          typeof verifyResourceReadback !== 'function'
+            ? '缺少权威宿主读回校验函数，已转待核对'
+            : 'MVU 权威读回校验不一致，已转待核对',
+      };
     }
 
     // Phase 3: persist immutable receipt and remove from active
@@ -526,6 +630,9 @@ export async function executeCrashSafeSettlement({
       chatId,
       widgetId: cleanWid,
       branch: swipeId,
+      floor,
+      actionId: cleanAid,
+      sourceIds: cleanSources,
       expectedRev: phase1.rev,
       opId: `receipt::${cleanAid}::${cleanReqId || '0'}`,
       update: (v2) => {

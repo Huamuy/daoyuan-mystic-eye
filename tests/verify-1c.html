@@ -40,6 +40,7 @@
         <option value="male_readonly">男主只读名录（04 禁写）</option>
         <option value="revoked">撤权失效（隐藏项零计数）</option>
         <option value="rollback17">17 层阶梯回档（0→16→27→18→1）</option>
+        <option value="full20_hud">满队列 20 条真实 HUD 容器压测（557px 滚轮+页签）</option>
       </select>
     </label>
     <label>主题
@@ -127,6 +128,17 @@
         }).state;
       } else if (preset === 'rollback17') {
         runRollbackLadder();
+      } else if (preset === 'full20_hud') {
+        for (let i = 1; i <= 20; i += 1) {
+          const res = enqueueLedgerAction(ledger, {
+            chatId: 'sim',
+            widgetId: 'xiuzhen-chat-group',
+            side: 'user',
+            kind: 'chat.send',
+            record: { text: `满队列压测条目 #${i}` },
+          });
+          if (res.ok) ledger = res.state;
+        }
       }
       render();
     }
@@ -176,13 +188,43 @@
       wrap.className = `nyp-wrap ${isMobile ? 'is-mobile-mode' : 'is-desktop-mode'}`;
       wrap.style.cssText = 'height:100%;padding:8px;box-sizing:border-box;display:flex;flex-direction:column;';
 
-      const bodyContent = document.createElement('div');
+      const preset = document.getElementById('presetSelect').value;
       const bar = renderL2ActionBar(document, collectSimItems(), {
         onCancel: (item) => { const r = cancelAction(ledger, { chatId: 'sim', widgetId: item.widgetId, actionId: item.actionId }); if (r.ok) { ledger = r.state; render(); } },
         onRetry: (item) => { const r = retryLedgerAction(ledger, { chatId: 'sim', widgetId: item.widgetId, actionId: item.actionId, channel: 'extra-api' }); if (r.ok) { ledger = r.state; render(); } },
-        onReview: (item) => { const r = resolveNeedsReview(ledger, { actionId: item.actionId, resolution: 'discard', summary: '已核对并释放' }); if (r.ok) { ledger = r.state; render(); } },
+        onReview: (item, spec) => { const r = resolveNeedsReview(ledger, { actionId: item.actionId, ...(spec || { resolution: 'discard', summary: '人工核对并释放' }) }); if (r.ok) { ledger = r.state; render(); } },
         onDiscardDraft: (item) => { const r = discardDraft(ledger, { chatId: 'sim', widgetId: item.widgetId, side: 'user' }); if (r.ok) { ledger = r.state; render(); } },
       });
+
+      if (preset === 'full20_hud') {
+        // Exact real-HUD `.nyp-layer-l2` flex container (`height: 557px; overflow: hidden`) with tabs below actionbar!
+        frame.style.height = '557px';
+        const l2Pane = document.createElement('div');
+        l2Pane.className = 'nyp-layer-l2 is-right-l2 is-active';
+        l2Pane.style.cssText = 'display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden;';
+        if (bar) l2Pane.appendChild(bar);
+        const tabBar = document.createElement('div');
+        tabBar.style.cssText = 'display:flex;gap:6px;padding:6px 0;flex:0 0 auto;';
+        for (const label of ['气运录', '造化台', '聊天群']) {
+          const tab = document.createElement('button');
+          tab.type = 'button';
+          tab.dataset.userL2Tab = label;
+          tab.className = 'nyp-l2-action-btn';
+          tab.textContent = label;
+          tabBar.appendChild(tab);
+        }
+        const widgetBody = document.createElement('div');
+        widgetBody.style.cssText = 'flex:1 1 auto;min-height:0;overflow-y:auto;padding:8px;border:1px solid var(--nyp-border);border-radius:8px;';
+        widgetBody.textContent = '正式 L2 组件主区（满 20 条待办时，顶部动作栏限高独立滚动，下方页签与主区必须始终可见可点）';
+        l2Pane.append(tabBar, widgetBody);
+        wrap.appendChild(l2Pane);
+        shadow.appendChild(wrap);
+        measure();
+        return;
+      }
+      frame.style.height = '620px';
+
+      const bodyContent = document.createElement('div');
       if (bar) bodyContent.appendChild(bar);
       for (let i = 1; i <= 8; i += 1) {
         const p = document.createElement('p');
@@ -217,11 +259,13 @@
       const wrap = shadow.querySelector('.nyp-wrap');
       const tpl = shadow.querySelector('.nyp-l2-tpl');
       const body = shadow.querySelector('.nyp-l2-tpl-body');
+      const bar = shadow.querySelector('.nyp-l2-actionbar');
       const overflowPx = Math.max(0, (wrap?.scrollWidth || 0) - (wrap?.clientWidth || 0));
-      const ratio = tpl?.clientHeight ? ((body?.clientHeight || 0) / tpl.clientHeight) * 100 : 0;
-      const bf = body ? getComputedStyle(tpl).backdropFilter : 'none';
+      const ratio = tpl?.clientHeight ? ((body?.clientHeight || 0) / tpl.clientHeight) * 100 : 100;
+      const bf = tpl ? getComputedStyle(tpl).backdropFilter : bar ? getComputedStyle(bar).backdropFilter : 'none';
+      const barInfo = bar ? ` | barH=${Math.round(bar.getBoundingClientRect().height)}px barOverflowY=${getComputedStyle(bar).overflowY}` : '';
       metricsEl.textContent = [
-        `preset=${document.getElementById('presetSelect').value} | width=${frame.clientWidth}px | overflow=${overflowPx}px (<=1px: ${overflowPx <= 1})`,
+        `preset=${document.getElementById('presetSelect').value} | width=${frame.clientWidth}px | overflow=${overflowPx}px (<=1px: ${overflowPx <= 1})${barInfo}`,
         `primaryBodyRatio=${ratio.toFixed(1)}% (>=70%: ${ratio >= 70}) | backdropFilter=${bf}`,
         rollbackSummary || '（点击“执行 17→16 层回档验算”可随时复算）',
       ].join('\n');
