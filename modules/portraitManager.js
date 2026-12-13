@@ -24,6 +24,7 @@
  * Layer 5: Dead-Link Self-Healer (`evictDeadLocalBlobAndHeal`) + Built-In Ink-Seal SVG Crest Fallback
  */
 
+import { runCleanup, warnOnce } from '../core/runtimeGuards.js';
 import { isCrossOriginSecurityError, probeSafeParentWindow } from '../core/stHostAdapter.js';
 
 export const CUSTOM_PORTRAIT_DB_NAME = 'nyp_daoyuan_custom_portraits_db';
@@ -1024,64 +1025,47 @@ export async function cloneBlobImgLossless(srcUrl, imgEl = null) {
   return s;
 }
 
-function openCustomIdb(dbName = CUSTOM_PORTRAIT_DB_NAME, storeName = CUSTOM_PORTRAIT_STORE, idbRef = null) {
-  const idb = idbRef || (typeof indexedDB !== 'undefined' ? indexedDB : null);
+function closePortraitDb(db) {
+  if (db) runCleanup('立绘数据库关闭失败', () => db.close());
+}
+
+// 只允许自定义立绘库建表。探查外部图库时若库不存在，立即取消创建。
+function openPortraitDb(idb, name, createStore = '') {
   return new Promise((resolve, reject) => {
-    if (!idb) {
-      reject(new Error('IndexedDB unavailable'));
-      return;
-    }
-    try {
-      const req = idb.open(dbName, 1);
-      req.onupgradeneeded = () => {
+    const req = createStore ? idb.open(name, 1) : idb.open(name);
+    let cancelled = false;
+    req.onblocked = () => {
+      cancelled = true;
+      reject(new Error('立绘数据库暂时被占用'));
+    };
+    req.onupgradeneeded = () => {
+      if (createStore && !cancelled) {
         try {
           const db = req.result;
-          if (db && db.objectStoreNames && !db.objectStoreNames.contains(storeName)) {
-            db.createObjectStore(storeName);
-          }
+          if (!db.objectStoreNames.contains(createStore)) db.createObjectStore(createStore);
+          return;
         } catch (err) {
           reject(err);
         }
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error || new Error('IDB open failed'));
-    } catch (err) {
-      reject(err);
-    }
+      }
+      cancelled = true;
+      runCleanup('立绘数据库升级取消失败', () => req.transaction.abort());
+    };
+    req.onsuccess = () => {
+      if (cancelled) closePortraitDb(req.result);
+      resolve(cancelled ? null : req.result);
+    };
+    req.onerror = () => cancelled ? resolve(null) : reject(req.error);
   });
 }
 
-function openExistingIdbReadonly(dbName, idbRef = null) {
-  const idb = idbRef || (typeof indexedDB !== 'undefined' ? indexedDB : null);
-  return new Promise((resolve) => {
-    if (!idb) {
-      resolve(null);
-      return;
-    }
-    try {
-      const req = idb.open(dbName);
-      let abortedNew = false;
-      req.onupgradeneeded = () => {
-        abortedNew = true;
-        try {
-          req.transaction?.abort();
-        } catch {
-          // ignore
-        }
-      };
-      req.onsuccess = () => {
-        if (abortedNew) {
-          try { req.result.close(); } catch {}
-          resolve(null);
-        } else {
-          resolve(req.result);
-        }
-      };
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
-  });
+function decodePortraitPath(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    warnOnce('立绘文件名编码有误，跳过该名称');
+    return '';
+  }
 }
 
 function extractCssBackgroundUrl(el, winRef) {
@@ -1105,7 +1089,12 @@ function extractCssBackgroundUrl(el, winRef) {
 export function createPortraitManager(opts = {}) {
   const win = opts.win || (typeof window !== 'undefined' ? window : globalThis);
   const doc = opts.doc || win?.document || null;
-  const idbApi = opts.indexedDB || win?.indexedDB || (typeof indexedDB !== 'undefined' ? indexedDB : null);
+  let idbApi;
+  try {
+    idbApi = opts.indexedDB || win?.indexedDB || globalThis.indexedDB;
+  } catch {
+    warnOnce('浏览器限制访问立绘数据库，本次使用内存和其他图源');
+  }
   const fetchApi = opts.fetch || win?.fetch || (typeof fetch === 'function' ? fetch : null);
   const dbName = opts.dbName || CUSTOM_PORTRAIT_DB_NAME;
   const autoSniff = opts.autoSniff !== false;
@@ -1221,7 +1210,7 @@ export function createPortraitManager(opts = {}) {
 
   function collectAccessibleLocalStorages() {
     const storages = [];
-    const pushStorageFromWin = (targetWin, label) => {
+    const pushStorageFromWin = (targetWin) => {
       if (!targetWin) return;
       try {
         if (targetWin.localStorage && !storages.includes(targetWin.localStorage)) {
@@ -1229,14 +1218,14 @@ export function createPortraitManager(opts = {}) {
         }
       } catch (err) {
         if (!isCrossOriginSecurityError(err)) {
-          console.warn(`[portraitManager] ${label} localStorage access warning:`, err);
+          warnOnce('浏览器限制读取立绘偏好，尝试其他来源');
         }
       }
     };
-    pushStorageFromWin(win, 'host');
+    pushStorageFromWin(win);
     const safeParent = probeSafeParentWindow(win);
     if (safeParent && safeParent !== win) {
-      pushStorageFromWin(safeParent, 'parent');
+      pushStorageFromWin(safeParent);
     }
     return storages;
   }
@@ -1250,7 +1239,7 @@ export function createPortraitManager(opts = {}) {
         return JSON.parse(raw);
       } catch (err) {
         if (!isCrossOriginSecurityError(err)) {
-          console.warn(`[portraitManager] readStorageJsonSafe(${key}) parse fallback:`, err);
+          warnOnce('立绘配置读取或解析失败，沿用已有配置');
         }
       }
     }
@@ -1265,7 +1254,7 @@ export function createPortraitManager(opts = {}) {
         if (raw) return String(raw);
       } catch (err) {
         if (!isCrossOriginSecurityError(err)) {
-          console.warn(`[portraitManager] readStorageStringSafe(${key}) warning:`, err);
+          warnOnce('立绘偏好读取失败，沿用已有配置');
         }
       }
     }
@@ -1282,7 +1271,9 @@ export function createPortraitManager(opts = {}) {
           if (obj && typeof obj === 'object') {
             Object.assign(userPortraitPrefs.themeByChar, obj);
           }
-        } catch {}
+        } catch {
+          warnOnce('立绘主题格式有误，沿用已有主题');
+        }
       } else {
         userPortraitPrefs.activeTheme = rawTheme;
       }
@@ -1428,23 +1419,40 @@ export function createPortraitManager(opts = {}) {
     return hadKey ? 0 : 1;
   }
 
-  async function deleteIdbCustomKeys(keysToDelete) {
-    if (!keysToDelete || keysToDelete.length === 0) return;
-    try {
-      const db = await openCustomIdb(dbName, CUSTOM_PORTRAIT_STORE, idbApi);
-      await new Promise((resolve) => {
-        const tx = db.transaction(CUSTOM_PORTRAIT_STORE, 'readwrite');
-        const store = tx.objectStore(CUSTOM_PORTRAIT_STORE);
-        for (const k of keysToDelete) {
-          try { store.delete(k); } catch {}
-        }
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
-      });
-      try { db.close(); } catch {}
-    } catch {
-      // ignore if IDB unavailable
+  // 内存映射优先，持久化失败时仍能继续使用本次会话中的立绘。
+  async function withCustomStore(mode, message, enqueue) {
+    if (!idbApi) {
+      if (mode === 'readwrite') warnOnce(message);
+      return;
     }
+    let db;
+    try {
+      db = await openPortraitDb(idbApi, dbName, CUSTOM_PORTRAIT_STORE);
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(CUSTOM_PORTRAIT_STORE, mode);
+        tx.oncomplete = () => resolve();
+        tx.onerror = tx.onabort = () => reject(tx.error);
+        enqueue(tx.objectStore(CUSTOM_PORTRAIT_STORE));
+      });
+    } catch {
+      warnOnce(message);
+    } finally {
+      closePortraitDb(db);
+    }
+  }
+
+  async function deleteIdbCustomKeys(keysToDelete) {
+    if (!keysToDelete?.length) return;
+    const message = '部分自定义立绘未能从数据库删除，重新加载后可能恢复';
+    await withCustomStore('readwrite', message, (store) => {
+      for (const k of keysToDelete) {
+        try {
+          store.delete(k);
+        } catch {
+          warnOnce(message);
+        }
+      }
+    });
   }
 
   /**
@@ -1532,48 +1540,35 @@ export function createPortraitManager(opts = {}) {
   }
 
   async function loadCustomPortraitsFromIdb() {
-    try {
-      const db = await openCustomIdb(dbName, CUSTOM_PORTRAIT_STORE, idbApi);
-      await new Promise((resolve) => {
-        const tx = db.transaction(CUSTOM_PORTRAIT_STORE, 'readonly');
-        const store = tx.objectStore(CUSTOM_PORTRAIT_STORE);
-        const curReq = store.openCursor();
-        curReq.onsuccess = () => {
-          const cur = curReq.result;
-          if (!cur) {
-            resolve();
-            return;
+    await withCustomStore('readonly', '自定义立绘读取失败，沿用已加载的立绘', (store) => {
+      const curReq = store.openCursor();
+      curReq.onsuccess = () => {
+        const cur = curReq.result;
+        if (!cur) return;
+        const k = String(cur.key || '').trim();
+        const val = cur.value;
+        const rawUrl = typeof val === 'string' ? val : val?.url || val?.dataUrl || '';
+        const url = repairDataUrlImageMime(rawUrl, 'image/png');
+        if (k && isValidPortraitSrc(url)) {
+          const entry = {
+            url,
+            sourceType: typeof val === 'object' && val?.sourceType ? val.sourceType : 'custom',
+            label: typeof val === 'object' && val?.label ? val.label : k,
+            updatedAt: typeof val === 'object' && val?.updatedAt ? val.updatedAt : Date.now(),
+          };
+          customMap.set(k, entry);
+          const isUserKey = k === '__user__' || HERO_ALIAS_KEYS.includes(k);
+          if (isUserKey) {
+            customMap.set('__user__', entry);
+          } else if (!isLingxiFormCompositeKey(k)) {
+            // 灵汐三态只使用各自的复合键，不能归并为通用的「灵汐」。
+            const nk = normalizePortraitAssetKey(k);
+            if (nk && !customMap.has(nk)) customMap.set(nk, entry);
           }
-          const k = String(cur.key || '').trim();
-          const val = cur.value;
-          const rawUrl = typeof val === 'string' ? val : val?.url || val?.dataUrl || '';
-          const url = repairDataUrlImageMime(rawUrl, 'image/png');
-          if (k && isValidPortraitSrc(url)) {
-            const entry = {
-              url,
-              sourceType: typeof val === 'object' && val?.sourceType ? val.sourceType : 'custom',
-              label: typeof val === 'object' && val?.label ? val.label : k,
-              updatedAt: typeof val === 'object' && val?.updatedAt ? val.updatedAt : Date.now(),
-            };
-            customMap.set(k, entry);
-            const isUserKey = k === '__user__' || HERO_ALIAS_KEYS.includes(k);
-            if (isLingxiFormCompositeKey(k)) {
-              // Strictly isolate Lingxi 3-form composite keys (`灵汐::qingling|feiyan|taichu`); never fold into generic `灵汐`
-            } else if (!isUserKey) {
-              const nk = normalizePortraitAssetKey(k);
-              if (nk && !customMap.has(nk)) customMap.set(nk, entry);
-            } else {
-              customMap.set('__user__', entry);
-            }
-          }
-          cur.continue();
-        };
-        curReq.onerror = () => resolve();
-      });
-      try { db.close(); } catch {}
-    } catch {
-      // IDB unavailable (e.g. private mode or Node unit tests)
-    }
+        }
+        cur.continue();
+      };
+    });
   }
 
   async function persistCustomRecord(charKey, record) {
@@ -1595,18 +1590,9 @@ export function createPortraitManager(opts = {}) {
     }
     deadUrlSet.delete(healedRecord.url);
 
-    try {
-      const db = await openCustomIdb(dbName, CUSTOM_PORTRAIT_STORE, idbApi);
-      await new Promise((resolve, reject) => {
-        const tx = db.transaction(CUSTOM_PORTRAIT_STORE, 'readwrite');
-        tx.objectStore(CUSTOM_PORTRAIT_STORE).put(healedRecord, storageKey);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      });
-      try { db.close(); } catch {}
-    } catch {
-      // keep in memory map if IDB blocked
-    }
+    await withCustomStore('readwrite', '自定义立绘未能持久保存，仅在本次会话生效', (store) => {
+      store.put(healedRecord, storageKey);
+    });
     rebuildLocalLibraryIndex();
     bumpRevision('custom-save');
   }
@@ -1646,11 +1632,13 @@ export function createPortraitManager(opts = {}) {
    *  4) Any other Daoyuan/portrait IndexedDB discovered via `indexedDB.databases()`
    */
   async function scanStatusBarIndexedDbs() {
+    if (!idbApi) return 0;
     let added = 0;
     const seenLazyIds = new Set(lazyIdbEntries.map((e) => e.id));
 
+    const readFailed = () => warnOnce('部分立绘索引读取失败，继续查找其他图库');
     const inspectCatalogDb = async (targetDbName) => {
-      const db = await openExistingIdbReadonly(targetDbName, idbApi);
+      const db = await openPortraitDb(idbApi, targetDbName);
       if (!db) return;
       const isStatusCustomDb = targetDbName === DAOYUAN_STATUSBAR_CUSTOM_DB;
       const targetMap = isStatusCustomDb ? statusBarCustomMap : statusBarDbMap;
@@ -1664,6 +1652,10 @@ export function createPortraitManager(opts = {}) {
             await new Promise((resolve) => {
               try {
                 const tx = db.transaction(sName, 'readonly');
+                tx.onabort = () => {
+                  readFailed();
+                  resolve();
+                };
                 const store = tx.objectStore(sName);
                 const req = store.openCursor();
                 req.onsuccess = () => {
@@ -1678,8 +1670,9 @@ export function createPortraitManager(opts = {}) {
                   }
                   cur.continue();
                 };
-                req.onerror = () => resolve();
+                req.onerror = tx.onabort;
               } catch {
+                readFailed();
                 resolve();
               }
             });
@@ -1687,6 +1680,10 @@ export function createPortraitManager(opts = {}) {
             await new Promise((resolve) => {
               try {
                 const tx = db.transaction(sName, 'readonly');
+                tx.onabort = () => {
+                  readFailed();
+                  resolve();
+                };
                 const store = tx.objectStore(sName);
                 const req = store.openCursor();
                 req.onsuccess = () => {
@@ -1746,15 +1743,16 @@ export function createPortraitManager(opts = {}) {
                   }
                   cur.continue();
                 };
-                req.onerror = () => resolve();
+                req.onerror = tx.onabort;
               } catch {
+                readFailed();
                 resolve();
               }
             });
           }
         }
       } finally {
-        try { db.close(); } catch {}
+        closePortraitDb(db);
       }
     };
 
@@ -1775,7 +1773,7 @@ export function createPortraitManager(opts = {}) {
         }
       }
     } catch {
-      // `indexedDB.databases()` unsupported in some browsers
+      warnOnce('无法列出立绘数据库，继续检查已知图库');
     }
 
     for (const candidateName of candidateDbNames) {
@@ -1783,7 +1781,7 @@ export function createPortraitManager(opts = {}) {
       try {
         await inspectCatalogDb(candidateName);
       } catch {
-        // ignore individual DB access errors
+        readFailed();
       }
     }
 
@@ -1800,7 +1798,7 @@ export function createPortraitManager(opts = {}) {
         scopes.push(w);
       } catch (err) {
         if (!isCrossOriginSecurityError(err)) {
-          console.warn('[portraitManager] window readability probe warning:', err);
+          warnOnce('无法读取当前窗口的立绘，尝试其他来源');
         }
       }
     };
@@ -1824,13 +1822,13 @@ export function createPortraitManager(opts = {}) {
             if (fr.contentWindow) pushWin(fr.contentWindow);
           } catch (err) {
             if (!isCrossOriginSecurityError(err)) {
-              console.warn('[portraitManager] iframe contentWindow access warning:', err);
+              warnOnce('无法访问嵌入窗口的立绘，尝试其他来源');
             }
           }
         }
       } catch (err) {
         if (!isCrossOriginSecurityError(err)) {
-          console.warn('[portraitManager] iframe query warning:', err);
+          warnOnce('无法查找嵌入窗口，尝试其他来源');
         }
       }
     }
@@ -1873,13 +1871,17 @@ export function createPortraitManager(opts = {}) {
           const imgs = await Promise.resolve(sc.DaoyuanWorkshopAPI.getImages());
           ingestPortraitCatalogPayload(nativeApiMap, imgs);
         }
-      } catch {}
+      } catch {
+        warnOnce('工坊立绘读取失败，尝试其他来源');
+      }
       try {
         if (sc.DaoyuanStatusStorage && typeof sc.DaoyuanStatusStorage.getCatalog === 'function') {
           const cat = await Promise.resolve(sc.DaoyuanStatusStorage.getCatalog());
           ingestPortraitCatalogPayload(statusBarDbMap, cat);
         }
-      } catch {}
+      } catch {
+        warnOnce('状态栏立绘目录读取失败，尝试其他来源');
+      }
     }
 
     // 4. Card / Extension offline portrait dicts & embedded image-mapping hints (strictly skips world cover)
@@ -1898,7 +1900,9 @@ export function createPortraitManager(opts = {}) {
           ingestPortraitCatalogPayload(nativeApiMap, dict);
         }
       }
-    } catch {}
+    } catch {
+      warnOnce('角色卡立绘读取失败，尝试其他来源');
+    }
 
     // 5. Browser CacheStorage zero-decode index (daoyuan / portrait image caches)
     try {
@@ -1913,17 +1917,21 @@ export function createPortraitManager(opts = {}) {
               const reqUrl = String(req?.url || '');
               if (!/\.(?:webp|png|jpe?g|avif)(?:[?#].*)?$/i.test(reqUrl)) continue;
               if (isGenericBannerOrCoverPortrait(reqUrl)) continue;
-              const seg = decodeURIComponent((reqUrl.split('/').pop() || '').split(/[?#]/)[0]);
+              const seg = decodePortraitPath((reqUrl.split('/').pop() || '').split(/[?#]/)[0]);
               const nk = normalizePortraitAssetKey(seg);
               if (!nk || nk.length > 24) continue;
               if (!nativeApiMap.has(nk)) {
                 mergeCharacterVariantIntoMap(nativeApiMap, nk, reqUrl);
               }
             }
-          } catch {}
+          } catch {
+            warnOnce('单个立绘缓存读取失败，继续查找其他缓存');
+          }
         }
       }
-    } catch {}
+    } catch {
+      warnOnce('浏览器立绘缓存不可用，尝试其他来源');
+    }
 
     return (
       statusBarCustomMap.size !== prevStatusCustomSize ||
@@ -1942,14 +1950,18 @@ export function createPortraitManager(opts = {}) {
           if (sc[prop] && typeof sc[prop] === 'object') {
             ingestPortraitCatalogPayload(siblingPoolMap, sc[prop]);
           }
-        } catch {}
+        } catch {
+          warnOnce('共享立绘读取失败，尝试其他来源');
+        }
       }
       try {
         if (typeof sc.getImageLibraryState === 'function') {
           const st = sc.getImageLibraryState();
           if (st) ingestPortraitCatalogPayload(siblingPoolMap, st);
         }
-      } catch {}
+      } catch {
+        warnOnce('共享图库读取失败，尝试其他来源');
+      }
     }
   }
 
@@ -2016,14 +2028,12 @@ export function createPortraitManager(opts = {}) {
       let nk = normalizePortraitAssetKey(nameHint);
       // Fallback 1: check filename/path for canonical character name
       if (!nk || nk.length > 24 || GENERIC_BANNER_OR_COVER_RE.test(nk)) {
-        try {
-          const decoded = decodeURIComponent(src.split(/[?#]/)[0]);
-          const seg = decoded.split(/[\\/]/).pop() || '';
-          const fromFile = normalizePortraitAssetKey(seg);
-          if (fromFile && (CANONICAL_ID_BY_NAME.has(fromFile) || knownNamesSet.has(fromFile))) {
-            nk = fromFile;
-          }
-        } catch {}
+        const decoded = decodePortraitPath(src.split(/[?#]/)[0]);
+        const seg = decoded.split(/[\\/]/).pop() || '';
+        const fromFile = normalizePortraitAssetKey(seg);
+        if (fromFile && (CANONICAL_ID_BY_NAME.has(fromFile) || knownNamesSet.has(fromFile))) {
+          nk = fromFile;
+        }
       }
       // Fallback 2: unambiguous single-character ancestor container (aborts on >= 2 chars!)
       if (!nk || nk.length > 24 || GENERIC_BANNER_OR_COVER_RE.test(nk)) {
@@ -2178,7 +2188,7 @@ export function createPortraitManager(opts = {}) {
               })
             );
           } catch {
-            // quota ignore
+            warnOnce('官方立绘目录缓存写入失败，继续使用内存目录');
           }
           return true;
         }
@@ -2428,17 +2438,18 @@ export function createPortraitManager(opts = {}) {
       touchLru(entry.id, cached);
       return cached;
     }
-    if (entry.dbName && entry.storeName && entry.rawKey !== undefined) {
+    if (idbApi && entry.dbName && entry.storeName && entry.rawKey !== undefined) {
+      let db;
       try {
-        const db = await openExistingIdbReadonly(entry.dbName, idbApi);
+        db = await openPortraitDb(idbApi, entry.dbName);
         if (!db) return '';
-        const val = await new Promise((resolve) => {
+        const val = await new Promise((resolve, reject) => {
           const tx = db.transaction(entry.storeName, 'readonly');
+          tx.onabort = () => reject(tx.error);
           const req = tx.objectStore(entry.storeName).get(entry.rawKey);
           req.onsuccess = () => resolve(req.result);
-          req.onerror = () => resolve(null);
+          req.onerror = () => reject(req.error);
         });
-        try { db.close(); } catch {}
         let dataUrl = '';
         if (typeof val === 'string' && isValidPortraitSrc(val)) {
           dataUrl = val;
@@ -2464,7 +2475,10 @@ export function createPortraitManager(opts = {}) {
           return dataUrl;
         }
       } catch {
+        warnOnce('立绘资源读取失败，保留原有立绘');
         return '';
+      } finally {
+        closePortraitDb(db);
       }
     }
     return '';

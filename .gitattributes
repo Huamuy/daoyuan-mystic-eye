@@ -1,0 +1,2 @@
+# The published widget manifest hashes the on-disk bytes on all platforms.
+modules/l2Widgets/*.js text eol=lf

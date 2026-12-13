@@ -18,6 +18,7 @@
  */
 
 import { hasPreloadedExtensionChunk, importExtensionChunk } from './chunkLoader.js';
+import { runCleanup, warnOnce } from './runtimeGuards.js';
 import {
   extractActiveHeroFortunes,
   getL2Widget,
@@ -174,10 +175,10 @@ export function normalizeLazyManifestEntry(raw) {
     typeof raw.remoteFile === 'string' && raw.remoteFile.trim()
       ? raw.remoteFile.trim().replace(/^\/+/, '')
       : `${id}.js`;
-  const sha256 =
-    typeof raw.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(raw.sha256.trim())
-      ? raw.sha256.trim().toLowerCase()
-      : '';
+  // 旧清单可能没有摘要。已声明但格式损坏的摘要不能降级成无校验。
+  if (raw.sha256 != null && typeof raw.sha256 !== 'string') return null;
+  const sha256 = (raw.sha256 || '').trim().toLowerCase();
+  if (sha256 && !/^[a-f0-9]{64}$/.test(sha256)) return null;
   const byteLength = Number.isFinite(Number(raw.byteLength)) ? Math.max(0, Math.round(Number(raw.byteLength))) : 0;
 
   return {
@@ -223,12 +224,28 @@ export function mergeLazyWidgetManifests(bakedManifest = [], remoteManifestOverr
         ...norm,
         bundledLocal: identicalLocal,
         localChunkPath: prev.localChunkPath || norm.localChunkPath,
+        sha256: norm.sha256 || (identicalLocal ? prev.sha256 : ''),
+        byteLength: norm.byteLength || (identicalLocal ? prev.byteLength : 0),
       });
     } else {
       byId.set(norm.id, { ...norm, bundledLocal: false });
     }
   }
   return Array.from(byId.values());
+}
+
+// 并行加载的完成顺序不稳定。只重排已解锁且在清单内的页签，
+// 手动注册的组件保留原位，注册表和提示词的遍历顺序均不改变。
+export function orderLazyWidgetTabs(widgets, manifest) {
+  const remaining = new Map(widgets.map(widget => [widget.id, widget]));
+  const ordered = [];
+  for (const { id } of manifest) {
+    if (!remaining.has(id)) continue;
+    ordered.push(remaining.get(id));
+    remaining.delete(id);
+  }
+  let index = 0;
+  return widgets.map(widget => remaining.has(widget.id) ? widget : ordered[index++]);
 }
 
 /**
@@ -374,30 +391,40 @@ function openCacheDb(opts = {}) {
   if (opts?.cacheStorage) {
     return Promise.resolve({ customStorage: opts.cacheStorage });
   }
-  const idb =
-    opts?.indexedDB || (typeof globalThis !== 'undefined' ? globalThis.indexedDB : null);
-  if (!idb || typeof idb.open !== 'function') {
-    return Promise.resolve(null);
-  }
   return new Promise((resolve) => {
     try {
+      const idb = opts?.indexedDB || globalThis.indexedDB;
+      if (typeof idb?.open !== 'function') return resolve(null);
       const req = idb.open(L2_WIDGET_CACHE_DB_NAME, L2_WIDGET_CACHE_DB_VERSION);
+      let blocked = false;
+      req.onblocked = () => {
+        blocked = true;
+        warnOnce('组件缓存被占用，本次跳过');
+        resolve(null);
+      };
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains(L2_WIDGET_CACHE_STORE_NAME)) {
           db.createObjectStore(L2_WIDGET_CACHE_STORE_NAME, { keyPath: 'key' });
         }
       };
-      req.onsuccess = () => resolve({ db: req.result });
+      req.onsuccess = () => {
+        if (blocked) closeCacheDb(req.result);
+        else resolve({ db: req.result });
+      };
       req.onerror = () => {
-        console.warn('[L2LazyLoader] IndexedDB open failed:', req.error);
+        warnOnce('组件缓存不可用，本次跳过');
         resolve(null);
       };
-    } catch (err) {
-      console.warn('[L2LazyLoader] IndexedDB open exception:', err);
+    } catch {
+      warnOnce('组件缓存不可用，本次跳过');
       resolve(null);
     }
   });
+}
+
+function closeCacheDb(db) {
+  runCleanup('组件缓存关闭失败', () => db.close());
 }
 
 function runIdbTransaction(db, mode, fn) {
@@ -435,15 +462,11 @@ export async function readCachedWidgetScript(id, version, expectedSha256 = '', o
   } else if (handle.db) {
     try {
       record = await runIdbTransaction(handle.db, 'readonly', (store) => store.get(key));
-    } catch (err) {
-      console.warn(`[L2LazyLoader] IDB read failed (${key}):`, err);
+    } catch {
+      warnOnce('组件缓存读取失败，尝试远端加载');
       return null;
     } finally {
-      try {
-        handle.db.close();
-      } catch (closeErr) {
-        console.warn('[L2LazyLoader] IDB close warning:', closeErr);
-      }
+      closeCacheDb(handle.db);
     }
   }
 
@@ -454,10 +477,12 @@ export async function readCachedWidgetScript(id, version, expectedSha256 = '', o
   const cleanExpected = String(expectedSha256 || '').trim().toLowerCase();
   if (cleanExpected) {
     const actualHex = await computeSha256Hex(record.code, opts);
-    if (actualHex && actualHex !== cleanExpected) {
-      console.warn(
-        `[L2LazyLoader] Cached script SHA-256 mismatch for ${key} (expected ${cleanExpected.slice(0, 12)}, got ${actualHex.slice(0, 12)}); evicting corrupted entry.`
-      );
+    if (!actualHex) {
+      warnOnce('无法校验组件缓存的 SHA-256，本次跳过缓存');
+      return null;
+    }
+    if (actualHex !== cleanExpected) {
+      warnOnce('组件缓存的 SHA-256 不符，丢弃该缓存');
       await deleteCachedWidgetKey(key, opts);
       return null;
     }
@@ -477,15 +502,11 @@ async function deleteCachedWidgetKey(key, opts = {}) {
   try {
     await runIdbTransaction(handle.db, 'readwrite', (store) => store.delete(key));
     return true;
-  } catch (err) {
-    console.warn(`[L2LazyLoader] IDB delete failed (${key}):`, err);
+  } catch {
+    warnOnce('失效组件缓存删除失败');
     return false;
   } finally {
-    try {
-      handle.db.close();
-    } catch (closeErr) {
-      console.warn('[L2LazyLoader] IDB close warning:', closeErr);
-    }
+    closeCacheDb(handle.db);
   }
 }
 
@@ -515,13 +536,13 @@ export async function writeCachedWidgetScript(entry, code, sourceUrl, opts = {})
   const purgedKeys = [];
   if (handle.customStorage) {
     const allKeys = typeof handle.customStorage.keys === 'function' ? await handle.customStorage.keys() : [];
+    await handle.customStorage.set(key, record);
     for (const oldKey of allKeys) {
       if (typeof oldKey === 'string' && oldKey.startsWith(`${cleanId}@`) && oldKey !== key) {
         await handle.customStorage.delete(oldKey);
         purgedKeys.push(oldKey);
       }
     }
-    await handle.customStorage.set(key, record);
     return { saved: true, purgedKeys };
   }
 
@@ -537,15 +558,11 @@ export async function writeCachedWidgetScript(entry, code, sourceUrl, opts = {})
       store.put(record);
     });
     return { saved: true, purgedKeys };
-  } catch (err) {
-    console.warn(`[L2LazyLoader] IDB write failed (${key}):`, err);
+  } catch {
+    warnOnce('组件已加载，缓存保存失败');
     return { saved: false, purgedKeys: [] };
   } finally {
-    try {
-      handle.db.close();
-    } catch (closeErr) {
-      console.warn('[L2LazyLoader] IDB close warning:', closeErr);
-    }
+    closeCacheDb(handle.db);
   }
 }
 
@@ -571,14 +588,10 @@ export async function clearAllCachedWidgetScripts(opts = {}) {
     await runIdbTransaction(handle.db, 'readwrite', (store) => store.clear());
     return { ok: true, clearedCount };
   } catch (err) {
-    console.warn('[L2LazyLoader] IDB clear failed:', err);
+    warnOnce('组件缓存清空失败');
     return { ok: false, clearedCount: 0, error: err?.message || '清空缓存失败' };
   } finally {
-    try {
-      handle.db.close();
-    } catch (closeErr) {
-      console.warn('[L2LazyLoader] IDB close warning:', closeErr);
-    }
+    closeCacheDb(handle.db);
   }
 }
 
@@ -648,7 +661,8 @@ export async function fetchRemoteWidgetScriptWithFailover(entry, cloudConfig, op
       const code = await fetchTextWithTimeout(url, timeoutMs, opts?.fetchImpl);
       if (expectedSha) {
         const actualHex = await computeSha256Hex(code, opts);
-        if (actualHex && actualHex !== expectedSha) {
+        if (!actualHex) throw new Error('当前环境无法校验组件的 SHA-256');
+        if (actualHex !== expectedSha) {
           throw new Error(
             `SHA-256 校验不匹配（预期 ${expectedSha.slice(0, 10)}…，实得 ${actualHex.slice(0, 10)}…）`
           );
@@ -692,7 +706,9 @@ export async function fetchRemoteL2Manifest(cloudConfig, opts = {}) {
       if (!rawList) {
         throw new Error('l2-manifest.json 缺少 widgets 数组');
       }
-      const entries = rawList.map(normalizeLazyManifestEntry).filter(Boolean);
+      const entries = rawList.map(normalizeLazyManifestEntry);
+      // 宿主只在 ok 时保存整份清单。损坏的响应不能部分覆盖原有配置。
+      if (entries.some(entry => !entry)) throw new Error('远端清单含无效组件条目');
       return {
         ok: true,
         entries,
@@ -712,6 +728,12 @@ export async function fetchRemoteL2Manifest(cloudConfig, opts = {}) {
     error: `远端清单同步失败（${attempts.map((a, idx) => `源${idx + 1}: ${a.error}`).join('；')}）`,
     attempts,
   };
+}
+
+function checkWidgetIdentity(widget, entry) {
+  if ((entry?.id && widget.id !== entry.id) || (entry?.version && widget.version !== entry.version)) {
+    throw new Error('组件 id 或版本与清单不符');
+  }
 }
 
 /**
@@ -779,6 +801,7 @@ export async function evaluateWidgetModuleFromSource(code, entry, opts = {}) {
   if (!checked.ok || !checked.widget) {
     throw new Error(`组件契约校验失败：${checked.error || '缺少 export default { id, title, side, mount }'}`);
   }
+  checkWidgetIdentity(checked.widget, entry);
   return { widget: checked.widget, evalMode };
 }
 
@@ -849,6 +872,7 @@ export async function loadLazyWidgetByEntry(rawEntry, opts = {}) {
         if (!checked.ok || !checked.widget) {
           throw new Error(checked.error || '本地分片未导出有效 L2Widget');
         }
+        checkWidgetIdentity(checked.widget, entry);
         registerL2Widget(checked.widget);
         setWidgetStatus(entry.id, {
           state: 'loaded-local',
@@ -885,9 +909,14 @@ export async function loadLazyWidgetByEntry(rawEntry, opts = {}) {
 
     // Tier 2: Dedicated IndexedDB Versioned Cache (`${id}@${version}`)
     if (opts?.bypassCache !== true) {
+      let cached;
       try {
-        const cached = await readCachedWidgetScript(entry.id, entry.version, entry.sha256, opts);
-        if (cached && cached.code) {
+        cached = await readCachedWidgetScript(entry.id, entry.version, entry.sha256, opts);
+      } catch {
+        warnOnce('组件缓存读取失败，尝试远端加载');
+      }
+      if (cached?.code) {
+        try {
           const { widget, evalMode } = await evaluateWidgetModuleFromSource(cached.code, entry, opts);
           registerL2Widget(widget);
           setWidgetStatus(entry.id, {
@@ -905,10 +934,11 @@ export async function loadLazyWidgetByEntry(rawEntry, opts = {}) {
             evalMode,
             source: cached.sourceUrl || 'indexeddb',
           };
+        } catch {
+          warnOnce('缓存组件加载失败，尝试远端加载');
+          await deleteCachedWidgetKey(getCacheRecordKey(entry.id, entry.version), opts)
+            .catch(() => warnOnce('失效组件缓存删除失败'));
         }
-      } catch (cacheEvalErr) {
-        console.warn(`[L2LazyLoader] Cached script eval failed for ${entry.id}:`, cacheEvalErr);
-        await deleteCachedWidgetKey(getCacheRecordKey(entry.id, entry.version), opts);
       }
     }
 
@@ -917,7 +947,11 @@ export async function loadLazyWidgetByEntry(rawEntry, opts = {}) {
       const { code, sourceUrl } = await fetchRemoteWidgetScriptWithFailover(entry, cloudConfig, opts);
       const { widget, evalMode } = await evaluateWidgetModuleFromSource(code, entry, opts);
       registerL2Widget(widget);
-      const cacheRes = await writeCachedWidgetScript(entry, code, sourceUrl, opts);
+      // 注册已完成。存储空间不足不能把可用组件标成加载错误。
+      const cacheRes = await writeCachedWidgetScript(entry, code, sourceUrl, opts).catch(() => {
+        warnOnce('组件已加载，缓存保存失败');
+        return { saved: false, purgedKeys: [] };
+      });
       setWidgetStatus(entry.id, {
         state: 'loaded-cloud',
         tier: 'remote-cdn',

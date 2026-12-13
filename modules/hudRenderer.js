@@ -29,8 +29,10 @@ import {
   isTrueFortuneName,
   parseMajorRealmInfo,
 } from '../core/fateProgressionEngine.js';
+import { capturePointer, releasePointer, runCleanup, warnOnce } from '../core/runtimeGuards.js';
 import { SANDBOX_HUD_STORAGE_KEY } from '../core/legacyMigration.js';
-import { isLazyWidgetLoaded, parseL2WidgetRepoSpec } from '../core/l2WidgetLazyLoader.js';
+import { isLazyWidgetLoaded, orderLazyWidgetTabs, parseL2WidgetRepoSpec } from '../core/l2WidgetLazyLoader.js';
+import { L2_WIDGET_LAZY_MANIFEST } from './l2Widgets/index.js';
 import {
   PROMPT_MANAGER_MACROS,
   WIDGET_PROMPT_LIVE_MACROS,
@@ -901,7 +903,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
   function bindShadowRootInputGuards(sr) {
     if (!sr || typeof sr.addEventListener !== 'function') return;
     if (shadowRootGuardCleanup) {
-      try { shadowRootGuardCleanup(); } catch {}
+      runCleanup('浮层事件解绑失败', shadowRootGuardCleanup);
       shadowRootGuardCleanup = null;
     }
     // Host-level bubble guard: stops non-Escape key events from form controls inside ShadowRoot
@@ -967,7 +969,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       let curTop = startPos.top;
       let dragRaf = null;
 
-      try { floatingOrbEl.setPointerCapture(ev.pointerId); } catch {}
+      capturePointer(floatingOrbEl, ev.pointerId);
 
       const flushPos = () => {
         dragRaf = null;
@@ -1000,7 +1002,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         win.removeEventListener('pointermove', onMove);
         win.removeEventListener('pointerup', onEnd);
         win.removeEventListener('pointercancel', onEnd);
-        try { floatingOrbEl.releasePointerCapture(ev.pointerId); } catch {}
+        releasePointer(floatingOrbEl, ev.pointerId);
 
         if (dragging) {
           justDraggedUntil = Date.now() + 260;
@@ -1051,7 +1053,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       activeLightboxCleanup = null;
     }
     if (activeLightboxEl) {
-      try { activeLightboxEl.remove(); } catch {}
+      runCleanup('大图浮层移除失败', () => activeLightboxEl.remove());
       activeLightboxEl = null;
     }
   }
@@ -1098,7 +1100,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
   function teardownSubModalEscListener() {
     if (subModalEscCleanup) {
-      try { subModalEscCleanup(); } catch {}
+      runCleanup('弹窗快捷键解绑失败', subModalEscCleanup);
       subModalEscCleanup = null;
     }
   }
@@ -1129,9 +1131,9 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
     for (const item of removed) {
       if (!item) continue;
-      try { item.maskEl?.remove?.(); } catch {}
+      runCleanup('弹窗遮罩移除失败', () => item.maskEl?.remove?.());
       if (typeof item.onClose === 'function') {
-        try { item.onClose(); } catch {}
+        runCleanup('弹窗关闭回调失败', () => item.onClose());
       }
     }
 
@@ -2237,15 +2239,18 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     });
   }
 
+  function disposeWidget(entry) {
+    runCleanup('组件清理回调失败', () => entry.cleanup?.());
+    runCleanup('组件卸载失败', () => entry.widget?.unmount?.(entry.rootEl, entry.ctx));
+  }
+
   function unmountAllL2Widgets() {
     for (const entry of mountedUserWidgets.values()) {
-      try { entry.cleanup?.(); } catch {}
-      try { entry.widget?.unmount?.(entry.rootEl, entry.ctx); } catch {}
+      disposeWidget(entry);
     }
     mountedUserWidgets.clear();
     for (const entry of mountedCharWidgets.values()) {
-      try { entry.cleanup?.(); } catch {}
-      try { entry.widget?.unmount?.(entry.rootEl, entry.ctx); } catch {}
+      disposeWidget(entry);
     }
     mountedCharWidgets.clear();
   }
@@ -2523,8 +2528,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     }
 
     if (existing) {
-      try { existing.cleanup?.(); } catch {}
-      try { existing.widget?.unmount?.(existing.rootEl, existing.ctx); } catch {}
+      disposeWidget(existing);
       mountedUserWidgets.delete(widgetId);
     }
 
@@ -2597,8 +2601,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     }
 
     if (existing) {
-      try { existing.cleanup?.(); } catch {}
-      try { existing.widget?.unmount?.(existing.rootEl, existing.ctx); } catch {}
+      disposeWidget(existing);
       mountedCharWidgets.delete(mapKey);
     }
 
@@ -2629,7 +2632,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           createL2WidgetBridge(widget, { ...hostDeps, side: 'user', targetCharName: '' }),
           { side: 'user', charName: '', targetCharName: '' }
         );
-      } catch {}
+      } catch { warnOnce('组件角标读取失败，本次隐藏角标'); }
       const userBadgeHtml = renderWidgetBadgeHtml(userBadgeVal);
       shadowRoot
         .querySelectorAll(`.nyp-user-l2-tab[data-user-l2-tab="${escWid}"]`)
@@ -2649,7 +2652,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
               createL2WidgetBridge(widget, { ...hostDeps, side: 'char', targetCharName: cName }),
               { side: 'char', charName: cName, targetCharName: cName }
             );
-          } catch {}
+          } catch { warnOnce('组件角标读取失败，本次隐藏角标'); }
           const charBadgeHtml = renderWidgetBadgeHtml(charBadgeVal);
           btn.querySelectorAll('.nyp-l2-badge-dot, .nyp-l2-badge-count').forEach((n) => n.remove());
           if (charBadgeHtml) btn.insertAdjacentHTML('beforeend', charBadgeHtml);
@@ -2697,7 +2700,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             createL2WidgetBridge(widget, { ...hostDeps, side: 'user', targetCharName: '' }),
             { side: 'user', charName: '', targetCharName: '' }
           );
-        } catch {}
+        } catch { warnOnce('组件角标读取失败，本次隐藏角标'); }
         const userBadgeHtml = renderWidgetBadgeHtml(userBadgeVal);
         shadowRoot
           .querySelectorAll(`.nyp-user-l2-tab[data-user-l2-tab="${escWid}"]`)
@@ -2716,7 +2719,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                 createL2WidgetBridge(widget, { ...hostDeps, side: 'char', targetCharName: cName }),
                 { side: 'char', charName: cName, targetCharName: cName }
               );
-            } catch {}
+            } catch { warnOnce('组件角标读取失败，本次隐藏角标'); }
             const charBadgeHtml = renderWidgetBadgeHtml(charBadgeVal);
             btn.querySelectorAll('.nyp-l2-badge-dot, .nyp-l2-badge-count').forEach((n) => n.remove());
             if (charBadgeHtml) btn.insertAdjacentHTML('beforeend', charBadgeHtml);
@@ -4899,7 +4902,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     closeLightbox();
     // Dedupe any stale/orphan lightbox nodes in the host document before mounting at end of <body>
     doc.querySelectorAll('#nyp-global-lightbox').forEach((stale) => {
-      try { stale.remove(); } catch {}
+      runCleanup('旧浮层移除失败', () => stale.remove());
     });
 
     const snap = hostAdapter.getSnapshot();
@@ -5727,7 +5730,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                 fodderTop: Number(mBody.querySelector('.nyp-fate-col-fodder .nyp-fate-list')?.scrollTop) || 0,
               }
             : null;
-          try { detached.maskEl?.remove?.(); } catch {}
+          runCleanup('弹窗遮罩移除失败', () => detached.maskEl?.remove?.());
           preservedFateModals.unshift(detached);
         }
       }
@@ -5759,7 +5762,9 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       uiMem.leftL1PresenceFilter = 'all';
     }
     lastCollectedCharsByName = new Map(chars.map((c) => [c.name, c]));
-    const unlockedUserWidgets = getUnlockedL2Widgets('user', statData).sort((a, b) => {
+    const tabOrder = hostAdapter.getEffectiveL2LazyManifest?.() ?? L2_WIDGET_LAZY_MANIFEST;
+    const userWidgets = getUnlockedL2Widgets('user', statData);
+    const unlockedUserWidgets = orderLazyWidgetTabs(userWidgets, tabOrder).sort((a, b) => {
       if (a.id === 'tianming-zaohua-tai' && b.id !== 'tianming-zaohua-tai') return 1;
       if (b.id === 'tianming-zaohua-tai' && a.id !== 'tianming-zaohua-tai') return -1;
       return 0;
@@ -5776,7 +5781,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             createL2WidgetBridge(w, { ...widgetHostDeps, side: 'char', targetCharName: cleanName }),
             { side: 'char', charName: cleanName, targetCharName: cleanName }
           );
-        } catch {}
+        } catch { warnOnce('组件角标读取失败，本次隐藏角标'); }
       }
       charWidgetBadgeCache.set(cacheKey, badge);
       return badge;
@@ -5964,12 +5969,13 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       let visionHtml = '';
       let visionCount = 0;
       if (!suppressed) {
-        const perCharUnlockedWidgets = getUnlockedL2Widgets('char', statData, {
+        const charWidgets = getUnlockedL2Widgets('char', statData, {
           charName: c.name,
           charData: c.rawObj,
           charItem: c,
           isSpiritPet: c.isSpiritPet,
-        }).map((w) => ({
+        });
+        const perCharUnlockedWidgets = orderLazyWidgetTabs(charWidgets, tabOrder).map((w) => ({
           id: w.id,
           title: w.title,
           icon: w.icon,
@@ -6322,7 +6328,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
                       createL2WidgetBridge(w, { ...widgetHostDeps, side: 'user', targetCharName: '' }),
                       { side: 'user', charName: '', targetCharName: '' }
                     );
-                  } catch {}
+                  } catch { warnOnce('组件角标读取失败，本次隐藏角标'); }
                 }
                 const badgeHtml = renderWidgetBadgeHtml(badgeVal);
                 const usePrismIco = w.id === 'xiuzhen-chat-group' || String(w.icon || '').trim() === '💬';
@@ -6695,7 +6701,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
         floatingDrawerEl.classList.add('is-dragging');
         dragBar.classList.add('is-dragging');
-        try { dragBar.setPointerCapture(ev.pointerId); } catch {}
+        capturePointer(dragBar, ev.pointerId);
 
         const flushDrawer = () => {
           dragRaf = null;
@@ -6726,7 +6732,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           win.removeEventListener('pointermove', onMove);
           win.removeEventListener('pointerup', onEnd);
           win.removeEventListener('pointercancel', onEnd);
-          try { dragBar.releasePointerCapture(ev.pointerId); } catch {}
+          releasePointer(dragBar, ev.pointerId);
           if (moved) {
             persistHudCoordPatch({ desktopDrawerPos: { left: curLeft, top: curTop } });
             syncDrawerOriginToOrb('desktop', { left: curLeft, top: curTop }, hudW, maxH, hostAdapter.getSnapshot()?.settings || {});
@@ -6904,12 +6910,12 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       closeLightbox();
       unmountAllL2Widgets();
       if (shadowRootGuardCleanup) {
-        try { shadowRootGuardCleanup(); } catch {}
+        runCleanup('浮层事件解绑失败', shadowRootGuardCleanup);
         shadowRootGuardCleanup = null;
       }
       shadowRoot?.querySelector?.('.nyp-wrap')?.__nypDestroy?.();
       if (mountResizeObserver) {
-        try { mountResizeObserver.disconnect(); } catch {}
+        runCleanup('尺寸监听解绑失败', () => mountResizeObserver.disconnect());
         mountResizeObserver = null;
       } else if (typeof win?.removeEventListener === 'function') {
         win.removeEventListener('resize', handleHudViewportResize);

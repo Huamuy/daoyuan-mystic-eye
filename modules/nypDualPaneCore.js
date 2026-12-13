@@ -5,6 +5,7 @@
  * with zero chat-input writes and full `.nyp-sys-cabin` / `.nyp-sys-tabs` L2 integration.
  */
 
+import { capturePointer, releasePointer, warnOnce } from '../core/runtimeGuards.js';
 import {
   KUNZE_SELF_BODY_NAMES,
   QIANYUAN_SELF_BODY_NAMES,
@@ -1023,16 +1024,15 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
   const backdrop = stage.querySelector('.nyp-drawer-backdrop');
 
   let reduceMotion = false;
-  try {
-    reduceMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
-  } catch {}
   const isReducedMotion = () => {
     try {
-      return Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+      return Boolean(globalThis.window?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
     } catch {
+      warnOnce('无法读取减少动态效果偏好，沿用初始值');
       return reduceMotion;
     }
   };
+  reduceMotion = isReducedMotion();
 
   const animSeq = { left: 0, right: 0 };
   const flipState = {
@@ -1094,7 +1094,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
         const parts = m2d[1].split(',').map(Number);
         return Number.isFinite(parts[5]) ? parts[5] : 0;
       }
-    } catch {}
+    } catch { warnOnce('无法读取面板位移，按无偏移处理'); }
     return 0;
   };
 
@@ -1139,7 +1139,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
         const customFocus = String(cs?.getPropertyValue('--nyp-art-focus') || '').trim();
         if (customFocus) return customFocus;
       }
-    } catch {}
+    } catch { warnOnce('无法读取立绘焦点，沿用默认位置'); }
     return 'center top';
   };
 
@@ -1579,19 +1579,25 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
         ev.stopPropagation();
         ev.preventDefault();
         railEl.classList.add('is-dragging');
-        try { track.setPointerCapture(ev.pointerId); } catch {}
+        const captured = capturePointer(track, ev.pointerId);
+        const target = captured ? track : track.ownerDocument?.defaultView || track;
         seekFromClientY(ev.clientY);
-        const onMove = (me) => seekFromClientY(me.clientY);
-        const onEnd = () => {
-          railEl.classList.remove('is-dragging');
-          track.removeEventListener('pointermove', onMove);
-          track.removeEventListener('pointerup', onEnd);
-          track.removeEventListener('pointercancel', onEnd);
-          try { track.releasePointerCapture(ev.pointerId); } catch {}
+        const onMove = (me) => {
+          if (me.pointerId === ev.pointerId) seekFromClientY(me.clientY);
         };
-        track.addEventListener('pointermove', onMove);
-        track.addEventListener('pointerup', onEnd);
-        track.addEventListener('pointercancel', onEnd);
+        const onEnd = (end) => {
+          if (end.pointerId !== ev.pointerId) return;
+          railEl.classList.remove('is-dragging');
+          target.removeEventListener('pointermove', onMove);
+          target.removeEventListener('pointerup', onEnd);
+          target.removeEventListener('pointercancel', onEnd);
+          track.removeEventListener('lostpointercapture', onEnd);
+          if (captured) releasePointer(track, ev.pointerId);
+        };
+        target.addEventListener('pointermove', onMove);
+        target.addEventListener('pointerup', onEnd);
+        target.addEventListener('pointercancel', onEnd);
+        if (captured) track.addEventListener('lostpointercapture', onEnd);
       });
     }
 

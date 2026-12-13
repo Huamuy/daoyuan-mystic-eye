@@ -3129,27 +3129,13 @@ export function isProtectedStatusElement(el, txt = '') {
       }
     }
   }
-  if (typeof el.querySelector === 'function') {
-    if (
-      el.querySelector(
-        'summary, details, img, iframe, [class*="nyp-"], [class*="mvu"], [class*="status-bar"], [class*="daoyuan-status"], StatusPlaceHolderImpl, UpdateVariable'
-      )
-    ) {
-      return true;
-    }
+  const protectedSelector = 'details, summary, [class*="nyp-"], [class*="mvu"], [class*="status-bar"], [class*="daoyuan-status"], StatusPlaceHolderImpl, UpdateVariable';
+  try {
+    return Boolean(el.querySelector?.(`img, iframe, ${protectedSelector}`) || el.closest?.(protectedSelector));
+  } catch {
+    // 宿主 DOM 无法查询时保留原节点，避免误删状态栏或正文。
+    return true;
   }
-  if (typeof el.closest === 'function') {
-    try {
-      if (
-        el.closest(
-          'details, summary, [class*="nyp-"], [class*="mvu"], [class*="status-bar"], [class*="daoyuan-status"], StatusPlaceHolderImpl, UpdateVariable'
-        )
-      ) {
-        return true;
-      }
-    } catch {}
-  }
-  return false;
 }
 
 /**
