@@ -9,6 +9,7 @@
  *  - Zero chat-input action button styles.
  */
 
+import { HUD_LAYOUT_CSS } from './hudLayoutStyles.js';
 import { NYP_L2_UI_ASSETS } from './nypL2UiAssets.js';
 import { NYP_L1_UI_ASSETS } from './nypL1UiAssets.js';
 
@@ -1546,17 +1547,17 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-desktop-mode .nyp-left-l2-lower,
   .nyp-wrap.is-desktop-mode .nyp-char-l2-head-mark,
   .nyp-wrap.is-desktop-mode .nyp-char-l2-meta { opacity: 1; transform: translate3d(0, 0, 0); transition: opacity 0.17s cubic-bezier(0.22, 1, 0.36, 1) 0.085s, transform 0.19s cubic-bezier(0.16, 1, 0.3, 1) 0.085s; }
-  .nyp-wrap.is-desktop-mode .nyp-user-l2-tabs,
+  .nyp-wrap.is-desktop-mode .nyp-user-tabs-shell,
   .nyp-wrap.is-desktop-mode .nyp-user-l2-body-wrap,
   .nyp-wrap.is-desktop-mode .nyp-user-l2-meta { opacity: 1; transform: translate3d(0, 0, 0); transition: opacity 0.17s cubic-bezier(0.22, 1, 0.36, 1) 0.045s, transform 0.19s cubic-bezier(0.16, 1, 0.3, 1) 0.045s; }
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-left-l2-lower,
-  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-user-l2-tabs,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-user-tabs-shell,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-user-l2-body-wrap,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-char-l2-head-mark,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-char-l2-meta,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-user-l2-meta { opacity: 0; transform: translate3d(0, 5px, 0); transition: none !important; }
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-left-l2-lower,
-  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-user-l2-tabs,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-user-tabs-shell,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-user-l2-body-wrap,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-char-l2-head-mark,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-char-l2-meta,
@@ -1662,7 +1663,7 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   /* 桌面端左栏 L2 满幅无缝贴合双轨灵犀仪（弱化内缩方盒感，通透无框衔接顶幅与二级视界页签） */
   .nyp-wrap.is-desktop-mode .nyp-char-l2-body { padding: 0 8px 16px; }
   .nyp-wrap.is-desktop-mode .nyp-star-orbit { margin: 0 -8px 7px; padding: 10px 12px 11px; border-radius: 0 0 10px 10px; border-top: none; border-left: none; border-right: none; max-width: none; }
-  /* 桌面端右栏 User L2 天道有效 DC 星盘舱：-28px 错层上移消除顶空 + 右盘舒展破框 + 四向文字稳落金环内侧 */
+  /* 桌面端右栏 User L2 天道有效 DC 星盘舱：预留页签点击区 + 右盘舒展破框 + 四向文字稳落金环内侧 */
   .nyp-wrap.is-desktop-mode .nyp-astrolabe-cabin { padding: 10px 10px 13px; margin-top: 0; overflow: visible; container-type: inline-size; }
   .nyp-wrap.is-desktop-mode .nyp-astro-rule-bar { padding: 6px 18px 2px; }
   .nyp-wrap.is-desktop-mode .nyp-astro-top-row { display: grid; grid-template-columns: minmax(152px, 40%) minmax(0, 1fr); align-items: center; gap: 6px; }
@@ -1675,8 +1676,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-desktop-mode .nyp-astro-plaque { padding: 1px 3px; letter-spacing: -0.01em; }
   .nyp-wrap.is-desktop-mode .nyp-astro-formula-line { width: 100%; justify-content: space-between; padding: 6px 10px; gap: 4px 6px; }
   .nyp-wrap.is-desktop-mode .nyp-user-l2-scroll { padding: 6px 16px 16px 10px; }
-  .nyp-wrap.is-desktop-mode .nyp-user-l2-tabs + .nyp-user-l2-body-wrap { margin-top: -28px; }
-  .nyp-wrap.is-desktop-mode .nyp-user-l2-tabs + .nyp-user-l2-body-wrap .nyp-user-l2-scroll { padding-top: 33px; }
+  .nyp-wrap.is-desktop-mode .nyp-user-tabs-shell + .nyp-user-l2-body-wrap { margin-top: -10px; }
+  .nyp-wrap.is-desktop-mode .nyp-user-tabs-shell + .nyp-user-l2-body-wrap .nyp-user-l2-scroll { padding-top: 24px; }
   @container (max-width: 332px) {
     .nyp-wrap.is-desktop-mode .nyp-astro-top-row { grid-template-columns: minmax(146px, 44%) minmax(0, 1fr); gap: 3px; }
     .nyp-wrap.is-desktop-mode .nyp-astro-track-cell { padding: 4px 6px; }
@@ -1801,7 +1802,6 @@ export function buildNypShadowCss(themeKey, opts = {}) {
 
   .nyp-wrap.is-mobile-mode .nyp-char-l2-body { padding: 7px 7px 16px; }
   .nyp-wrap.is-mobile-mode .nyp-mark-plaque { padding: 3.5px 9px 3.5px 6px; gap: 5px; }
-  .nyp-wrap.is-mobile-mode .nyp-orbit-tiers { display: none; }
   .nyp-wrap.is-mobile-mode .nyp-star-orbit { margin: 0 0 9px; padding: 8px 8px 9px; gap: 6px; border-radius: 10px; border: 1px solid rgba(226,194,133,0.22); }
   .nyp-wrap.is-mobile-mode .nyp-orbit-headline { font-size: 14.5px; }
   .nyp-wrap.is-mobile-mode .nyp-orbit-main-row { gap: 8px; }
@@ -1831,9 +1831,9 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-mobile-mode .nyp-astro-rule-bar { padding: 6px 12px 2px; }
   .nyp-wrap.is-mobile-mode .nyp-astro-top-row { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
   .nyp-wrap.is-mobile-mode .nyp-astro-dc-stack { width: 100%; flex: 0 0 auto; gap: 5px; }
-  .nyp-wrap.is-mobile-mode .nyp-astro-dual-track { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
-  .nyp-wrap.is-mobile-mode .nyp-astro-track-cell { flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; padding: 5px 8px; min-width: 0; }
-  .nyp-wrap.is-mobile-mode .nyp-astro-track-lbl { font-size: 11.5px; }
+  .nyp-wrap.is-mobile-mode .nyp-astro-dual-track { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+  .nyp-wrap.is-mobile-mode .nyp-astro-track-cell { flex-direction: column; align-items: center; justify-content: space-between; gap: 3px; padding: 6px 2px; min-width: 0; }
+  .nyp-wrap.is-mobile-mode .nyp-astro-track-lbl { font-size: 11.5px; white-space: normal; text-align: center; text-wrap: balance; }
   .nyp-wrap.is-mobile-mode .nyp-astro-track-num { font-size: 17px; }
   .nyp-wrap.is-mobile-mode .nyp-astro-formula-line { width: 100%; justify-content: center; flex-wrap: wrap; padding: 5px 7px; gap: 4px 8px; }
   .nyp-wrap.is-mobile-mode .nyp-hd-fgroup { display: inline-flex; align-items: center; white-space: nowrap; }
@@ -1872,7 +1872,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
 
   /* ==================== L2Widget Dynamic Slot Bar (独立药丸页签 + 左半渐隐防叠字衬底 + 右半全透明防切星针) ==================== */
   .nyp-user-l2-tabs {
-    flex: 0 0 34px;
+    flex: 1 1 0%;
+    min-width: 0;
     height: 34px;
     min-height: 34px;
     display: flex;
@@ -1995,6 +1996,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   }
 
   .nyp-user-l2-qiyun-wrap {
+    container: nyp-qiyun / inline-size;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -2198,12 +2201,11 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-daobody-fate-grid > .nyp-fate-strip {
     margin-bottom: 0;
   }
-  .nyp-wrap.is-desktop-mode .nyp-daobody-fate-grid.has-daobody:not(.is-expanded):not(.has-pending-seal) {
-    grid-template-columns: minmax(0, 1.36fr) minmax(0, 1fr);
-    align-items: stretch;
-  }
-  .nyp-wrap.is-desktop-mode .nyp-daobody-fate-grid.has-daobody:has(> details[open]) {
-    grid-template-columns: 1fr;
+  @container nyp-qiyun (min-width: 520px) {
+    .nyp-wrap.is-desktop-mode .nyp-daobody-fate-grid.has-daobody:not(.is-expanded):not(.has-pending-seal):has(> .nyp-fate-strip):not(:has(> details[open])) {
+      grid-template-columns: minmax(0, 1.36fr) minmax(0, 1fr);
+      align-items: stretch;
+    }
   }
   .nyp-wrap.is-desktop-mode .nyp-daobody-fate-grid.has-daobody:not(.is-expanded):not(.has-pending-seal) > .nyp-qianyuan-cabin,
   .nyp-wrap.is-desktop-mode .nyp-daobody-fate-grid.has-daobody:not(.is-expanded):not(.has-pending-seal) > .nyp-kunze-cabin {
@@ -5492,6 +5494,8 @@ export function buildNypShadowCss(themeKey, opts = {}) {
   .nyp-wrap.is-mobile-mode .nyp-stage.has-right-open .nyp-user-l1::after {
     opacity: 0 !important;
   }
+
+  ${HUD_LAYOUT_CSS}
 
   @media (prefers-reduced-motion: reduce) {
     .nyp-char-row, .nyp-char-row::after, .nyp-char-row-top, .nyp-char-row-foot, .nyp-char-foot-cta, .nyp-l1-filter-bar, .nyp-stage-bottom-cloud, .nyp-user-l1::after, .nyp-user-vname, .nyp-user-l1-summary, .nyp-user-l1-cta, .nyp-user-l1-badge-top, .nyp-layer-l1, .nyp-layer-l2, .nyp-left-l2-lower, .nyp-user-l2-tabs, .nyp-user-l2-body-wrap, .nyp-char-l2-meta, .nyp-char-l2-head-mark, .nyp-user-l2-meta, .nyp-head-art-layer, .nyp-orbit-art-bleed, .nyp-drawer-backdrop, .nyp-char-art-img, .nyp-user-l1-img, .nyp-head-art-img, .nyp-circle-avatar-btn, .nyp-circle-avatar-img, .nyp-char-detail-view, .nyp-char-l2-head, .nyp-vision-panel, .nyp-sys-panel, .nyp-flip-morph-stage, .nyp-flip-morph-img, .nyp-flip-morph-unmasked, .nyp-flip-morph, .nyp-flip-morph-ring, .nyp-widget-submodal-card, .nyp-astro-orbit-spin, .nyp-astro-corona-group, .nyp-astro-star, .nyp-orbit-rune-spin, .nyp-orbit-star, .nyp-orbit-outer-breath, .nyp-orbit-inner-breath, .nyp-orbit-inner-tip, .nyp-orbit-crown-needle { transition: none !important; animation: none !important; }

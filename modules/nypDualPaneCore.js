@@ -6,6 +6,7 @@
  */
 
 import { capturePointer, releasePointer, warnOnce } from '../core/runtimeGuards.js';
+import { readDcTracks, renderActiveDcTrack, renderDcRules } from './hudLayout.js';
 import {
   KUNZE_SELF_BODY_NAMES,
   QIANYUAN_SELF_BODY_NAMES,
@@ -490,12 +491,7 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
   const fortuneSlotBonus = Number.isFinite(hd?.fortuneSlotBonus)
     ? hd.fortuneSlotBonus
     : (Number(opts.fortuneSlotBonus) || 0);
-  const normalEffectiveDc = Number.isFinite(hd?.normalEffectiveDc)
-    ? hd.normalEffectiveDc
-    : (Number(opts.normalEffectiveDc) ?? Number(opts.effectiveDc) ?? baseDc);
-  const maxCapEffectiveDc = Number.isFinite(hd?.maxCapEffectiveDc)
-    ? hd.maxCapEffectiveDc
-    : (Number(opts.maxCapEffectiveDc) ?? (normalEffectiveDc + fortuneSlotBonus));
+  const { normalEffectiveDc, activeFortuneDc, maxCapEffectiveDc } = readDcTracks(opts);
   const isMortal = Boolean(hd?.isMortal ?? (baseDc <= 0));
   const hasCrossRealmArtifact = Boolean(hd?.hasCrossRealmArtifact);
   const canBloodBurn = Boolean(hd?.canBloodBurn ?? hd?.burstRef?.canBurnEssence40);
@@ -536,11 +532,7 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
     : `nyp-ast-${Math.max(0, Math.round(normalEffectiveDc))}-${Math.max(0, Math.round(maxCapEffectiveDc))}-${Math.max(0, Math.round(normalExternalBonus))}-${Math.max(0, Math.round(fortuneSlotBonus))}-${cultPctNum}-${isIgnoreSup ? 'i' : rawCrossDelta}-${activeCountNum}`;
 
   const powerStr = `战力 DC:${normalEffectiveDc}`;
-  const slotVal =
-    activeCountNum === 0 && normalExternalBonus === 0 && fortuneSlotBonus === 0
-      ? '待启共鸣'
-      : `${normalExternalBonus}/3${fortuneSlotBonus > 0 ? `·+${fortuneSlotBonus}` : ''}`;
-  const slotStr = `槽位 ${slotVal}`;
+  const slotStr = `外物 ${normalExternalBonus}/3`;
   const cultVal = `+${cultPctNum}%`;
   const cultStr = `修炼${cultVal}`;
   const visionText = isIgnoreSup
@@ -576,6 +568,7 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
             <span class="nyp-astro-track-lbl">常态有效 DC</span>
             <strong class="nyp-astro-track-num">${normalEffectiveDc}</strong>
           </div>
+          ${renderActiveDcTrack(activeFortuneDc)}
           <div class="nyp-astro-track-cell is-max" title="实战催动主动气运（+15封顶不叠加）与满配外物上限 DC">
             <span class="nyp-astro-track-lbl">催动满配上限</span>
             <strong class="nyp-astro-track-num">${maxCapEffectiveDc}</strong>
@@ -713,8 +706,7 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
       ${formulaParts}
     </div>
     <div class="nyp-astro-rule-bar">
-      <div class="nyp-astro-rule-ladder">Δ0~3 双向交锋 · Δ4~14 同阶压制 · Δ15~29 大境界压制 · Δ≥30 绝对湮灭</div>
-      <div class="nyp-astro-rule-burst">${esc(burstNotes.join(' · '))}</div>
+      ${renderDcRules(normalEffectiveDc, activeFortuneDc, maxCapEffectiveDc, esc(burstNotes.join(' · ')))}
     </div>
   </div>`;
 }
@@ -1687,7 +1679,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
     const tabBar = shell.querySelector('.nyp-vision-tabs');
     if (!tabBar) return;
     const maxScroll = Math.max(0, tabBar.scrollWidth - tabBar.clientWidth);
-    const isOverflowing = maxScroll > 3;
+    const isOverflowing = maxScroll > 1;
     shell.classList.toggle('is-overflowing', isOverflowing);
     const prevBtn = shell.querySelector('[data-vtab-step="-1"]');
     const nextBtn = shell.querySelector('[data-vtab-step="1"]');
@@ -2722,6 +2714,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       else { clearFlip('left'); clearFlip('right'); }
     };
     wrap.__nypDestroy = () => {
+      callbacks.onDestroy?.();
       clearAllCharPressStates();
       clearFlip('left');
       clearFlip('right');

@@ -16,6 +16,7 @@ import {
   switchExtraApiProviderProfile,
   validateExtraApiCredentials,
 } from '../core/extraApiEngine.js';
+import { bindHudLayout, renderDcSummary } from './hudLayout.js';
 import {
   CANONICAL_DIFFICULTIES,
   CANONICAL_MAJOR_REALMS,
@@ -6169,7 +6170,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       : '';
 
     const jadeEntries = Object.entries(statData?.玉简 || {}).filter(([k]) => !k.startsWith('$'));
-    const spiritLines = Array.isArray(statData?.$器灵台词) ? statData.$器灵台词 : [];
+    const savedLines = Array.isArray(statData?.$器灵台词) ? statData.$器灵台词 : [];
+    const spiritLines = savedLines.length || !lingxiHudMeta?.moodLine ? savedLines : [lingxiHudMeta.moodLine];
     const jadeSlipHtml = jadeEntries.length > 0 || spiritLines.length > 0
       ? `<details class="nyp-l2-subfold" data-subfold="jade-spirit"${uiMem.jadeSpiritFoldOpen ? ' open' : ''}>
           <summary><span>▸ 传讯玉简 &amp; 器灵（×${jadeEntries.length}）</span><span class="nyp-qy-chev">▾</span></summary>
@@ -6212,9 +6214,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           `修炼 +${bonuses.cultivationPct || 0}%`,
         ];
 
-    const dcChunksHtml = isMobile
-      ? `<span class="nyp-dc-chunk is-normal">常态DC ${hd.normalEffectiveDc}</span><span class="nyp-dc-chunk is-sep">·</span><span class="nyp-dc-chunk is-max">催动上限${hd.maxCapEffectiveDc}</span>`
-      : `<span class="nyp-dc-chunk is-normal">常态 DC ${hd.normalEffectiveDc}</span><span class="nyp-dc-chunk is-sep">·</span><span class="nyp-dc-chunk is-max">催动上限 ${hd.maxCapEffectiveDc}</span>`;
+    const dcChunksHtml = renderDcSummary(hd);
 
     const heroRealmShort = heroRealm.replace(/[（(][^）)]*[）)]/g, '').trim() || heroRealm;
     const heroHeadRow2Parts = [`<span class="nyp-char-l2-realm">${escapeHtml(heroRealmShort)}</span>`];
@@ -6492,8 +6492,11 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       </div>`;
 
     const wrapEl = shadowRoot.querySelector('.nyp-wrap');
+    const layout = bindHudLayout(wrapEl, `${floorTag} · ${metaTitlePlain}`);
     bindDualPaneInteractions(shadowRoot, {
+      onDestroy: layout.destroy,
       onL2Hydrated: (side) => {
+        layout.hydrate(side);
         if (side === 'right' && uiMem.activeUserL2Tab && uiMem.activeUserL2Tab !== 'qiyun') {
           mountOrUpdateUserWidget(uiMem.activeUserL2Tab);
         } else if (side === 'left') {
