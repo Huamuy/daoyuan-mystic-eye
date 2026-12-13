@@ -647,10 +647,15 @@ export async function bootDaoyuanMysticEyeExtension() {
   onStEventUnique([evTypes.GENERATION_ENDED, 'generation_ended'], onHostStreamingEnd);
   onStEventUnique([evTypes.GENERATION_STOPPED, 'generation_stopped'], onHostStreamingEnd);
 
+  let lastActiveChatId = String(adapter.getStContext?.()?.chatId || '');
   onStEvent(evTypes.CHAT_CHANGED || 'chatLoaded', () => {
     setStreamingState(false);
     ensureMvuEventsBound();
-    clearWidgetPendingBuffer();
+    const nextChatId = String(adapter.getStContext?.()?.chatId || '');
+    if (lastActiveChatId && lastActiveChatId !== nextChatId) {
+      clearWidgetPendingBuffer(null, { chatId: lastActiveChatId });
+    }
+    lastActiveChatId = nextChatId;
     adapter.resetFloorToLatest();
     void adapter.ensureUnlockedLazyWidgetsLoaded?.({ reason: 'chat-changed' });
     refreshAll();

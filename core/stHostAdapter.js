@@ -3057,7 +3057,7 @@ export function createStHostAdapter(opts = {}) {
       }
     }
     const chatKey = String(cleanMeta.chatId || ctx?.chatId || ctx?.characterId || 'default');
-    if (chatKey !== getActiveChatId(ctx)) return { notifiedIds: [], fateRolledBack: false };
+    if (!fortuneAccess.prepareRollback(ctx, cleanMeta, getActiveChatId(ctx))) return { notifiedIds: [], fateRolledBack: false, readonly: true };
     const prefix = `${chatKey}::`;
     const hasExplicitNum =
       cleanMeta.messageId !== undefined &&

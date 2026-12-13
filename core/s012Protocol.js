@@ -2723,7 +2723,14 @@ function toProtocolFortuneSet(val) {
  * skipping any fortune superseded by an unlocked external User L2 widget so prompt generation
  * delegates cleanly to the widget's own single-channel `sidecarSpec`.
  */
-export function selectFocusedS2Fortunes(qiyunMap, focusedFortuneName = '', opts = {}) {
+/**
+ * Fairly allocates at most `MAX_S2_EXT_PANEL_SLOTS` (3) active S2 dynamic-list system fortunes:
+ *  1. Previously deferred (starved) S2 fortunes from `opts.deferredNames` go FIRST (FIFO).
+ *  2. Current `focusedFortuneName` goes next if not already scheduled.
+ *  3. Remaining active S2 dynamic-list fortunes fill remaining slots in stable order.
+ * Ordinary non-S2 fortunes never consume dynamic slots.
+ */
+export function selectS2DynamicSlots(qiyunMap, focusedFortuneName = '', opts = {}) {
   const { fortunes } = readFortuneView({ 主角: { 气运: qiyunMap } }, { publicOnly: true, activeOnly: true });
   const entries = Object.entries(fortunes);
   const supersededUserSet =
@@ -2741,15 +2748,46 @@ export function selectFocusedS2Fortunes(qiyunMap, focusedFortuneName = '', opts 
     }
   }
 
-  if (focusedFortuneName) {
-    candidates.sort((a, b) => {
-      if (a.name === focusedFortuneName) return -1;
-      if (b.name === focusedFortuneName) return 1;
-      return 0;
-    });
+  const byName = new Map(candidates.map((c) => [c.name, c]));
+  const deferredInput = Array.isArray(opts?.deferredNames)
+    ? opts.deferredNames.map((n) => String(n || '').trim()).filter(Boolean)
+    : [];
+  const ordered = [];
+  const picked = new Set();
+
+  // 1) Oldest deferred items from prior turn get first priority so focus never starves them
+  for (const name of deferredInput) {
+    if (byName.has(name) && !picked.has(name)) {
+      ordered.push(byName.get(name));
+      picked.add(name);
+    }
+  }
+  // 2) Focused item next (if not already prioritized)
+  const cleanFocus = String(focusedFortuneName || '').trim();
+  if (cleanFocus && byName.has(cleanFocus) && !picked.has(cleanFocus)) {
+    ordered.push(byName.get(cleanFocus));
+    picked.add(cleanFocus);
+  }
+  // 3) Remaining candidates in stable order
+  for (const c of candidates) {
+    if (!picked.has(c.name)) {
+      ordered.push(c);
+      picked.add(c.name);
+    }
   }
 
-  return candidates.slice(0, MAX_S2_EXT_PANEL_SLOTS);
+  const selected = ordered.slice(0, MAX_S2_EXT_PANEL_SLOTS);
+  const deferred = ordered.slice(MAX_S2_EXT_PANEL_SLOTS);
+  const nextDeferred = deferred.map((d) => d.name);
+  const notice =
+    deferred.length > 0
+      ? `动态列表槽位已满（${selected.length}/${MAX_S2_EXT_PANEL_SLOTS}），留队至下轮优先处理：${nextDeferred.join('、')}`
+      : '';
+  return { selected, deferred, nextDeferred, notice };
+}
+
+export function selectFocusedS2Fortunes(qiyunMap, focusedFortuneName = '', opts = {}) {
+  return selectS2DynamicSlots(qiyunMap, focusedFortuneName, opts).selected;
 }
 
 /**
@@ -2798,9 +2836,11 @@ export function buildS012MysticEyePrompt(statData, opts = {}) {
     }
   }
 
-  const s2Focused = selectFocusedS2Fortunes(qiyunMap, opts.focusedSystemFortune || '', {
+  const s2Plan = selectS2DynamicSlots(qiyunMap, opts.focusedSystemFortune || '', {
     supersededUserFortunes: supersededUserSet,
+    deferredNames: opts.deferredS2Names,
   });
+  const s2Focused = s2Plan.selected;
 
   if (!hasStarOrbit && activeDomains.size === 0 && s2Focused.length === 0 && missingEffectNames.length === 0) {
     return '';
@@ -2854,7 +2894,7 @@ export function buildS012MysticEyePrompt(statData, opts = {}) {
     s2Focused.length > 0
       ? `\n- 可选动态槽 "ext_panels"（仅限当前焦点前 ${s2Focused.length} 项）：{ ${s2Focused
           .map((item) => `"${item.name}": { "summary": "一行简评", "items": ["${item.s2Hint}"] }`)
-          .join(', ')} }`
+          .join(', ')} }${s2Plan.notice ? `\n  （${s2Plan.notice}）` : ''}`
       : '';
 
   const backfillClause =

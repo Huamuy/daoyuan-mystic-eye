@@ -8,6 +8,7 @@ import { bindExtraReply, getL2Widget, widgetRequestVersion, invalidateFortuneAct
   resolveDispatchAccess } from './l2WidgetRegistry.js';
 import { restrictedWidget } from './l2WidgetAccess.js';
 import { listOnly, matchesActionTargets } from './l2ScopedState.js';
+import { resolveHostFloorPosition, rollbackPersistedWidgetsInChat } from './l2FloorRollback.js';
 
 const replyBags = ['l2Widgets', 'userSystems', 'ext_panels', 'latestFloorL2Widgets', 'latestFloorUserSystems'];
 
@@ -69,6 +70,20 @@ export function createHostFortuneAccess() {
   return {
     capture: captureL2Request,
     cache: cacheableSidecar,
+    prepareRollback(ctx, cleanMeta, activeChatId) {
+      const pos = resolveHostFloorPosition(ctx, cleanMeta, activeChatId);
+      if (!pos.ok) return false;
+      cleanMeta.messageId = pos.floorIndex;
+      const persistedRes = rollbackPersistedWidgetsInChat(ctx, {
+        chatId: activeChatId,
+        targetFloor: pos.floorIndex,
+        swipeId: cleanMeta.swipeId ?? 0,
+        latestHostFloor: pos.latestHostFloor,
+        reason: cleanMeta.reason || 'delete',
+      });
+      if (persistedRes.outOfWindow || persistedRes.readonly) return false;
+      return true;
+    },
     attach(stat, fate, { activeOnDaoyuan, settings, chatId, chat, hostStreaming, sidecarFloorIdx, sidecarData }) {
       const floor = sidecarFloorIdx >= 0 ? sidecarFloorIdx : 'latest';
       session.attach(stat, {

@@ -1287,11 +1287,29 @@ export function compileWidgetPromptsForChannel(rawPromptCfg, opts = {}) {
 
   for (const w of allWidgets) {
     const eff = resolveEffectiveWidgetPromptConfig(w, cfg);
-    const { pending, allowed: unlocked, deps, access } = resolveDispatchAccess(w, statData, opts);
+    const { pending: rawPending, sendablePending, allowed: unlocked, deps, access } = resolveDispatchAccess(w, statData, {
+      ...opts,
+      channel,
+    });
+    const pending = Array.isArray(sendablePending) ? sendablePending : rawPending;
     if (!unlocked || listOnly(access)) {
       if (!restrictedWidget(w.id)) compiledWidgets.push({
         widgetId: w.id, title: w.title, ...eff, active: false, unlocked,
         reason: '气运门控未解锁（闲置 0 Token）', pendingCount: 0, estimatedTokens: 0,
+      });
+      continue;
+    }
+
+    if (w.promptSpec?.tier === 'S0' || w.protocolTier === 'S0') {
+      compiledWidgets.push({
+        widgetId: w.id,
+        title: w.title,
+        active: false,
+        reason: 'S0 纯本地组件（零提示词、零请求）',
+        ...eff,
+        unlocked,
+        pendingCount: 0,
+        estimatedTokens: 0,
       });
       continue;
     }
@@ -1333,6 +1351,12 @@ export function compileWidgetPromptsForChannel(rawPromptCfg, opts = {}) {
       (channel === 'immediate' && (isTargeted || (!targetWidgetId && pending.length > 0))) ||
       (forceActivateTarget && isTargeted);
 
+    const hasExplicitTriggerOverride = eff.isUserModified === true;
+    const hasRelevantChange =
+      pending.length > 0 ||
+      (Array.isArray(opts.changedWidgetIds) && opts.changedWidgetIds.includes(w.id));
+    const isDefaultIdleFiltered = w.id === 'daoqu-yudie' || w.id === 'feiyin-lingqi';
+
     if (!isForcedRun) {
       if (eff.triggerMode === 'on_demand' && pending.length === 0) {
         compiledWidgets.push({
@@ -1340,6 +1364,19 @@ export function compileWidgetPromptsForChannel(rawPromptCfg, opts = {}) {
           title: w.title,
           active: false,
           reason: '按需触发 · 当前无待办动作（闲置 0 Token）',
+          ...eff,
+          unlocked,
+          pendingCount: 0,
+          estimatedTokens: 0,
+        });
+        continue;
+      }
+      if (eff.triggerMode === 'when_unlocked' && isDefaultIdleFiltered && !hasExplicitTriggerOverride && !hasRelevantChange) {
+        compiledWidgets.push({
+          widgetId: w.id,
+          title: w.title,
+          active: false,
+          reason: '当前无待办与相关变化（空闲零增量）',
           ...eff,
           unlocked,
           pendingCount: 0,
@@ -2251,6 +2288,7 @@ export function buildMainChatTransientInjections(rawPromptCfg, extraApiEnabled =
   }
 
   for (const wEntry of compiledWidgets.standaloneEntries) {
+    if (suppressCore && wEntry.scope !== 'chat') continue;
     out.push({
       id: wEntry.id,
       widgetId: wEntry.widgetId,
