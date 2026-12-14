@@ -98,14 +98,34 @@ import {
 import {
   awaitCapturedHostSave,
   getHostByStatData,
-  getHostByStore,
   getHostContextForStore,
   getHostPartitionId,
   isHostDestroyedForStore,
+  readRealStWidgetBucketFromDisk,
   resolveHostRecord,
   runWithHostSaveCapture,
+  runWithoutDebouncedSave,
   sessionKeyOf,
 } from './l2HostStoreCoordinator.js';
+import {
+  armCrossBridgeSuccessSuppression,
+  attachReplyCommitPromise,
+  bindReplyCommitSlot,
+  buildBridgeScopeKey,
+  clearAllReplyCommitCoordinatorState,
+  clearCrossBridgeSuccessSuppression,
+  clearSharedOptimisticMsg,
+  clearUnconfirmedReplySnapshot,
+  consumeCrossBridgeSuccessSuppression,
+  consumeSharedOptimisticMsg,
+  getReplyCommitSlot,
+  getUnconfirmedReplySnapshot,
+  peekSharedOptimisticMsg,
+  recordSharedOptimisticMsg,
+  releaseReplyCommitSlot,
+  storeUnconfirmedReplySnapshot,
+  waitForReplyCommitSlot,
+} from './l2ReplyCommitCoordinator.js';
 import {
   SUPPORTED_V2_VERSION,
   assertValidWidgetState,
@@ -326,6 +346,8 @@ const hostStoreBySessionWidget = new Map();
 let hydratedByStoreFn = new WeakMap();
 /** @type {Map<string, { token: symbol, promise: Promise<any>, result: any }>} */
 const inFlightIntentLocks = new Map();
+/** @type {Map<string, Promise<any>>} */
+const inFlightResaveByActionId = new Map();
 /** @type {Set<string>} */
 const ingestedSidecarKeys = new Set();
 /** @type {Map<string, string>} */
@@ -540,6 +562,491 @@ function buildNextLedgerStateCandidate(beforeObj, existingCheck, cleanChat, clea
     v2: nextV2,
   };
   return { nextState, finalProjected, prevRev, prevLastOpId, nextRev };
+}
+
+const W02_GENERIC_SEND_SUCCESS_RE =
+  /^(已即时发往诸天聊天群|已将 \d+ 条待结算传讯立即发往诸天群友|已即时向诸天群友征集最新悬赏|已向【.*】位面发出跨界摇人|传讯已记入|征集悬赏请求已记入|已将【.*】摇人邀约记入)/;
+
+function extractReplyContentSpec(beforeObj, stagedObj) {
+  const prevMsgs = Array.isArray(beforeObj?.messages) ? beforeObj.messages : [];
+  const nextMsgs = Array.isArray(stagedObj?.messages) ? stagedObj.messages : [];
+  const prevIds = new Set(prevMsgs.map((m) => String(m?.id || '')).filter(Boolean));
+  const addedMessages = [];
+  for (const m of nextMsgs) {
+    if (!m || typeof m !== 'object') continue;
+    const mid = String(m.id || '').trim();
+    const txt = String(m.text || '').trim();
+    if (!mid && !txt) continue;
+    if (mid && prevIds.has(mid)) continue;
+    if (!mid && prevMsgs.some((pm) => String(pm?.text || '').trim() === txt)) continue;
+    addedMessages.push({ id: mid, text: txt });
+  }
+  const prevRefunds = Array.isArray(beforeObj?.pendingRefunds) ? beforeObj.pendingRefunds.length : 0;
+  const nextRefunds = Array.isArray(stagedObj?.pendingRefunds) ? stagedObj.pendingRefunds.length : 0;
+  const prevBounties = Array.isArray(beforeObj?.bounties) ? beforeObj.bounties : [];
+  const nextBounties = Array.isArray(stagedObj?.bounties) ? stagedObj.bounties : [];
+  const prevBountyIds = new Set(prevBounties.map((b) => String(b?.id || '')).filter(Boolean));
+  const addedBounties = [];
+  for (const b of nextBounties) {
+    if (!b || typeof b !== 'object') continue;
+    const bid = String(b.id || '').trim();
+    const title = String(b.title || '').trim();
+    if (!bid && !title) continue;
+    if (bid && prevBountyIds.has(bid)) continue;
+    if (!bid && prevBounties.some((pb) => String(pb?.title || '').trim() === title)) continue;
+    addedBounties.push({ id: bid, title });
+  }
+  return {
+    addedMessages,
+    clearedAwaitingReply: stagedObj?.awaitingReply === false,
+    clearedPendingRefunds: prevRefunds > 0 && nextRefunds === 0,
+    addedBounties,
+    addedBountiesCount: Math.max(0, nextBounties.length - prevBounties.length),
+    minBountiesCount: nextBounties.length > prevBounties.length ? nextBounties.length : 0,
+  };
+}
+
+function matchesReplyContentOnBucket(bucket, contentSpec, consumedIds = []) {
+  if (!bucket || typeof bucket !== 'object') return false;
+  if (contentSpec?.clearedAwaitingReply && bucket.awaitingReply !== false) {
+    return false;
+  }
+  if (Array.isArray(contentSpec?.addedMessages) && contentSpec.addedMessages.length > 0) {
+    const msgs = Array.isArray(bucket.messages) ? bucket.messages : [];
+    for (const expected of contentSpec.addedMessages) {
+      const matched = msgs.some((m) => {
+        if (!m || typeof m !== 'object') return false;
+        const idOk = !expected.id || String(m.id || '') === expected.id;
+        const textOk = !expected.text || String(m.text || '').trim() === expected.text;
+        return idOk && textOk;
+      });
+      if (!matched) return false;
+    }
+  }
+  if (Array.isArray(contentSpec?.addedBounties) && contentSpec.addedBounties.length > 0) {
+    const bounties = Array.isArray(bucket.bounties) ? bucket.bounties : [];
+    for (const expected of contentSpec.addedBounties) {
+      const matched = bounties.some((b) => {
+        if (!b || typeof b !== 'object') return false;
+        const idOk = !expected.id || String(b.id || '') === expected.id;
+        const titleOk = !expected.title || String(b.title || '').trim() === expected.title;
+        return idOk && titleOk;
+      });
+      if (!matched) return false;
+    }
+  } else if (Number(contentSpec?.addedBountiesCount) > 0 && Number(contentSpec?.minBountiesCount) > 0) {
+    const bounties = Array.isArray(bucket.bounties) ? bucket.bounties : [];
+    if (bounties.length < Number(contentSpec.minBountiesCount)) {
+      return false;
+    }
+  }
+  if (contentSpec?.clearedPendingRefunds) {
+    if (Array.isArray(bucket.pendingRefunds) && bucket.pendingRefunds.length > 0) {
+      return false;
+    }
+  }
+  const active = Array.isArray(bucket.v2?.actionLedger?.active) ? bucket.v2.actionLedger.active : [];
+  for (const cid of Array.isArray(consumedIds) ? consumedIds : []) {
+    if (active.some((a) => String(a?.actionId || '') === String(cid))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function emitDirectHostNotify(store, level, msg) {
+  const cleanLevel = ['info', 'success', 'warning', 'error'].includes(level) ? level : 'info';
+  const text = String(msg || '').trim();
+  if (!text) return;
+  if (typeof store?.notify === 'function') {
+    try {
+      store.notify(cleanLevel, text);
+      return;
+    } catch (err) {
+      console.warn('[MysticEye] reply commit notify failed:', err);
+    }
+  }
+  try {
+    const t = typeof window !== 'undefined' ? window.toastr : null;
+    if (t && typeof t[cleanLevel] === 'function') {
+      t[cleanLevel](text, '浮生命晷');
+    }
+  } catch (err) {
+    console.warn('[MysticEye] reply commit toastr failed:', err);
+  }
+}
+
+async function executeAtomicReplyCommit({
+  slot,
+  widget,
+  access,
+  stagedState,
+  contentSpec,
+  consumedIds = [],
+  deferredNotifications = [],
+  idemKey = '',
+  floorKey = '',
+  payloadFingerprint = '',
+  maxAttempts = 2,
+  isManualResave = false,
+} = {}) {
+  const cleanWid = String(slot?.widgetId || widget?.id || '').trim();
+  const cleanChat = String(slot?.chatId || access?.context?.chatId || 'default').trim() || 'default';
+  const sessionId = String(slot?.sessionId || sessionKeyOf(access?.context?.sessionId) || '').trim();
+  const actionId = String(slot?.actionId || consumedIds[0] || '').trim();
+  const requestId = String(slot?.requestId || '').trim();
+  const hostPartition = String(slot?.hostPartition || '').trim();
+  const originFloor = String(slot?.originFloor || 'latest');
+  const originSwipe = String(slot?.originSwipe || '0');
+  const store = resolveBoundHostStore(slot?.store, sessionId, cleanChat, cleanWid, consumedIds);
+  const scopeKey = buildBridgeScopeKey({
+    hostPartition: hostPartition || getHostPartitionId(store, slot?.statData || access?.stat, sessionId),
+    chatId: cleanChat,
+    swipeId: originSwipe,
+    widgetId: cleanWid,
+  });
+
+  const finalizeConfirmed = (nextLedger, opId, rev, syncedFromDisk = false) => {
+    actionLedger = nextLedger;
+    if (idemKey) {
+      ingestedSidecarKeys.add(idemKey);
+      if (ingestedSidecarKeys.size > 400) {
+        const first = ingestedSidecarKeys.values().next().value;
+        if (first) ingestedSidecarKeys.delete(first);
+      }
+    }
+    if (floorKey && payloadFingerprint) {
+      ingestedSidecarPayloads.set(floorKey, payloadFingerprint);
+      if (ingestedSidecarPayloads.size > 400) {
+        const firstFloor = ingestedSidecarPayloads.keys().next().value;
+        if (firstFloor) ingestedSidecarPayloads.delete(firstFloor);
+      }
+    }
+    if (actionId) clearUnconfirmedReplySnapshot(actionId);
+    notifyActionLedgerChanged('cleared', cleanWid, cleanChat);
+    try {
+      store?.onWidgetStateChanged?.(cleanWid);
+    } catch (err) {
+      console.warn('[MysticEye] reply commit refresh failed:', err);
+    }
+    for (const note of Array.isArray(deferredNotifications) ? deferredNotifications : []) {
+      emitDirectHostNotify(store, note?.level || 'success', note?.msg || '');
+    }
+    return { ok: true, confirmed: true, opId, rev, syncedFromDisk };
+  };
+
+  const failToNeedsReview = ({ reason = '已发出，回复未保存，请核对', cacheSnapshot = false, staleContext = false } = {}) => {
+    const targetIds = Array.from(new Set([actionId, ...(Array.isArray(consumedIds) ? consumedIds : [])].filter(Boolean)));
+    for (const tid of targetIds) {
+      const liveAct = getActionById(actionLedger, tid);
+      if (!liveAct) continue;
+      if (liveAct.status === ACTION_STATUSES.SENDING || liveAct.status === ACTION_STATUSES.SETTLING) {
+        const nr = markNeedsReview(actionLedger, {
+          actionId: tid,
+          requestId: requestId || liveAct.activeRequestId || '',
+          reason,
+        });
+        if (nr.ok) actionLedger = nr.state;
+      }
+    }
+    if (cacheSnapshot && actionId) {
+      storeUnconfirmedReplySnapshot(actionId, {
+        actionId,
+        requestId,
+        widgetId: cleanWid,
+        chatId: cleanChat,
+        sessionId,
+        hostPartition: hostPartition || getHostPartitionId(store, slot?.statData || access?.stat, sessionId),
+        originFloor,
+        originSwipe,
+        stagedState: clonePlain(stagedState),
+        contentSpec: clonePlain(contentSpec),
+        consumedIds: [...targetIds],
+        deferredNotifications: clonePlain(deferredNotifications),
+        idemKey,
+        floorKey,
+        payloadFingerprint,
+      });
+    }
+    if (!isManualResave) {
+      armCrossBridgeSuccessSuppression(scopeKey, {
+        reason: staleContext ? 'post-transport-stale' : 'post-transport-unconfirmed',
+        messagePattern: W02_GENERIC_SEND_SUCCESS_RE,
+      });
+    }
+    emitDirectHostNotify(store, 'warning', reason);
+    notifyActionLedgerChanged('needs_review', cleanWid, cleanChat);
+    try {
+      store?.onWidgetStateChanged?.(cleanWid);
+    } catch (err) {
+      console.warn('[MysticEye] reply unconfirmed refresh failed:', err);
+    }
+    return {
+      ok: false,
+      sentUnconfirmed: true,
+      needsReview: true,
+      staleContext,
+      handledNeedsReview: true,
+      reason,
+    };
+  };
+
+  const validateOwnership = () => {
+    const liveStat = typeof store?.getStatData === 'function' ? store.getStatData() : slot?.statData || access?.stat;
+    if (isHostDestroyedForStore(store, liveStat, sessionId)) {
+      return { ok: false, staleContext: true, reason: '宿主适配器已销毁，回复未保存，请核对' };
+    }
+    const ownerCheck = verifyStoreChatOwnership(store, cleanChat, sessionId);
+    if (!ownerCheck.ok) {
+      return { ok: false, staleContext: true, reason: '聊天上下文已切换，回复未保存，请核对' };
+    }
+    const liveHostRec = resolveHostRecord(store, liveStat, sessionId);
+    const liveCtx = liveHostRec?.getStContext?.() || null;
+    if (liveCtx) {
+      const liveChat = String(
+        liveHostRec?.getActiveChatId ? liveHostRec.getActiveChatId(liveCtx) : liveCtx.chatId || ''
+      ).trim();
+      if (liveChat && liveChat !== cleanChat) {
+        return { ok: false, staleContext: true, reason: '已切换聊天，拒绝跨聊天写入回复，请核对' };
+      }
+      const latestMsg = Array.isArray(liveCtx.chat) && liveCtx.chat.length ? liveCtx.chat[liveCtx.chat.length - 1] : null;
+      const liveSwipe = latestMsg && latestMsg.swipe_id !== undefined && latestMsg.swipe_id !== null ? String(latestMsg.swipe_id) : '';
+      if (liveSwipe && originSwipe && liveSwipe !== originSwipe) {
+        return { ok: false, staleContext: true, reason: '当前分支已变化，拒绝写入旧分支回复，请核对' };
+      }
+    }
+    if (actionId) {
+      const liveAct = getActionById(actionLedger, actionId);
+      if (!liveAct) {
+        return { ok: false, staleContext: true, reason: '原动作记录已不存在，拒绝写入回复，请核对' };
+      }
+      if (!isManualResave) {
+        if (liveAct.status !== ACTION_STATUSES.SENDING) {
+          return { ok: false, staleContext: true, reason: '原动作已非发送中状态，拒收迟到回包' };
+        }
+        if (requestId && liveAct.activeRequestId && liveAct.activeRequestId !== requestId) {
+          return { ok: false, staleContext: true, reason: '回包尝试号已过期，拒收迟到回包' };
+        }
+      } else if (liveAct.status !== ACTION_STATUSES.NEEDS_REVIEW) {
+        return { ok: false, staleContext: true, reason: '动作当前不处于待核对状态' };
+      }
+    }
+    return { ok: true, liveStat, liveHostRec };
+  };
+
+  const preCheck = validateOwnership();
+  if (!preCheck.ok) {
+    return failToNeedsReview({ reason: preCheck.reason, cacheSnapshot: false, staleContext: true });
+  }
+
+  const targetIds = Array.from(new Set([actionId, ...(Array.isArray(consumedIds) ? consumedIds : [])].filter(Boolean)));
+  const idSet = new Set(targetIds);
+  let candidateLedger = actionLedger;
+  if (isManualResave) {
+    for (const tid of targetIds) {
+      const liveAct = getActionById(candidateLedger, tid);
+      if (liveAct && liveAct.status === ACTION_STATUSES.NEEDS_REVIEW) {
+        const resolved = resolveNeedsReview(candidateLedger, {
+          actionId: tid,
+          resolution: 'confirm_settled',
+          summary: '原回包已幂等重存确认',
+          readbackEvidence: { verified: true, mode: 'idempotent-resave' },
+        });
+        if (resolved.ok) candidateLedger = resolved.state;
+      }
+    }
+  }
+  const nextLedgerRes = invalidateLedgerActions(
+    candidateLedger,
+    (item) => item.widgetId === cleanWid && item.chatId === cleanChat && idSet.has(item.actionId),
+    'reply-persisted'
+  );
+  candidateLedger = nextLedgerRes.state;
+  const projectedLedger = projectSessionPersistedLedger(candidateLedger, cleanChat, cleanWid, sessionId);
+
+  const isRealHttpBrowser =
+    typeof globalThis.location?.origin === 'string' && /^https?:\/\//i.test(globalThis.location.origin);
+  const isDirectHostStore = Boolean(
+    preCheck.liveHostRec &&
+      (store?.setWidgetState === preCheck.liveHostRec.setL2WidgetState || isRealHttpBrowser)
+  );
+
+  // Pre-resave disk check: if server already persisted the reply (e.g. lost HTTP ack), adopt cleanly without duplicate write!
+  if (isManualResave) {
+    const diskProbe = await readRealStWidgetBucketFromDisk(store, {
+      widgetId: cleanWid,
+      statData: preCheck.liveStat,
+      sessionId,
+    });
+    if (diskProbe.supported && diskProbe.ok && diskProbe.bucket && matchesReplyContentOnBucket(diskProbe.bucket, contentSpec, targetIds)) {
+      try {
+        runWithoutDebouncedSave(() => store.setWidgetState(cleanWid, () => clonePlain(diskProbe.bucket)));
+      } catch (err) {
+        console.warn('[MysticEye] sync disk bucket to memory warning:', err);
+      }
+      return finalizeConfirmed(
+        candidateLedger,
+        String(diskProbe.bucket.v2?.lastOpId || ''),
+        Number(diskProbe.bucket.v2?.rev || 0),
+        true
+      );
+    }
+  }
+
+  let lastReason = '已发出，回复未保存，请核对';
+  const attemptsLimit = Math.max(1, Math.min(2, Number(maxAttempts) || 1));
+
+  for (let attemptIdx = 0; attemptIdx < attemptsLimit; attemptIdx += 1) {
+    const own = validateOwnership();
+    if (!own.ok) {
+      return failToNeedsReview({ reason: own.reason, cacheSnapshot: false, staleContext: true });
+    }
+
+    // Before a bounded retry after a transient first failure, check disk once so a lost ack never double-writes
+    if (attemptIdx > 0) {
+      const diskProbe = await readRealStWidgetBucketFromDisk(store, {
+        widgetId: cleanWid,
+        statData: own.liveStat,
+        sessionId,
+      });
+      if (diskProbe.supported && diskProbe.ok && diskProbe.bucket && matchesReplyContentOnBucket(diskProbe.bucket, contentSpec, targetIds)) {
+        try {
+          runWithoutDebouncedSave(() => store.setWidgetState(cleanWid, () => clonePlain(diskProbe.bucket)));
+        } catch (err) {
+          console.warn('[MysticEye] sync disk bucket after lost ack warning:', err);
+        }
+        return finalizeConfirmed(
+          candidateLedger,
+          String(diskProbe.bucket.v2?.lastOpId || ''),
+          Number(diskProbe.bucket.v2?.rev || 0),
+          true
+        );
+      }
+    }
+
+    const writable = checkWidgetStateWritable(store, cleanChat, cleanWid, sessionId, own.liveStat);
+    if (!writable.ok) {
+      return failToNeedsReview({
+        reason: writable.reason || '组件处于只读保护态，回复未保存，请核对',
+        cacheSnapshot: false,
+        staleContext: true,
+      });
+    }
+    if (writable.memoryOnly) {
+      try {
+        store.setWidgetState(cleanWid, () => clonePlain(stagedState));
+      } catch (err) {
+        console.warn('[MysticEye] memory-only reply write warning:', err);
+      }
+      return finalizeConfirmed(candidateLedger, 'memory-only', 0, false);
+    }
+
+    const { beforeObj, existingCheck } = writable;
+    opSeq += 1;
+    const opId = `reply-commit::${cleanWid}::${Date.now()}::${opSeq}`;
+    const prevRev = Number.isFinite(Number(beforeObj.v2?.rev)) ? Number(beforeObj.v2.rev) : 0;
+    const prevLastOpId = String(beforeObj.v2?.lastOpId || '').trim();
+    const beforeStable = stableJsonStr(beforeObj);
+    const nextRev = prevRev + 1;
+    const baseState = clonePlain(stagedState);
+    const prevV2 = beforeObj.v2 && typeof beforeObj.v2 === 'object' ? beforeObj.v2 : {};
+    const mergedCandidate = {
+      ...baseState,
+      awaitingReply: false,
+      awaitingSince: 0,
+      v2: {
+        ...prevV2,
+        version: SUPPORTED_V2_VERSION,
+        rev: nextRev,
+        lastOpId: opId,
+        updatedAt: Date.now(),
+        actionLedger: projectedLedger,
+        ...(existingCheck?.hasV2
+          ? {}
+          : {
+              preMigrationBackup: {
+                widgetId: cleanWid,
+                legacyVersion: beforeObj.version ?? 1,
+                branch: originSwipe || '0',
+                backedUpAt: Date.now(),
+                keys: Object.keys(beforeObj).filter((k) => k !== 'v2').slice(0, 24),
+              },
+            }),
+      },
+    };
+    const checked = assertValidWidgetState(mergedCandidate);
+    if (!checked.ok) {
+      return failToNeedsReview({
+        reason: `回包状态校验失败（${checked.reason || '非法状态'}），请核对`,
+        cacheSnapshot: false,
+      });
+    }
+
+    const verifyDiskBucket = (bucket) => matchesReplyContentOnBucket(bucket, contentSpec, targetIds);
+    let boundaryConflict = false;
+    const captureInfo = runWithHostSaveCapture(store, {
+      widgetId: cleanWid,
+      statData: own.liveStat,
+      sessionId,
+      opId,
+      writeFn: () =>
+        store.setWidgetState(cleanWid, (liveCurrent) => {
+          const liveObj = liveCurrent && typeof liveCurrent === 'object' && !Array.isArray(liveCurrent) ? liveCurrent : {};
+          const liveRev = Number.isFinite(Number(liveObj.v2?.rev)) ? Number(liveObj.v2.rev) : 0;
+          const liveOp = String(liveObj.v2?.lastOpId || '').trim();
+          if (liveRev !== prevRev || liveOp !== prevLastOpId || stableJsonStr(liveObj) !== beforeStable) {
+            boundaryConflict = true;
+            return liveCurrent;
+          }
+          return checked.safe;
+        }),
+    });
+
+    if (boundaryConflict) {
+      lastReason = '写入边界发生并发变更，请核对';
+      continue;
+    }
+
+    const saveAck = await awaitCapturedHostSave(captureInfo, {
+      expectedChatId: cleanChat,
+      requireStrongConfirmation: true,
+      requireSaveCapability: isDirectHostStore,
+      forceDiskReadback: true,
+      expectedRev: nextRev,
+      verifyDiskBucket,
+    });
+
+    if (!saveAck.ok) {
+      if (saveAck.destroyed || saveAck.chatChanged) {
+        return failToNeedsReview({
+          reason: saveAck.reason || '上下文已变更，回复未保存，请核对',
+          cacheSnapshot: false,
+          staleContext: true,
+        });
+      }
+      lastReason = '已发出，回复未保存，请核对';
+      continue;
+    }
+
+    // Memory readback check (guards offline harnesses and race mutations)
+    const rb = verifyLedgerReadback(store, cleanWid, nextRev, opId, projectedLedger, null);
+    if (!rb.ok || !matchesReplyContentOnBucket(rb.readback, contentSpec, targetIds)) {
+      captureInfo.rollbackIfOwned();
+      lastReason = '已发出，回复未保存，请核对';
+      continue;
+    }
+
+    // Final post-save ownership check before announcing completion
+    const postOwn = validateOwnership();
+    if (!postOwn.ok) {
+      captureInfo.rollbackIfOwned();
+      return failToNeedsReview({ reason: postOwn.reason, cacheSnapshot: false, staleContext: true });
+    }
+
+    return finalizeConfirmed(candidateLedger, opId, nextRev, false);
+  }
+
+  return failToNeedsReview({ reason: lastReason, cacheSnapshot: true, staleContext: false });
 }
 
 function verifyLedgerReadback(store, cleanWid, nextRev, opId, finalProjected, verifyLedger) {
@@ -1328,7 +1835,9 @@ export function clearL2Widgets() {
   hostStoreBySessionWidget.clear();
   hydratedByStoreFn = new WeakMap();
   clearWidgetRollbackFrozen();
+  clearAllReplyCommitCoordinatorState();
   inFlightIntentLocks.clear();
+  inFlightResaveByActionId.clear();
   ingestedSidecarKeys.clear();
   ingestedSidecarPayloads.clear();
   notifyActionLedgerChanged('clear', '', '');
@@ -2190,7 +2699,9 @@ export function clearWidgetPendingBuffer(widgetId, opts = {}) {
     hostStoreBySessionWidget.clear();
     hydratedByStoreFn = new WeakMap();
     clearWidgetRollbackFrozen();
+    clearAllReplyCommitCoordinatorState();
     inFlightIntentLocks.clear();
+    inFlightResaveByActionId.clear();
     notifyActionLedgerChanged('clear', '', '');
     return;
   }
@@ -2574,37 +3085,39 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
   const rollbackW02OptimisticMsg = (opt) => {
     if (!opt || typeof hostDeps.setWidgetState !== 'function') return;
     try {
-      hostDeps.setWidgetState(widgetId, (live) => {
-        const base = live && typeof live === 'object' ? clonePlain(live) : {};
-        if (opt.msgId && Array.isArray(base.messages)) {
-          base.messages = base.messages.filter((m) => String(m?.id || '') !== opt.msgId);
-        }
-        if (opt.msgId && Array.isArray(base.pendingRefunds)) {
-          base.pendingRefunds = base.pendingRefunds.filter(
-            (r) => !(Array.isArray(r?.messageIdsAdded) && r.messageIdsAdded.includes(opt.msgId))
-          );
-        }
-        if (opt.msgId && base.floorSnapshots && typeof base.floorSnapshots === 'object') {
-          for (const [fk, list] of Object.entries(base.floorSnapshots)) {
-            if (!Array.isArray(list)) continue;
-            const filtered = list.filter((snap) => !(Array.isArray(snap?.messageIdsAdded) && snap.messageIdsAdded.includes(opt.msgId)));
-            if (filtered.length === 0) delete base.floorSnapshots[fk];
-            else base.floorSnapshots[fk] = filtered;
+      runWithoutDebouncedSave(() =>
+        hostDeps.setWidgetState(widgetId, (live) => {
+          const base = live && typeof live === 'object' ? clonePlain(live) : {};
+          if (opt.msgId && Array.isArray(base.messages)) {
+            base.messages = base.messages.filter((m) => String(m?.id || '') !== opt.msgId);
           }
-        }
-        if (opt.text && Array.isArray(base.inboxLogs)) {
-          const snippet = String(opt.text).slice(0, 24);
-          const idxLog = base.inboxLogs.findIndex(
-            (lg) => lg && typeof lg.text === 'string' && (lg.text.includes(snippet) || lg.text.includes(opt.text))
-          );
-          if (idxLog >= 0) {
-            base.inboxLogs = base.inboxLogs.filter((_, idx) => idx !== idxLog);
+          if (opt.msgId && Array.isArray(base.pendingRefunds)) {
+            base.pendingRefunds = base.pendingRefunds.filter(
+              (r) => !(Array.isArray(r?.messageIdsAdded) && r.messageIdsAdded.includes(opt.msgId))
+            );
           }
-        }
-        base.awaitingReply = false;
-        base.awaitingSince = 0;
-        return base;
-      });
+          if (opt.msgId && base.floorSnapshots && typeof base.floorSnapshots === 'object') {
+            for (const [fk, list] of Object.entries(base.floorSnapshots)) {
+              if (!Array.isArray(list)) continue;
+              const filtered = list.filter((snap) => !(Array.isArray(snap?.messageIdsAdded) && snap.messageIdsAdded.includes(opt.msgId)));
+              if (filtered.length === 0) delete base.floorSnapshots[fk];
+              else base.floorSnapshots[fk] = filtered;
+            }
+          }
+          if (opt.text && Array.isArray(base.inboxLogs)) {
+            const snippet = String(opt.text).slice(0, 24);
+            const idxLog = base.inboxLogs.findIndex(
+              (lg) => lg && typeof lg.text === 'string' && (lg.text.includes(snippet) || lg.text.includes(opt.text))
+            );
+            if (idxLog >= 0) {
+              base.inboxLogs = base.inboxLogs.filter((_, idx) => idx !== idxLog);
+            }
+          }
+          base.awaitingReply = false;
+          base.awaitingSince = 0;
+          return base;
+        })
+      );
       hostDeps.onWidgetStateChanged?.(widgetId);
     } catch (err) {
       console.warn('[MysticEye] rollbackW02OptimisticMsg failed:', err);
@@ -2667,18 +3180,35 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
     return true;
   };
 
+  const bridgeScopeOf = (acc = null) => {
+    const cur = acc || getAccess();
+    return buildBridgeScopeKey({
+      hostPartition: getHostPartitionId(hostDeps, cur?.stat, cur?.context?.sessionId),
+      chatId: cur?.context?.chatId || hostDeps.chatId || 'default',
+      swipeId: cur?.context?.swipe ?? '0',
+      widgetId,
+    });
+  };
+
   const liveUi = () => !rollback && (!restrictedWidget(widgetId) || !!getAccess());
   const safeNotify = (level, msg) => {
     if (!liveUi()) return;
     const cleanLevel = ['info', 'success', 'warning', 'error'].includes(level) ? level : 'info';
     if (cleanLevel === 'success') {
-      if (widgetId === 'xiuzhen-chat-group' && unclaimedOptimisticW02) {
-        const opt = unclaimedOptimisticW02;
-        unclaimedOptimisticW02 = null;
-        rollbackW02OptimisticMsg(opt);
-        saveRejectedW02Draft(opt.text);
-        safeNotify('error', '传讯未能入队保存，已撤回未发送气泡并保留草稿');
+      const scopeKey = bridgeScopeOf();
+      if (consumeCrossBridgeSuccessSuppression(scopeKey, msg)) {
         return;
+      }
+      if (widgetId === 'xiuzhen-chat-group') {
+        const opt = unclaimedOptimisticW02 || consumeSharedOptimisticMsg(scopeKey);
+        if (opt) {
+          unclaimedOptimisticW02 = null;
+          clearSharedOptimisticMsg(scopeKey);
+          rollbackW02OptimisticMsg(opt);
+          saveRejectedW02Draft(opt.text);
+          safeNotify('error', '传讯未能入队保存，已撤回未发送气泡并保留草稿');
+          return;
+        }
       }
       if (suppressNextSuccessCount > 0) {
         suppressNextSuccessCount -= 1;
@@ -2869,7 +3399,29 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
         const st =
           typeof hostDeps.getWidgetState === 'function' ? hostDeps.getWidgetState(widgetId) : {};
         const state = st && typeof st === 'object' ? st : {};
-        return clonePlain(cleaning() ? state : scopeWidgetState(state, access, pendingFor(widget, access)));
+        const projected = clonePlain(
+          cleaning() ? state : scopeWidgetState(state, access, pendingFor(widget, access))
+        );
+        if (!cleaning() && widgetId === 'xiuzhen-chat-group' && projected?.awaitingReply === true) {
+          const cid = access?.context?.chatId || hostDeps.chatId || 'default';
+          const sid = sessionKeyOf(access?.context?.sessionId);
+          const qActive = getActiveQueue(actionLedger, cid, widgetId);
+          const hasSending = qActive.some((a) => a.status === ACTION_STATUSES.SENDING);
+          const hasNeedsReview = qActive.some((a) => a.status === ACTION_STATUSES.NEEDS_REVIEW);
+          let hasInFlight = false;
+          const prefix = `${sid}::${cid}::${widgetId}::`;
+          for (const k of inFlightIntentLocks.keys()) {
+            if (k.startsWith(prefix)) {
+              hasInFlight = true;
+              break;
+            }
+          }
+          if (!hasSending && !hasInFlight && hasNeedsReview) {
+            projected.awaitingReply = false;
+            projected.awaitingSince = 0;
+          }
+        }
+        return projected;
       } catch (err) {
         safeNotify('error', `读取组件状态失败：${err?.message || '未知异常'}`);
         return {};
@@ -2925,24 +3477,43 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
               ? patch(clonePlain(beforeObj))
               : { ...clonePlain(beforeObj), ...(patch && typeof patch === 'object' ? patch : {}) };
           let shouldRestoreFlushAfterWrite = false;
+          let isW02PreEnqueueOptimisticWrite = false;
           if (!cleaning() && widgetId === 'xiuzhen-chat-group') {
             const prevMsgs = Array.isArray(beforeObj.messages) ? beforeObj.messages : [];
             const nextMsgs = Array.isArray(candidate?.messages) ? candidate.messages : [];
+            const curScope = bridgeScopeOf(access);
             if (nextMsgs.length > prevMsgs.length) {
               const added = nextMsgs[nextMsgs.length - 1];
               if (added && added.isSelf && added.id) {
+                isW02PreEnqueueOptimisticWrite = true;
                 lastAddedW02MsgId = String(added.id);
                 unclaimedOptimisticW02 = {
                   msgId: String(added.id),
                   text: String(added.text || ''),
                   ts: Date.now(),
                 };
+                recordSharedOptimisticMsg(curScope, {
+                  msgId: String(added.id),
+                  text: String(added.text || ''),
+                });
               }
             }
+            const prevRefLen = Array.isArray(beforeObj.pendingRefunds) ? beforeObj.pendingRefunds.length : 0;
+            const nextRefLen = Array.isArray(candidate?.pendingRefunds) ? candidate.pendingRefunds.length : 0;
+            const prevLogLen = Array.isArray(beforeObj.inboxLogs) ? beforeObj.inboxLogs.length : 0;
+            const nextLogLen = Array.isArray(candidate?.inboxLogs) ? candidate.inboxLogs.length : 0;
+            const snapChanged =
+              stableJsonStr(beforeObj.floorSnapshots || null) !== stableJsonStr(candidate?.floorSnapshots || null);
+            if ((nextRefLen > prevRefLen || nextLogLen > prevLogLen || snapChanged) && peekSharedOptimisticMsg(curScope)) {
+              isW02PreEnqueueOptimisticWrite = true;
+            }
             // Detect W02 handleFlushPendingNow: clearPendingActions() -> setWidgetState({ awaitingReply: true }) -> enqueueAction -> finally awaitingReply: false
-            if (!beforeObj.awaitingReply && candidate?.awaitingReply === true && preClearSnapshot) {
-              pendingFlushGuard = preClearSnapshot;
-              preClearSnapshot = null;
+            if (!beforeObj.awaitingReply && candidate?.awaitingReply === true) {
+              isW02PreEnqueueOptimisticWrite = true;
+              if (preClearSnapshot) {
+                pendingFlushGuard = preClearSnapshot;
+                preClearSnapshot = null;
+              }
             } else if (beforeObj.awaitingReply === true && candidate?.awaitingReply === false && pendingFlushGuard) {
               shouldRestoreFlushAfterWrite = true;
             }
@@ -2952,7 +3523,37 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
             safeNotify('warning', `拒绝非法组件状态写入：${checked.reason}`);
             return clonePlain(cleaning() ? beforeObj : scopeWidgetState(beforeObj, access, pending));
           }
-          const next = hostDeps.setWidgetState(widgetId, () => checked.safe) || {};
+          // Guard against delayed stale-memory disk overwrite: after an unconfirmed post-transport
+          // save transitions to NEEDS_REVIEW, W02's dispatchAction finally clears awaitingReply.
+          // Projecting awaitingReply=false in memory without invoking hostDeps.setWidgetState avoids
+          // scheduling a saveMetadataDebounced() that could overwrite a reply already committed on disk!
+          if (
+            !cleaning() &&
+            widgetId === 'xiuzhen-chat-group' &&
+            !shouldRestoreFlushAfterWrite &&
+            beforeObj.awaitingReply === true &&
+            checked.safe?.awaitingReply === false
+          ) {
+            const qNow = getActiveQueue(actionLedger, access?.context?.chatId || 'default', widgetId);
+            const hasNR = qNow.some((a) => a.status === ACTION_STATUSES.NEEDS_REVIEW);
+            const hasSend = qNow.some((a) => a.status === ACTION_STATUSES.SENDING);
+            if (hasNR && !hasSend) {
+              const stripWait = (obj) => {
+                const cp = clonePlain(obj || {});
+                delete cp.awaitingReply;
+                delete cp.awaitingSince;
+                return cp;
+              };
+              if (stableJsonStr(stripWait(beforeObj)) === stableJsonStr(stripWait(checked.safe))) {
+                hostDeps.onWidgetStateChanged?.(widgetId);
+                return clonePlain(scopeWidgetState(checked.safe, access, pending));
+              }
+            }
+          }
+          const next =
+            (isW02PreEnqueueOptimisticWrite
+              ? runWithoutDebouncedSave(() => hostDeps.setWidgetState(widgetId, () => checked.safe))
+              : hostDeps.setWidgetState(widgetId, () => checked.safe)) || {};
           if (shouldRestoreFlushAfterWrite) {
             restorePendingFlushGuard('汇总传讯被拒绝，已恢复原待办队列');
           }
@@ -3229,7 +3830,10 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
         verifyBeforeIntent: () => verifyLiveFloorAndAttempt(),
         verifyBeforeDebit: () => verifyLiveFloorAndAttempt(),
         onNeedsReviewInLock: (reason) => {
-          const nr = markNeedsReview(actionLedger, cleanAid, reason || '回执持久化未确认，已转待核对');
+          const nr = markNeedsReview(actionLedger, {
+            actionId: cleanAid,
+            reason: reason || '回执持久化未确认，已转待核对',
+          });
           if (nr.ok) {
             actionLedger = nr.state;
             notifyActionLedgerChanged('needs_review', widgetId, chatId);
@@ -3564,9 +4168,30 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
           actionId: cleanId,
           requestId: res.attempt.requestId,
         });
+        const retryHostPartition = getHostPartitionId(hostDeps, postAccess.stat, sessionId);
+        const retryScopeKey = buildBridgeScopeKey({
+          hostPartition: retryHostPartition,
+          chatId,
+          swipeId: originSwipe,
+          widgetId,
+        });
+        clearCrossBridgeSuccessSuppression(retryScopeKey);
+        bindReplyCommitSlot({
+          requestId: res.attempt.requestId,
+          actionId: cleanId,
+          widgetId,
+          chatId,
+          sessionId,
+          hostPartition: retryHostPartition,
+          originFloor,
+          originSwipe,
+          store: hostDeps,
+          statData: postAccess.stat,
+        });
         try {
           const triggerRes = await hostDeps.triggerImmediateAction(widgetId, retryPayload);
           if (triggerRes && triggerRes.ok === false) {
+            releaseReplyCommitSlot(res.attempt.requestId);
             const errMsg = String(triggerRes.error || triggerRes.reason || '重试推演失败');
             const failed = failAttempt(actionLedger, res.attempt.requestId, { reason: errMsg });
             if (failed.ok) {
@@ -3583,8 +4208,46 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
             }
             return { ok: false, attempt: res.attempt, actionId: cleanId, error: errMsg, triggerRes };
           }
+          const retrySlot = getReplyCommitSlot(res.attempt.requestId, widgetId);
+          if (retrySlot && (retrySlot.captured || triggerRes?.parsed)) {
+            const commitOutcome = await waitForReplyCommitSlot(res.attempt.requestId, widgetId);
+            if (!commitOutcome.ok) {
+              if (!commitOutcome.handledNeedsReview) {
+                const nr = markNeedsReview(actionLedger, {
+                  actionId: cleanId,
+                  requestId: res.attempt.requestId,
+                  reason: commitOutcome.reason || '已发出，回复未保存，请核对',
+                });
+                if (nr.ok) actionLedger = nr.state;
+                armCrossBridgeSuccessSuppression(retryScopeKey, {
+                  reason: 'retry-post-transport-unconfirmed',
+                  messagePattern: W02_GENERIC_SEND_SUCCESS_RE,
+                });
+                safeNotify('warning', '已发出，回复未保存，请核对');
+                notifyActionLedgerChanged('needs_review', widgetId, chatId);
+                try {
+                  hostDeps.onWidgetStateChanged?.(widgetId);
+                } catch (err) {
+                  console.warn('[MysticEye]', err);
+                }
+              }
+              return {
+                ok: false,
+                sentUnconfirmed: true,
+                needsReview: true,
+                attempt: res.attempt,
+                actionId: cleanId,
+                error: commitOutcome.reason || '已发出，回复未保存，请核对',
+                triggerRes,
+                commitOutcome,
+              };
+            }
+            return { ok: true, attempt: res.attempt, actionId: cleanId, triggerRes, commitOutcome };
+          }
+          releaseReplyCommitSlot(res.attempt.requestId);
           return { ok: true, attempt: res.attempt, actionId: cleanId, triggerRes };
         } catch (err) {
+          releaseReplyCommitSlot(res.attempt.requestId);
           const errMsg = err?.message || '未知异常';
           const failed = failAttempt(actionLedger, res.attempt.requestId, { reason: errMsg });
           if (failed.ok) {
@@ -3604,9 +4267,89 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       }
       return { ok: true, attempt: res.attempt, actionId: cleanId };
     },
+    resaveUnconfirmedResult: async (actionId) => {
+      const access = getAccess();
+      if (rollback || !access || listOnly(access)) return denied();
+      const chatId = access.context.chatId || 'default';
+      const sessionId = sessionKeyOf(access.context.sessionId);
+      const hostPartition = getHostPartitionId(hostDeps, access.stat, sessionId);
+      hydrateWidgetLedgerFromHost(hostDeps, access, widgetId);
+      const cleanId = String(actionId || '').trim();
+      const act = getActionById(actionLedger, cleanId);
+      const scope = actionScopesById.get(cleanId);
+      const owned =
+        act &&
+        act.chatId === chatId &&
+        act.widgetId === widgetId &&
+        (!scope || sameAccess(scope, access.context)) &&
+        (!restrictedWidget(widgetId) ||
+          (act.side === access.context.side && act.targetRef === (access.context.targetRef || '')));
+      if (!owned) return denied();
+      const existingResave = inFlightResaveByActionId.get(cleanId);
+      if (existingResave) {
+        return existingResave;
+      }
+      if (act.status !== ACTION_STATUSES.NEEDS_REVIEW) {
+        return { ok: false, reason: '仅待核对动作可执行原结果幂等重存' };
+      }
+      const cached = getUnconfirmedReplySnapshot(cleanId, {
+        widgetId,
+        chatId,
+        hostPartition,
+        sessionId,
+        swipeId: access.context.swipe ?? '0',
+      });
+      if (!cached) {
+        return {
+          ok: false,
+          noCachedResult: true,
+          reviewOnly: true,
+          reason: '当前会话无可信同源原回包，请仅人工核对，禁止重新生成',
+        };
+      }
+      const resavePromise = executeAtomicReplyCommit({
+        slot: {
+          requestId: cached.requestId,
+          actionId: cleanId,
+          widgetId,
+          chatId,
+          sessionId,
+          hostPartition,
+          originFloor: cached.originFloor,
+          originSwipe: cached.originSwipe,
+          store: hostDeps,
+          statData: access.stat,
+        },
+        widget,
+        access,
+        stagedState: cached.stagedState,
+        contentSpec: cached.contentSpec,
+        consumedIds: cached.consumedIds || [cleanId],
+        deferredNotifications: cached.deferredNotifications || [],
+        idemKey: cached.idemKey || '',
+        floorKey: cached.floorKey || '',
+        payloadFingerprint: cached.payloadFingerprint || '',
+        maxAttempts: 1,
+        isManualResave: true,
+      });
+      inFlightResaveByActionId.set(cleanId, resavePromise);
+      try {
+        return await resavePromise;
+      } finally {
+        if (inFlightResaveByActionId.get(cleanId) === resavePromise) {
+          inFlightResaveByActionId.delete(cleanId);
+        }
+      }
+    },
     resolveActionReview: (actionId, resolutionSpec = {}) => {
       const access = getAccess();
       if (rollback || !access || listOnly(access)) return denied();
+      if (
+        resolutionSpec &&
+        (resolutionSpec.resolution === 'resave_result' || resolutionSpec.resolution === 'resave-result')
+      ) {
+        return createL2WidgetBridge(widget, hostDeps).resaveUnconfirmedResult(actionId);
+      }
       const chatId = access.context.chatId || 'default';
       const sessionId = sessionKeyOf(access.context.sessionId);
       hydrateWidgetLedgerFromHost(hostDeps, access, widgetId);
@@ -3763,20 +4506,27 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
         return { ok: false, blocked: true, reason: '存在不可合并的混合状态动作' };
       }
 
+      const bridgeScope = bridgeScopeOf(access);
+      clearCrossBridgeSuccessSuppression(bridgeScope);
+
       const failAndRollbackW02 = (resultObj, errMsg) => {
         if (widgetId === 'xiuzhen-chat-group') {
           if (isFlushPending && pendingFlushGuard) {
             restorePendingFlushGuard(errMsg || '汇总传讯入队失败，已恢复原待办队列');
           } else {
-            if (unclaimedOptimisticW02) {
-              const opt = unclaimedOptimisticW02;
-              unclaimedOptimisticW02 = null;
+            const opt = unclaimedOptimisticW02 || consumeSharedOptimisticMsg(bridgeScope);
+            unclaimedOptimisticW02 = null;
+            clearSharedOptimisticMsg(bridgeScope);
+            if (opt) {
               rollbackW02OptimisticMsg(opt);
               saveRejectedW02Draft(opt.text || rawRecord.text);
             } else if (rawRecord.text) {
               saveRejectedW02Draft(rawRecord.text);
             }
-            suppressNextSuccessCount += 1;
+            armCrossBridgeSuccessSuppression(bridgeScope, {
+              reason: 'pre-transport-reject',
+              messagePattern: W02_GENERIC_SEND_SUCCESS_RE,
+            });
             if (errMsg) safeNotify('warning', errMsg);
           }
         }
@@ -3816,8 +4566,11 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       // Collect non-sensitive messageRefs for W02 cold-restart text rebuild (U06)
       const messageRefs = [];
       if (widgetId === 'xiuzhen-chat-group') {
+        const sharedOpt = peekSharedOptimisticMsg(bridgeScope);
         if (isFlushPending && pendingFlushGuard?.messageRefs?.length) {
           messageRefs.push(...pendingFlushGuard.messageRefs);
+        } else if (sharedOpt?.msgId) {
+          messageRefs.push(sharedOpt.msgId);
         } else if (lastAddedW02MsgId) {
           messageRefs.push(lastAddedW02MsgId);
         }
@@ -3851,8 +4604,10 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
         ) {
           const rollbackSnap = lastPreOverflowState.state;
           lastPreOverflowState = null;
-          const draftTxt = unclaimedOptimisticW02?.text || rawRecord.text;
+          const sharedOpt = consumeSharedOptimisticMsg(bridgeScope);
+          const draftTxt = unclaimedOptimisticW02?.text || sharedOpt?.text || rawRecord.text;
           unclaimedOptimisticW02 = null;
+          clearSharedOptimisticMsg(bridgeScope);
           try {
             hostDeps.setWidgetState(widgetId, () => clonePlain(rollbackSnap));
             hostDeps.onWidgetStateChanged?.(widgetId);
@@ -3860,7 +4615,10 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
             console.warn('[MysticEye]', err);
           }
           if (draftTxt) saveRejectedW02Draft(draftTxt);
-          suppressNextSuccessCount += 1;
+          armCrossBridgeSuccessSuppression(bridgeScope, {
+            reason: 'queue-overflow',
+            messagePattern: W02_GENERIC_SEND_SUCCESS_RE,
+          });
           safeNotify('warning', enq.reason || '待办已满，请先处理已有操作');
           return {
             ok: false,
@@ -3919,6 +4677,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
           }
           lastPreOverflowState = null;
           unclaimedOptimisticW02 = null;
+          clearSharedOptimisticMsg(bridgeScope);
           lastAddedW02MsgId = '';
           actionLedger = enq.state;
           const queued = projectPendingRecord(enq.action);
@@ -3970,6 +4729,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
           }
           lastPreOverflowState = null;
           unclaimedOptimisticW02 = null;
+          clearSharedOptimisticMsg(bridgeScope);
           lastAddedW02MsgId = '';
           actionLedger = enq.state;
           const queued = projectPendingRecord(enq.action);
@@ -4075,6 +4835,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
         // Checkpoint durably confirmed! Commit memory, claim optimistic state & flush guard.
         lastPreOverflowState = null;
         unclaimedOptimisticW02 = null;
+        clearSharedOptimisticMsg(bridgeScope);
         pendingFlushGuard = null;
         lastAddedW02MsgId = '';
         actionLedger = candidateLedger;
@@ -4095,9 +4856,25 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
           ...clonePlain(queued),
           ...(reqIdForImm ? { requestId: reqIdForImm } : {}),
         };
+        const immHostPartition = getHostPartitionId(hostDeps, postAccess.stat, sessionId);
+        if (reqIdForImm) {
+          bindReplyCommitSlot({
+            requestId: reqIdForImm,
+            actionId,
+            widgetId,
+            chatId,
+            sessionId,
+            hostPartition: immHostPartition,
+            originFloor,
+            originSwipe,
+            store: hostDeps,
+            statData: postAccess.stat,
+          });
+        }
         try {
           const triggerRes = await hostDeps.triggerImmediateAction(widgetId, wireRecord);
           if (triggerRes && triggerRes.ok === false) {
+            if (reqIdForImm) releaseReplyCommitSlot(reqIdForImm);
             const errMsg = String(triggerRes.error || triggerRes.reason || '即时推演请求失败');
             if (reqIdForImm) {
               const failed = failAttempt(actionLedger, reqIdForImm, { reason: errMsg });
@@ -4114,7 +4891,10 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
                 notifyActionLedgerChanged('retryable', widgetId, chatId);
               }
             }
-            suppressNextSuccessCount += 1;
+            armCrossBridgeSuccessSuppression(bridgeScope, {
+              reason: 'transport-failed',
+              messagePattern: W02_GENERIC_SEND_SUCCESS_RE,
+            });
             if (!triggerRes.notified) {
               safeNotify('error', `即时推演失败：${errMsg}`);
             }
@@ -4126,8 +4906,46 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
               error: errMsg,
             };
           }
+          const activeSlot = reqIdForImm ? getReplyCommitSlot(reqIdForImm, widgetId) : null;
+          if (activeSlot && (activeSlot.captured || triggerRes?.parsed)) {
+            const commitOutcome = await waitForReplyCommitSlot(reqIdForImm, widgetId);
+            if (!commitOutcome.ok) {
+              if (!commitOutcome.handledNeedsReview) {
+                const nr = markNeedsReview(actionLedger, {
+                  actionId,
+                  requestId: reqIdForImm,
+                  reason: commitOutcome.reason || '已发出，回复未保存，请核对',
+                });
+                if (nr.ok) actionLedger = nr.state;
+                armCrossBridgeSuccessSuppression(bridgeScope, {
+                  reason: 'post-transport-unconfirmed',
+                  messagePattern: W02_GENERIC_SEND_SUCCESS_RE,
+                });
+                safeNotify('warning', '已发出，回复未保存，请核对');
+                notifyActionLedgerChanged('needs_review', widgetId, chatId);
+                try {
+                  hostDeps.onWidgetStateChanged?.(widgetId);
+                } catch (err) {
+                  console.warn('[MysticEye]', err);
+                }
+              }
+              return {
+                ok: false,
+                sentUnconfirmed: true,
+                needsReview: true,
+                queued,
+                immediate: true,
+                triggerRes,
+                commitOutcome,
+                error: commitOutcome.reason || '已发出，回复未保存，请核对',
+              };
+            }
+            return { ok: true, queued, immediate: true, triggerRes, commitOutcome };
+          }
+          if (reqIdForImm) releaseReplyCommitSlot(reqIdForImm);
           return { ok: true, queued, immediate: true, triggerRes };
         } catch (err) {
+          if (reqIdForImm) releaseReplyCommitSlot(reqIdForImm);
           const errMsg = err?.message || '未知异常';
           if (reqIdForImm) {
             const failed = failAttempt(actionLedger, reqIdForImm, { reason: errMsg });
@@ -4144,7 +4962,10 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
               notifyActionLedgerChanged('retryable', widgetId, chatId);
             }
           }
-          suppressNextSuccessCount += 1;
+          armCrossBridgeSuccessSuppression(bridgeScope, {
+            reason: 'transport-exception',
+            messagePattern: W02_GENERIC_SEND_SUCCESS_RE,
+          });
           safeNotify('error', `即时触发推演失败：${errMsg}`);
           return { ok: false, queued, immediate: true, error: errMsg };
         }
@@ -4295,6 +5116,7 @@ export function createHeadlessL2WidgetBridge(widget, hostDeps = {}) {
     discardDraft: () => ({ ok: false, readonly: true, reason: '无头提示词编译态仅支持只读访问' }),
     cancelAction: () => ({ ok: false, readonly: true, reason: '无头提示词编译态仅支持只读访问' }),
     retryAction: async () => ({ ok: false, readonly: true, reason: '无头提示词编译态仅支持只读访问' }),
+    resaveUnconfirmedResult: async () => ({ ok: false, readonly: true, reason: '无头提示词编译态仅支持只读访问' }),
     resolveActionReview: () => ({ ok: false, readonly: true, reason: '无头提示词编译态仅支持只读访问' }),
     clearPendingActions: () => {},
     enqueueAction: async () => ({ ok: false, readonly: true }),
@@ -4662,6 +5484,91 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
         (prevFingerprint !== undefined && prevFingerprint === payloadFingerprint))
     ) {
       skippedDuplicateIds.push(w.id);
+      continue;
+    }
+
+    const commitSlot = reqId && !picked.isV2 && !restrictedWidget(w.id) ? getReplyCommitSlot(reqId, w.id) : null;
+    if (commitSlot) {
+      const beforeRaw = typeof deps?.getWidgetState === 'function' ? deps.getWidgetState(w.id) : {};
+      const beforeObj = beforeRaw && typeof beforeRaw === 'object' && !Array.isArray(beforeRaw) ? beforeRaw : {};
+      let stagedState = clonePlain(beforeObj);
+      let stagedMutated = false;
+      const deferredNotifications = [];
+      let requestedClearIds = null;
+      const rawBridge = createL2WidgetBridge(w, deps);
+      const stagedBridge = {
+        ...rawBridge,
+        getWidgetState: () => clonePlain(stagedState),
+        setWidgetState: (patchOrFn) => {
+          const nextObj =
+            typeof patchOrFn === 'function'
+              ? patchOrFn(clonePlain(stagedState))
+              : { ...clonePlain(stagedState), ...(patchOrFn && typeof patchOrFn === 'object' ? patchOrFn : {}) };
+          if (nextObj && typeof nextObj === 'object' && !Array.isArray(nextObj)) {
+            stagedState = clonePlain(nextObj);
+            stagedMutated = true;
+          }
+          return clonePlain(stagedState);
+        },
+        clearPendingActions: (explicitIds = null) => {
+          requestedClearIds = Array.isArray(explicitIds) && explicitIds.length > 0 ? explicitIds : replyIds;
+        },
+        notify: (level, msg) => {
+          deferredNotifications.push({ level: String(level || 'info'), msg: String(msg || '') });
+        },
+      };
+      try {
+        const ingestMeta = isReprocess
+          ? { chatId, messageId, swipeId, ...meta, sourceBag: picked.sourceBag, isReprocess: true }
+          : { chatId, messageId, swipeId, ...meta, sourceBag: picked.sourceBag };
+        const ingestResult = w.sidecarSpec.onIngestSidecar(
+          clonePlain(effectivePayload),
+          ingestMeta,
+          stagedBridge
+        );
+        if (typeof ingestResult?.then === 'function') {
+          Promise.resolve(ingestResult).catch(() => {
+            warnOnce(`组件异步回填异常已隔离（${w.id}）`);
+          });
+          pendingAsyncIds.push(w.id);
+          continue;
+        }
+        if (ingestResult && typeof ingestResult === 'object' && ingestResult.ok === false) {
+          rejectedIds.push(w.id);
+          continue;
+        }
+        const shouldKeepPending = Boolean(
+          ingestResult && typeof ingestResult === 'object' && ingestResult.keepPending === true
+        );
+        const consumedIds = shouldKeepPending
+          ? []
+          : Array.isArray(ingestResult?.consumedActionIds) && ingestResult.consumedActionIds.length > 0
+            ? ingestResult.consumedActionIds
+            : Array.isArray(requestedClearIds) && requestedClearIds.length > 0
+              ? requestedClearIds
+              : replyIds;
+        if (stagedMutated || consumedIds.length > 0) {
+          const contentSpec = extractReplyContentSpec(beforeObj, stagedState);
+          const commitPromise = executeAtomicReplyCommit({
+            slot: commitSlot,
+            widget: w,
+            access,
+            stagedState,
+            contentSpec,
+            consumedIds,
+            deferredNotifications,
+            idemKey,
+            floorKey,
+            payloadFingerprint,
+            maxAttempts: 2,
+            isManualResave: false,
+          });
+          attachReplyCommitPromise(reqId, w.id, commitPromise);
+          dispatchedIds.push(w.id);
+        }
+      } catch (err) {
+        emitDirectHostNotify(deps, 'error', `组件「${w.title}」回填天机洞察异常：${err?.message || '未知错误'}`);
+      }
       continue;
     }
 

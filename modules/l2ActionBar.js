@@ -20,6 +20,7 @@ import { restrictedWidget } from './l2WidgetAccess.js';
 import { snapshotAccess } from './fortuneSession.js';
 import { sourceStat } from './fortuneView.js';
 import { getHostPartitionId } from './l2HostStoreCoordinator.js';
+import { hasResavableUnconfirmedResult } from './l2ReplyCommitCoordinator.js';
 
 const STATUS_LABELS = Object.freeze({
   [ACTION_STATUSES.DRAFT]: '草稿',
@@ -60,6 +61,7 @@ export function collectVisibleActionItems(statData, { side = 'user', targetCharN
   const ledger = getActionLedgerSnapshot();
   const visible = [];
 
+  const hostPartition = getHostPartitionId(null, statData, sessionId);
   for (const [qk, ids] of Object.entries(ledger.queues || {})) {
     const [qChat, qWid] = JSON.parse(qk);
     if (qChat !== chatId) continue;
@@ -107,11 +109,19 @@ export function collectVisibleActionItems(statData, { side = 'user', targetCharN
         summary: String(action.record?.text || action.record?.summary || action.kind || action.feature || '待办操作'),
         cost: String(action.record?.cost || ''),
         lastError: String(action.lastError || ''),
+        canResaveResult:
+          action.status === ACTION_STATUSES.NEEDS_REVIEW &&
+          hasResavableUnconfirmedResult(action.actionId, {
+            widgetId: qWid,
+            chatId,
+            hostPartition,
+            sessionId,
+            swipeId: dispatch.access?.context?.swipe ?? '0',
+          }),
       });
     }
   }
 
-  const hostPartition = getHostPartitionId(null, statData, sessionId);
   for (const draft of Object.values(ledger.drafts || {})) {
     if (!draft || draft.chatId !== chatId) continue;
     if (hostPartition && draft.scopeKey && draft.scopeKey !== hostPartition) continue;
@@ -237,6 +247,18 @@ export function renderL2ActionBar(doc, items = [], handlers = {}) {
       reviewBox.appendChild(el(doc, 'div', 'nyp-l2-review-note', evidenceText));
 
       const choices = el(doc, 'div', 'nyp-l2-review-choices');
+      if (item.canResaveResult === true) {
+        const btnResave = el(doc, 'button', 'nyp-l2-action-btn is-primary', '重存原结果');
+        btnResave.type = 'button';
+        btnResave.dataset.op = 'review-resave';
+        btnResave.addEventListener('click', () =>
+          handlers.onReview?.(item, {
+            resolution: 'resave_result',
+            summary: '幂等重存未确认原结果',
+          })
+        );
+        choices.appendChild(btnResave);
+      }
       const btnConfirmSettled = el(doc, 'button', 'nyp-l2-action-btn is-primary', '确认已到账');
       btnConfirmSettled.type = 'button';
       btnConfirmSettled.dataset.op = 'review-confirm';

@@ -18,7 +18,13 @@ import {
   registerL2Widget,
 } from '../modules/l2WidgetRegistry.js';
 import { clearWidgetRollbackFrozen, recordFloorMutation } from '../modules/l2FloorRollback.js';
-import { getHostByStatData, isHostDestroyedForStore } from '../modules/l2HostStoreCoordinator.js';
+import {
+  getHostByStatData,
+  isHostDestroyedForStore,
+  runWithoutDebouncedSave,
+  suppressDebouncedMetadataSaveForCurrentTick,
+} from '../modules/l2HostStoreCoordinator.js';
+import { hasResavableUnconfirmedResult } from '../modules/l2ReplyCommitCoordinator.js';
 
 const route211 = FORTUNE_ROUTES[211];
 const WID = W02.id;
@@ -473,12 +479,428 @@ test('V3-Reg-10: hudRenderer 风格箭头包装桥仍强确认存盘、拦截冻
     assert.equal((await h2.bridge.enqueueAction({ kind: 'chat.send', text: '宿主2不受影响' })).ok, true);
 
     // 4) Pure sessionId destruction check
-    const oldSessionId = Object.values(getActionLedgerSnapshot().actionsById || {}).length ? h1.host.getSnapshot().statData : null;
-    assert.ok(oldSessionId);
+    const oldStat = h1.host.getSnapshot().statData;
+    const oldHostRec = getHostByStatData(oldStat);
+    assert.ok(oldStat && oldHostRec?.hostId);
+    const oldSessionId = oldHostRec.lastSessionId || oldHostRec.sessionId || '';
     h1.host.destroy();
-    assert.equal(isHostDestroyedForStore(null, oldSessionId), true);
+    assert.equal(isHostDestroyedForStore(null, oldStat), true);
+    if (oldSessionId) {
+      assert.equal(isHostDestroyedForStore(null, null, oldSessionId), true);
+    }
   } finally {
     h2.dispose();
     h1.dispose();
+  }
+});
+
+test('V3-Reg-11: 跨桥接实例拒发拦截假成功、撤回未发送气泡保留草稿，且下次正常保存不吞成功、无气泡残留', async () => {
+  const h = makeHost({ chatId: 'cross-bridge-reject' });
+  try {
+    const notices = [];
+    const makeBridge = () =>
+      createL2WidgetBridge(h.widget, {
+        ...h.deps,
+        getWidgetState: (wid) => h.host.getL2WidgetState(wid),
+        setWidgetState: (wid, patch) => h.host.setL2WidgetState(wid, patch),
+        triggerImmediateAction: h.host.triggerImmediateL2Action,
+        notify: (level, msg) => notices.push({ level, msg: String(msg || '') }),
+      });
+
+    // Bridge 1 writes optimistic W02 bubble & pending refund (simulating appendMessage + recordPendingRefund)
+    const b1 = makeBridge();
+    b1.setWidgetState((prev) => ({
+      ...prev,
+      messages: [...(prev.messages || []), { id: 'msg_opt_1', type: 'text', text: '绝不能残留的气泡', isSelf: true }],
+      pendingRefunds: [{ messageIdsAdded: ['msg_opt_1'] }],
+      inboxLogs: [{ id: 'log_1', text: '你在群内传讯：「绝不能残留的气泡」' }],
+      awaitingReply: true,
+    }));
+
+    // Simulate HUD swapping bridge before enqueueAction & before W02's unconditional success toast
+    const b2 = makeBridge();
+    h.ctx.saveMetadata = async () => false; // Pre-transport save 503
+    const rej = await b2.enqueueAction({ kind: 'chat', text: '甲在诸天聊天群发言：「绝不能残留的气泡」' }, { immediate: true });
+    assert.equal(Boolean(rej?.ok), false);
+
+    // Bridge 2 fires W02's unconditional success toast — MUST be suppressed cross-bridge!
+    b2.notify('success', '已即时发往诸天聊天群');
+    assert.equal(notices.some((n) => n.level === 'success'), false);
+
+    // Optimistic bubble, refund, and inboxLog MUST be completely rolled back, while draft is preserved
+    const stAfterReject = h.host.getL2WidgetState(WID);
+    assert.equal((stAfterReject.messages || []).some((m) => m.id === 'msg_opt_1'), false);
+    assert.equal((stAfterReject.pendingRefunds || []).length, 0);
+    assert.equal((stAfterReject.inboxLogs || []).length, 0);
+    assert.equal(Boolean(stAfterReject.awaitingReply), false);
+    const drafts = Object.values(getActionLedgerSnapshot().drafts || {}).filter((d) => d.widgetId === WID);
+    assert.equal(drafts.some((d) => d.input?.text === '绝不能残留的气泡'), true);
+
+    // Next normal save recovers (200) -> MUST NOT swallow normal success and MUST NOT persist old rejected bubble!
+    notices.length = 0;
+    h.ctx.saveMetadata = async () => true;
+    h.win.TavernHelper = {
+      async generateRaw() {
+        return '<MysticEyeData>{"l2Widgets":{"xiuzhen-chat-group":{"replies":[{"sender":"乙","text":"恢复后正常回复","ts":100}]}}}</MysticEyeData>';
+      },
+    };
+    const b3 = makeBridge();
+    b3.setWidgetState((prev) => ({
+      ...prev,
+      messages: [...(prev.messages || []), { id: 'msg_ok_2', type: 'text', text: '恢复后的正常传讯', isSelf: true }],
+      awaitingReply: true,
+    }));
+    const okRes = await b3.enqueueAction({ kind: 'chat', text: '甲在诸天聊天群发言：「恢复后的正常传讯」' }, { immediate: true });
+    assert.equal(okRes.ok, true);
+    b3.notify('success', '已即时发往诸天聊天群');
+    assert.equal(notices.filter((n) => n.level === 'success').length >= 1, true);
+    const stFinal = h.host.getL2WidgetState(WID);
+    assert.equal((stFinal.messages || []).some((m) => m.text === '绝不能残留的气泡'), false);
+    assert.equal((stFinal.messages || []).some((m) => m.text === '恢复后的正常传讯'), true);
+    assert.equal((stFinal.messages || []).some((m) => m.text === '恢复后正常回复'), true);
+  } finally {
+    h.dispose();
+  }
+});
+
+test('V3-Reg-12: 传输后保存失败统一转 needs_review（禁转 retryable）+ 同会话手动幂等重存零二次生成', async () => {
+  const h = makeHost({ chatId: 'post-save-fail-resave' });
+  try {
+    const notices = [];
+    let genCalls = 0;
+    let allowPostSave = false;
+    h.ctx.saveMetadata = async () => {
+      // Allow pre-transport checkpoint save; fail post-transport reply saves until flipped!
+      return genCalls === 0 ? true : allowPostSave;
+    };
+    h.win.TavernHelper = {
+      async generateRaw() {
+        genCalls += 1;
+        return '<MysticEyeData>{"l2Widgets":{"xiuzhen-chat-group":{"replies":[{"sender":"乙","text":"待重存的原回包","ts":200}]}}}</MysticEyeData>';
+      },
+    };
+    const b = createL2WidgetBridge(h.widget, {
+      ...h.deps,
+      getWidgetState: (wid) => h.host.getL2WidgetState(wid),
+      setWidgetState: (wid, patch) => h.host.setL2WidgetState(wid, patch),
+      triggerImmediateAction: h.host.triggerImmediateL2Action,
+      notify: (level, msg) => notices.push({ level, msg: String(msg || '') }),
+    });
+
+    b.setWidgetState((prev) => ({
+      ...prev,
+      messages: [{ id: 'msg_send_1', type: 'text', text: '主发消息', isSelf: true }],
+      awaitingReply: true,
+    }));
+    const res = await b.enqueueAction({ kind: 'chat', text: '甲在诸天聊天群发言：「主发消息」' }, { immediate: true });
+    b.notify('success', '已即时发往诸天聊天群'); // Must be suppressed!
+
+    assert.equal(res.ok, false);
+    assert.equal(res.needsReview, true);
+    assert.equal(genCalls, 1);
+    assert.equal(notices.some((n) => n.level === 'success'), false);
+    assert.equal(notices.some((n) => n.level === 'warning' && n.msg.includes('已发出，回复未保存，请核对')), true);
+
+    const aid = res.queued.actionId;
+    const act = getActionLedgerSnapshot().actionsById[aid];
+    assert.equal(act.status, 'needs_review');
+
+    // Retry MUST be rejected (no regeneration!)
+    const retryDenied = await b.retryAction(aid, { invokeTransport: true });
+    assert.equal(retryDenied.ok, false);
+    assert.equal(genCalls, 1);
+
+    // In-session action bar shows canResaveResult === true
+    const itemsBefore = collectVisibleActionItems(h.host.getSnapshot().statData, {
+      side: 'user',
+      widgetId: WID,
+      hostAdapter: h.host,
+    });
+    assert.equal(itemsBefore.some((it) => it.actionId === aid && it.status === 'needs_review' && it.canResaveResult === true), true);
+
+    // Recover save -> manual idempotent resave succeeds with ZERO extra generation!
+    allowPostSave = true;
+    const resaveRes = await b.resolveActionReview(aid, { resolution: 'resave_result' });
+    assert.equal(resaveRes.ok, true);
+    assert.equal(genCalls, 1);
+    const stAfterResave = h.host.getL2WidgetState(WID);
+    assert.equal((stAfterResave.messages || []).some((m) => m.text === '待重存的原回包'), true);
+    assert.equal(Boolean(stAfterResave.awaitingReply), false);
+    assert.equal(b.getPendingActions().length, 0);
+  } finally {
+    h.dispose();
+  }
+});
+
+test('V3-Reg-13: 刷新重开后无内存原回包仅可核对（不可重存/不可重生成），且 W02 awaitingReply 与动作栏一致解除等待', async () => {
+  const persistedBucket = {
+    version: 1,
+    messages: [{ id: 'msg_cold_1', type: 'text', text: '刷新前发出的消息', isSelf: true }],
+    awaitingReply: true,
+    awaitingSince: Date.now() - 5000,
+    v2: {
+      version: 2,
+      rev: 1,
+      lastOpId: 'enqueue-imm::xiuzhen-chat-group::1::1',
+      actionLedger: {
+        version: 2,
+        chatId: 'cold-reopen-chat',
+        widgetId: WID,
+        active: [
+          {
+            actionId: 'act_cold_1',
+            widgetId: WID,
+            chatId: 'cold-reopen-chat',
+            messageId: '1',
+            swipeId: '0',
+            side: 'user',
+            targetRef: '',
+            feature: '',
+            sourceIds: [route211.id],
+            kind: 'chat',
+            status: 'sending',
+            revision: 1,
+            attemptCount: 1,
+            hasExternalAttempt: true,
+            allowedChannel: 'immediate',
+            externalWriteRisk: false,
+            lastError: '',
+          },
+        ],
+        receipts: [],
+      },
+    },
+  };
+  const h = makeHost({ chatId: 'cold-reopen-chat', state: persistedBucket });
+  try {
+    let genCalls = 0;
+    h.win.TavernHelper = {
+      async generateRaw() {
+        genCalls += 1;
+        return '<MysticEyeData>{"l2Widgets":{}}</MysticEyeData>';
+      },
+    };
+    const b = createL2WidgetBridge(h.widget, {
+      ...h.deps,
+      getWidgetState: (wid) => h.host.getL2WidgetState(wid),
+      setWidgetState: (wid, patch) => h.host.setL2WidgetState(wid, patch),
+      triggerImmediateAction: h.host.triggerImmediateL2Action,
+    });
+
+    // Hydrated ledger transitions sending -> needs_review, NEVER queued
+    const act = getActionLedgerSnapshot().actionsById.act_cold_1;
+    assert.equal(act.status, 'needs_review');
+
+    // W02 bridge projection clears stale awaitingReply so panel and action bar are consistent!
+    assert.equal(b.getWidgetState().awaitingReply, false);
+
+    // ActionBar shows needs_review with canResaveResult === false
+    const items = collectVisibleActionItems(h.host.getSnapshot().statData, {
+      side: 'user',
+      widgetId: WID,
+      hostAdapter: h.host,
+    });
+    assert.equal(items.some((it) => it.actionId === 'act_cold_1' && it.status === 'needs_review' && it.canResaveResult === false), true);
+
+    // Manual resave without trusted in-session cache MUST be rejected with reviewOnly: true, zero generation
+    const resaveDenied = await b.resaveUnconfirmedResult('act_cold_1');
+    assert.equal(resaveDenied.ok, false);
+    assert.equal(resaveDenied.reviewOnly, true);
+    assert.equal(genCalls, 0);
+
+    // Retry MUST also be rejected with zero generation
+    const retryDenied = await b.retryAction('act_cold_1', { invokeTransport: true });
+    assert.equal(retryDenied.ok, false);
+    assert.equal(genCalls, 0);
+  } finally {
+    h.dispose();
+  }
+});
+
+test('V3-Reg-14: Extra API 通道后置保存失败同样转待核对，且切聊天/旧请求迟到拒绝跨聊天写入', async () => {
+  const h = makeHost({ chatId: 'extra-and-switch-chat' });
+  try {
+    let fetchCalls = 0;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/mock-extra') && String(url).includes('/chat/completions')) {
+        fetchCalls += 1;
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              choices: [
+                {
+                  message: {
+                    role: 'assistant',
+                    content:
+                      '<MysticEyeData>{"l2Widgets":{"xiuzhen-chat-group":{"replies":[{"sender":"丙","text":"独立通道待核对回包","ts":300}]}}}</MysticEyeData>',
+                  },
+                },
+              ],
+            };
+          },
+          async text() {
+            return '';
+          },
+        };
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    };
+    try {
+      const cfg = h.host.getSettings();
+      cfg.extraApi = {
+        ...cfg.extraApi,
+        enabled: true,
+        provider: 'openai',
+        baseUrl: 'http://127.0.0.1:9999/mock-extra',
+        model: 'fixture-only',
+        apiKey: '',
+      };
+
+      const notices = [];
+      let allowSave = true;
+      h.ctx.saveMetadata = async () => {
+        if (fetchCalls > 0) return allowSave;
+        return true;
+      };
+      const b = createL2WidgetBridge(h.widget, {
+        ...h.deps,
+        getOutputMode: () => 'extra-api',
+        getWidgetState: (wid) => h.host.getL2WidgetState(wid),
+        setWidgetState: (wid, patch) => h.host.setL2WidgetState(wid, patch),
+        triggerImmediateAction: h.host.triggerImmediateL2Action,
+        notify: (level, msg) => notices.push({ level, msg: String(msg || '') }),
+      });
+
+      // 1) Extra API post-transport save failure -> needs_review, no false success
+      allowSave = false;
+      const res = await b.enqueueAction({ kind: 'chat', text: '独立通道发送测试' }, { immediate: true });
+      b.notify('success', '已即时发往诸天聊天群');
+      assert.equal(res.ok, false);
+      assert.equal(res.needsReview, true);
+      assert.equal(fetchCalls, 1);
+      assert.equal(notices.some((n) => n.level === 'success'), false);
+      assert.equal(notices.some((n) => n.level === 'warning' && n.msg.includes('已发出，回复未保存，请核对')), true);
+
+      // 2) Switch chat before manual resave -> MUST refuse cross-chat write!
+      allowSave = true;
+      h.ctx.chatId = 'other-chat-id';
+      const crossResave = await b.resaveUnconfirmedResult(res.queued.actionId);
+      assert.equal(crossResave.ok, false);
+      assert.equal((h.host.getL2WidgetState(WID)?.messages || []).some((m) => m.text === '独立通道待核对回包'), false);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  } finally {
+    h.dispose();
+  }
+});
+
+test('V3-Reg-15: singleton getContext restores saveMetadataDebounced, concurrent resave coalesces once & ActionBar checks swipeId', async () => {
+  // Part A: P2-1 singleton SillyTavern.getContext() restoration
+  const origST = globalThis.SillyTavern;
+  let debouncedCount = 0;
+  const singletonCtx = {
+    chatId: 'singleton-chat',
+    chatMetadata: {},
+    saveMetadataDebounced() {
+      debouncedCount += 1;
+    },
+  };
+  globalThis.SillyTavern = { getContext: () => singletonCtx };
+  try {
+    suppressDebouncedMetadataSaveForCurrentTick();
+    globalThis.SillyTavern.getContext().saveMetadataDebounced();
+    assert.equal(debouncedCount, 0, 'should suppress during current tick');
+    await Promise.resolve();
+    globalThis.SillyTavern.getContext().saveMetadataDebounced();
+    assert.equal(debouncedCount, 1, 'must restore saveMetadataDebounced on singleton ctx after microtask');
+
+    runWithoutDebouncedSave(() => {
+      globalThis.SillyTavern.getContext().saveMetadataDebounced();
+    });
+    assert.equal(debouncedCount, 1, 'should suppress inside runWithoutDebouncedSave');
+    globalThis.SillyTavern.getContext().saveMetadataDebounced();
+    assert.equal(debouncedCount, 2, 'must restore saveMetadataDebounced on singleton ctx after runWithoutDebouncedSave');
+  } finally {
+    if (origST === undefined) delete globalThis.SillyTavern;
+    else globalThis.SillyTavern = origST;
+  }
+
+  // Part B: P2-3 concurrent resave coalescing + P3-2 swipeId visibility
+  let genCalls = 0;
+  let resaveSaveCalls = 0;
+  let allowPostSave = false;
+  let inResavePhase = false;
+  const h = makeHost({
+    chatId: 'v3-reg-15-resave',
+    onGenerateRaw: async () => {
+      genCalls += 1;
+      return '<MysticEyeData>{"l2Widgets":{"xiuzhen-chat-group":{"replies":[{"sender":"剑尊","text":"并发重存幂等回包","ts":300}]}}}</MysticEyeData>';
+    },
+  });
+  try {
+    const notices = [];
+    h.ctx.saveMetadata = async () => {
+      if (inResavePhase) {
+        resaveSaveCalls += 1;
+        await new Promise((r) => setTimeout(r, 25));
+        return true;
+      }
+      if (genCalls > 0 && !allowPostSave) return false;
+      return true;
+    };
+    const b = createL2WidgetBridge(h.widget, {
+      ...h.deps,
+      getWidgetState: (wid) => h.host.getL2WidgetState(wid),
+      setWidgetState: (wid, patch) => h.host.setL2WidgetState(wid, patch),
+      triggerImmediateAction: h.host.triggerImmediateL2Action,
+      notify: (level, msg) => notices.push({ level, msg: String(msg || '') }),
+    });
+
+    const first = await b.enqueueAction({ kind: 'chat', text: '测试并发重存' }, { immediate: true });
+    assert.equal(first.ok, false);
+    assert.equal(first.needsReview, true);
+    const aid = first.queued.actionId;
+
+    // P3-2: swipeId check on ActionBar & coordinator
+    const sameSwipeItems = collectVisibleActionItems(h.host.getSnapshot().statData, {
+      side: 'user',
+      widgetId: WID,
+      hostAdapter: h.host,
+    });
+    assert.equal(sameSwipeItems.length, 1);
+    assert.equal(sameSwipeItems[0].canResaveResult, true);
+    assert.equal(
+      hasResavableUnconfirmedResult(aid, { widgetId: WID, chatId: 'v3-reg-15-resave', swipeId: '0' }),
+      true
+    );
+    assert.equal(
+      hasResavableUnconfirmedResult(aid, { widgetId: WID, chatId: 'v3-reg-15-resave', swipeId: '1' }),
+      false,
+      'mismatched swipeId must reject resave visibility'
+    );
+
+    // P2-3: concurrent double-click resave
+    allowPostSave = true;
+    inResavePhase = true;
+    notices.length = 0;
+    const [r1, r2] = await Promise.all([
+      b.resaveUnconfirmedResult(aid),
+      b.resaveUnconfirmedResult(aid),
+    ]);
+    assert.equal(r1.ok, true);
+    assert.equal(r2.ok, true);
+    assert.equal(resaveSaveCalls, 1, 'concurrent double-click must coalesce into a single saveMetadata call');
+    assert.equal(genCalls, 1, 'must never regenerate model output');
+    assert.equal(
+      notices.some((n) => n.level === 'warning' && n.msg.includes('不处于待核对')),
+      false,
+      'must not emit misleading warning toast on concurrent double-click'
+    );
+  } finally {
+    h.dispose();
   }
 });

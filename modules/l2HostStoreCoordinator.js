@@ -326,51 +326,347 @@ function installTempSaveHooks(ctx) {
   };
 }
 
+let activeTickDebounceSuppressor = null;
+
 /**
- * Independent server-side readback for real SillyTavern HTTP sessions where
- * `saveMetadata()` resolves `undefined` on both HTTP 200 and HTTP 503.
- * Never executes in offline Node harnesses (where `location.origin` / `getRequestHeaders` / `characters` are absent).
+ * Cancels any active current-tick debounced-save suppressor and restores `SillyTavern.getContext`.
  */
-async function verifyRealStDiskPersistence(hostRecord, fallbackCtx, widgetId, opId) {
-  const cleanWid = cleanStr(widgetId);
-  const cleanOp = cleanStr(opId);
-  if (!cleanWid || !cleanOp) return false;
+function restoreTickDebouncedSaveSuppressor() {
+  if (!activeTickDebounceSuppressor) return;
+  const fn = activeTickDebounceSuppressor;
+  activeTickDebounceSuppressor = null;
+  fn();
+}
+
+function restorePatchedDescriptors(patchedMap, propName) {
+  for (const [obj, origDesc] of patchedMap.entries()) {
+    try {
+      if (origDesc) Object.defineProperty(obj, propName, origDesc);
+      else delete obj[propName];
+    } catch (err) {
+      console.warn(`[MysticEye] restore ${propName} on wrapper failed:`, err);
+    }
+  }
+  patchedMap.clear();
+}
+
+/**
+ * Suppresses `ctx.saveMetadataDebounced()` on fresh `SillyTavern.getContext()` wrappers for the
+ * current synchronous tick only (auto-restored on the next microtask or when `runWithHostSaveCapture`
+ * begins). Prevents `writeCachedExtraSidecar` from planting a 1000ms delayed `saveMetadataDebounced`
+ * timer right before an authoritative atomic reply commit (ST's `saveChat` does not cancel
+ * `saveMetadataTimeout`, so a delayed timer can otherwise overwrite a committed reply after a lost ack).
+ */
+export function suppressDebouncedMetadataSaveForCurrentTick() {
+  const stObj = typeof globalThis !== 'undefined' ? globalThis.SillyTavern : null;
+  if (!stObj || typeof stObj !== 'object' || typeof stObj.getContext !== 'function') return;
+  if (activeTickDebounceSuppressor) return;
+  const desc = Object.getOwnPropertyDescriptor(stObj, 'getContext');
+  if (desc && desc.writable === false && desc.configurable === false) return;
+  const origGetContext = stObj.getContext;
+  const patchedDebounced = new Map();
+  let restored = false;
+
+  const restore = () => {
+    if (restored) return;
+    restored = true;
+    if (activeTickDebounceSuppressor === restore) activeTickDebounceSuppressor = null;
+    try {
+      if (desc) Object.defineProperty(stObj, 'getContext', desc);
+      else stObj.getContext = origGetContext;
+    } catch (err) {
+      console.warn('[MysticEye] restore tick SillyTavern.getContext failed:', err);
+    }
+    restorePatchedDescriptors(patchedDebounced, 'saveMetadataDebounced');
+  };
+
+  const wrappedGetContext = function (...args) {
+    const fresh = origGetContext.apply(this, args);
+    if (fresh && typeof fresh === 'object' && typeof fresh.saveMetadataDebounced === 'function') {
+      if (!patchedDebounced.has(fresh)) {
+        patchedDebounced.set(fresh, Object.getOwnPropertyDescriptor(fresh, 'saveMetadataDebounced'));
+      }
+      try {
+        fresh.saveMetadataDebounced = () => {};
+      } catch (err) {
+        patchedDebounced.delete(fresh);
+        console.warn('[MysticEye] suppressDebouncedMetadataSaveForCurrentTick wrapper patch failed:', err);
+      }
+    }
+    return fresh;
+  };
+
+  try {
+    if (desc && !desc.writable && desc.configurable) {
+      Object.defineProperty(stObj, 'getContext', { ...desc, value: wrappedGetContext });
+    } else {
+      stObj.getContext = wrappedGetContext;
+    }
+    activeTickDebounceSuppressor = restore;
+    queueMicrotask(restore);
+  } catch (err) {
+    restorePatchedDescriptors(patchedDebounced, 'saveMetadataDebounced');
+    console.warn('[MysticEye] suppressDebouncedMetadataSaveForCurrentTick hook install failed:', err);
+  }
+}
+
+/**
+ * Executes a synchronous memory-mirror write while suppressing any host `saveMetadataDebounced()`
+ * timer (used when adopting an already-committed server disk bucket back into local memory).
+ */
+export function runWithoutDebouncedSave(writeFn) {
+  restoreTickDebouncedSaveSuppressor();
+  const stObj = typeof globalThis !== 'undefined' ? globalThis.SillyTavern : null;
+  if (!stObj || typeof stObj !== 'object' || typeof stObj.getContext !== 'function') {
+    return writeFn();
+  }
+  const desc = Object.getOwnPropertyDescriptor(stObj, 'getContext');
+  if (desc && desc.writable === false && desc.configurable === false) {
+    return writeFn();
+  }
+  const origGetContext = stObj.getContext;
+  const patchedDebounced = new Map();
+  const wrappedGetContext = function (...args) {
+    const fresh = origGetContext.apply(this, args);
+    if (fresh && typeof fresh === 'object' && typeof fresh.saveMetadataDebounced === 'function') {
+      if (!patchedDebounced.has(fresh)) {
+        patchedDebounced.set(fresh, Object.getOwnPropertyDescriptor(fresh, 'saveMetadataDebounced'));
+      }
+      try {
+        fresh.saveMetadataDebounced = () => {};
+      } catch (err) {
+        patchedDebounced.delete(fresh);
+        console.warn('[MysticEye] runWithoutDebouncedSave wrapper patch failed:', err);
+      }
+    }
+    return fresh;
+  };
+  try {
+    if (desc && !desc.writable && desc.configurable) {
+      Object.defineProperty(stObj, 'getContext', { ...desc, value: wrappedGetContext });
+    } else {
+      stObj.getContext = wrappedGetContext;
+    }
+    return writeFn();
+  } finally {
+    try {
+      if (desc) Object.defineProperty(stObj, 'getContext', desc);
+      else stObj.getContext = origGetContext;
+    } catch (err) {
+      console.warn('[MysticEye] restore runWithoutDebouncedSave failed:', err);
+    }
+    restorePatchedDescriptors(patchedDebounced, 'saveMetadataDebounced');
+  }
+}
+
+/**
+ * In real SillyTavern 1.19+, `SillyTavern.getContext()` returns a fresh wrapper object per call.
+ * Wrapping `SillyTavern.getContext` strictly for the synchronous duration of `writeFn()` ensures
+ * `setL2WidgetState`'s call to `saveMetadataDebounced()` is redirected to a single immediate
+ * `saveMetadata()` without ever planting a 500ms delayed timer that could later overwrite disk
+ * with rolled-back memory after a lost-ack failure.
+ */
+function installTempGlobalStContextHook(captured, expectedCtx) {
+  const stObj = typeof globalThis !== 'undefined' ? globalThis.SillyTavern : null;
+  if (!stObj || typeof stObj !== 'object' || typeof stObj.getContext !== 'function') return null;
+  const desc = Object.getOwnPropertyDescriptor(stObj, 'getContext');
+  if (desc && desc.writable === false && desc.configurable === false) return null;
+  const origGetContext = stObj.getContext;
+  const expectedMeta = expectedCtx && typeof expectedCtx === 'object' ? expectedCtx.chatMetadata : null;
+  const patchedDebounced = new Map();
+  const patchedSave = new Map();
+
+  const hookedGetContext = function (...args) {
+    const fresh = origGetContext.apply(this, args);
+    if (!fresh || typeof fresh !== 'object' || fresh === expectedCtx) return fresh;
+    if (expectedMeta && fresh.chatMetadata && fresh.chatMetadata !== expectedMeta) return fresh;
+    const origSave = typeof fresh.saveMetadata === 'function' ? fresh.saveMetadata : null;
+    const origDebounced = typeof fresh.saveMetadataDebounced === 'function' ? fresh.saveMetadataDebounced : null;
+    if (!origSave && !origDebounced) return fresh;
+
+    const runFreshPreferred = () => {
+      if (captured.invoked) return captured.saveResult;
+      captured.invoked = true;
+      if (origSave) {
+        captured.saveKind = 'saveMetadata';
+        try {
+          const ret = origSave.call(fresh);
+          if (ret && typeof ret.then === 'function') {
+            ret.catch(() => {});
+          }
+          captured.saveResult = ret;
+          return ret;
+        } catch (err) {
+          captured.syncError = err;
+          throw err;
+        }
+      }
+      captured.saveKind = 'debounced';
+      try {
+        const ret = origDebounced.call(fresh);
+        captured.saveResult = ret;
+        return ret;
+      } catch (err) {
+        captured.syncError = err;
+        throw err;
+      }
+    };
+
+    try {
+      if (origDebounced) {
+        if (!patchedDebounced.has(fresh)) {
+          patchedDebounced.set(fresh, Object.getOwnPropertyDescriptor(fresh, 'saveMetadataDebounced'));
+        }
+        fresh.saveMetadataDebounced = runFreshPreferred;
+      }
+      if (origSave) {
+        if (!patchedSave.has(fresh)) {
+          patchedSave.set(fresh, Object.getOwnPropertyDescriptor(fresh, 'saveMetadata'));
+        }
+        fresh.saveMetadata = runFreshPreferred;
+      }
+    } catch (err) {
+      console.warn('[MysticEye] installTempGlobalStContextHook wrapper patch failed:', err);
+    }
+    return fresh;
+  };
+
+  try {
+    if (desc && !desc.writable && desc.configurable) {
+      Object.defineProperty(stObj, 'getContext', { ...desc, value: hookedGetContext });
+    } else {
+      stObj.getContext = hookedGetContext;
+    }
+  } catch (err) {
+    console.warn('[MysticEye] installTempGlobalStContextHook install failed:', err);
+    return null;
+  }
+
+  return {
+    restore() {
+      try {
+        if (desc) Object.defineProperty(stObj, 'getContext', desc);
+        else stObj.getContext = origGetContext;
+      } catch (err) {
+        console.warn('[MysticEye] restore SillyTavern.getContext failed:', err);
+      }
+      restorePatchedDescriptors(patchedDebounced, 'saveMetadataDebounced');
+      restorePatchedDescriptors(patchedSave, 'saveMetadata');
+    },
+  };
+}
+
+/**
+ * Resolves the real SillyTavern HTTP readback endpoint for the active chat (single or group).
+ * Returns null in offline Node harnesses where `location.origin` / `getRequestHeaders` / `characters` are absent.
+ */
+function resolveRealStDiskReadRequest(hostRecord, fallbackCtx) {
   const liveCtx = hostRecord?.getStContext?.() || fallbackCtx;
-  if (!liveCtx || typeof liveCtx.getRequestHeaders !== 'function') return false;
-  if (typeof globalThis.fetch !== 'function') return false;
+  if (!liveCtx || typeof liveCtx.getRequestHeaders !== 'function') return null;
+  if (typeof globalThis.fetch !== 'function') return null;
   const locOrigin = typeof globalThis.location?.origin === 'string' ? globalThis.location.origin : '';
-  if (!/^https?:\/\//i.test(locOrigin)) return false;
+  if (!/^https?:\/\//i.test(locOrigin)) return null;
 
   const groupId = cleanStr(liveCtx.groupId);
   const char = Array.isArray(liveCtx.characters) ? liveCtx.characters[liveCtx.characterId] : null;
-  let endpoint = '';
-  let bodyPayload = null;
   if (groupId && cleanStr(liveCtx.chatId)) {
-    endpoint = '/api/chats/group/get';
-    bodyPayload = { id: groupId, chat_id: cleanStr(liveCtx.chatId) };
-  } else if (char?.name && char?.chat) {
-    endpoint = '/api/chats/get';
-    bodyPayload = {
-      ch_name: char.name,
-      file_name: char.chat,
-      avatar_url: char.avatar,
+    return {
+      liveCtx,
+      endpoint: '/api/chats/group/get',
+      bodyPayload: { id: groupId, chat_id: cleanStr(liveCtx.chatId) },
+      chatId: cleanStr(liveCtx.chatId),
     };
-  } else {
-    return false;
   }
+  if (char?.name && char?.chat) {
+    return {
+      liveCtx,
+      endpoint: '/api/chats/get',
+      bodyPayload: {
+        ch_name: char.name,
+        file_name: char.chat,
+        avatar_url: char.avatar,
+      },
+      chatId: cleanStr(liveCtx.chatId || char.chat),
+    };
+  }
+  return null;
+}
 
+/**
+ * Performs an independent same-origin read of the current chat's widget bucket from ST server disk.
+ * Used both for post-save verification and pre-resave idempotency checks (so a lost HTTP ack
+ * never causes duplicate application on manual resave).
+ */
+export async function readRealStWidgetBucketFromDisk(
+  hostStore,
+  { widgetId = '', statData = null, sessionId = '' } = {}
+) {
+  const cleanWid = cleanStr(widgetId);
+  if (!cleanWid) return { supported: false, ok: false, bucket: null, meta: null };
+  restoreTickDebouncedSaveSuppressor();
+  const { hostRecord, ctx } = getHostContextForStore(hostStore, statData, sessionId);
+  const req = resolveRealStDiskReadRequest(hostRecord, ctx);
+  if (!req) return { supported: false, ok: false, bucket: null, meta: null };
   try {
-    const resp = await globalThis.fetch(endpoint, {
+    const resp = await globalThis.fetch(req.endpoint, {
       method: 'POST',
       cache: 'no-store',
-      headers: liveCtx.getRequestHeaders(),
-      body: JSON.stringify(bodyPayload),
+      headers: req.liveCtx.getRequestHeaders(),
+      body: JSON.stringify(req.bodyPayload),
+    });
+    if (!resp || !resp.ok) return { supported: true, ok: false, bucket: null, meta: null };
+    const disk = await resp.json();
+    const meta = Array.isArray(disk) ? disk[0]?.chat_metadata : disk?.chat_metadata || null;
+    const bucket = meta?.[L2_WIDGET_META_KEY]?.[cleanWid] || null;
+    return { supported: true, ok: true, bucket, meta, chatId: req.chatId };
+  } catch (err) {
+    console.warn('[MysticEye] readRealStWidgetBucketFromDisk warning:', err);
+    return { supported: true, ok: false, bucket: null, meta: null };
+  }
+}
+
+/**
+ * Independent server-side readback for real SillyTavern HTTP sessions where
+ * `saveMetadata()` resolves `undefined` on both HTTP 200 and HTTP 503, or where
+ * a fake 200 response did not actually persist business content on disk.
+ * Never executes in offline Node harnesses.
+ */
+async function verifyRealStDiskPersistence(
+  hostRecord,
+  fallbackCtx,
+  widgetId,
+  opId,
+  { expectedRev = null, expectedChatId = '', verifyDiskBucket = null } = {}
+) {
+  const cleanWid = cleanStr(widgetId);
+  const cleanOp = cleanStr(opId);
+  if (!cleanWid || !cleanOp) return false;
+  const req = resolveRealStDiskReadRequest(hostRecord, fallbackCtx);
+  if (!req) return false;
+
+  try {
+    const resp = await globalThis.fetch(req.endpoint, {
+      method: 'POST',
+      cache: 'no-store',
+      headers: req.liveCtx.getRequestHeaders(),
+      body: JSON.stringify(req.bodyPayload),
     });
     if (!resp || !resp.ok) return false;
     const disk = await resp.json();
     const meta = Array.isArray(disk) ? disk[0]?.chat_metadata : disk?.chat_metadata || null;
     const bucket = meta?.[L2_WIDGET_META_KEY]?.[cleanWid];
-    return Boolean(bucket && cleanStr(bucket.v2?.lastOpId) === cleanOp);
+    if (!bucket || cleanStr(bucket.v2?.lastOpId) !== cleanOp) return false;
+    if (expectedRev !== null && expectedRev !== undefined && Number(bucket.v2?.rev) !== Number(expectedRev)) {
+      return false;
+    }
+    const cleanExpChat = cleanStr(expectedChatId);
+    if (cleanExpChat && bucket.v2?.actionLedger?.chatId && cleanStr(bucket.v2.actionLedger.chatId) !== cleanExpChat) {
+      return false;
+    }
+    if (typeof verifyDiskBucket === 'function') {
+      return verifyDiskBucket(bucket, meta) === true;
+    }
+    return true;
   } catch (err) {
     console.warn('[MysticEye] verifyRealStDiskPersistence warning:', err);
     return false;
@@ -404,9 +700,12 @@ export function runWithHostSaveCapture(hostStore, {
     };
   }
 
+  restoreTickDebouncedSaveSuppressor();
   const { hostRecord, ctx } = getHostContextForStore(hostStore, statData, sessionId);
   const preSnap = capturePreWriteSnapshot(ctx, widgetId);
   const hooks = installTempSaveHooks(ctx);
+  const captured = hooks?.captured || { invoked: false, saveKind: 'none', saveResult: undefined, syncError: null };
+  const globalHook = installTempGlobalStContextHook(captured, ctx);
   let writeResult;
   let writeError = null;
   try {
@@ -414,10 +713,9 @@ export function runWithHostSaveCapture(hostStore, {
   } catch (err) {
     writeError = err;
   } finally {
+    globalHook?.restore();
     hooks?.restore();
   }
-
-  const captured = hooks?.captured || { invoked: false, saveKind: 'none', saveResult: undefined, syncError: null };
 
   // When `getContext()` returns a fresh wrapper object every call (real SillyTavern 1.19+),
   // `setL2WidgetState` invoked save on its own wrapper instead of `ctx`. Explicitly obtain
@@ -466,6 +764,9 @@ export async function awaitCapturedHostSave(captureInfo, {
   expectedChatId = '',
   requireStrongConfirmation = true,
   requireSaveCapability = false,
+  forceDiskReadback = false,
+  expectedRev = null,
+  verifyDiskBucket = null,
 } = {}) {
   const { hostRecord, ctx, widgetId, opId, destroyed, writeError, captured, rollbackIfOwned } = captureInfo;
   if (destroyed || hostRecord?.destroyed) {
@@ -548,8 +849,22 @@ export async function awaitCapturedHostSave(captureInfo, {
       };
     }
     let explicitlyConfirmed = ack === true || (ack && typeof ack === 'object' && ack.ok === true);
-    if (!explicitlyConfirmed && ack === undefined) {
-      explicitlyConfirmed = await verifyRealStDiskPersistence(hostRecord, ctx, widgetId, opId);
+    const hasRealDiskReadback = Boolean(resolveRealStDiskReadRequest(hostRecord, ctx));
+    const mustVerifyDisk =
+      hasRealDiskReadback &&
+      (forceDiskReadback || (!explicitlyConfirmed && ack === undefined));
+    if (mustVerifyDisk) {
+      explicitlyConfirmed = await verifyRealStDiskPersistence(hostRecord, ctx, widgetId, opId, {
+        expectedRev,
+        expectedChatId,
+        verifyDiskBucket,
+      });
+    } else if (!explicitlyConfirmed && ack === undefined) {
+      explicitlyConfirmed = await verifyRealStDiskPersistence(hostRecord, ctx, widgetId, opId, {
+        expectedRev,
+        expectedChatId,
+        verifyDiskBucket,
+      });
     }
     if (!explicitlyConfirmed) {
       if (requireStrongConfirmation || ack === false || (ack && typeof ack === 'object' && ack.ok === false)) {

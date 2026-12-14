@@ -24,7 +24,9 @@ import {
   registerHostAdapterCapabilities,
   sessionKeyOf,
   setPendingImmediateRequest,
+  suppressDebouncedMetadataSaveForCurrentTick,
 } from './l2HostStoreCoordinator.js';
+import { getReplyCommitSlot } from './l2ReplyCommitCoordinator.js';
 
 const replyBags = ['l2Widgets', 'userSystems', 'ext_panels', 'latestFloorL2Widgets', 'latestFloorUserSystems'];
 
@@ -157,6 +159,9 @@ export function captureL2Request(start, widgetId = '', requestId = '', opts = {}
     }
     if (cleanWid && !keptAnyWidgetPayload && cleanReqId) {
       return false;
+    }
+    if (cleanReqId && cleanWid && getReplyCommitSlot(cleanReqId, cleanWid)) {
+      suppressDebouncedMetadataSaveForCurrentTick();
     }
     return true;
   };
