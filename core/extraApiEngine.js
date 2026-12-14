@@ -27,12 +27,14 @@
 
 import { captureL2Request } from '../modules/l2Requests.js';
 import {
-  beginWidgetAttempt,
+  beginWidgetAttemptAsync,
   failWidgetAttempt,
   isWidgetAttemptLive,
   listL2Widgets,
   resolveDispatchAccess,
+  validateImmediateAttemptForHost,
 } from '../modules/l2WidgetRegistry.js';
+import { resolveHostRecord } from '../modules/l2HostStoreCoordinator.js';
 import { snapshotAccess } from '../modules/fortuneSession.js';
 import { sourceStat } from '../modules/fortuneView.js';
 import {
@@ -1839,10 +1841,11 @@ export function createExtraApiEngine(opts) {
     const accessInfo = snapshotAccess(sourceStat(snap.statData));
     const activeChatId = String(accessInfo?.chatId || 'default');
     const activeFloor = String(accessInfo?.floor ?? snap.floorId ?? 'latest');
+    const activeSwipe = String(accessInfo?.swipe ?? '0');
     const widgetAttemptMap = new Map();
+    const failedSaveWidgetIds = new Set();
 
-    // Claim a dedicated per-widget attempt BEFORE transmission so multi-widget analysis (E01-E06)
-    // has independent attemptIds, partial replies, and isolated timeouts!
+    // Claim & durably persist a dedicated per-widget attempt BEFORE transmission (02b2, E01-E06)
     for (const w of listL2Widgets({ side: 'all' })) {
       if (!w || w.enabled === false) continue;
       if (w.promptSpec?.tier === 'S0' || w.protocolTier === 'S0') continue;
@@ -1855,19 +1858,29 @@ export function createExtraApiEngine(opts) {
       }
       const actionIds = dispatch.sendablePending.slice(0, 5).map((a) => a.actionId || a.id).filter(Boolean);
       if (!actionIds.length) continue;
-      const attRes = beginWidgetAttempt({
+      const attRes = await beginWidgetAttemptAsync({
         chatId: activeChatId,
         widgetId: w.id,
         actionIds,
         channel: 'extra-api',
         networkRequestId: analysisRequestId,
         originFloor: activeFloor,
+        originSwipe: activeSwipe,
         expectedReplyFloor: activeFloor,
         hostStore: hostDepsPre,
+        statData: snap.statData || null,
       });
       if (attRes.ok && attRes.attempt?.requestId) {
         widgetAttemptMap.set(w.id, attRes.attempt.requestId);
+      } else if (attRes.saveFailed) {
+        failedSaveWidgetIds.add(w.id);
       }
+    }
+
+    if (failedSaveWidgetIds.size > 0 && widgetAttemptMap.size === 0 && !runOpts.force) {
+      const msg = '组件待办尝试检查点保存失败，已中止本次自动分析';
+      emitStatus({ state: 'error', phase: '', message: msg });
+      return { ok: false, saveFailed: true, error: msg };
     }
 
     const failUnfinishedWidgetAttempts = (reason, aborted = false) => {
@@ -1919,6 +1932,7 @@ export function createExtraApiEngine(opts) {
         l2WidgetsPromptAddon: explicitL2Addon,
         hostDeps,
         meta: widgetAttemptMap.size > 0 ? { requestId: analysisRequestId } : undefined,
+        excludeWidgetIds: failedSaveWidgetIds.size > 0 ? failedSaveWidgetIds : undefined,
         debugForceUnlock: Boolean(runOpts.debugForceUnlock),
         win,
         tavernHelper: th,
@@ -2081,7 +2095,26 @@ export function createExtraApiEngine(opts) {
     immediateController = immCtrl;
     const immSignal = immCtrl?.signal || null;
     const widgetId = String(runOpts.widgetId || '').trim();
-    const requestId = String(runOpts.requestId || `imm_${Date.now()}`).trim();
+    const requestId = String(runOpts.requestId || '').trim();
+    const hostDepsPreImm = typeof getWidgetHostDeps === 'function' ? getWidgetHostDeps() : {};
+    const hostRecImm = resolveHostRecord(hostDepsPreImm, snap.statData);
+    if (hostRecImm) {
+      const checkImm = validateImmediateAttemptForHost({
+        snap,
+        widgetId,
+        requestId,
+        hostId: hostRecImm.hostId,
+      });
+      if (!checkImm.ok) {
+        isImmediateRunning = false;
+        immediateController = null;
+        return { ok: false, blocked: true, error: checkImm.reason || '即时请求号无效或通道不匹配' };
+      }
+    } else if (!requestId) {
+      isImmediateRunning = false;
+      immediateController = null;
+      return { ok: false, blocked: true, error: '缺少有效的即时请求号' };
+    }
     const accept = captureL2Request(snap, widgetId, requestId);
     const timeoutMs = Math.min(180_000, Math.max(15_000, (Number(cfg.timeoutSec) || 120) * 1000));
 

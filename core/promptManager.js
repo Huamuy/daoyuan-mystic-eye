@@ -34,6 +34,7 @@ import { snapshotAccess } from '../modules/fortuneSession.js';
 import { listOnly } from '../modules/l2ScopedState.js';
 import { restrictedWidget } from '../modules/l2WidgetAccess.js';
 import { isQiyunItemSuppressed } from '../modules/fortuneUiRegistry.js';
+import { consumePendingImmediateRequest, resolveHostRecord } from '../modules/l2HostStoreCoordinator.js';
 import {
   VALID_WIDGET_PROMPT_INJECT_MODES,
   VALID_WIDGET_PROMPT_ROLES,
@@ -1292,7 +1293,17 @@ export function compileWidgetPromptsForChannel(rawPromptCfg, opts = {}) {
   const immediateBlocks = [];
   const compiledWidgets = [];
 
+  const excludeWidgetIds =
+    opts.excludeWidgetIds instanceof Set
+      ? opts.excludeWidgetIds
+      : Array.isArray(opts.excludeWidgetIds)
+        ? new Set(opts.excludeWidgetIds)
+        : null;
+
   for (const w of allWidgets) {
+    if (excludeWidgetIds && excludeWidgetIds.has(w.id)) {
+      continue;
+    }
     const eff = resolveEffectiveWidgetPromptConfig(w, cfg);
     const { pending: rawPending, sendablePending, allowed: unlocked, deps, access } = resolveDispatchAccess(w, statData, {
       ...opts,
@@ -1690,6 +1701,7 @@ export function assembleExtraModelMessages(rawPromptCfg, ctx = {}) {
     focusedSystemFortune: ctx.focusedSystemFortune || '',
     hostDeps: ctx.hostDeps,
     meta: ctx.meta,
+    excludeWidgetIds: ctx.excludeWidgetIds,
     debugForceUnlock: Boolean(ctx.debugForceUnlock),
   });
   const explicitAddon = !snapshotAccess(ctx.statData) && typeof ctx.l2WidgetsPromptAddon === 'string' ? ctx.l2WidgetsPromptAddon.trim() : '';
@@ -1855,6 +1867,7 @@ export function buildMode3NativeGeneratePayload(rawPromptCfg, ctx = {}) {
     focusedSystemFortune: ctx.focusedSystemFortune || '',
     hostDeps: ctx.hostDeps,
     meta: ctx.meta,
+    excludeWidgetIds: ctx.excludeWidgetIds,
     debugForceUnlock: Boolean(ctx.debugForceUnlock),
   });
   const explicitAddon = !snapshotAccess(ctx.statData) && typeof ctx.l2WidgetsPromptAddon === 'string' ? ctx.l2WidgetsPromptAddon.trim() : '';
@@ -2151,39 +2164,52 @@ function buildImmediateInSceneCharsSnapshot(statData, sidecarData, recentText = 
 export function buildImmediateL2ActionMessages(ctx = {}) {
   const cfg = normalizePromptManagerConfig(ctx.promptManager || ctx.promptConfig || null);
   const targetWidgetId = String(ctx.widgetId || ctx.targetWidgetId || '').trim();
-  const target = targetWidgetId && resolveDispatchAccess(getL2Widget(targetWidgetId), ctx.statData, ctx);
+  let effectiveMeta = ctx.meta;
+  const hostRec = resolveHostRecord(ctx.hostDeps, ctx.statData);
+  if (hostRec && targetWidgetId) {
+    const stashedReq = consumePendingImmediateRequest(hostRec.hostId, targetWidgetId);
+    if (!String(effectiveMeta?.requestId || '').trim()) {
+      effectiveMeta = { ...(effectiveMeta && typeof effectiveMeta === 'object' ? effectiveMeta : {}), requestId: stashedReq };
+    }
+  }
+  const effectiveCtx = effectiveMeta !== ctx.meta ? { ...ctx, meta: effectiveMeta } : ctx;
+  const target =
+    targetWidgetId &&
+    resolveDispatchAccess(getL2Widget(targetWidgetId), effectiveCtx.statData, {
+      ...effectiveCtx,
+      channel: 'immediate',
+    });
   if (targetWidgetId && (!target.allowed || listOnly(target.access))) return [];
   const privateTarget = targetWidgetId && restrictedWidget(targetWidgetId);
-  if (privateTarget && ctx.meta?.requestId && !target.pending.length) return [];
-  const sceneStat = privateTarget ? { ...target.access.stat } : ctx.statData;
+  if (privateTarget && effectiveCtx.meta?.requestId && !target.pending.length) return [];
+  const sceneStat = privateTarget ? { ...target.access.stat } : effectiveCtx.statData;
   const macroMap = buildPromptMacroMap({
-    ...ctx,
+    ...effectiveCtx,
     statData: sceneStat,
     channel: 'immediate',
     l2WidgetsPromptAddon: '',
   });
   const expandCtx = {
-    ...ctx,
+    ...effectiveCtx,
     l2WidgetsPromptAddon: '',
     _macroMap: macroMap,
   };
-  const prefixMessages = collectImmediateJailbreakPrefixMessages(cfg, ctx, expandCtx);
+  const prefixMessages = collectImmediateJailbreakPrefixMessages(cfg, effectiveCtx, expandCtx);
 
   const compiled = compileWidgetPromptsForChannel(cfg, {
     channel: 'immediate',
-    statData: ctx.statData,
-    sidecarData: ctx.sidecarData,
-    latestNarrativeText: ctx.latestNarrativeText || ctx.latestNarrative || '',
-    focusedSystemFortune: ctx.focusedSystemFortune || '',
-    hostDeps: ctx.hostDeps,
-    meta: ctx.meta,
-    debugForceUnlock: Boolean(ctx.debugForceUnlock),
+    statData: effectiveCtx.statData,
+    sidecarData: effectiveCtx.sidecarData,
+    latestNarrativeText: effectiveCtx.latestNarrativeText || effectiveCtx.latestNarrative || '',
+    focusedSystemFortune: effectiveCtx.focusedSystemFortune || '',
+    hostDeps: effectiveCtx.hostDeps,
+    meta: effectiveCtx.meta,
+    debugForceUnlock: Boolean(effectiveCtx.debugForceUnlock),
     targetWidgetId,
-    targetCharName: ctx.targetCharName,
-    meta: ctx.meta,
-    actualSide: ctx.actualSide,
-    isDaoyuan: ctx.isDaoyuan,
-    access: ctx.access,
+    targetCharName: effectiveCtx.targetCharName,
+    actualSide: effectiveCtx.actualSide,
+    isDaoyuan: effectiveCtx.isDaoyuan,
+    access: effectiveCtx.access,
     forceActivateTarget: true,
     _baseMacroMap: macroMap,
   });

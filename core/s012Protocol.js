@@ -2995,73 +2995,80 @@ export function injectTransientMainChatPrompts(evData, entries, opts = {}) {
     }
   }
 
-  const confirmRes = confirmMainChatActions(entries);
-  const failedWidgetSet = new Set(Array.isArray(confirmRes?.failedWidgetIds) ? confirmRes.failedWidgetIds : []);
+  const finalizeInjection = (confirmRes) => {
+    const failedWidgetSet = new Set(Array.isArray(confirmRes?.failedWidgetIds) ? confirmRes.failedWidgetIds : []);
 
-  let injectedCount = 0;
-  const sysPrefixEntries = [];
-  const inChatEntries = [];
+    let injectedCount = 0;
+    const sysPrefixEntries = [];
+    const inChatEntries = [];
 
-  for (const item of entries) {
-    if (!item || !String(item.content || '').trim()) continue;
-    if (item.widgetId && failedWidgetSet.has(item.widgetId)) continue;
-    let content = String(item.content).trim();
-    if (failedWidgetSet.size > 0) {
-      for (const failedWid of failedWidgetSet) {
-        if (content.includes(`[${failedWid}]`)) {
-          const escaped = failedWid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          content = content.replace(new RegExp(`- \\[${escaped}\\][\\s\\S]*?(?=\\n- \\[|$)`, 'g'), '').trim();
+    for (const item of entries) {
+      if (!item || !String(item.content || '').trim()) continue;
+      if (item.widgetId && failedWidgetSet.has(item.widgetId)) continue;
+      let content = String(item.content).trim();
+      if (failedWidgetSet.size > 0) {
+        for (const failedWid of failedWidgetSet) {
+          if (content.includes(`[${failedWid}]`)) {
+            const escaped = failedWid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            content = content.replace(new RegExp(`- \\[${escaped}\\][\\s\\S]*?(?=\\n- \\[|$)`, 'g'), '').trim();
+          }
+        }
+        if (!content || content === '【魔眼二级扩展组件单通道协议（l2Widgets）】') continue;
+      }
+      const role = item.role === 'user' || item.role === 'assistant' ? item.role : 'system';
+      const msgObj = {
+        role,
+        content,
+        __dyqTransientInject: true,
+        __dyqEntryId: item.id || '',
+      };
+      if (item.position === 'system') {
+        sysPrefixEntries.push(msgObj);
+      } else {
+        inChatEntries.push({
+          depth: Math.max(0, Math.min(20, Number.isFinite(Number(item.depth)) ? Number(item.depth) : 1)),
+          msgObj,
+        });
+      }
+    }
+
+    if (sysPrefixEntries.length > 0) {
+      // Insert right after leading system messages (or at index 0)
+      let insertAt = 0;
+      while (insertAt < evData.chat.length && evData.chat[insertAt]?.role === 'system') {
+        insertAt += 1;
+      }
+      evData.chat.splice(insertAt, 0, ...sysPrefixEntries);
+      injectedCount += sysPrefixEntries.length;
+    }
+
+    // Insert in_chat entries sorted by descending depth so higher depth sits earlier in history
+    inChatEntries.sort((a, b) => b.depth - a.depth);
+    for (const { depth, msgObj } of inChatEntries) {
+      const insertIdx = Math.max(0, evData.chat.length - depth);
+      evData.chat.splice(insertIdx, 0, msgObj);
+      injectedCount += 1;
+    }
+
+    if (injectedCount) {
+      const pendingDeferral = pendingS2DeferralByEntries.get(entries);
+      if (pendingDeferral) {
+        pendingS2DeferralByEntries.delete(entries);
+        if (pendingDeferral.nextDeferred.length > 0) {
+          s2DeferredByScope.set(pendingDeferral.scopeKey, pendingDeferral.nextDeferred);
+        } else {
+          s2DeferredByScope.delete(pendingDeferral.scopeKey);
         }
       }
-      if (!content || content === '【魔眼二级扩展组件单通道协议（l2Widgets）】') continue;
     }
-    const role = item.role === 'user' || item.role === 'assistant' ? item.role : 'system';
-    const msgObj = {
-      role,
-      content,
-      __dyqTransientInject: true,
-      __dyqEntryId: item.id || '',
-    };
-    if (item.position === 'system') {
-      sysPrefixEntries.push(msgObj);
-    } else {
-      inChatEntries.push({
-        depth: Math.max(0, Math.min(20, Number.isFinite(Number(item.depth)) ? Number(item.depth) : 1)),
-        msgObj,
-      });
-    }
-  }
+    return injectedCount;
+  };
 
-  if (sysPrefixEntries.length > 0) {
-    // Insert right after leading system messages (or at index 0)
-    let insertAt = 0;
-    while (insertAt < evData.chat.length && evData.chat[insertAt]?.role === 'system') {
-      insertAt += 1;
-    }
-    evData.chat.splice(insertAt, 0, ...sysPrefixEntries);
-    injectedCount += sysPrefixEntries.length;
+  const confirmRes = confirmMainChatActions(entries);
+  if (confirmRes && typeof confirmRes.then === 'function') {
+    return confirmRes.then(finalizeInjection);
   }
-
-  // Insert in_chat entries sorted by descending depth so higher depth sits earlier in history
-  inChatEntries.sort((a, b) => b.depth - a.depth);
-  for (const { depth, msgObj } of inChatEntries) {
-    const insertIdx = Math.max(0, evData.chat.length - depth);
-    evData.chat.splice(insertIdx, 0, msgObj);
-    injectedCount += 1;
-  }
-
-  if (injectedCount) {
-    const pendingDeferral = pendingS2DeferralByEntries.get(entries);
-    if (pendingDeferral) {
-      pendingS2DeferralByEntries.delete(entries);
-      if (pendingDeferral.nextDeferred.length > 0) {
-        s2DeferredByScope.set(pendingDeferral.scopeKey, pendingDeferral.nextDeferred);
-      } else {
-        s2DeferredByScope.delete(pendingDeferral.scopeKey);
-      }
-    }
-  }
-  return injectedCount;
+  return finalizeInjection(confirmRes);
 }
 
 /**

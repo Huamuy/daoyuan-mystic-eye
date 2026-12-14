@@ -63,13 +63,11 @@ export function queueKey(chatId, widgetId) {
   return JSON.stringify([cleanStr(chatId, 'default'), cleanStr(widgetId)]);
 }
 
-export function draftKey(chatId, widgetId, side = 'user', targetRef = '') {
-  return JSON.stringify([
-    cleanStr(chatId, 'default'),
-    cleanStr(widgetId),
-    cleanStr(side, 'user'),
-    cleanStr(targetRef),
-  ]);
+export function draftKey(chatId, widgetId, side = 'user', targetRef = '', scopeKey = '') {
+  const cleanScope = cleanStr(scopeKey);
+  return cleanScope
+    ? JSON.stringify([cleanStr(chatId, 'default'), cleanStr(widgetId), cleanStr(side, 'user'), cleanStr(targetRef), cleanScope])
+    : JSON.stringify([cleanStr(chatId, 'default'), cleanStr(widgetId), cleanStr(side, 'user'), cleanStr(targetRef)]);
 }
 
 export function canonicalIntentKey(spec = {}) {
@@ -156,7 +154,8 @@ export function setDraft(state, spec = {}) {
   if (!widgetId) return { ok: false, state, reason: '缺少组件标识' };
   const side = cleanStr(spec.side, 'user');
   const targetRef = cleanStr(spec.targetRef);
-  const dk = draftKey(chatId, widgetId, side, targetRef);
+  const scopeKey = cleanStr(spec.scopeKey);
+  const dk = draftKey(chatId, widgetId, side, targetRef, scopeKey);
   const now = Date.now();
   const draft = {
     draftId: dk,
@@ -165,6 +164,7 @@ export function setDraft(state, spec = {}) {
     widgetId,
     side,
     targetRef,
+    scopeKey,
     targetName: cleanStr(spec.targetName),
     feature: cleanStr(spec.feature),
     sourceIds: Array.isArray(spec.sourceIds) ? spec.sourceIds.map((s) => cleanStr(s)).filter(Boolean) : [],
@@ -191,14 +191,14 @@ export function setDraft(state, spec = {}) {
   };
 }
 
-export function getDraft(state, { chatId = 'default', widgetId = '', side = 'user', targetRef = '' } = {}) {
-  const dk = draftKey(chatId, widgetId, side, targetRef);
+export function getDraft(state, { chatId = 'default', widgetId = '', side = 'user', targetRef = '', scopeKey = '' } = {}) {
+  const dk = draftKey(chatId, widgetId, side, targetRef, scopeKey);
   const hit = state?.drafts?.[dk];
   return hit ? cloneSafe(hit) : null;
 }
 
-export function discardDraft(state, { chatId = 'default', widgetId = '', side = 'user', targetRef = '' } = {}) {
-  const dk = draftKey(chatId, widgetId, side, targetRef);
+export function discardDraft(state, { chatId = 'default', widgetId = '', side = 'user', targetRef = '', scopeKey = '' } = {}) {
+  const dk = draftKey(chatId, widgetId, side, targetRef, scopeKey);
   if (!state?.drafts || !Object.hasOwn(state.drafts, dk)) {
     return { ok: true, existed: false, state };
   }
@@ -298,10 +298,13 @@ export function enqueueLedgerAction(state, spec = {}) {
   if (!widgetId) return { ok: false, state, reason: '缺少组件标识' };
 
   const qk = queueKey(chatId, widgetId);
+  const scopeKey = cleanStr(spec.scopeKey);
   const existingIds = Array.isArray(state.queues[qk]) ? state.queues[qk] : [];
   const activeCount = existingIds.filter((id) => {
     const a = state.actionsById[id];
-    return a && ACTIVE_QUEUE_STATUSES.has(a.status);
+    if (!a || !ACTIVE_QUEUE_STATUSES.has(a.status)) return false;
+    if (scopeKey && a.scopeKey && a.scopeKey !== scopeKey) return false;
+    return true;
   }).length;
 
   if (activeCount >= MAX_ACTIONS_PER_QUEUE) {
@@ -335,6 +338,7 @@ export function enqueueLedgerAction(state, spec = {}) {
     id: actionId,
     widgetId,
     chatId,
+    scopeKey,
     messageId: cleanStr(spec.messageId, 'latest'),
     swipeId: cleanStr(spec.swipeId, '0'),
     side,
@@ -367,7 +371,7 @@ export function enqueueLedgerAction(state, spec = {}) {
   };
 
   // Clear matching draft once confirmed into the queue
-  const dk = draftKey(chatId, widgetId, side, targetRef);
+  const dk = draftKey(chatId, widgetId, side, targetRef, scopeKey);
   const nextDrafts = Object.hasOwn(state.drafts, dk) ? { ...state.drafts } : state.drafts;
   if (Object.hasOwn(nextDrafts, dk)) delete nextDrafts[dk];
 
@@ -476,6 +480,7 @@ export function beginAttempt(state, params = {}) {
     injected: params.injected !== undefined ? Boolean(params.injected) : true,
     generation: Number.isFinite(Number(params.generation)) ? Number(params.generation) : 0,
     originFloor: cleanStr(params.originFloor, 'latest'),
+    originSwipe: params.originSwipe !== undefined ? cleanStr(params.originSwipe, '0') : '',
     expectedReplyFloor: cleanStr(params.expectedReplyFloor),
     contextSnapshot: params.contextSnapshot ? cloneSafe(params.contextSnapshot) : null,
     status: 'sending',

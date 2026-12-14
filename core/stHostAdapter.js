@@ -2769,9 +2769,7 @@ export function createStHostAdapter(opts = {}) {
       // Channel 2: SillyTavern silent native generation (`TavernHelper.generateRaw` -> `stContext.generateQuietPrompt`)
       // STRICT REDLINE: Never touch the main chat composer DOM, never invoke `/trigger` or `generate('normal')`!
       const crossFrameTh = resolveCrossFrameMvuAndTavernHelper(win).primaryTavernHelper;
-      const accept = fortuneAccess.capture(snap, cleanWidgetId, requestId);
       const messages = buildImmediateL2ActionMessages({
-        meta: { requestId },
         promptManager: pmCfg,
         statData: snap.statData || {},
         sidecarData: snap.sidecarData || {},
@@ -2811,7 +2809,7 @@ export function createStHostAdapter(opts = {}) {
         return { ok: false, error: msg, channel: silentRes.channel, notified: true };
       }
 
-      if (!accept(getSnapshot(), parsed)) return { ok: false, blocked: true, reason: '请求已失效' };
+      if (!fortuneAccess.accept(requestId, getSnapshot(), parsed)) return { ok: false, blocked: true, reason: '请求已失效' };
       const ctx = getStContext();
       const resolved = resolveLatestValidFloorSnapshot(ctx, win);
       writeCachedExtraSidecar(ctx, resolved.sidecarFloorIdx, parsed);
@@ -3333,6 +3331,7 @@ export function createStHostAdapter(opts = {}) {
       enabled: settings.enabled !== false && settings.enableProtocolInjection !== false,
       isExtraAnalysis: false,
     });
+    if (injectedCount?.then) return injectedCount.then((c) => ({ injectedCount: c, skipped: false }));
     return { injectedCount, skipped: false };
   }
 
@@ -3679,6 +3678,7 @@ export function createStHostAdapter(opts = {}) {
     portraitManager?.destroy?.();
     portraitManager = null;
     portraitInitPromise = null;
+    fortuneAccess.destroy();
   }
 
   return {

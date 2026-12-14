@@ -18,32 +18,50 @@ export const ROLLBACK_WINDOW_FLOORS = 16;
 const L2_WIDGET_METADATA_KEY = 'daoyuan_l2_widgets_v1';
 const frozenRollbackWidgets = new Set();
 
-function freezeKey(chatId, widgetId) {
-  return JSON.stringify([cleanStr(chatId, 'default'), cleanStr(widgetId)]);
+function freezeKey(chatId, widgetId, scopeKey = '') {
+  return JSON.stringify([cleanStr(chatId, 'default'), cleanStr(widgetId), cleanStr(scopeKey)]);
 }
 
-export function markWidgetRollbackFrozen(chatId, widgetId) {
+export function markWidgetRollbackFrozen(chatId, widgetId, scopeKey = '') {
   const cleanWid = cleanStr(widgetId);
   if (!cleanWid) return;
-  frozenRollbackWidgets.add(freezeKey(chatId, cleanWid));
+  frozenRollbackWidgets.add(freezeKey(chatId, cleanWid, scopeKey));
 }
 
-export function isWidgetRollbackFrozen(chatId, widgetId) {
+export function isWidgetRollbackFrozen(chatId, widgetId, scopeKey = '') {
   const cleanWid = cleanStr(widgetId);
   if (!cleanWid) return false;
-  return frozenRollbackWidgets.has(freezeKey(chatId, cleanWid));
+  const cleanChat = cleanStr(chatId, 'default');
+  const cleanScope = cleanStr(scopeKey);
+  if (cleanScope) {
+    return (
+      frozenRollbackWidgets.has(freezeKey(cleanChat, cleanWid, cleanScope)) ||
+      frozenRollbackWidgets.has(freezeKey(cleanChat, cleanWid, ''))
+    );
+  }
+  if (frozenRollbackWidgets.has(freezeKey(cleanChat, cleanWid, ''))) return true;
+  for (const key of frozenRollbackWidgets) {
+    const [kChat, kWid] = JSON.parse(key);
+    if (kChat === cleanChat && kWid === cleanWid) return true;
+  }
+  return false;
 }
 
-export function clearWidgetRollbackFrozen(chatId = null, widgetId = null) {
-  if (chatId === null && widgetId === null) {
+export function clearWidgetRollbackFrozen(chatId = null, widgetId = null, scopeKey = null) {
+  if (chatId === null && widgetId === null && scopeKey === null) {
     frozenRollbackWidgets.clear();
     return;
   }
   const cleanChat = chatId !== null ? cleanStr(chatId, 'default') : null;
   const cleanWid = widgetId !== null ? cleanStr(widgetId) : null;
+  const cleanScope = scopeKey !== null ? cleanStr(scopeKey) : null;
   for (const key of [...frozenRollbackWidgets]) {
-    const [kChat, kWid] = JSON.parse(key);
-    if ((cleanChat === null || kChat === cleanChat) && (cleanWid === null || kWid === cleanWid)) {
+    const [kChat, kWid, kScope = ''] = JSON.parse(key);
+    if (
+      (cleanChat === null || kChat === cleanChat) &&
+      (cleanWid === null || kWid === cleanWid) &&
+      (cleanScope === null || kScope === cleanScope)
+    ) {
       frozenRollbackWidgets.delete(key);
     }
   }
@@ -423,7 +441,7 @@ export function applyHostFloorRollback(
  */
 export function rollbackPersistedWidgetsInChat(
   hostStoreOrCtx,
-  { chatId = 'default', targetFloor, swipeId = 0, latestHostFloor = -1, reason = 'delete' } = {}
+  { chatId = 'default', targetFloor, swipeId = 0, latestHostFloor = -1, reason = 'delete', scopeKey = '' } = {}
 ) {
   const isCustomStore =
     typeof hostStoreOrCtx?.getWidgetState === 'function' &&
@@ -493,7 +511,7 @@ export function rollbackPersistedWidgetsInChat(
 
   if (readonlyIds.length > 0) {
     for (const wid of readonlyIds) {
-      markWidgetRollbackFrozen(chatId, wid);
+      markWidgetRollbackFrozen(chatId, wid, scopeKey);
     }
     return {
       ok: false,

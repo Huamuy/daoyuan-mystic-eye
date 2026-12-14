@@ -740,7 +740,7 @@ export async function bootDaoyuanMysticEyeExtension() {
       { isInternalExtraRequest: isInternalExtra }
     );
     adapter.syncPrompt(isExtra);
-    adapter.injectMainChatPromptsOnReady?.(evData, isExtra);
+    await adapter.injectMainChatPromptsOnReady?.(evData, isExtra);
   });
 
   const onUnload = () => {

@@ -38,6 +38,7 @@ function createSyntheticHost() {
     extensionSettings: {},
     chatMetadata: {},
     chat: [{ mes: '开局' }, makeMsg(stat, 1)],
+    saveMetadata: async () => true,
   };
   let mvuWrites = 0;
   const win = {

@@ -18,7 +18,12 @@ import { safeVal } from '../core/vwd.js';
 import { warnOnce } from '../core/runtimeGuards.js';
 import { ACTION_STATUSES, MAX_RECEIPTS_PER_QUEUE } from './l2ActionLedger.js';
 import { isWidgetRollbackFrozen, recordFloorMutation } from './l2FloorRollback.js';
-import { awaitCapturedHostSave, runWithHostSaveCapture } from './l2HostStoreCoordinator.js';
+import {
+  awaitCapturedHostSave,
+  getHostPartitionId,
+  resolveHostRecord,
+  runWithHostSaveCapture,
+} from './l2HostStoreCoordinator.js';
 
 export const SUPPORTED_V2_VERSION = 2;
 const MAX_STATE_DEPTH = 24;
@@ -231,7 +236,8 @@ export async function commitVersionedWidgetState(
     }
 
     // Out-of-window rollback freeze: refuse further writes until explicit recovery
-    if (before.v2?.rollbackReadonly === true || isWidgetRollbackFrozen(chatId, cleanWid)) {
+    const freezeScope = getHostPartitionId(hostStore, statData || null, cleanStr(sessionId));
+    if (before.v2?.rollbackReadonly === true || isWidgetRollbackFrozen(chatId, cleanWid, freezeScope)) {
       return {
         ok: false,
         readonly: true,
@@ -501,13 +507,18 @@ export async function executeCrashSafeSettlement({
   verifyBeforeIntent,
   verifyBeforeDebit,
   onSettledInLock,
+  onNeedsReviewInLock,
   sessionId = '',
-  requireStrongConfirmation = false,
+  requireStrongConfirmation,
 } = {}) {
   const cleanWid = cleanStr(widgetId);
   const cleanAid = cleanStr(actionId);
   const cleanReqId = cleanStr(requestId);
   const cleanSources = Array.isArray(sourceIds) ? [...new Set(sourceIds.map((s) => cleanStr(s)).filter(Boolean))] : [];
+  const effectiveStrong =
+    requireStrongConfirmation !== undefined
+      ? Boolean(requireStrongConfirmation)
+      : Boolean(resolveHostRecord(hostStore, null, sessionId));
 
   if (!ruleDefined) {
     return { ok: false, quoteOnly: true, reason: '缺少完整确定性收支规则，停在报价状态' };
@@ -567,7 +578,7 @@ export async function executeCrashSafeSettlement({
       opId: intentOpId,
       statData: liveStat,
       sessionId,
-      requireStrongConfirmation,
+      requireStrongConfirmation: effectiveStrong,
       update: (v2) => {
         const ledger = v2.actionLedger && typeof v2.actionLedger === 'object'
           ? {
@@ -645,6 +656,36 @@ export async function executeCrashSafeSettlement({
 
     const freshStat = typeof getStatData === 'function' ? getStatData() : liveStat;
     if (typeof checkBalance === 'function' && checkBalance(freshStat) !== true) {
+      await commitVersionedWidgetState(hostStore, {
+        chatId,
+        widgetId: cleanWid,
+        branch: swipeId,
+        floor,
+        actionId: cleanAid,
+        sourceIds: cleanSources,
+        expectedRev: phase1.rev,
+        opId: `abort-balance::${cleanAid}::${Date.now()}`,
+        statData: freshStat,
+        sessionId,
+        update: (v2) => {
+          const ledger =
+            v2.actionLedger && typeof v2.actionLedger === 'object'
+              ? {
+                  ...v2.actionLedger,
+                  active: Array.isArray(v2.actionLedger.active)
+                    ? v2.actionLedger.active.map((a) =>
+                        cleanStr(a?.actionId) === cleanAid
+                          ? { ...a, status: ACTION_STATUSES.RETRYABLE, externalWriteRisk: false }
+                          : a
+                      )
+                    : [],
+                }
+              : v2.actionLedger;
+          return { ...v2, actionLedger: ledger };
+        },
+      }).catch((err) => {
+        console.warn('[MysticEye] abort-balance cleanup warning:', err);
+      });
       return { ok: false, insufficientBalance: true, reason: '扣费前余额已不足，已安全中止' };
     }
 
@@ -659,6 +700,13 @@ export async function executeCrashSafeSettlement({
         actionId: cleanAid,
         reason: err?.message || '资源写入中断',
       });
+      if (typeof onNeedsReviewInLock === 'function') {
+        try {
+          onNeedsReviewInLock(err?.message || '资源写入中断');
+        } catch (cbErr) {
+          console.warn('[MysticEye] onNeedsReviewInLock error:', cbErr);
+        }
+      }
       return {
         ok: false,
         needsReview: true,
@@ -667,6 +715,44 @@ export async function executeCrashSafeSettlement({
     }
 
     if (!writeRes || writeRes.ok !== true) {
+      if (writeRes?.abortedBeforeDebit === true) {
+        // Zero external write occurred (aborted synchronously right before MVU write): safely clear Phase 1 intent
+        await commitVersionedWidgetState(hostStore, {
+          chatId,
+          widgetId: cleanWid,
+          branch: swipeId,
+          floor,
+          actionId: cleanAid,
+          sourceIds: cleanSources,
+          expectedRev: phase1.rev,
+          opId: `abort-prewrite::${cleanAid}::${Date.now()}`,
+          statData: freshStat,
+          sessionId,
+          update: (v2) => {
+            const ledger = v2.actionLedger && typeof v2.actionLedger === 'object'
+              ? {
+                  ...v2.actionLedger,
+                  active: Array.isArray(v2.actionLedger.active)
+                    ? v2.actionLedger.active.map((a) =>
+                        cleanStr(a?.actionId) === cleanAid
+                          ? { ...a, status: ACTION_STATUSES.RETRYABLE, externalWriteRisk: false }
+                          : a
+                      )
+                    : [],
+                }
+              : v2.actionLedger;
+            return { ...v2, actionLedger: ledger };
+          },
+        }).catch((err) => {
+          console.warn('[MysticEye] abort-prewrite cleanup warning:', err);
+        });
+        return {
+          ok: false,
+          settled: false,
+          abortedBeforeDebit: true,
+          reason: writeRes?.reason || '写入前楼层、分支或尝试状态已变化，已中止扣减',
+        };
+      }
       const uncertain = writeRes?.uncertain === true;
       await markPersistedActionNeedsReview(hostStore, {
         chatId,
@@ -674,6 +760,13 @@ export async function executeCrashSafeSettlement({
         actionId: cleanAid,
         reason: writeRes?.reason || '资源写入未确认',
       });
+      if (typeof onNeedsReviewInLock === 'function') {
+        try {
+          onNeedsReviewInLock(writeRes?.reason || '资源写入未确认');
+        } catch (err) {
+          console.warn('[MysticEye] onNeedsReviewInLock error:', err);
+        }
+      }
       return {
         ok: false,
         needsReview: true,
@@ -686,15 +779,23 @@ export async function executeCrashSafeSettlement({
     // and require a concrete readback verifier before minting a settlement receipt.
     const postStat = typeof getStatData === 'function' ? getStatData() : null;
     if (typeof verifyResourceReadback !== 'function' || !postStat || verifyResourceReadback(postStat) !== true) {
+      const rbReason =
+        typeof verifyResourceReadback !== 'function'
+          ? '缺少权威宿主读回校验函数，已转待核对'
+          : '资源写入后权威 MVU 读回不符';
       await markPersistedActionNeedsReview(hostStore, {
         chatId,
         widgetId: cleanWid,
         actionId: cleanAid,
-        reason:
-          typeof verifyResourceReadback !== 'function'
-            ? '缺少权威宿主读回校验函数，已转待核对'
-            : '资源写入后权威 MVU 读回不符',
+        reason: rbReason,
       });
+      if (typeof onNeedsReviewInLock === 'function') {
+        try {
+          onNeedsReviewInLock(rbReason);
+        } catch (cbErr) {
+          console.warn('[MysticEye] onNeedsReviewInLock error:', cbErr);
+        }
+      }
       return {
         ok: false,
         needsReview: true,
@@ -726,6 +827,9 @@ export async function executeCrashSafeSettlement({
       sourceIds: cleanSources,
       expectedRev: phase1.rev,
       opId: `receipt::${cleanAid}::${cleanReqId || '0'}`,
+      statData: postStat,
+      sessionId,
+      requireStrongConfirmation: effectiveStrong,
       update: (v2) => {
         const ledger = v2.actionLedger && typeof v2.actionLedger === 'object'
           ? {
@@ -744,8 +848,16 @@ export async function executeCrashSafeSettlement({
     });
 
     if (!phase3.ok) {
+      if (typeof onNeedsReviewInLock === 'function') {
+        try {
+          onNeedsReviewInLock(phase3.reason || '回执持久化未确认');
+        } catch (err) {
+          console.warn('[MysticEye] onNeedsReviewInLock error:', err);
+        }
+      }
       return {
         ok: false,
+        settled: false,
         needsReview: true,
         resourceWritten: true,
         reason: `回执持久化未确认，已转待核对（不重复扣发）：${phase3.reason || '保存失败'}`,

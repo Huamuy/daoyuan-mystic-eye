@@ -8,15 +8,23 @@ import {
   bindExtraReply,
   getL2Widget,
   invalidateFortuneActions,
+  invalidateHostAdapterActions,
   isWidgetAttemptLive,
   listL2Widgets,
   resolveDispatchAccess,
+  validateImmediateAttemptForHost,
   widgetRequestVersion,
 } from './l2WidgetRegistry.js';
 import { restrictedWidget } from './l2WidgetAccess.js';
 import { listOnly, matchesActionTargets } from './l2ScopedState.js';
 import { resolveHostFloorPosition, rollbackPersistedWidgetsInChat } from './l2FloorRollback.js';
-import { bindStatDataToHost, registerHostAdapterCapabilities, sessionKeyOf } from './l2HostStoreCoordinator.js';
+import {
+  bindStatDataToHost,
+  destroyHostAdapterCapabilities,
+  registerHostAdapterCapabilities,
+  sessionKeyOf,
+  setPendingImmediateRequest,
+} from './l2HostStoreCoordinator.js';
 
 const replyBags = ['l2Widgets', 'userSystems', 'ext_panels', 'latestFloorL2Widgets', 'latestFloorUserSystems'];
 
@@ -157,17 +165,59 @@ export function captureL2Request(start, widgetId = '', requestId = '', opts = {}
 export function createHostFortuneAccess(hostCaps = {}) {
   const session = createFortuneSession(invalidateFortuneActions);
   const hostRecord = registerHostAdapterCapabilities(hostCaps);
+  /** @type {Map<string, { fn: (snap: any, parsed: any) => boolean, widgetId: string, ts: number }>} */
+  const pendingAcceptors = new Map();
+
+  const prunePendingAcceptors = (replaceWidgetId = '') => {
+    const now = Date.now();
+    for (const [k, v] of pendingAcceptors.entries()) {
+      if ((replaceWidgetId && v.widgetId === replaceWidgetId) || now - v.ts > 60_000) {
+        pendingAcceptors.delete(k);
+      }
+    }
+    while (pendingAcceptors.size > 64) {
+      const oldest = pendingAcceptors.keys().next().value;
+      if (oldest === undefined) break;
+      pendingAcceptors.delete(oldest);
+    }
+  };
+
   return {
     hostId: hostRecord.hostId,
     capture: captureL2Request,
     cache: cacheableSidecar,
     requireAttempt(snap, cleanWidgetId, record) {
-      const explicitReq = String(record?.requestId || '').trim();
-      if (explicitReq) return explicitReq;
-      const fallbackId = String(record?.id || `imm_${Date.now()}`).trim();
-      return fallbackId;
+      setPendingImmediateRequest(hostRecord.hostId, cleanWidgetId, '');
+      prunePendingAcceptors(cleanWidgetId);
+      if (hostRecord.destroyed) return '';
+      const explicitReq = String(record?.requestId || record?.id || '').trim();
+      const check = validateImmediateAttemptForHost({
+        snap,
+        widgetId: cleanWidgetId,
+        requestId: explicitReq,
+        hostId: hostRecord.hostId,
+      });
+      if (!check.ok || !check.requestId) return '';
+      const acceptor = captureL2Request(snap, cleanWidgetId, check.requestId);
+      pendingAcceptors.set(check.requestId, { fn: acceptor, widgetId: cleanWidgetId, ts: Date.now() });
+      setPendingImmediateRequest(hostRecord.hostId, cleanWidgetId, check.requestId);
+      return check.requestId;
+    },
+    accept(requestId, snap, parsed) {
+      const cleanReq = String(requestId || '').trim();
+      if (hostRecord.destroyed || !cleanReq) return false;
+      const entry = pendingAcceptors.get(cleanReq);
+      pendingAcceptors.delete(cleanReq);
+      if (typeof entry?.fn !== 'function') return false;
+      return entry.fn(snap, parsed);
+    },
+    destroy() {
+      pendingAcceptors.clear();
+      destroyHostAdapterCapabilities(hostRecord);
+      invalidateHostAdapterActions(hostRecord.hostId);
     },
     prepareRollback(ctx, cleanMeta, activeChatId) {
+      if (hostRecord.destroyed) return false;
       const pos = resolveHostFloorPosition(ctx, cleanMeta, activeChatId);
       if (!pos.ok) return false;
       cleanMeta.messageId = pos.floorIndex;
@@ -177,11 +227,13 @@ export function createHostFortuneAccess(hostCaps = {}) {
         swipeId: cleanMeta.swipeId ?? 0,
         latestHostFloor: pos.latestHostFloor,
         reason: cleanMeta.reason || 'delete',
+        scopeKey: hostRecord.hostId,
       });
       if (persistedRes.outOfWindow || persistedRes.readonly) return false;
       return true;
     },
     attach(stat, fate, opts = {}) {
+      if (hostRecord.destroyed) return visibleFateSummary(stat, fate);
       const ctx = opts.ctx ?? hostCaps.getStContext?.() ?? null;
       const chatId =
         opts.chatId !== undefined

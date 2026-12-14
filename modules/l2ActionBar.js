@@ -19,6 +19,7 @@ import {
 import { restrictedWidget } from './l2WidgetAccess.js';
 import { snapshotAccess } from './fortuneSession.js';
 import { sourceStat } from './fortuneView.js';
+import { getHostPartitionId } from './l2HostStoreCoordinator.js';
 
 const STATUS_LABELS = Object.freeze({
   [ACTION_STATUSES.DRAFT]: '草稿',
@@ -110,8 +111,10 @@ export function collectVisibleActionItems(statData, { side = 'user', targetCharN
     }
   }
 
+  const hostPartition = getHostPartitionId(null, statData, sessionId);
   for (const draft of Object.values(ledger.drafts || {})) {
     if (!draft || draft.chatId !== chatId) continue;
+    if (hostPartition && draft.scopeKey && draft.scopeKey !== hostPartition) continue;
     if (widgetId && draft.widgetId !== widgetId) continue;
     if (draft.side !== side) continue;
     const widget = getL2Widget(draft.widgetId);
