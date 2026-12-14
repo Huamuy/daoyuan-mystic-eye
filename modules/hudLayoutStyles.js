@@ -211,7 +211,15 @@ export const HUD_LAYOUT_CSS = `
   .nyp-wrap.is-mobile-mode .nyp-astro-rule-bar { padding-inline: 4px; }
   @container nyp-qiyun (max-width: 380px) {
     .nyp-wrap.is-desktop-mode .nyp-qy-sum-left,
-    .nyp-wrap.is-desktop-mode .nyp-qy-chips { flex-wrap: wrap; }
+    .nyp-wrap.is-mobile-mode .nyp-qy-sum-left,
+    .nyp-wrap.is-desktop-mode .nyp-qy-chips,
+    .nyp-wrap.is-mobile-mode .nyp-qy-chips,
+    .nyp-wrap.is-desktop-mode .nyp-qy-acc.has-jump .nyp-qy-chips,
+    .nyp-wrap.is-mobile-mode .nyp-qy-acc.has-jump .nyp-qy-chips { flex-wrap: wrap; flex-shrink: 1; min-width: 0; }
+    .nyp-wrap.is-desktop-mode .nyp-qy-acc .nyp-qy-name,
+    .nyp-wrap.is-mobile-mode .nyp-qy-acc .nyp-qy-name,
+    .nyp-wrap.is-desktop-mode .nyp-qy-acc.has-jump .nyp-qy-name,
+    .nyp-wrap.is-mobile-mode .nyp-qy-acc.has-jump .nyp-qy-name { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
     .nyp-wrap.is-desktop-mode .nyp-astro-top-row { grid-template-columns: minmax(0, 1fr); }
     .nyp-wrap.is-desktop-mode .nyp-astrolabe-svg-wrap { margin: 18px 0; }
   }

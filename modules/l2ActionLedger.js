@@ -7,6 +7,8 @@
  * writes in `needs_review` instead of auto-retrying or silently dropping them.
  */
 
+import { restrictedWidget } from './l2WidgetAccess.js';
+
 export const MAX_ACTIONS_PER_QUEUE = 20;
 export const MAX_RECEIPTS_PER_QUEUE = 120;
 
@@ -347,6 +349,10 @@ export function enqueueLedgerAction(state, spec = {}) {
     createdAt: now,
     updatedAt: now,
     attemptIds: [],
+    attemptCount: Number.isFinite(Number(spec.attemptCount)) ? Number(spec.attemptCount) : 0,
+    hasExternalAttempt: Boolean(spec.hasExternalAttempt),
+    allowedChannel: cleanStr(spec.allowedChannel),
+    messageRefs: Array.isArray(spec.messageRefs) ? spec.messageRefs.map((m) => cleanStr(m)).filter(Boolean) : [],
     activeRequestId: '',
     lastError: '',
     externalWriteRisk: false,
@@ -453,13 +459,21 @@ export function beginAttempt(state, params = {}) {
 
   const nextReqSeq = state.seq.request + 1;
   const now = Date.now();
-  const requestId = cleanStr(params.requestId) || `req_${now}_${nextReqSeq.toString(36)}`;
+  let requestId = cleanStr(params.requestId) || `req_${now}_${nextReqSeq.toString(36)}`;
+  const networkRequestId = cleanStr(params.networkRequestId) || requestId;
+  const existingAtt = state.attemptsById[requestId];
+  if (existingAtt && (existingAtt.widgetId !== widgetId || existingAtt.chatId !== chatId)) {
+    requestId = `${requestId}::${widgetId}`;
+  }
+  const channel = cleanStr(params.channel, 'main-chat');
   const attempt = {
     requestId,
+    networkRequestId,
     actionIds: uniqueIds,
     widgetId,
     chatId,
-    channel: cleanStr(params.channel, 'main-chat'),
+    channel,
+    injected: params.injected !== undefined ? Boolean(params.injected) : true,
     generation: Number.isFinite(Number(params.generation)) ? Number(params.generation) : 0,
     originFloor: cleanStr(params.originFloor, 'latest'),
     expectedReplyFloor: cleanStr(params.expectedReplyFloor),
@@ -500,6 +514,9 @@ export function beginAttempt(state, params = {}) {
       status: ACTION_STATUSES.SENDING,
       activeRequestId: requestId,
       attemptIds: [...(action.attemptIds || []), requestId],
+      attemptCount: (Number(action.attemptCount) || 0) + 1,
+      hasExternalAttempt: Boolean(action.hasExternalAttempt || channel !== 'local-settlement'),
+      allowedChannel: channel || action.allowedChannel,
       lastError: '',
     });
     nextState = upd.state;
@@ -617,6 +634,19 @@ export function markSettling(state, { chatId, widgetId, actionId, requestId, ext
     status: ACTION_STATUSES.SETTLING,
     externalWriteRisk: Boolean(externalWriteRisk || action.externalWriteRisk),
     payloadSummary: cleanStr(payloadSummary),
+  });
+  return { ok: true, state: upd.state, action: cloneSafe(upd.action) };
+}
+
+export function revertPreDebitSettling(state, { actionId, restoreStatus = ACTION_STATUSES.SENDING } = {}) {
+  const cleanId = cleanStr(actionId);
+  const action = state?.actionsById?.[cleanId];
+  if (!action || action.status !== ACTION_STATUSES.SETTLING) {
+    return { ok: false, state };
+  }
+  const upd = withActionUpdated(state, action, {
+    status: restoreStatus,
+    externalWriteRisk: false,
   });
   return { ok: true, state: upd.state, action: cloneSafe(upd.action) };
 }
@@ -851,7 +881,7 @@ export function invalidateLedgerActions(state, predicate, reason = 'context-inva
 // ---------------------------------------------------------------------------
 
 export function serializePersistedLedger(state, chatId, widgetId) {
-  const qk = queueKey(chatId, widgetId);
+  const isRestricted = restrictedWidget(widgetId);
   const active = getActiveQueue(state, chatId, widgetId).map((a) => ({
     actionId: a.actionId,
     widgetId: a.widgetId,
@@ -859,12 +889,16 @@ export function serializePersistedLedger(state, chatId, widgetId) {
     messageId: a.messageId,
     swipeId: a.swipeId,
     side: a.side,
-    targetRef: a.targetRef,
+    targetRef: isRestricted ? '' : a.targetRef,
     feature: a.feature,
     sourceIds: [...(a.sourceIds || [])],
     kind: a.kind,
     status: a.status,
     revision: a.revision,
+    attemptCount: Number.isFinite(Number(a.attemptCount)) ? Number(a.attemptCount) : (Array.isArray(a.attemptIds) ? a.attemptIds.length : 0),
+    hasExternalAttempt: Boolean(a.hasExternalAttempt || (Array.isArray(a.attemptIds) && a.attemptIds.length > 0)),
+    allowedChannel: cleanStr(a.allowedChannel),
+    ...(Array.isArray(a.messageRefs) && a.messageRefs.length > 0 ? { messageRefs: [...a.messageRefs] } : {}),
     externalWriteRisk: Boolean(
       a.externalWriteRisk || a.status === ACTION_STATUSES.SETTLING || a.status === ACTION_STATUSES.NEEDS_REVIEW
     ),
@@ -877,8 +911,8 @@ export function serializePersistedLedger(state, chatId, widgetId) {
     floor: r.floor,
     swipeId: r.swipeId,
     side: r.side,
-    targetRef: r.targetRef,
-    summary: r.summary,
+    targetRef: isRestricted ? '' : r.targetRef,
+    summary: isRestricted ? '' : r.summary,
     stateRevision: r.stateRevision,
     settledAt: r.settledAt,
   }));
@@ -957,6 +991,10 @@ export function hydratePersistedLedger(state, persisted, { chatId, widgetId } = 
       feature: cleanStr(item.feature),
       sourceIds: Array.isArray(item.sourceIds) ? item.sourceIds : [],
       kind: cleanStr(item.kind),
+      attemptCount: Number.isFinite(Number(item.attemptCount)) ? Number(item.attemptCount) : (needsReview || restoredStatus === ACTION_STATUSES.RETRYABLE ? 1 : 0),
+      hasExternalAttempt: Boolean(item.hasExternalAttempt || needsReview || restoredStatus === ACTION_STATUSES.RETRYABLE),
+      allowedChannel: cleanStr(item.allowedChannel),
+      messageRefs: Array.isArray(item.messageRefs) ? item.messageRefs : [],
     });
     if (res.ok) {
       nextState = res.state;

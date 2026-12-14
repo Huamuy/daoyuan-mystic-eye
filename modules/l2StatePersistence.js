@@ -18,6 +18,7 @@ import { safeVal } from '../core/vwd.js';
 import { warnOnce } from '../core/runtimeGuards.js';
 import { ACTION_STATUSES, MAX_RECEIPTS_PER_QUEUE } from './l2ActionLedger.js';
 import { isWidgetRollbackFrozen, recordFloorMutation } from './l2FloorRollback.js';
+import { awaitCapturedHostSave, runWithHostSaveCapture } from './l2HostStoreCoordinator.js';
 
 export const SUPPORTED_V2_VERSION = 2;
 const MAX_STATE_DEPTH = 24;
@@ -196,6 +197,9 @@ export async function commitVersionedWidgetState(
     scopeV2 = null,
     mergeV2 = null,
     projectResult = null,
+    statData = null,
+    sessionId = '',
+    requireStrongConfirmation = false,
   } = {}
 ) {
   const cleanWid = cleanStr(widgetId);
@@ -351,32 +355,46 @@ export async function commitVersionedWidgetState(
 
     // F07: Re-verify expected version & content atomically inside host updater callback
     let boundaryConflict = false;
-    try {
-      hostStore.setWidgetState(cleanWid, (liveCurrent) => {
-        const liveObj =
-          liveCurrent && typeof liveCurrent === 'object' && !Array.isArray(liveCurrent) ? liveCurrent : {};
-        const liveRev = Number.isFinite(Number(liveObj.v2?.rev)) ? Number(liveObj.v2.rev) : 0;
-        const liveOp = cleanStr(liveObj.v2?.lastOpId);
-        if (liveRev !== beforeRev || liveOp !== beforeLastOpId || stableJson(liveObj) !== beforeStable) {
-          boundaryConflict = true;
-          return liveCurrent;
-        }
-        return checked.safe;
-      });
-    } catch (err) {
-      return {
-        ok: false,
-        saveFailed: true,
-        needsReview: true,
-        reason: `保存组件状态失败：${err?.message || '未知异常'}`,
-      };
-    }
+    const captureInfo = runWithHostSaveCapture(hostStore, {
+      widgetId: cleanWid,
+      statData: statData || null,
+      sessionId: cleanStr(sessionId),
+      opId: cleanOpId,
+      writeFn: () =>
+        hostStore.setWidgetState(cleanWid, (liveCurrent) => {
+          const liveObj =
+            liveCurrent && typeof liveCurrent === 'object' && !Array.isArray(liveCurrent) ? liveCurrent : {};
+          const liveRev = Number.isFinite(Number(liveObj.v2?.rev)) ? Number(liveObj.v2.rev) : 0;
+          const liveOp = cleanStr(liveObj.v2?.lastOpId);
+          if (liveRev !== beforeRev || liveOp !== beforeLastOpId || stableJson(liveObj) !== beforeStable) {
+            boundaryConflict = true;
+            return liveCurrent;
+          }
+          return checked.safe;
+        }),
+    });
 
     if (boundaryConflict) {
       return {
         ok: false,
         conflict: true,
         reason: '写入边界发生并发变更，已放弃覆盖并保留最新状态',
+      };
+    }
+
+    const saveAck = await awaitCapturedHostSave(captureInfo, {
+      expectedChatId: cleanStr(chatId, 'default'),
+      requireStrongConfirmation: Boolean(requireStrongConfirmation),
+    });
+    if (!saveAck.ok) {
+      return {
+        ok: false,
+        saveFailed: true,
+        deferred: Boolean(saveAck.deferred),
+        chatChanged: Boolean(saveAck.chatChanged),
+        needsReview: !saveAck.deferred && !saveAck.chatChanged,
+        persistenceStatus: saveAck.persistenceStatus,
+        reason: saveAck.reason,
       };
     }
 
@@ -411,7 +429,10 @@ export async function commitVersionedWidgetState(
       rev: nextRev,
       opId: cleanOpId,
       state: resultState,
-      persistenceStatus: hostStore.hasConfirmedPersistence === true ? 'confirmed' : 'deferred',
+      persistenceStatus:
+        saveAck.persistenceStatus === 'confirmed' || hostStore.hasConfirmedPersistence === true
+          ? 'confirmed'
+          : saveAck.persistenceStatus || 'deferred',
     };
   });
 }
@@ -477,6 +498,11 @@ export async function executeCrashSafeSettlement({
   checkBalance,
   applyResourceWrite,
   verifyResourceReadback,
+  verifyBeforeIntent,
+  verifyBeforeDebit,
+  onSettledInLock,
+  sessionId = '',
+  requireStrongConfirmation = false,
 } = {}) {
   const cleanWid = cleanStr(widgetId);
   const cleanAid = cleanStr(actionId);
@@ -510,6 +536,18 @@ export async function executeCrashSafeSettlement({
       };
     }
 
+    if (typeof verifyBeforeIntent === 'function') {
+      const preCheck = verifyBeforeIntent();
+      if (!preCheck || preCheck.ok !== true) {
+        return {
+          ok: false,
+          blocked: true,
+          staleAttempt: Boolean(preCheck?.staleAttempt),
+          reason: preCheck?.reason || '结算前置归属校验未通过',
+        };
+      }
+    }
+
     const liveStat = typeof getStatData === 'function' ? getStatData() : {};
     if (typeof checkBalance === 'function' && checkBalance(liveStat) !== true) {
       return { ok: false, insufficientBalance: true, reason: '资源余额或前置条件不足' };
@@ -527,6 +565,9 @@ export async function executeCrashSafeSettlement({
       sourceIds: cleanSources,
       expectedRev: curRev,
       opId: intentOpId,
+      statData: liveStat,
+      sessionId,
+      requireStrongConfirmation,
       update: (v2) => {
         const ledger = v2.actionLedger && typeof v2.actionLedger === 'object'
           ? {
@@ -557,10 +598,60 @@ export async function executeCrashSafeSettlement({
       return { ok: false, needsReview: Boolean(phase1.needsReview), reason: phase1.reason };
     }
 
+    // Re-verify live target floor, branch, chat, attempt ownership, and balance right before MVU debit
+    if (typeof verifyBeforeDebit === 'function') {
+      const debitCheck = verifyBeforeDebit({ phase1Rev: phase1.rev, intentOpId });
+      if (!debitCheck || debitCheck.ok !== true) {
+        // Safely clean up pre-debit intent ONLY if still on same rev & opId (zero external write occurred)
+        if (debitCheck?.allowCleanup !== false) {
+          await commitVersionedWidgetState(hostStore, {
+            chatId,
+            widgetId: cleanWid,
+            branch: swipeId,
+            floor,
+            actionId: cleanAid,
+            sourceIds: cleanSources,
+            expectedRev: phase1.rev,
+            opId: `abort-intent::${cleanAid}::${Date.now()}`,
+            sessionId,
+            update: (v2) => {
+              const ledger = v2.actionLedger && typeof v2.actionLedger === 'object'
+                ? {
+                    ...v2.actionLedger,
+                    active: Array.isArray(v2.actionLedger.active)
+                      ? v2.actionLedger.active.map((a) =>
+                          cleanStr(a?.actionId) === cleanAid
+                            ? {
+                                ...a,
+                                status: debitCheck?.restoreStatus || ACTION_STATUSES.RETRYABLE,
+                                externalWriteRisk: false,
+                              }
+                            : a
+                        )
+                      : [],
+                  }
+                : v2.actionLedger;
+              return { ...v2, actionLedger: ledger };
+            },
+          }).catch(() => {});
+        }
+        return {
+          ok: false,
+          abortedBeforeDebit: true,
+          reason: debitCheck?.reason || '扣费前上下文或尝试状态已失效，已安全中止',
+        };
+      }
+    }
+
+    const freshStat = typeof getStatData === 'function' ? getStatData() : liveStat;
+    if (typeof checkBalance === 'function' && checkBalance(freshStat) !== true) {
+      return { ok: false, insufficientBalance: true, reason: '扣费前余额已不足，已安全中止' };
+    }
+
     // Phase 2: execute deterministic resource write ONCE
     let writeRes;
     try {
-      writeRes = await applyResourceWrite(liveStat);
+      writeRes = await applyResourceWrite(freshStat);
     } catch (err) {
       await markPersistedActionNeedsReview(hostStore, {
         chatId,
@@ -659,6 +750,14 @@ export async function executeCrashSafeSettlement({
         resourceWritten: true,
         reason: `回执持久化未确认，已转待核对（不重复扣发）：${phase3.reason || '保存失败'}`,
       };
+    }
+
+    if (typeof onSettledInLock === 'function') {
+      try {
+        onSettledInLock(receipt, phase3.rev);
+      } catch (err) {
+        console.warn('[MysticEye] onSettledInLock error:', err);
+      }
     }
 
     return {

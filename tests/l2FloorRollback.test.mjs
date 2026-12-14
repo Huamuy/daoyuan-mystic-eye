@@ -246,13 +246,22 @@ test('C5-04: browsing existing non-empty history branch rebuilds view only witho
     },
   });
   const stat = { 世界: { 当前地点: '测试' }, 主角: { 姓名: '主角', 性别: '女', 年龄: 25, 气运: {} } };
+  const c504Store = {};
+  const c504Host = {
+    getStatData: () => stat,
+    getWidgetState: (wid) => (c504Store[wid] ? JSON.parse(JSON.stringify(c504Store[wid])) : {}),
+    setWidgetState: (wid, p) => {
+      const cur = c504Store[wid] ? JSON.parse(JSON.stringify(c504Store[wid])) : {};
+      const next = typeof p === 'function' ? p(cur) : { ...cur, ...(p || {}) };
+      c504Store[wid] = JSON.parse(JSON.stringify(next || {}));
+      return JSON.parse(JSON.stringify(c504Store[wid]));
+    },
+  };
   const b = createL2WidgetBridge(w, {
     chatId: 'chat-1',
     side: 'user',
     access: { isDaoyuan: true, chatId: 'chat-1', floor: '2', swipe: '0' },
-    getStatData: () => stat,
-    getWidgetState: () => ({}),
-    setWidgetState: () => ({}),
+    ...c504Host,
     notify: () => {},
   });
   return b.enqueueAction({ kind: 'choice.pick', text: '旧分支动作' }).then((enq) => {
@@ -270,7 +279,7 @@ test('C5-04: browsing existing non-empty history branch rebuilds view only witho
     dispatchL2WidgetsRollbackFloor({
       meta: { chatId: 'chat-1', messageId: 2, swipeId: 1, reason: 'swipe' },
       statData: stat,
-      hostDeps: { getStatData: () => stat, getWidgetState: () => ({}), setWidgetState: () => ({}) },
+      hostDeps: c504Host,
     });
 
     // Late reply from old branch attempt must be rejected!
@@ -278,7 +287,7 @@ test('C5-04: browsing existing non-empty history branch rebuilds view only witho
       parsedSidecar: { l2Widgets: { [w.id]: { v: 2, items: [[enq.queued.actionId, 'choice.pick', 'C1', '旧分支迟到']] } } },
       meta: { chatId: 'chat-1', messageId: '2', swipeId: '0', requestId: att.attempt.requestId },
       statData: stat,
-      hostDeps: { getStatData: () => stat, getWidgetState: () => ({}), setWidgetState: () => ({}) },
+      hostDeps: c504Host,
     });
     assert.equal(ingestCalls, 0);
   });

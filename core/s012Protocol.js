@@ -2995,16 +2995,30 @@ export function injectTransientMainChatPrompts(evData, entries, opts = {}) {
     }
   }
 
+  const confirmRes = confirmMainChatActions(entries);
+  const failedWidgetSet = new Set(Array.isArray(confirmRes?.failedWidgetIds) ? confirmRes.failedWidgetIds : []);
+
   let injectedCount = 0;
   const sysPrefixEntries = [];
   const inChatEntries = [];
 
   for (const item of entries) {
     if (!item || !String(item.content || '').trim()) continue;
+    if (item.widgetId && failedWidgetSet.has(item.widgetId)) continue;
+    let content = String(item.content).trim();
+    if (failedWidgetSet.size > 0) {
+      for (const failedWid of failedWidgetSet) {
+        if (content.includes(`[${failedWid}]`)) {
+          const escaped = failedWid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          content = content.replace(new RegExp(`- \\[${escaped}\\][\\s\\S]*?(?=\\n- \\[|$)`, 'g'), '').trim();
+        }
+      }
+      if (!content || content === '【魔眼二级扩展组件单通道协议（l2Widgets）】') continue;
+    }
     const role = item.role === 'user' || item.role === 'assistant' ? item.role : 'system';
     const msgObj = {
       role,
-      content: String(item.content).trim(),
+      content,
       __dyqTransientInject: true,
       __dyqEntryId: item.id || '',
     };
@@ -3037,7 +3051,6 @@ export function injectTransientMainChatPrompts(evData, entries, opts = {}) {
   }
 
   if (injectedCount) {
-    confirmMainChatActions(entries);
     const pendingDeferral = pendingS2DeferralByEntries.get(entries);
     if (pendingDeferral) {
       pendingS2DeferralByEntries.delete(entries);

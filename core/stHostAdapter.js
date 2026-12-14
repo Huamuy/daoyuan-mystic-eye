@@ -1214,7 +1214,7 @@ function mergeSidecarWithExtraOverride(baseSidecar, extraOverride) {
  * Creates the live SillyTavern host adapter consumed by `createDaoyuanExtensionHud`.
  */
 export function createStHostAdapter(opts = {}) {
-  const fortuneAccess = createHostFortuneAccess();
+  const fortuneAccess = createHostFortuneAccess({ getStContext, getActiveChatId, getL2WidgetState, setL2WidgetState });
   const win = opts?.win || (typeof window !== 'undefined' ? window : globalThis);
   let focusedSystemFortune = '';
   let mvuExtraAnalysisLock = false;
@@ -1574,9 +1574,7 @@ export function createStHostAdapter(opts = {}) {
       });
     }
 
-    fateState = fortuneAccess.attach(effectiveStatData, fateState, {
-      activeOnDaoyuan, settings, chatId: getActiveChatId(ctx), chat: ctx?.chat, hostStreaming, sidecarFloorIdx, sidecarData,
-    });
+    fateState = fortuneAccess.attach(effectiveStatData, fateState, { ctx, settings, activeOnDaoyuan, hostStreaming, sidecarFloorIdx, sidecarData });
     return {
       statData: effectiveStatData,
       prevStatData,
@@ -2737,7 +2735,7 @@ export function createStHostAdapter(opts = {}) {
     const settings = getSettings();
     const extraCfg = normalizeExtraApiConfig(settings.extraApi);
     const pmCfg = getPromptConfig();
-    const requestId = String(record?.id || `imm_${Date.now()}`).trim();
+    const requestId = fortuneAccess.requireAttempt(snap, cleanWidgetId, record);
     const targetCharName = String(
       record?.targetCharName ||
         record?.target ||

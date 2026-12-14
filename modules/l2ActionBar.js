@@ -10,7 +10,9 @@ import { ACTION_STATUSES } from './l2ActionLedger.js';
 import {
   createL2WidgetBridge,
   getActionLedgerSnapshot,
+  getActionScopeSession,
   getL2Widget,
+  hydrateHostWidgetsForStatData,
   resolveDispatchAccess,
   subscribeActionLedger,
 } from './l2WidgetRegistry.js';
@@ -47,9 +49,13 @@ function el(doc, tag, className, text = '') {
  * Collects ONLY authorized active ledger items & drafts visible to the current side/target.
  * Unauthorized/hidden items NEVER appear in counts, placeholders, or DOM text.
  */
-export function collectVisibleActionItems(statData, { side = 'user', targetCharName = '', widgetId = '' } = {}) {
-  const info = snapshotAccess(sourceStat(statData));
-  const chatId = String(info?.chatId || 'default');
+export function collectVisibleActionItems(statData, { side = 'user', targetCharName = '', widgetId = '', hostAdapter = null } = {}) {
+  const { sessionId, chatId } = hydrateHostWidgetsForStatData(statData, {
+    side,
+    targetCharName,
+    widgetId,
+    hostAdapter,
+  });
   const ledger = getActionLedgerSnapshot();
   const visible = [];
 
@@ -75,8 +81,18 @@ export function collectVisibleActionItems(statData, { side = 'user', targetCharN
     for (const id of ids) {
       const action = ledger.actionsById?.[id];
       if (!action) continue;
+      const actSession = getActionScopeSession(id);
+      if (sessionId && actSession && actSession !== sessionId) continue;
       if (action.side && action.side !== side) continue;
       if (side === 'char' && allowedTargetRef && action.targetRef && action.targetRef !== allowedTargetRef) continue;
+      const lastAttemptId =
+        Array.isArray(action.attemptIds) && action.attemptIds.length > 0
+          ? action.attemptIds[action.attemptIds.length - 1]
+          : '';
+      const lastChannel =
+        (lastAttemptId && ledger.attemptsById?.[lastAttemptId]?.channel) ||
+        action.allowedChannel ||
+        (action.record?.immediate ? 'immediate' : '');
       visible.push({
         kind: 'action',
         actionId: action.actionId,
@@ -84,6 +100,9 @@ export function collectVisibleActionItems(statData, { side = 'user', targetCharN
         widgetTitle: widget.title || qWid,
         status: action.status,
         statusLabel: STATUS_LABELS[action.status] || action.status,
+        allowedChannel: action.allowedChannel || lastChannel || '',
+        lastChannel,
+        immediate: Boolean(action.record?.immediate),
         summary: String(action.record?.text || action.record?.summary || action.kind || action.feature || '待办操作'),
         cost: String(action.record?.cost || ''),
         lastError: String(action.lastError || ''),
@@ -166,8 +185,14 @@ export function renderL2ActionBar(doc, items = [], handlers = {}) {
 
     const ops = el(doc, 'div', 'nyp-l2-action-ops');
     if (item.kind === 'draft') {
+      const btnRestore = el(doc, 'button', 'nyp-l2-action-btn is-primary', '恢复原文');
+      btnRestore.type = 'button';
+      btnRestore.dataset.op = 'restore-draft';
+      btnRestore.addEventListener('click', () => handlers.onRestoreDraft?.(item));
+      ops.appendChild(btnRestore);
       const btnDiscard = el(doc, 'button', 'nyp-l2-action-btn', '取消草稿');
       btnDiscard.type = 'button';
+      btnDiscard.dataset.op = 'discard-draft';
       btnDiscard.addEventListener('click', () => handlers.onDiscardDraft?.(item));
       ops.appendChild(btnDiscard);
     } else if (item.status === ACTION_STATUSES.QUEUED) {
@@ -275,23 +300,24 @@ export function bindL2ActionStatusBar(pane, side, options = {}, signal = null) {
 
   const runDefaultBridgeOp = async (item, operation) => {
     const widget = getL2Widget(item?.widgetId);
-    if (!widget) return;
+    if (!widget) return { ok: false, reason: '未找到对应组件' };
     const statData = getLiveStatData();
     const targetName = getTargetName(statData);
     const bridge = createL2WidgetBridge(widget, {
-      getStatData: () => statData,
+      getStatData: () => getLiveStatData(),
       getWidgetState: options.hostAdapter?.getL2WidgetState,
       setWidgetState: options.hostAdapter?.setL2WidgetState,
       triggerImmediateAction: options.hostAdapter?.triggerImmediateL2Action,
+      notify: options.hostAdapter?.notifyHost,
       side: logicalSide,
       actualSide: logicalSide,
       targetCharName: targetName,
       charName: targetName,
       hasExternalTarget: logicalSide === 'char',
       isDaoyuan: true,
-      getOutputMode: () => (options.hostAdapter?.getSettings?.()?.extraApiEnabled ? 'extra-api' : 'main-chat'),
+      getOutputMode: () => (options.hostAdapter?.getSettings?.()?.extraApi?.enabled ? 'extra-api' : 'main-chat'),
     });
-    await operation(bridge);
+    return await operation(bridge);
   };
 
   const refreshView = async () => {
@@ -313,15 +339,27 @@ export function bindL2ActionStatusBar(pane, side, options = {}, signal = null) {
     const items = collectVisibleActionItems(statData, {
       side: logicalSide,
       targetCharName: targetName,
+      hostAdapter: options.hostAdapter || null,
     });
     if (!items.length) return;
 
     const doc = pane.ownerDocument;
+    const notifyBar = (level, msg) => {
+      if (typeof options.hostAdapter?.notifyHost === 'function') {
+        options.hostAdapter.notifyHost(level, msg);
+      } else if (typeof options.notify === 'function') {
+        options.notify(level, msg);
+      }
+    };
     const bar = renderL2ActionBar(doc, items, {
       onCancel: async (item) => {
         try {
-          if (typeof options.onCancelAction === 'function') await options.onCancelAction(item);
-          else await runDefaultBridgeOp(item, (bridge) => bridge.cancelAction(item.actionId, 'user-cancelled'));
+          const res = typeof options.onCancelAction === 'function'
+            ? await options.onCancelAction(item)
+            : await runDefaultBridgeOp(item, (bridge) => bridge.cancelAction(item.actionId, 'user-cancelled'));
+          if (res && res.ok === false) {
+            notifyBar('error', res.reason || '撤销操作未生效');
+          }
           await refreshView();
         } catch (err) {
           console.warn('[MysticEye]', err);
@@ -329,14 +367,21 @@ export function bindL2ActionStatusBar(pane, side, options = {}, signal = null) {
       },
       onRetry: async (item) => {
         try {
-          if (typeof options.onRetryAction === 'function') await options.onRetryAction(item);
-          else {
-            await runDefaultBridgeOp(item, (bridge) =>
-              bridge.retryAction(item.actionId, {
-                channel: options.hostAdapter?.triggerImmediateL2Action ? 'immediate' : undefined,
-                invokeTransport: Boolean(options.hostAdapter?.triggerImmediateL2Action),
-              })
+          if (typeof options.onRetryAction === 'function') {
+            await options.onRetryAction(item);
+          } else {
+            const priorChannel = item.lastChannel || item.allowedChannel || '';
+            const isMainChat = priorChannel === 'main-chat' && !item.immediate;
+            const channel = isMainChat
+              ? 'main-chat'
+              : priorChannel || (options.hostAdapter?.getSettings?.()?.extraApi?.enabled ? 'extra-api' : 'immediate');
+            const invokeTransport = !isMainChat && Boolean(options.hostAdapter?.triggerImmediateL2Action);
+            const res = await runDefaultBridgeOp(item, (bridge) =>
+              bridge.retryAction(item.actionId, { channel, invokeTransport })
             );
+            if (res && res.ok === false) {
+              notifyBar('error', res.error || res.reason || '重试操作未生效');
+            }
           }
           await refreshView();
         } catch (err) {
@@ -346,8 +391,30 @@ export function bindL2ActionStatusBar(pane, side, options = {}, signal = null) {
       onReview: async (item, resolutionSpec) => {
         try {
           if (!resolutionSpec || !resolutionSpec.resolution) return;
-          if (typeof options.onReviewAction === 'function') await options.onReviewAction(item, resolutionSpec);
-          else await runDefaultBridgeOp(item, (bridge) => bridge.resolveActionReview(item.actionId, resolutionSpec));
+          const res = typeof options.onReviewAction === 'function'
+            ? await options.onReviewAction(item, resolutionSpec)
+            : await runDefaultBridgeOp(item, (bridge) => bridge.resolveActionReview(item.actionId, resolutionSpec));
+          if (res && res.ok === false) {
+            notifyBar('error', res.reason || '核对操作未生效');
+          }
+          await refreshView();
+        } catch (err) {
+          console.warn('[MysticEye]', err);
+        }
+      },
+      onRestoreDraft: async (item) => {
+        try {
+          if (typeof options.onRestoreDraft === 'function') {
+            await options.onRestoreDraft(item);
+          } else {
+            const text = String(item?.input?.text || item?.summary || '').trim();
+            const inputEl = pane.querySelector?.('[data-chat-input]') || doc.querySelector?.('[data-chat-input]');
+            if (inputEl && text) {
+              inputEl.value = text;
+              inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+            await runDefaultBridgeOp(item, (bridge) => bridge.discardDraft());
+          }
           await refreshView();
         } catch (err) {
           console.warn('[MysticEye]', err);

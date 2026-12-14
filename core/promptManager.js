@@ -1441,7 +1441,9 @@ export function compileWidgetPromptsForChannel(rawPromptCfg, opts = {}) {
       }
     }
 
-    const formattedPending = formatWidgetPendingActions(pending);
+    const includedPending = pending.slice(0, 5);
+    const formattedPending = formatWidgetPendingActions(includedPending);
+    const includedActionIds = includedPending.map((item) => item.actionId || item.id).filter(Boolean);
     const widgetMacroMap = {
       '{{widget_id}}': w.id,
       '{{widget_title}}': w.title,
@@ -1525,7 +1527,8 @@ export function compileWidgetPromptsForChannel(rawPromptCfg, opts = {}) {
       reason: isForcedRun ? '即时请求/模拟预览定向激活' : eff.triggerMode === 'on_demand' ? '待办队列触发' : '气运门控已解锁',
       ...eff,
       unlocked,
-      pendingCount: pending.length,
+      pendingCount: includedPending.length,
+      includedActionIds,
       compiledText: eff.injectMode === 'standalone_depth' && channel !== 'immediate'
         ? standaloneEntries[standaloneEntries.length - 1]?.content || wrappedBlock
         : wrappedBlock,
@@ -1686,6 +1689,7 @@ export function assembleExtraModelMessages(rawPromptCfg, ctx = {}) {
     latestNarrativeText: ctx.latestNarrativeText || ctx.latestNarrative || '',
     focusedSystemFortune: ctx.focusedSystemFortune || '',
     hostDeps: ctx.hostDeps,
+    meta: ctx.meta,
     debugForceUnlock: Boolean(ctx.debugForceUnlock),
   });
   const explicitAddon = !snapshotAccess(ctx.statData) && typeof ctx.l2WidgetsPromptAddon === 'string' ? ctx.l2WidgetsPromptAddon.trim() : '';
@@ -1850,6 +1854,7 @@ export function buildMode3NativeGeneratePayload(rawPromptCfg, ctx = {}) {
     latestNarrativeText: ctx.latestNarrativeText || ctx.latestNarrative || '',
     focusedSystemFortune: ctx.focusedSystemFortune || '',
     hostDeps: ctx.hostDeps,
+    meta: ctx.meta,
     debugForceUnlock: Boolean(ctx.debugForceUnlock),
   });
   const explicitAddon = !snapshotAccess(ctx.statData) && typeof ctx.l2WidgetsPromptAddon === 'string' ? ctx.l2WidgetsPromptAddon.trim() : '';
@@ -2171,6 +2176,7 @@ export function buildImmediateL2ActionMessages(ctx = {}) {
     latestNarrativeText: ctx.latestNarrativeText || ctx.latestNarrative || '',
     focusedSystemFortune: ctx.focusedSystemFortune || '',
     hostDeps: ctx.hostDeps,
+    meta: ctx.meta,
     debugForceUnlock: Boolean(ctx.debugForceUnlock),
     targetWidgetId,
     targetCharName: ctx.targetCharName,
@@ -2354,7 +2360,11 @@ export function buildMainChatTransientInjections(rawPromptCfg, extraApiEnabled =
     });
   }
 
-  prepareMainChatActions(effectiveCtx.statData, out, compiledWidgets.compiledWidgets);
+  prepareMainChatActions(effectiveCtx.statData, out, compiledWidgets.compiledWidgets, {
+    hostDeps: effectiveCtx.hostDeps,
+    isPreview: Boolean(effectiveCtx.isPreview),
+    dryRun: Boolean(effectiveCtx.dryRun),
+  });
   if (capturedS2Plan && !effectiveCtx.isPreview && !effectiveCtx.dryRun) {
     preparePendingS2Deferral(out, {
       chatId: s2ChatId,

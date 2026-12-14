@@ -27,6 +27,15 @@
 
 import { captureL2Request } from '../modules/l2Requests.js';
 import {
+  beginWidgetAttempt,
+  failWidgetAttempt,
+  isWidgetAttemptLive,
+  listL2Widgets,
+  resolveDispatchAccess,
+} from '../modules/l2WidgetRegistry.js';
+import { snapshotAccess } from '../modules/fortuneSession.js';
+import { sourceStat } from '../modules/fortuneView.js';
+import {
   assembleExtraModelMessages,
   buildImmediateL2ActionMessages,
   buildMode3NativeGeneratePayload,
@@ -1823,7 +1832,53 @@ export function createExtraApiEngine(opts) {
       }
     }
 
-    const accept = captureL2Request(snap);
+    const analysisRequestId =
+      String(runOpts.requestId || '').trim() ||
+      `extra_${force ? 'force' : 'auto'}_${Date.now()}_${++extraAnalysisReqSeq}`;
+    const hostDepsPre = typeof getWidgetHostDeps === 'function' ? getWidgetHostDeps() : {};
+    const accessInfo = snapshotAccess(sourceStat(snap.statData));
+    const activeChatId = String(accessInfo?.chatId || 'default');
+    const activeFloor = String(accessInfo?.floor ?? snap.floorId ?? 'latest');
+    const widgetAttemptMap = new Map();
+
+    // Claim a dedicated per-widget attempt BEFORE transmission so multi-widget analysis (E01-E06)
+    // has independent attemptIds, partial replies, and isolated timeouts!
+    for (const w of listL2Widgets({ side: 'all' })) {
+      if (!w || w.enabled === false) continue;
+      if (w.promptSpec?.tier === 'S0' || w.protocolTier === 'S0') continue;
+      const dispatch = resolveDispatchAccess(w, snap.statData || {}, {
+        hostDeps: hostDepsPre,
+        channel: 'extra-api',
+      });
+      if (!dispatch.allowed || !Array.isArray(dispatch.sendablePending) || dispatch.sendablePending.length === 0) {
+        continue;
+      }
+      const actionIds = dispatch.sendablePending.slice(0, 5).map((a) => a.actionId || a.id).filter(Boolean);
+      if (!actionIds.length) continue;
+      const attRes = beginWidgetAttempt({
+        chatId: activeChatId,
+        widgetId: w.id,
+        actionIds,
+        channel: 'extra-api',
+        networkRequestId: analysisRequestId,
+        originFloor: activeFloor,
+        expectedReplyFloor: activeFloor,
+        hostStore: hostDepsPre,
+      });
+      if (attRes.ok && attRes.attempt?.requestId) {
+        widgetAttemptMap.set(w.id, attRes.attempt.requestId);
+      }
+    }
+
+    const failUnfinishedWidgetAttempts = (reason, aborted = false) => {
+      for (const [wid, reqId] of widgetAttemptMap.entries()) {
+        if (isWidgetAttemptLive(wid, reqId, activeChatId, accessInfo?.sessionId || '')) {
+          failWidgetAttempt(reqId, { reason, aborted });
+        }
+      }
+    };
+
+    const accept = captureL2Request(snap, '', analysisRequestId, { widgetAttemptMap });
     isRunning = true;
     const controller = beginAbortableScope('analyze');
     const providerLabel =
@@ -1863,6 +1918,7 @@ export function createExtraApiEngine(opts) {
         focusedSystemFortune: runOpts.focusedSystemFortune || '',
         l2WidgetsPromptAddon: explicitL2Addon,
         hostDeps,
+        meta: widgetAttemptMap.size > 0 ? { requestId: analysisRequestId } : undefined,
         debugForceUnlock: Boolean(runOpts.debugForceUnlock),
         win,
         tavernHelper: th,
@@ -1943,6 +1999,13 @@ export function createExtraApiEngine(opts) {
         throw abortErr;
       }
 
+      if (controller?.signal?.aborted) {
+        const abortErr = new Error('已手动中止当前请求');
+        abortErr.name = 'ManualAbortError';
+        abortErr.isManualAbort = true;
+        throw abortErr;
+      }
+
       const parsed = parseExtraModelSidecarOutput(String(rawOutput || ''));
       if (!parsed) {
         throw new Error('模型返回未能解析出有效天机洞察 JSON 结构');
@@ -1953,18 +2016,18 @@ export function createExtraApiEngine(opts) {
           ? 'st-native'
           : cfg.model || (cfg.provider === 'vertex' ? DEFAULT_VERTEX_MODEL : cfg.provider);
       if (!accept(getSnapshot?.() || {}, parsed)) {
-        emitStatus({ state:'aborted', phase:'', message:'请求已失效' });
-        return { ok:false, blocked:true, reason:'请求已失效' };
+        failUnfinishedWidgetAttempts('请求已失效');
+        emitStatus({ state: 'aborted', phase: '', message: '请求已失效' });
+        return { ok: false, blocked: true, reason: '请求已失效' };
       }
-      const analysisRequestId =
-        String(runOpts.requestId || '').trim() ||
-        `extra_${force ? 'force' : 'auto'}_${Date.now()}_${++extraAnalysisReqSeq}`;
       onSidecarParsed?.(parsed, {
         floorId: snap.floorId ?? 'latest',
         model: modelLabel,
         provider: cfg.provider,
         requestId: analysisRequestId,
       });
+      // Any widget whose attempt is still sending (e.g. omitted by model in partial reply E02) becomes retryable
+      failUnfinishedWidgetAttempts('模型回包未包含该组件结果');
 
       const count = Object.keys(parsed.在场 || {}).length;
       const l2Count = Object.keys(parsed.l2Widgets || {}).length;
@@ -1981,6 +2044,7 @@ export function createExtraApiEngine(opts) {
       return { ok: true, parsed, inSceneCount: count, l2WidgetCount: l2Count };
     } catch (err) {
       if (isManualAbortError(err, controller)) {
+        failUnfinishedWidgetAttempts('已手动中止当前请求', true);
         emitStatus({ state: 'aborted', phase: '', message: '已手动中止当前请求' });
         return { ok: false, aborted: true, error: '已手动中止当前请求', message: '已手动中止当前请求' };
       }
@@ -1988,6 +2052,7 @@ export function createExtraApiEngine(opts) {
         err?.name === 'AbortError'
           ? `推演超时（已达 ${cfg.timeoutSec} 秒上限）`
           : err?.message || '独立模型解析失败';
+      failUnfinishedWidgetAttempts(msg, false);
       emitStatus({ state: 'error', phase: '', message: msg });
       return { ok: false, error: msg };
     } finally {

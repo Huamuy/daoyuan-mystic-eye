@@ -78,6 +78,7 @@ function makeWorld(extraFortunes = {}) {
     info = session.attach(stat, meta);
     return info;
   };
+  const widgetStates = {};
   const hostDeps = (side = 'user', targetCharName = '') => ({
     chatId: meta.chatId,
     side,
@@ -86,8 +87,13 @@ function makeWorld(extraFortunes = {}) {
     charName: targetCharName,
     hasExternalTarget: side === 'char',
     getStatData: () => stat,
-    getWidgetState: () => ({}),
-    setWidgetState: (_id, p) => (typeof p === 'function' ? p({}) : p),
+    getWidgetState: (wid) => (widgetStates[wid] ? JSON.parse(JSON.stringify(widgetStates[wid])) : {}),
+    setWidgetState: (wid, p) => {
+      const cur = widgetStates[wid] ? JSON.parse(JSON.stringify(widgetStates[wid])) : {};
+      const next = typeof p === 'function' ? p(cur) : { ...cur, ...(p || {}) };
+      widgetStates[wid] = JSON.parse(JSON.stringify(next || {}));
+      return JSON.parse(JSON.stringify(widgetStates[wid]));
+    },
     notify: () => {},
   });
   return {
