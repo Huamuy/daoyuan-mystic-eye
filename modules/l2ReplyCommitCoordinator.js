@@ -21,6 +21,7 @@ const MAX_UNCONFIRMED_CACHE = 32;
 
 const sharedOptimisticByScope = new Map();
 const sharedSuppressionByScope = new Map();
+const sharedSuppressionByWidget = new Map();
 const replyCommitSlotsByReqId = new Map();
 const unconfirmedResultsByActionId = new Map();
 let coordSeq = 0;
@@ -102,34 +103,53 @@ export function clearSharedOptimisticMsg(scopeKey) {
 // 2. Cross-bridge shared false-success toast suppression (strictly 1-shot per op)
 // ---------------------------------------------------------------------------
 
+export function buildWidgetPartitionKey({ hostPartition = '', widgetId = '' } = {}) {
+  return JSON.stringify([cleanStr(hostPartition), cleanStr(widgetId)]);
+}
+
 export function armCrossBridgeSuccessSuppression(
   scopeKey,
-  { reason = '', messagePattern = null, count = 1, ttlMs = SUPPRESSION_TTL_MS } = {}
+  { reason = '', messagePattern = null, count = 1, ttlMs = SUPPRESSION_TTL_MS, fallbackPartitionKey = '' } = {}
 ) {
   const cleanScope = cleanStr(scopeKey);
-  if (!cleanScope) return null;
+  const cleanFallback = cleanStr(fallbackPartitionKey);
+  if (!cleanScope && !cleanFallback) return null;
   const now = Date.now();
   pruneMapByExpiry(sharedSuppressionByScope, now);
+  pruneMapByExpiry(sharedSuppressionByWidget, now);
   coordSeq += 1;
   const entry = {
     token: `sup_${now}_${coordSeq}`,
+    scopeKey: cleanScope,
+    fallbackKey: cleanFallback,
     reason: cleanStr(reason),
     messagePattern: messagePattern instanceof RegExp ? messagePattern : null,
     remaining: Math.max(1, Math.floor(Number(count) || 1)),
     createdAt: now,
     expiresAt: now + Math.max(500, Number(ttlMs) || SUPPRESSION_TTL_MS),
   };
-  sharedSuppressionByScope.set(cleanScope, entry);
+  if (cleanScope) sharedSuppressionByScope.set(cleanScope, entry);
+  if (cleanFallback) sharedSuppressionByWidget.set(cleanFallback, entry);
   return entry;
 }
 
-export function consumeCrossBridgeSuccessSuppression(scopeKey, message = '') {
+export function consumeCrossBridgeSuccessSuppression(scopeKey, message = '', fallbackPartitionKey = '') {
   const cleanScope = cleanStr(scopeKey);
-  if (!cleanScope) return false;
-  const entry = sharedSuppressionByScope.get(cleanScope);
+  const cleanFallback = cleanStr(fallbackPartitionKey);
+  const entry =
+    (cleanScope ? sharedSuppressionByScope.get(cleanScope) : null) ||
+    (cleanFallback ? sharedSuppressionByWidget.get(cleanFallback) : null);
   if (!entry) return false;
+  const deleteBoth = () => {
+    if (entry.scopeKey && sharedSuppressionByScope.get(entry.scopeKey) === entry) {
+      sharedSuppressionByScope.delete(entry.scopeKey);
+    }
+    if (entry.fallbackKey && sharedSuppressionByWidget.get(entry.fallbackKey) === entry) {
+      sharedSuppressionByWidget.delete(entry.fallbackKey);
+    }
+  };
   if (entry.expiresAt <= Date.now() || entry.remaining <= 0) {
-    sharedSuppressionByScope.delete(cleanScope);
+    deleteBoth();
     return false;
   }
   const text = String(message || '');
@@ -138,14 +158,28 @@ export function consumeCrossBridgeSuccessSuppression(scopeKey, message = '') {
   }
   entry.remaining -= 1;
   if (entry.remaining <= 0) {
-    sharedSuppressionByScope.delete(cleanScope);
+    deleteBoth();
   }
   return true;
 }
 
-export function clearCrossBridgeSuccessSuppression(scopeKey) {
+export function clearCrossBridgeSuccessSuppression(scopeKey, fallbackPartitionKey = '') {
   const cleanScope = cleanStr(scopeKey);
-  if (cleanScope) sharedSuppressionByScope.delete(cleanScope);
+  const cleanFallback = cleanStr(fallbackPartitionKey);
+  if (cleanScope) {
+    const entry = sharedSuppressionByScope.get(cleanScope);
+    sharedSuppressionByScope.delete(cleanScope);
+    if (entry?.fallbackKey && sharedSuppressionByWidget.get(entry.fallbackKey) === entry) {
+      sharedSuppressionByWidget.delete(entry.fallbackKey);
+    }
+  }
+  if (cleanFallback) {
+    const entry = sharedSuppressionByWidget.get(cleanFallback);
+    sharedSuppressionByWidget.delete(cleanFallback);
+    if (entry?.scopeKey && sharedSuppressionByScope.get(entry.scopeKey) === entry) {
+      sharedSuppressionByScope.delete(entry.scopeKey);
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -315,6 +349,7 @@ export function clearUnconfirmedReplySnapshot(actionId) {
 export function clearAllReplyCommitCoordinatorState() {
   sharedOptimisticByScope.clear();
   sharedSuppressionByScope.clear();
+  sharedSuppressionByWidget.clear();
   replyCommitSlotsByReqId.clear();
   unconfirmedResultsByActionId.clear();
 }

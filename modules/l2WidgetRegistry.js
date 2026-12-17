@@ -66,6 +66,7 @@ import { bindBridgeAccess, compatibleTakeover, coveredBy, releaseCoverage, track
 export { ACTION_STATUSES } from './l2ActionLedger.js';
 import {
   ACTION_STATUSES,
+  ACTIVE_QUEUE_STATUSES,
   MAX_ACTIONS_PER_QUEUE,
   MAX_RECEIPTS_PER_QUEUE,
   beginAttempt,
@@ -75,6 +76,7 @@ import {
   createLedgerState,
   discardDraft as discardLedgerDraft,
   discardDraftsMatching,
+  draftKey as ledgerDraftKey,
   enqueueLedgerAction,
   failAttempt,
   getActionById,
@@ -89,6 +91,7 @@ import {
   markNeedsReview,
   markSettling,
   pruneReceiptsFromFloor,
+  queueKey as ledgerQueueKey,
   retryLedgerAction,
   revertPreDebitSettling,
   serializePersistedLedger,
@@ -112,6 +115,7 @@ import {
   attachReplyCommitPromise,
   bindReplyCommitSlot,
   buildBridgeScopeKey,
+  buildWidgetPartitionKey,
   clearAllReplyCommitCoordinatorState,
   clearCrossBridgeSuccessSuppression,
   clearSharedOptimisticMsg,
@@ -353,7 +357,250 @@ const ingestedSidecarKeys = new Set();
 /** @type {Map<string, string>} */
 const ingestedSidecarPayloads = new Map();
 const APPEND_ONLY_SIDECAR_WIDGET_IDS = new Set(['xiuzhen-chat-group']);
+const MAX_PERSISTED_CONSUMED_SIDECARS = 64;
 let opSeq = 0;
+let localActionIdSeq = 0;
+let localRequestIdSeq = 0;
+
+function nextUniqueActionId() {
+  localActionIdSeq += 1;
+  return `act_${Date.now()}_${localActionIdSeq.toString(36)}`;
+}
+
+function nextUniqueRequestId() {
+  localRequestIdSeq += 1;
+  return `req_${Date.now()}_${localRequestIdSeq.toString(36)}`;
+}
+
+/**
+ * Merges ONLY the transitioned action/attempt/receipt changes from `candidateLedger` into the
+ * current live `actionLedger`, preserving concurrent operations from other hosts/sessions/chats/widgets
+ * (and other actions in the same `[chatId, widgetId]` queue). Prevents stale async full-overwrites.
+ */
+function mergeLedgerChanges(liveLedger, candidateLedger, { chatId = 'default', widgetId = '', actionIds = [] } = {}) {
+  if (!candidateLedger || typeof candidateLedger !== 'object') return liveLedger;
+  if (!liveLedger || typeof liveLedger !== 'object') return candidateLedger;
+  const ids = Array.from(new Set((Array.isArray(actionIds) ? actionIds : []).map((x) => String(x || '').trim()).filter(Boolean)));
+  if (ids.length === 0) return liveLedger;
+
+  const cleanChat = String(chatId || 'default').trim() || 'default';
+  const cleanWid = String(widgetId || '').trim();
+  const qk = cleanWid ? ledgerQueueKey(cleanChat, cleanWid) : '';
+
+  const nextActionsById = { ...(liveLedger.actionsById || {}) };
+  const nextAttemptsById = { ...(liveLedger.attemptsById || {}) };
+  const nextReceiptsByActionId = { ...(liveLedger.receiptsByActionId || {}) };
+  const nextQueues = { ...(liveLedger.queues || {}) };
+  const nextReceiptOrder = { ...(liveLedger.receiptOrder || {}) };
+  const nextDrafts = { ...(liveLedger.drafts || {}) };
+  const candDrafts = candidateLedger.drafts && typeof candidateLedger.drafts === 'object' ? candidateLedger.drafts : {};
+
+  let queueList = qk && Array.isArray(nextQueues[qk]) ? [...nextQueues[qk]] : [];
+  let receiptList = qk && Array.isArray(nextReceiptOrder[qk]) ? [...nextReceiptOrder[qk]] : [];
+
+  for (const aid of ids) {
+    const candAct = candidateLedger.actionsById?.[aid];
+    if (candAct) {
+      nextActionsById[aid] = clonePlain(candAct);
+      const attIds = Array.from(
+        new Set([
+          ...(Array.isArray(candAct.attemptIds) ? candAct.attemptIds : []),
+          candAct.activeRequestId || '',
+        ].filter(Boolean))
+      );
+      for (const reqId of attIds) {
+        const candAtt = candidateLedger.attemptsById?.[reqId];
+        if (candAtt) {
+          nextAttemptsById[reqId] = clonePlain(candAtt);
+        }
+      }
+      if (qk) {
+        if (ACTIVE_QUEUE_STATUSES.has(candAct.status)) {
+          if (!queueList.includes(aid)) queueList.push(aid);
+          // Sync-remove any matching draft slot that candidateLedger cleared upon successful enqueue
+          const dk = ledgerDraftKey(
+            candAct.chatId || cleanChat,
+            candAct.widgetId || cleanWid,
+            candAct.side || 'user',
+            candAct.targetRef || '',
+            candAct.scopeKey || ''
+          );
+          if (Object.hasOwn(nextDrafts, dk) && !Object.hasOwn(candDrafts, dk)) {
+            delete nextDrafts[dk];
+          }
+        } else {
+          queueList = queueList.filter((x) => x !== aid);
+        }
+      }
+    }
+    const candReceipt = candidateLedger.receiptsByActionId?.[aid];
+    if (candReceipt) {
+      nextReceiptsByActionId[aid] = clonePlain(candReceipt);
+      if (qk && !receiptList.includes(aid)) {
+        receiptList.push(aid);
+      }
+    }
+  }
+
+  if (qk) {
+    if (queueList.length > 0) nextQueues[qk] = queueList;
+    else delete nextQueues[qk];
+    if (receiptList.length > 0) nextReceiptOrder[qk] = receiptList.slice(-MAX_RECEIPTS_PER_QUEUE);
+    else delete nextReceiptOrder[qk];
+  }
+
+  const liveSeq = liveLedger.seq || { action: 0, request: 0, revision: 0 };
+  const candSeq = candidateLedger.seq || { action: 0, request: 0, revision: 0 };
+  return {
+    ...liveLedger,
+    queues: nextQueues,
+    drafts: nextDrafts,
+    actionsById: nextActionsById,
+    attemptsById: nextAttemptsById,
+    receiptsByActionId: nextReceiptsByActionId,
+    receiptOrder: nextReceiptOrder,
+    seq: {
+      action: Math.max(Number(liveSeq.action) || 0, Number(candSeq.action) || 0),
+      request: Math.max(Number(liveSeq.request) || 0, Number(candSeq.request) || 0),
+      revision: Math.max(Number(liveSeq.revision) || 0, Number(candSeq.revision) || 0) + 1,
+    },
+  };
+}
+
+function normalizeConsumedSidecarRecord(rec) {
+  if (!rec || typeof rec !== 'object') return null;
+  const fp = String(rec.payloadFingerprint || '').trim();
+  if (!fp) return null;
+  return {
+    chatId: String(rec.chatId || 'default').trim() || 'default',
+    messageId: String(rec.messageId ?? 'latest').trim(),
+    swipeId: String(rec.swipeId ?? '0').trim(),
+    side: String(rec.side || '').trim(),
+    targetRef: String(rec.targetRef || '').trim(),
+    requestId: String(rec.requestId || '').trim(),
+    payloadFingerprint: fp,
+    consumedAt: Number.isFinite(Number(rec.consumedAt)) ? Number(rec.consumedAt) : Date.now(),
+  };
+}
+
+function appendConsumedSidecarRecord(prevV2, rec) {
+  const existing = Array.isArray(prevV2?.consumedSidecars)
+    ? prevV2.consumedSidecars.filter((x) => x && typeof x === 'object' && x.payloadFingerprint)
+    : [];
+  const norm = normalizeConsumedSidecarRecord(rec);
+  if (!norm) return existing.slice(-MAX_PERSISTED_CONSUMED_SIDECARS);
+  const dup = existing.some(
+    (e) =>
+      String(e.chatId || '') === norm.chatId &&
+      String(e.messageId ?? '') === norm.messageId &&
+      String(e.swipeId ?? '') === norm.swipeId &&
+      String(e.side || '') === norm.side &&
+      String(e.targetRef || '') === norm.targetRef &&
+      String(e.requestId || '') === norm.requestId &&
+      String(e.payloadFingerprint || '') === norm.payloadFingerprint
+  );
+  if (dup) return existing.slice(-MAX_PERSISTED_CONSUMED_SIDECARS);
+  return [...existing, norm].slice(-MAX_PERSISTED_CONSUMED_SIDECARS);
+}
+
+function hasPersistedConsumedSidecar(bucket, query) {
+  const list = Array.isArray(bucket?.v2?.consumedSidecars) ? bucket.v2.consumedSidecars : [];
+  if (list.length === 0 || !query || typeof query !== 'object') return false;
+  const qChat = String(query.chatId || 'default').trim() || 'default';
+  const qMsg = String(query.messageId ?? 'latest').trim();
+  const qSwipe = String(query.swipeId ?? '0').trim();
+  const qSide = String(query.side || '').trim();
+  const qTarget = String(query.targetRef || '').trim();
+  const qReq = String(query.requestId || '').trim();
+  const qFp = String(query.payloadFingerprint || '').trim();
+  if (!qFp && !qReq) return false;
+
+  return list.some((e) => {
+    if (!e || typeof e !== 'object') return false;
+    if (String(e.chatId || 'default').trim() !== qChat) return false;
+    if (String(e.messageId ?? '').trim() !== qMsg) return false;
+    if (String(e.swipeId ?? '0').trim() !== qSwipe) return false;
+    if (qSide && e.side && String(e.side).trim() !== qSide) return false;
+    if (qTarget && e.targetRef && String(e.targetRef).trim() !== qTarget) return false;
+    // Active request with explicit requestId: only block if THIS exact (requestId, payloadFingerprint)
+    // pair was already consumed — preserving both:
+    //  (a) two distinct legitimate requests on the same floor returning identical text, AND
+    //  (b) a second partial reply carrying remaining actions under the same v2 attemptId.
+    if (qReq) {
+      return (
+        String(e.requestId || '').trim() === qReq &&
+        Boolean(qFp) &&
+        String(e.payloadFingerprint || '').trim() === qFp
+      );
+    }
+    // Passive replay (reload / lazy-widget-hydrated / reprocess without requestId):
+    // match exact floor+swipe+payloadFingerprint regardless of how it was originally consumed.
+    return Boolean(qFp) && String(e.payloadFingerprint || '').trim() === qFp;
+  });
+}
+
+/**
+ * Fallback duplicate-replay guard for pre-update legacy saves that already persisted W02 items on
+ * `(messageId, swipeId)` before `v2.consumedSidecars` existed. Invoked ONLY on passive replays
+ * (`!reqId`) when `v2.consumedSidecars` is absent/empty, so legitimate same-text active requests
+ * with distinct `requestId`s are NEVER affected.
+ */
+function isLegacyAlreadyIngestedOnFloor(bucket, messageId, swipeId, payload) {
+  if (!bucket || typeof bucket !== 'object' || !payload || typeof payload !== 'object') return false;
+  const floorTag = `${String(messageId ?? '').trim()}_${String(swipeId ?? '0').trim()}_`;
+  const msgs = Array.isArray(bucket.messages) ? bucket.messages : [];
+  const bounties = Array.isArray(bucket.bounties) ? bucket.bounties : [];
+
+  const checks = [];
+  const replies = Array.isArray(payload.replies) ? payload.replies : [];
+  for (const r of replies) {
+    const txt = String(r?.text || '').trim();
+    if (!txt) continue;
+    const sender = String(r?.sender || '').trim();
+    checks.push(
+      msgs.some(
+        (m) =>
+          m &&
+          typeof m === 'object' &&
+          String(m.id || '').startsWith(`ai_rep_${floorTag}`) &&
+          String(m.text || '').trim() === txt &&
+          (!sender || String(m.sender || '').trim() === sender)
+      )
+    );
+  }
+  const pkt = payload.incomingPacket;
+  if (pkt && typeof pkt === 'object' && String(pkt.title || '').trim()) {
+    checks.push(
+      msgs.some(
+        (m) =>
+          m &&
+          typeof m === 'object' &&
+          String(m.id || '').startsWith(`ai_pkt_${floorTag}`) &&
+          String(m.packetTitle || '').trim() === String(pkt.title).trim() &&
+          Number(m.rewardQty || 0) === Number(pkt.qty || 0)
+      )
+    );
+  }
+  const trs = payload.incomingTreasure;
+  if (trs && typeof trs === 'object' && String(trs.itemName || '').trim()) {
+    checks.push(
+      msgs.some(
+        (m) =>
+          m &&
+          typeof m === 'object' &&
+          String(m.id || '').startsWith(`ai_trs_${floorTag}`) &&
+          String(m.itemName || '').trim() === String(trs.itemName).trim()
+      )
+    );
+  }
+  const newBounties = Array.isArray(payload.newBounties) ? payload.newBounties : [];
+  for (const b of newBounties) {
+    const title = String(b?.title || '').trim();
+    if (!title) continue;
+    checks.push(bounties.some((eb) => eb && String(eb.title || '').trim() === title));
+  }
+  return checks.length > 0 && checks.every(Boolean);
+}
 
 export function subscribeActionLedger(listener) {
   if (typeof listener !== 'function') return () => {};
@@ -512,7 +759,15 @@ function projectSessionPersistedLedger(candidateLedger, chatId, widgetId, sessio
   };
 }
 
-function buildNextLedgerStateCandidate(beforeObj, existingCheck, cleanChat, cleanWid, projected, opId) {
+function buildNextLedgerStateCandidate(
+  beforeObj,
+  existingCheck,
+  cleanChat,
+  cleanWid,
+  projected,
+  opId,
+  consumedSidecarRecord = null
+) {
   const prevReceipts = Array.isArray(beforeObj.v2?.actionLedger?.receipts)
     ? beforeObj.v2.actionLedger.receipts
     : [];
@@ -556,6 +811,9 @@ function buildNextLedgerStateCandidate(beforeObj, existingCheck, cleanChat, clea
           },
         }),
     actionLedger: finalProjected,
+    ...(consumedSidecarRecord
+      ? { consumedSidecars: appendConsumedSidecarRecord(prevV2, consumedSidecarRecord) }
+      : {}),
   };
   const nextState = {
     ...existingCheck.safe,
@@ -687,6 +945,7 @@ async function executeAtomicReplyCommit({
   idemKey = '',
   floorKey = '',
   payloadFingerprint = '',
+  consumedSidecarRecord = null,
   maxAttempts = 2,
   isManualResave = false,
 } = {}) {
@@ -699,15 +958,39 @@ async function executeAtomicReplyCommit({
   const originFloor = String(slot?.originFloor || 'latest');
   const originSwipe = String(slot?.originSwipe || '0');
   const store = resolveBoundHostStore(slot?.store, sessionId, cleanChat, cleanWid, consumedIds);
+  const resolvedHostPartition = hostPartition || getHostPartitionId(store, slot?.statData || access?.stat, sessionId);
   const scopeKey = buildBridgeScopeKey({
-    hostPartition: hostPartition || getHostPartitionId(store, slot?.statData || access?.stat, sessionId),
+    hostPartition: resolvedHostPartition,
     chatId: cleanChat,
     swipeId: originSwipe,
     widgetId: cleanWid,
   });
+  const fallbackPartitionKey = buildWidgetPartitionKey({
+    hostPartition: resolvedHostPartition,
+    widgetId: cleanWid,
+  });
+  const effConsumedRec = normalizeConsumedSidecarRecord(
+    consumedSidecarRecord ||
+      (payloadFingerprint
+        ? {
+            chatId: cleanChat,
+            messageId: originFloor,
+            swipeId: originSwipe,
+            side: access?.context?.side || '',
+            targetRef: access?.context?.targetRef || '',
+            requestId,
+            payloadFingerprint,
+          }
+        : null)
+  );
+  const targetIdsForMerge = Array.from(new Set([actionId, ...(Array.isArray(consumedIds) ? consumedIds : [])].filter(Boolean)));
 
   const finalizeConfirmed = (nextLedger, opId, rev, syncedFromDisk = false) => {
-    actionLedger = nextLedger;
+    actionLedger = mergeLedgerChanges(actionLedger, nextLedger, {
+      chatId: cleanChat,
+      widgetId: cleanWid,
+      actionIds: targetIdsForMerge,
+    });
     if (idemKey) {
       ingestedSidecarKeys.add(idemKey);
       if (ingestedSidecarKeys.size > 400) {
@@ -766,12 +1049,14 @@ async function executeAtomicReplyCommit({
         idemKey,
         floorKey,
         payloadFingerprint,
+        consumedSidecarRecord: effConsumedRec,
       });
     }
     if (!isManualResave) {
       armCrossBridgeSuccessSuppression(scopeKey, {
         reason: staleContext ? 'post-transport-stale' : 'post-transport-unconfirmed',
         messagePattern: W02_GENERIC_SEND_SUCCESS_RE,
+        fallbackPartitionKey,
       });
     }
     emitDirectHostNotify(store, 'warning', reason);
@@ -961,6 +1246,9 @@ async function executeAtomicReplyCommit({
         lastOpId: opId,
         updatedAt: Date.now(),
         actionLedger: projectedLedger,
+        ...(effConsumedRec
+          ? { consumedSidecars: appendConsumedSidecarRecord(prevV2, effConsumedRec) }
+          : {}),
         ...(existingCheck?.hasV2
           ? {}
           : {
@@ -982,13 +1270,17 @@ async function executeAtomicReplyCommit({
       });
     }
 
-    const verifyDiskBucket = (bucket) => matchesReplyContentOnBucket(bucket, contentSpec, targetIds);
+    const verifyDiskBucket = (bucket) =>
+      matchesReplyContentOnBucket(bucket, contentSpec, targetIds) &&
+      (!effConsumedRec || hasPersistedConsumedSidecar(bucket, effConsumedRec));
     let boundaryConflict = false;
     const captureInfo = runWithHostSaveCapture(store, {
       widgetId: cleanWid,
       statData: own.liveStat,
       sessionId,
       opId,
+      originChatId: cleanChat,
+      originSwipe,
       writeFn: () =>
         store.setWidgetState(cleanWid, (liveCurrent) => {
           const liveObj = liveCurrent && typeof liveCurrent === 'object' && !Array.isArray(liveCurrent) ? liveCurrent : {};
@@ -1030,7 +1322,11 @@ async function executeAtomicReplyCommit({
 
     // Memory readback check (guards offline harnesses and race mutations)
     const rb = verifyLedgerReadback(store, cleanWid, nextRev, opId, projectedLedger, null);
-    if (!rb.ok || !matchesReplyContentOnBucket(rb.readback, contentSpec, targetIds)) {
+    if (
+      !rb.ok ||
+      !matchesReplyContentOnBucket(rb.readback, contentSpec, targetIds) ||
+      (effConsumedRec && !hasPersistedConsumedSidecar(rb.readback, effConsumedRec))
+    ) {
       captureInfo.rollbackIfOwned();
       lastReason = '已发出，回复未保存，请核对';
       continue;
@@ -1128,6 +1424,7 @@ async function commitDurableActionLedgerAsync(hostStore, {
     statData: statData || ownerCheck.stat || null,
     sessionId,
     opId,
+    originChatId: cleanChat,
     writeFn: () =>
       store.setWidgetState(cleanWid, (liveCurrent) => {
         const liveObj = liveCurrent && typeof liveCurrent === 'object' && !Array.isArray(liveCurrent) ? liveCurrent : {};
@@ -1171,6 +1468,7 @@ function commitDurableActionLedgerSync(hostStore, {
   statData = null,
   actionIds = [],
   verifyLedger = null,
+  consumedSidecarRecord = null,
 } = {}) {
   const cleanWid = String(widgetId || '').trim();
   const cleanChat = String(chatId || 'default').trim() || 'default';
@@ -1195,7 +1493,12 @@ function commitDurableActionLedgerSync(hostStore, {
   }
 
   const projected = projectSessionPersistedLedger(candidateLedger, cleanChat, cleanWid, sessionId);
-  if (projected.active.length === 0 && projected.receipts.length === 0 && !beforeObj.v2?.actionLedger) {
+  if (
+    projected.active.length === 0 &&
+    projected.receipts.length === 0 &&
+    !beforeObj.v2?.actionLedger &&
+    !consumedSidecarRecord
+  ) {
     return { ok: true, noop: true, persistenceStatus: 'confirmed' };
   }
 
@@ -1208,7 +1511,8 @@ function commitDurableActionLedgerSync(hostStore, {
     cleanChat,
     cleanWid,
     projected,
-    opId
+    opId,
+    consumedSidecarRecord
   );
   const checked = assertValidWidgetState(nextState);
   if (!checked.ok) {
@@ -1221,6 +1525,7 @@ function commitDurableActionLedgerSync(hostStore, {
     statData: statData || ownerCheck.stat || null,
     sessionId,
     opId,
+    originChatId: cleanChat,
     writeFn: () =>
       store.setWidgetState(cleanWid, (liveCurrent) => {
         const liveObj = liveCurrent && typeof liveCurrent === 'object' && !Array.isArray(liveCurrent) ? liveCurrent : {};
@@ -1253,7 +1558,7 @@ function commitDurableActionLedgerSync(hostStore, {
   return { ok: true, rev: nextRev, opId, readback: rb.readback };
 }
 
-function syncDurableActionLedger(hostStore, chatId, widgetId, sessionId = '', actionIds = []) {
+function syncDurableActionLedger(hostStore, chatId, widgetId, sessionId = '', actionIds = [], consumedSidecarRecord = null) {
   return commitDurableActionLedgerSync(hostStore, {
     chatId,
     widgetId,
@@ -1261,6 +1566,7 @@ function syncDurableActionLedger(hostStore, chatId, widgetId, sessionId = '', ac
     candidateLedger: actionLedger,
     opTag: 'sync',
     actionIds,
+    consumedSidecarRecord,
   });
 }
 
@@ -2209,19 +2515,92 @@ export function prepareMainChatActions(stat, entries, compiled, opts = {}) {
     }
   }
   if (matches.length) {
+    const hostRec = resolveHostRecord(opts?.hostDeps || null, stat, info.sessionId || '');
+    const initCtx = hostRec?.getStContext?.() || null;
+    const initChatArr = Array.isArray(initCtx?.chat) ? initCtx.chat : null;
+    const initLastMsg = initChatArr && initChatArr.length > 0 ? initChatArr[initChatArr.length - 1] : null;
     preparedPrompts.set(entries, {
       info,
       matches,
       hostDeps: opts?.hostDeps || null,
       statData: stat,
+      originChatId: String(info.chatId || 'default'),
+      originFloor: String(info.floor || 'latest'),
+      originSwipe: String(info.swipe ?? '0'),
+      originChatLength: initChatArr ? initChatArr.length : -1,
+      originLastSwipeId:
+        initLastMsg && initLastMsg.swipe_id !== undefined && initLastMsg.swipe_id !== null
+          ? String(initLastMsg.swipe_id)
+          : '',
     });
   }
+}
+
+function collectAllPreparedFailurePayload(matches = []) {
+  const failedWidgetIds = Array.from(
+    new Set(matches.map((m) => String(m?.widgetId || '').trim()).filter(Boolean))
+  );
+  const rejectedSnippets = Array.from(
+    new Set(matches.map((m) => String(m?.compiledText || '').trim()).filter(Boolean))
+  );
+  return { ok: false, confirmedWidgetIds: [], failedWidgetIds, rejectedSnippets };
+}
+
+function isMainChatSendContextStillValid(send, items = []) {
+  if (!send?.info?.valid()) return false;
+  const sessionId = send.info.sessionId || '';
+  const hostRec = resolveHostRecord(send.hostDeps, send.statData, sessionId);
+  if (hostRec?.destroyed || isHostDestroyedForStore(send.hostDeps, send.statData, sessionId)) {
+    return false;
+  }
+  const liveCtx = hostRec?.getStContext?.() || null;
+  if (liveCtx) {
+    const liveChat = String(
+      hostRec?.getActiveChatId ? hostRec.getActiveChatId(liveCtx) : liveCtx.chatId || ''
+    ).trim();
+    if (send.originChatId && liveChat && liveChat !== send.originChatId) return false;
+    if (Array.isArray(liveCtx.chat)) {
+      if (send.originChatLength >= 0 && liveCtx.chat.length !== send.originChatLength) return false;
+      const lastMsg = liveCtx.chat.length > 0 ? liveCtx.chat[liveCtx.chat.length - 1] : null;
+      const liveLastSwipe =
+        lastMsg && lastMsg.swipe_id !== undefined && lastMsg.swipe_id !== null ? String(lastMsg.swipe_id) : '';
+      if (send.originLastSwipeId !== '' && liveLastSwipe !== send.originLastSwipeId) return false;
+    }
+  }
+  if (typeof send.hostDeps?.getStatData === 'function') {
+    let liveStat = null;
+    try {
+      liveStat = send.hostDeps.getStatData();
+    } catch (err) {
+      console.warn('[MysticEye] main-chat re-read getStatData failed:', err);
+      return false;
+    }
+    const liveInfo = snapshotAccess(sourceStat(liveStat));
+    if (liveInfo) {
+      if (!liveInfo.valid()) return false;
+      if (send.info.sessionId && liveInfo.sessionId !== send.info.sessionId) return false;
+      if (send.info.revision !== undefined && liveInfo.revision !== send.info.revision) return false;
+      if (send.originChatId && String(liveInfo.chatId || 'default') !== send.originChatId) return false;
+      if (String(liveInfo.floor || 'latest') !== send.originFloor) return false;
+      if (String(liveInfo.swipe ?? '0') !== send.originSwipe) return false;
+      for (const item of items) {
+        if (item?.scope) {
+          if (item.scope.sessionId && liveInfo.sessionId && item.scope.sessionId !== liveInfo.sessionId) return false;
+          if (item.scope.chatId && liveInfo.chatId && String(item.scope.chatId) !== String(liveInfo.chatId)) return false;
+        }
+      }
+    }
+  }
+  return true;
 }
 
 export function confirmMainChatActions(entries) {
   const send = preparedPrompts.get(entries);
   preparedPrompts.delete(entries);
-  if (!send?.info.valid()) return { ok: true, confirmedWidgetIds: [], failedWidgetIds: [] };
+  if (!send) return { ok: true, confirmedWidgetIds: [], failedWidgetIds: [], rejectedSnippets: [] };
+  if (!isMainChatSendContextStillValid(send, send.matches)) {
+    return collectAllPreparedFailurePayload(send.matches);
+  }
   const byWidget = new Map();
   for (const item of send.matches) {
     const { entry, compiledText, scope, actionId, widgetId } = item;
@@ -2234,6 +2613,14 @@ export function confirmMainChatActions(entries) {
   }
   const confirmedWidgetIds = [];
   const failedWidgetIds = [];
+  const rejectedSnippets = [];
+  const recordRejectedItems = (widgetId, items) => {
+    if (!failedWidgetIds.includes(widgetId)) failedWidgetIds.push(widgetId);
+    for (const it of items) {
+      const txt = String(it?.compiledText || '').trim();
+      if (txt && !rejectedSnippets.includes(txt)) rejectedSnippets.push(txt);
+    }
+  };
   const chatId = send.info.chatId || 'default';
   const sessionId = send.info.sessionId || '';
   const needsAsyncCommit = [...byWidget.keys()].some(
@@ -2260,6 +2647,7 @@ export function confirmMainChatActions(entries) {
         chatId,
         widgetId,
         actionIds: freshIds,
+        requestId: nextUniqueRequestId(),
         channel: 'main-chat',
         injected: true,
         originFloor: String(send.info.floor || 'latest'),
@@ -2292,9 +2680,13 @@ export function confirmMainChatActions(entries) {
   if (needsAsyncCommit) {
     return (async () => {
       for (const [widgetId, items] of byWidget.entries()) {
+        if (!isMainChatSendContextStillValid(send, items)) {
+          recordRejectedItems(widgetId, items);
+          continue;
+        }
         const built = buildWidgetCandidate(widgetId, items);
         if (!built.ok) {
-          failedWidgetIds.push(widgetId);
+          recordRejectedItems(widgetId, items);
           continue;
         }
         const commitRes = await commitDurableActionLedgerAsync(send.hostDeps, {
@@ -2311,10 +2703,63 @@ export function confirmMainChatActions(entries) {
             built.actionIds.every((id) => ledger.active.some((a) => a.actionId === id && a.status === ACTION_STATUSES.SENDING)),
         });
         if (!commitRes.ok) {
-          failedWidgetIds.push(widgetId);
+          recordRejectedItems(widgetId, items);
           continue;
         }
-        actionLedger = built.nextLedger;
+        // Re-verify floor, swipe, chat, host liveness, and action ownership AFTER async save BEFORE injecting!
+        if (!isMainChatSendContextStillValid(send, items)) {
+          recordRejectedItems(widgetId, items);
+          const hostRec = resolveHostRecord(send.hostDeps, send.statData, sessionId);
+          const liveCtx = hostRec?.getStContext?.() || null;
+          const liveChat = liveCtx
+            ? String(hostRec?.getActiveChatId ? hostRec.getActiveChatId(liveCtx) : liveCtx.chatId || '').trim()
+            : '';
+          if (hostRec && !hostRec.destroyed && (!liveChat || liveChat === chatId)) {
+            let cleanupLedger = built.nextLedger;
+            const reqToFail =
+              built.mintedReqId ||
+              built.nextLedger.actionsById[built.actionIds[0]]?.activeRequestId ||
+              '';
+            if (reqToFail) {
+              const failed = failAttempt(cleanupLedger, reqToFail, {
+                reason: '主聊发送前楼层或分支已变化，已中止注入',
+              });
+              if (failed.ok) cleanupLedger = failed.state;
+            }
+            const cleanRes = invalidateLedgerActions(
+              cleanupLedger,
+              (item) => item.widgetId === widgetId && item.chatId === chatId && built.actionIds.includes(item.actionId),
+              'main-chat-context-changed'
+            );
+            cleanupLedger = cleanRes.state;
+            actionLedger = mergeLedgerChanges(actionLedger, cleanupLedger, {
+              chatId,
+              widgetId,
+              actionIds: built.actionIds,
+            });
+            try {
+              await commitDurableActionLedgerAsync(send.hostDeps, {
+                chatId,
+                widgetId,
+                sessionId,
+                candidateLedger: actionLedger,
+                opTag: 'main-chat-abort',
+                statData: send.statData,
+                actionIds: built.actionIds,
+                requireStrongConfirmation: false,
+              });
+            } catch (err) {
+              console.warn('[MysticEye] main-chat-abort cleanup warning:', err);
+            }
+            notifyActionLedgerChanged('invalidated', widgetId, chatId);
+          }
+          continue;
+        }
+        actionLedger = mergeLedgerChanges(actionLedger, built.nextLedger, {
+          chatId,
+          widgetId,
+          actionIds: built.actionIds,
+        });
         for (const { scope, actionId } of items) {
           scope.mainFloor = String(send.info.nextFloor);
           scope.requestId = actionLedger.actionsById[actionId]?.activeRequestId || built.mintedReqId;
@@ -2322,14 +2767,18 @@ export function confirmMainChatActions(entries) {
         confirmedWidgetIds.push(widgetId);
         notifyActionLedgerChanged('sending', widgetId, chatId);
       }
-      return { ok: failedWidgetIds.length === 0, confirmedWidgetIds, failedWidgetIds };
+      return { ok: failedWidgetIds.length === 0, confirmedWidgetIds, failedWidgetIds, rejectedSnippets };
     })();
   }
 
   for (const [widgetId, items] of byWidget.entries()) {
+    if (!isMainChatSendContextStillValid(send, items)) {
+      recordRejectedItems(widgetId, items);
+      continue;
+    }
     const built = buildWidgetCandidate(widgetId, items);
     if (!built.ok) {
-      failedWidgetIds.push(widgetId);
+      recordRejectedItems(widgetId, items);
       continue;
     }
     const commitRes = commitDurableActionLedgerSync(send.hostDeps, {
@@ -2342,10 +2791,14 @@ export function confirmMainChatActions(entries) {
       actionIds: built.actionIds,
     });
     if (!commitRes.ok) {
-      failedWidgetIds.push(widgetId);
+      recordRejectedItems(widgetId, items);
       continue;
     }
-    actionLedger = built.nextLedger;
+    actionLedger = mergeLedgerChanges(actionLedger, built.nextLedger, {
+      chatId,
+      widgetId,
+      actionIds: built.actionIds,
+    });
     for (const { scope, actionId } of items) {
       scope.mainFloor = String(send.info.nextFloor);
       scope.requestId = actionLedger.actionsById[actionId]?.activeRequestId || built.mintedReqId;
@@ -2353,7 +2806,7 @@ export function confirmMainChatActions(entries) {
     confirmedWidgetIds.push(widgetId);
     notifyActionLedgerChanged('sending', widgetId, chatId);
   }
-  return { ok: failedWidgetIds.length === 0, confirmedWidgetIds, failedWidgetIds };
+  return { ok: failedWidgetIds.length === 0, confirmedWidgetIds, failedWidgetIds, rejectedSnippets };
 }
 
 export function bindExtraReply(parsed, pending) {
@@ -3064,6 +3517,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
   let lastAddedW02MsgId = '';
   let readonlyNoticeTs = 0;
   let activeSettlementGuard = null;
+  let staleCrossChatCancelOrigin = '';
 
   const initAccess = getAccess();
   if (typeof hostDeps?.getWidgetState === 'function' && typeof hostDeps?.setWidgetState === 'function') {
@@ -3190,13 +3644,40 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
     });
   };
 
+  const widgetPartitionKeyOf = (acc = null) => {
+    const cur = acc || getAccess();
+    return buildWidgetPartitionKey({
+      hostPartition: getHostPartitionId(hostDeps, cur?.stat, cur?.context?.sessionId),
+      widgetId,
+    });
+  };
+
+  const isStillOnOriginChat = (originChatId, originSessionId) => {
+    const cur = getAccess();
+    if (!cur) return false;
+    if (isHostDestroyedForStore(hostDeps, cur.stat, originSessionId)) return false;
+    const hostRec = resolveHostRecord(hostDeps, cur.stat, originSessionId);
+    const liveCtx = hostRec?.getStContext?.() || null;
+    if (liveCtx) {
+      const liveChat = String(
+        hostRec?.getActiveChatId ? hostRec.getActiveChatId(liveCtx) : liveCtx.chatId || ''
+      ).trim();
+      if (originChatId && liveChat && liveChat !== String(originChatId)) return false;
+    }
+    const accChat = String(cur.context?.chatId || 'default').trim() || 'default';
+    if (originChatId && accChat !== String(originChatId)) return false;
+    if (originSessionId && sessionKeyOf(cur.context?.sessionId) !== String(originSessionId)) return false;
+    return true;
+  };
+
   const liveUi = () => !rollback && (!restrictedWidget(widgetId) || !!getAccess());
   const safeNotify = (level, msg) => {
     if (!liveUi()) return;
     const cleanLevel = ['info', 'success', 'warning', 'error'].includes(level) ? level : 'info';
     if (cleanLevel === 'success') {
       const scopeKey = bridgeScopeOf();
-      if (consumeCrossBridgeSuccessSuppression(scopeKey, msg)) {
+      const partitionKey = widgetPartitionKeyOf();
+      if (consumeCrossBridgeSuccessSuppression(scopeKey, msg, partitionKey)) {
         return;
       }
       if (widgetId === 'xiuzhen-chat-group') {
@@ -3433,6 +3914,21 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
         if (typeof hostDeps.setWidgetState === 'function') {
           const access = getAccess();
           if (!cleaning() && !access) return {};
+          if (!cleaning() && staleCrossChatCancelOrigin) {
+            const curChat = String(access?.context?.chatId || hostDeps.chatId || 'default').trim() || 'default';
+            if (curChat !== staleCrossChatCancelOrigin) {
+              staleCrossChatCancelOrigin = '';
+              const rawLive =
+                typeof hostDeps.getWidgetState === 'function' ? hostDeps.getWidgetState(widgetId) : {};
+              return clonePlain(
+                scopeWidgetState(
+                  rawLive && typeof rawLive === 'object' ? rawLive : {},
+                  access,
+                  pendingFor(widget, access)
+                )
+              );
+            }
+          }
           const rawBefore =
             typeof hostDeps.getWidgetState === 'function' ? hostDeps.getWidgetState(widgetId) : {};
           const beforeObj =
@@ -4147,7 +4643,11 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
         return { ok: false, staleContext: true, reason: '等待保存确认期间宿主已销毁或楼层/分支已变化，已中止重发' };
       }
 
-      actionLedger = res.state;
+      actionLedger = mergeLedgerChanges(actionLedger, res.state, {
+        chatId,
+        widgetId,
+        actionIds: [cleanId],
+      });
       notifyActionLedgerChanged('retry', widgetId, chatId);
       try {
         hostDeps.onWidgetStateChanged?.(widgetId);
@@ -4175,7 +4675,11 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
           swipeId: originSwipe,
           widgetId,
         });
-        clearCrossBridgeSuccessSuppression(retryScopeKey);
+        const retryPartitionKey = buildWidgetPartitionKey({
+          hostPartition: retryHostPartition,
+          widgetId,
+        });
+        clearCrossBridgeSuccessSuppression(retryScopeKey, retryPartitionKey);
         bindReplyCommitSlot({
           requestId: res.attempt.requestId,
           actionId: cleanId,
@@ -4222,6 +4726,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
                 armCrossBridgeSuccessSuppression(retryScopeKey, {
                   reason: 'retry-post-transport-unconfirmed',
                   messagePattern: W02_GENERIC_SEND_SUCCESS_RE,
+                  fallbackPartitionKey: retryPartitionKey,
                 });
                 safeNotify('warning', '已发出，回复未保存，请核对');
                 notifyActionLedgerChanged('needs_review', widgetId, chatId);
@@ -4329,6 +4834,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
         idemKey: cached.idemKey || '',
         floorKey: cached.floorKey || '',
         payloadFingerprint: cached.payloadFingerprint || '',
+        consumedSidecarRecord: cached.consumedSidecarRecord || null,
         maxAttempts: 1,
         isManualResave: true,
       });
@@ -4369,7 +4875,11 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
         return { ok: false, action: res.action || null, receipt: res.receipt || null, reason: res.reason };
       }
       const finishReview = () => {
-        actionLedger = res.state;
+        actionLedger = mergeLedgerChanges(actionLedger, res.state, {
+          chatId,
+          widgetId,
+          actionIds: [cleanId],
+        });
         if (res.receipt) {
           receiptScopesByActionId.set(cleanId, {
             sessionId,
@@ -4507,25 +5017,48 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       }
 
       const bridgeScope = bridgeScopeOf(access);
-      clearCrossBridgeSuccessSuppression(bridgeScope);
+      const partitionKey = widgetPartitionKeyOf(access);
+      staleCrossChatCancelOrigin = '';
+      clearCrossBridgeSuccessSuppression(bridgeScope, partitionKey);
 
       const failAndRollbackW02 = (resultObj, errMsg) => {
         if (widgetId === 'xiuzhen-chat-group') {
+          const sameOriginChat = isStillOnOriginChat(chatId, sessionId);
+          if (!sameOriginChat) {
+            staleCrossChatCancelOrigin = chatId;
+          }
           if (isFlushPending && pendingFlushGuard) {
-            restorePendingFlushGuard(errMsg || '汇总传讯入队失败，已恢复原待办队列');
+            if (sameOriginChat) {
+              restorePendingFlushGuard(errMsg || '汇总传讯入队失败，已恢复原待办队列');
+            } else {
+              pendingFlushGuard = null;
+              suppressNextSuccessCount += 1;
+              armCrossBridgeSuccessSuppression(bridgeScope, {
+                reason: 'flush-cross-chat-cancel',
+                messagePattern: W02_GENERIC_SEND_SUCCESS_RE,
+                fallbackPartitionKey: partitionKey,
+              });
+              if (errMsg) safeNotify('warning', errMsg);
+            }
           } else {
             const opt = unclaimedOptimisticW02 || consumeSharedOptimisticMsg(bridgeScope);
             unclaimedOptimisticW02 = null;
             clearSharedOptimisticMsg(bridgeScope);
-            if (opt) {
-              rollbackW02OptimisticMsg(opt);
-              saveRejectedW02Draft(opt.text || rawRecord.text);
-            } else if (rawRecord.text) {
-              saveRejectedW02Draft(rawRecord.text);
+            // Only mutate live widget state or save draft when STILL on the originating chat!
+            // If user switched to Chat B mid-await, NEVER touch Chat B's metadata or ActionBar.
+            if (sameOriginChat) {
+              if (opt) {
+                rollbackW02OptimisticMsg(opt);
+                saveRejectedW02Draft(opt.text || rawRecord.text);
+              } else if (rawRecord.text) {
+                saveRejectedW02Draft(rawRecord.text);
+              }
             }
+            suppressNextSuccessCount += 1;
             armCrossBridgeSuccessSuppression(bridgeScope, {
-              reason: 'pre-transport-reject',
+              reason: sameOriginChat ? 'pre-transport-reject' : 'cross-chat-cancel',
               messagePattern: W02_GENERIC_SEND_SUCCESS_RE,
+              fallbackPartitionKey: partitionKey,
             });
             if (errMsg) safeNotify('warning', errMsg);
           }
@@ -4578,6 +5111,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
 
       const scopeKey = getHostPartitionId(hostDeps, access.stat, sessionId);
       const enq = enqueueLedgerAction(actionLedger, {
+        actionId: nextUniqueActionId(),
         chatId,
         widgetId,
         scopeKey,
@@ -4618,6 +5152,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
           armCrossBridgeSuccessSuppression(bridgeScope, {
             reason: 'queue-overflow',
             messagePattern: W02_GENERIC_SEND_SUCCESS_RE,
+            fallbackPartitionKey: partitionKey,
           });
           safeNotify('warning', enq.reason || '待办已满，请先处理已有操作');
           return {
@@ -4679,7 +5214,11 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
           unclaimedOptimisticW02 = null;
           clearSharedOptimisticMsg(bridgeScope);
           lastAddedW02MsgId = '';
-          actionLedger = enq.state;
+          actionLedger = mergeLedgerChanges(actionLedger, enq.state, {
+            chatId,
+            widgetId,
+            actionIds: [actionId],
+          });
           const queued = projectPendingRecord(enq.action);
           const baseResult = { ok: true, queued, immediate: false, persistenceStatus: commitRes.persistenceStatus };
           const burstToken = Symbol('intent-burst-sync');
@@ -4731,7 +5270,11 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
           unclaimedOptimisticW02 = null;
           clearSharedOptimisticMsg(bridgeScope);
           lastAddedW02MsgId = '';
-          actionLedger = enq.state;
+          actionLedger = mergeLedgerChanges(actionLedger, enq.state, {
+            chatId,
+            widgetId,
+            actionIds: [actionId],
+          });
           const queued = projectPendingRecord(enq.action);
           const baseResult = { ok: true, queued, immediate: false, persistenceStatus: commitRes.persistenceStatus };
           notifyActionLedgerChanged('enqueue', widgetId, chatId);
@@ -4771,6 +5314,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
             chatId,
             widgetId,
             actionIds: [actionId],
+            requestId: nextUniqueRequestId(),
             channel: 'immediate',
             originFloor,
             originSwipe,
@@ -4838,7 +5382,11 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
         clearSharedOptimisticMsg(bridgeScope);
         pendingFlushGuard = null;
         lastAddedW02MsgId = '';
-        actionLedger = candidateLedger;
+        actionLedger = mergeLedgerChanges(actionLedger, candidateLedger, {
+          chatId,
+          widgetId,
+          actionIds: [actionId],
+        });
         const queued = projectPendingRecord(actionLedger.actionsById[actionId]);
         notifyActionLedgerChanged(hasTransport ? 'sending' : 'enqueue', widgetId, chatId);
         try {
@@ -5455,6 +6003,15 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
 
     const { side, targetRef } = access.context;
     const payloadFingerprint = stableSerializeSidecarPayload(effectivePayload);
+    const consumedSidecarRecord = normalizeConsumedSidecarRecord({
+      chatId,
+      messageId,
+      swipeId,
+      side,
+      targetRef,
+      requestId: v2AttemptId || reqId || '',
+      payloadFingerprint,
+    });
     const idemKey = picked.isV2
       ? JSON.stringify([chatId, messageId, swipeId, w.id, side, targetRef, v2AttemptId || reqId || '', payloadFingerprint])
       : JSON.stringify([chatId, messageId, swipeId, w.id, side, targetRef, reqId || '']);
@@ -5465,6 +6022,19 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
         w.sidecarSpec?.appendOnly === true ||
         w.sidecarSpec?.dedupeOnReprocess === true
     );
+    const livePersistedBucket = typeof deps?.getWidgetState === 'function' ? deps.getWidgetState(w.id) : null;
+    const alreadyConsumedPersisted = hasPersistedConsumedSidecar(livePersistedBucket, consumedSidecarRecord);
+    const legacyPassiveDuplicate =
+      !reqId &&
+      !v2AttemptId &&
+      isAppendOnly &&
+      (!Array.isArray(livePersistedBucket?.v2?.consumedSidecars) || livePersistedBucket.v2.consumedSidecars.length === 0) &&
+      isLegacyAlreadyIngestedOnFloor(livePersistedBucket, messageId, swipeId, effectivePayload);
+
+    if (alreadyConsumedPersisted || legacyPassiveDuplicate) {
+      skippedDuplicateIds.push(w.id);
+      continue;
+    }
 
     if (!isReprocess) {
       if (
@@ -5560,6 +6130,7 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
             idemKey,
             floorKey,
             payloadFingerprint,
+            consumedSidecarRecord,
             maxAttempts: 2,
             isManualResave: false,
           });
@@ -5697,16 +6268,39 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
                   side: access.context.side || 'user',
                   targetRef: access.context.targetRef || '',
                 });
-                syncDurableActionLedger(deps, chatId, w.id, sessionKeyOf(access.context.sessionId), [item.actionId]);
+                syncDurableActionLedger(
+                  deps,
+                  chatId,
+                  w.id,
+                  sessionKeyOf(access.context.sessionId),
+                  [item.actionId],
+                  consumedSidecarRecord
+                );
                 notifyActionLedgerChanged('settled', w.id, chatId);
               }
             }
           }
         } else {
           removeScopedPending(w, access, consumedIds);
-          syncDurableActionLedger(deps, chatId, w.id, sessionKeyOf(access.context.sessionId), consumedIds);
+          syncDurableActionLedger(
+            deps,
+            chatId,
+            w.id,
+            sessionKeyOf(access.context.sessionId),
+            consumedIds,
+            consumedSidecarRecord
+          );
           notifyActionLedgerChanged('cleared', w.id, chatId);
         }
+      } else if (consumedSidecarRecord && !restrictedWidget(w.id) && !shouldKeepPending) {
+        syncDurableActionLedger(
+          deps,
+          chatId,
+          w.id,
+          sessionKeyOf(access.context.sessionId),
+          [],
+          consumedSidecarRecord
+        );
       }
       dispatchedIds.push(w.id);
     } catch (err) {

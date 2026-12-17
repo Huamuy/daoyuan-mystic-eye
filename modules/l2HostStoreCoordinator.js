@@ -214,7 +214,7 @@ export function getHostContextForStore(hostStore = null, statData = null, sessio
   return { hostRecord: rec, ctx, liveChatId, destroyed: false };
 }
 
-function capturePreWriteSnapshot(ctx, widgetId) {
+function capturePreWriteSnapshot(ctx, widgetId, { hostId = '', sessionId = '', originChatId = '', originGroupId = '', originSwipe = '' } = {}) {
   if (!ctx || typeof ctx !== 'object') return null;
   const metaObj = ctx.chatMetadata && typeof ctx.chatMetadata === 'object' ? ctx.chatMetadata : null;
   const hadMetaKey = Boolean(metaObj && Object.hasOwn(metaObj, L2_WIDGET_META_KEY));
@@ -224,20 +224,52 @@ function capturePreWriteSnapshot(ctx, widgetId) {
       : null;
   const hadWidgetKey = Boolean(store && Object.hasOwn(store, widgetId));
   const prevRaw = hadWidgetKey ? cloneSafe(store[widgetId]) : undefined;
-  return { ctx, metaObj, widgetId, hadMetaKey, hadWidgetKey, prevRaw };
+  return {
+    ctx,
+    metaObj,
+    widgetId,
+    hadMetaKey,
+    hadWidgetKey,
+    prevRaw,
+    hostId: cleanStr(hostId),
+    sessionId: cleanStr(sessionId),
+    originChatId: cleanStr(originChatId || ctx.chatId || ''),
+    originGroupId: cleanStr(originGroupId || ctx.groupId || ''),
+    originSwipe: cleanStr(originSwipe),
+  };
 }
 
 function restorePreWriteSnapshotIfOwned(snap, opId, hostRecord = null) {
-  if (!snap) return false;
+  if (!snap || !cleanStr(opId)) return false;
+  if (hostRecord?.destroyed) return false;
+  if (snap.hostId && hostRecord?.hostId && cleanStr(hostRecord.hostId) !== snap.hostId) {
+    return false;
+  }
   const liveCtx = hostRecord?.getStContext?.() || snap.ctx;
-  const metaObj = liveCtx?.chatMetadata && typeof liveCtx.chatMetadata === 'object' ? liveCtx.chatMetadata : snap.metaObj;
-  if (!metaObj) return false;
+  if (!liveCtx || typeof liveCtx !== 'object') return false;
+  const liveChat = cleanStr(
+    hostRecord?.getActiveChatId ? hostRecord.getActiveChatId(liveCtx) : liveCtx.chatId || ''
+  );
+  if (snap.originChatId && liveChat && liveChat !== snap.originChatId) {
+    return false;
+  }
+  const liveGroup = cleanStr(liveCtx.groupId || '');
+  if (snap.originGroupId && liveGroup !== snap.originGroupId) {
+    return false;
+  }
+  // Strict reference identity: NEVER roll back into a switched chat's chatMetadata object!
+  const metaObj = liveCtx.chatMetadata && typeof liveCtx.chatMetadata === 'object' ? liveCtx.chatMetadata : null;
+  if (!metaObj || !snap.metaObj || metaObj !== snap.metaObj) {
+    return false;
+  }
   const { widgetId, hadMetaKey, hadWidgetKey, prevRaw } = snap;
   const store = metaObj[L2_WIDGET_META_KEY];
-  if (!store || typeof store !== 'object') return false;
+  if (!store || typeof store !== 'object' || !Object.hasOwn(store, widgetId)) return false;
   const live = store[widgetId];
-  // Never clobber a newer successful write B that already replaced our opId
-  if (opId && live?.v2?.lastOpId && String(live.v2.lastOpId) !== String(opId)) {
+  // Positive ownership proof: ONLY restore if the current slot strictly carries OUR exact opId!
+  // Legacy/empty/absent/newer slots CANNOT be proven to belong to this write.
+  const liveOp = cleanStr(live?.v2?.lastOpId);
+  if (!liveOp || liveOp !== cleanStr(opId)) {
     return false;
   }
   if (hadWidgetKey) {
@@ -568,13 +600,30 @@ function resolveRealStDiskReadRequest(hostRecord, fallbackCtx) {
   if (!/^https?:\/\//i.test(locOrigin)) return null;
 
   const groupId = cleanStr(liveCtx.groupId);
+  const activeChatId = cleanStr(
+    hostRecord?.getActiveChatId ? hostRecord.getActiveChatId(liveCtx) : liveCtx.chatId || ''
+  );
   const char = Array.isArray(liveCtx.characters) ? liveCtx.characters[liveCtx.characterId] : null;
-  if (groupId && cleanStr(liveCtx.chatId)) {
+  if (groupId && activeChatId) {
+    // Verify group membership when ST exposes liveCtx.groups so cross-group chat IDs are never read
+    if (Array.isArray(liveCtx.groups) && liveCtx.groups.length > 0) {
+      const grp = liveCtx.groups.find((g) => g && cleanStr(g.id) === groupId);
+      if (grp) {
+        const knownChats = Array.isArray(grp.chats) ? grp.chats.map((c) => cleanStr(c)).filter(Boolean) : [];
+        const currentGrpChat = cleanStr(grp.chat_id);
+        if (knownChats.length > 0 && !knownChats.includes(activeChatId) && currentGrpChat !== activeChatId) {
+          return null;
+        }
+      }
+    }
+    // SillyTavern `/api/chats/group/get` resolves the group chat JSONL strictly via `request.body.id`
+    // (which equals the actual chatId, NOT groupId when a group has multiple sessions!).
     return {
       liveCtx,
       endpoint: '/api/chats/group/get',
-      bodyPayload: { id: groupId, chat_id: cleanStr(liveCtx.chatId) },
-      chatId: cleanStr(liveCtx.chatId),
+      bodyPayload: { id: activeChatId },
+      chatId: activeChatId,
+      groupId,
     };
   }
   if (char?.name && char?.chat) {
@@ -586,7 +635,8 @@ function resolveRealStDiskReadRequest(hostRecord, fallbackCtx) {
         file_name: char.chat,
         avatar_url: char.avatar,
       },
-      chatId: cleanStr(liveCtx.chatId || char.chat),
+      chatId: cleanStr(activeChatId || char.chat),
+      groupId: '',
     };
   }
   return null;
@@ -636,13 +686,18 @@ async function verifyRealStDiskPersistence(
   fallbackCtx,
   widgetId,
   opId,
-  { expectedRev = null, expectedChatId = '', verifyDiskBucket = null } = {}
+  { expectedRev = null, expectedChatId = '', expectedGroupId = '', verifyDiskBucket = null } = {}
 ) {
   const cleanWid = cleanStr(widgetId);
   const cleanOp = cleanStr(opId);
   if (!cleanWid || !cleanOp) return false;
+  if (hostRecord?.destroyed) return false;
   const req = resolveRealStDiskReadRequest(hostRecord, fallbackCtx);
   if (!req) return false;
+  const cleanExpChat = cleanStr(expectedChatId);
+  const cleanExpGroup = cleanStr(expectedGroupId);
+  if (cleanExpChat && req.chatId && req.chatId !== cleanExpChat) return false;
+  if (cleanExpGroup && req.groupId && req.groupId !== cleanExpGroup) return false;
 
   try {
     const resp = await globalThis.fetch(req.endpoint, {
@@ -652,6 +707,7 @@ async function verifyRealStDiskPersistence(
       body: JSON.stringify(req.bodyPayload),
     });
     if (!resp || !resp.ok) return false;
+    if (hostRecord?.destroyed) return false;
     const disk = await resp.json();
     const meta = Array.isArray(disk) ? disk[0]?.chat_metadata : disk?.chat_metadata || null;
     const bucket = meta?.[L2_WIDGET_META_KEY]?.[cleanWid];
@@ -659,7 +715,6 @@ async function verifyRealStDiskPersistence(
     if (expectedRev !== null && expectedRev !== undefined && Number(bucket.v2?.rev) !== Number(expectedRev)) {
       return false;
     }
-    const cleanExpChat = cleanStr(expectedChatId);
     if (cleanExpChat && bucket.v2?.actionLedger?.chatId && cleanStr(bucket.v2.actionLedger.chatId) !== cleanExpChat) {
       return false;
     }
@@ -684,6 +739,8 @@ export function runWithHostSaveCapture(hostStore, {
   statData = null,
   sessionId = '',
   opId = '',
+  originChatId = '',
+  originSwipe = '',
   writeFn,
 } = {}) {
   if (isHostDestroyedForStore(hostStore, statData, sessionId)) {
@@ -692,6 +749,7 @@ export function runWithHostSaveCapture(hostStore, {
       ctx: null,
       widgetId: cleanStr(widgetId),
       opId: cleanStr(opId),
+      originGroupId: '',
       destroyed: true,
       writeResult: undefined,
       writeError: new Error('宿主适配器已销毁'),
@@ -701,8 +759,16 @@ export function runWithHostSaveCapture(hostStore, {
   }
 
   restoreTickDebouncedSaveSuppressor();
-  const { hostRecord, ctx } = getHostContextForStore(hostStore, statData, sessionId);
-  const preSnap = capturePreWriteSnapshot(ctx, widgetId);
+  const { hostRecord, ctx, liveChatId } = getHostContextForStore(hostStore, statData, sessionId);
+  const effectiveOriginChat = cleanStr(originChatId || liveChatId || ctx?.chatId || '');
+  const effectiveOriginGroup = cleanStr(ctx?.groupId || '');
+  const preSnap = capturePreWriteSnapshot(ctx, widgetId, {
+    hostId: hostRecord?.hostId || '',
+    sessionId,
+    originChatId: effectiveOriginChat,
+    originGroupId: effectiveOriginGroup,
+    originSwipe,
+  });
   const hooks = installTempSaveHooks(ctx);
   const captured = hooks?.captured || { invoked: false, saveKind: 'none', saveResult: undefined, syncError: null };
   const globalHook = installTempGlobalStContextHook(captured, ctx);
@@ -748,6 +814,7 @@ export function runWithHostSaveCapture(hostStore, {
     ctx,
     widgetId: cleanStr(widgetId),
     opId: cleanStr(opId),
+    originGroupId: effectiveOriginGroup,
     destroyed: false,
     writeResult,
     writeError,
@@ -848,6 +915,53 @@ export async function awaitCapturedHostSave(captureInfo, {
         reason: '保存等待期间宿主适配器已销毁，已取消本次提交',
       };
     }
+    const expectedGroupId = cleanStr(captureInfo.originGroupId || '');
+    const checkChatAndGroupAlive = () => {
+      if (hostRecord?.destroyed) {
+        return {
+          ok: false,
+          destroyed: true,
+          saveFailed: true,
+          persistenceStatus: 'failed',
+          reason: '保存校验期间宿主适配器已销毁，已取消本次提交',
+        };
+      }
+      if (expectedChatId || expectedGroupId) {
+        const liveCtx = hostRecord?.getStContext?.() || ctx;
+        if (liveCtx) {
+          const liveChat = cleanStr(
+            hostRecord?.getActiveChatId ? hostRecord.getActiveChatId(liveCtx) : liveCtx.chatId || ''
+          );
+          if (expectedChatId && liveChat && liveChat !== cleanStr(expectedChatId)) {
+            return {
+              ok: false,
+              chatChanged: true,
+              saveFailed: true,
+              persistenceStatus: 'failed',
+              reason: '保存等待期间已切换聊天，已取消本次提交',
+            };
+          }
+          const liveGroup = cleanStr(liveCtx.groupId || '');
+          if (expectedGroupId && liveGroup !== expectedGroupId) {
+            return {
+              ok: false,
+              chatChanged: true,
+              saveFailed: true,
+              persistenceStatus: 'failed',
+              reason: '保存等待期间群组上下文已变更，已取消本次提交',
+            };
+          }
+        }
+      }
+      return null;
+    };
+
+    const preReadFailure = checkChatAndGroupAlive();
+    if (preReadFailure) {
+      rollbackIfOwned();
+      return preReadFailure;
+    }
+
     let explicitlyConfirmed = ack === true || (ack && typeof ack === 'object' && ack.ok === true);
     const hasRealDiskReadback = Boolean(resolveRealStDiskReadRequest(hostRecord, ctx));
     const mustVerifyDisk =
@@ -857,14 +971,21 @@ export async function awaitCapturedHostSave(captureInfo, {
       explicitlyConfirmed = await verifyRealStDiskPersistence(hostRecord, ctx, widgetId, opId, {
         expectedRev,
         expectedChatId,
+        expectedGroupId,
         verifyDiskBucket,
       });
     } else if (!explicitlyConfirmed && ack === undefined) {
       explicitlyConfirmed = await verifyRealStDiskPersistence(hostRecord, ctx, widgetId, opId, {
         expectedRev,
         expectedChatId,
+        expectedGroupId,
         verifyDiskBucket,
       });
+    }
+    const postReadFailure = checkChatAndGroupAlive();
+    if (postReadFailure) {
+      rollbackIfOwned();
+      return postReadFailure;
     }
     if (!explicitlyConfirmed) {
       if (requireStrongConfirmation || ack === false || (ack && typeof ack === 'object' && ack.ok === false)) {
@@ -878,34 +999,6 @@ export async function awaitCapturedHostSave(captureInfo, {
         };
       }
       return { ok: true, deferred: true, persistenceStatus: 'deferred' };
-    }
-    if (hostRecord?.destroyed) {
-      rollbackIfOwned();
-      return {
-        ok: false,
-        destroyed: true,
-        saveFailed: true,
-        persistenceStatus: 'failed',
-        reason: '保存校验期间宿主适配器已销毁，已取消本次提交',
-      };
-    }
-    if (expectedChatId) {
-      const liveCtx = hostRecord?.getStContext?.() || ctx;
-      if (liveCtx) {
-        const liveChat = cleanStr(
-          hostRecord?.getActiveChatId ? hostRecord.getActiveChatId(liveCtx) : liveCtx.chatId || ''
-        );
-        if (liveChat && liveChat !== cleanStr(expectedChatId)) {
-          rollbackIfOwned();
-          return {
-            ok: false,
-            chatChanged: true,
-            saveFailed: true,
-            persistenceStatus: 'failed',
-            reason: '保存等待期间已切换聊天，已取消本次提交',
-          };
-        }
-      }
     }
     return { ok: true, persistenceStatus: 'confirmed' };
   }

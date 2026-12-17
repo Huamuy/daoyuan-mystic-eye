@@ -904,3 +904,321 @@ test('V3-Reg-15: singleton getContext restores saveMetadataDebounced, concurrent
     h.dispose();
   }
 });
+
+test('V3-Reg-16 (P0-1): persisted v2.consumedSidecars blocks reload replay, allows distinct identical-text requests & protects legacy saves', async () => {
+  const payload = {
+    replies: [{ sender: '甲', text: '同文合法回复', ts: 2000 }],
+    incomingPacket: { sender: '甲', title: '灵石红包', stone: '下品灵石', qty: 7 },
+    incomingTreasure: { sender: '甲', itemName: '鉴宝古玉', itemKind: '器物', costQty: 1 },
+  };
+  let genCount = 0;
+  const h = makeHost({
+    chatId: 'p0-1-chat',
+    onGenerateRaw: async () => {
+      genCount += 1;
+      return `<MysticEyeData>${JSON.stringify({ l2Widgets: { [WID]: payload } })}</MysticEyeData>`;
+    },
+  });
+  try {
+    const b = createL2WidgetBridge(h.widget, {
+      ...h.deps,
+      getWidgetState: (wid) => h.host.getL2WidgetState(wid),
+      setWidgetState: (wid, patch) => h.host.setL2WidgetState(wid, patch),
+      triggerImmediateAction: h.host.triggerImmediateL2Action,
+    });
+    const r1 = await b.enqueueAction({ kind: 'chat', text: '第一次发言' }, { immediate: true });
+    assert.equal(r1.ok, true);
+    assert.equal(genCount, 1);
+    const st1 = h.host.getL2WidgetState(WID);
+    assert.equal(st1.messages.filter((m) => m.packetTitle === '灵石红包').length, 1);
+    assert.equal(Array.isArray(st1.v2?.consumedSidecars) && st1.v2.consumedSidecars.length === 1, true);
+
+    // Simulate cold reload (clear in-memory dedupe sets) + passive lazy-widget-hydrated replay of cached sidecar
+    const savedMeta = structuredClone(h.ctx.chatMetadata);
+    h.dispose();
+    const h2 = makeHost({ chatId: 'p0-1-chat', state: savedMeta[L2_WIDGET_METADATA_KEY][WID] });
+    try {
+      h2.ctx.chatMetadata = structuredClone(savedMeta);
+      const replayRes = dispatchL2WidgetsSidecarIngest({
+        parsedSidecar: { l2Widgets: { [WID]: payload } },
+        statData: h2.host.getSnapshot().statData,
+        hostDeps: {
+          ...h2.deps,
+          getWidgetState: (wid) => h2.host.getL2WidgetState(wid),
+          setWidgetState: (wid, patch) => h2.host.setL2WidgetState(wid, patch),
+        },
+        meta: {
+          chatId: 'p0-1-chat',
+          messageId: '1',
+          swipeId: '0',
+          source: 'lazy-widget-hydrated',
+        },
+      });
+      assert.equal(replayRes.skippedDuplicateIds.includes(WID), true, 'passive reload replay must be skipped via v2.consumedSidecars');
+      const stAfterReload = h2.host.getL2WidgetState(WID);
+      assert.equal(stAfterReload.messages.filter((m) => m.packetTitle === '灵石红包').length, 1);
+      assert.equal(stAfterReload.messages.filter((m) => m.text === '同文合法回复').length, 1);
+
+      // Distinct second active request on the SAME floor returning IDENTICAL text must still be accepted!
+      h2.win.TavernHelper.generateRaw = async () =>
+        `<MysticEyeData>${JSON.stringify({ l2Widgets: { [WID]: { replies: [{ sender: '甲', text: '同文合法回复', ts: 2001 }] } } })}</MysticEyeData>`;
+      const b2 = createL2WidgetBridge(h2.widget, {
+        ...h2.deps,
+        getWidgetState: (wid) => h2.host.getL2WidgetState(wid),
+        setWidgetState: (wid, patch) => h2.host.setL2WidgetState(wid, patch),
+        triggerImmediateAction: h2.host.triggerImmediateL2Action,
+      });
+      const r2 = await b2.enqueueAction({ kind: 'chat', text: '第二次合法请求' }, { immediate: true });
+      assert.equal(r2.ok, true);
+      const stAfterSecond = h2.host.getL2WidgetState(WID);
+      assert.equal(
+        stAfterSecond.messages.filter((m) => m.text === '同文合法回复').length,
+        2,
+        'distinct legitimate request with identical text must be preserved'
+      );
+    } finally {
+      h2.dispose();
+    }
+
+    // Legacy pre-update save (no v2.consumedSidecars) with existing floor-tagged items blocks passive replay
+    const legacyState = {
+      version: 1,
+      messages: [
+        { id: 'ai_rep_1_0_old1', sender: '甲', text: '同文合法回复' },
+        { id: 'ai_pkt_1_0_old1', sender: '甲', packetTitle: '灵石红包', rewardQty: 7 },
+        { id: 'ai_trs_1_0_old1', sender: '甲', itemName: '鉴宝古玉' },
+      ],
+    };
+    const h3 = makeHost({ chatId: 'p0-1-legacy', state: legacyState });
+    try {
+      const legacyReplay = dispatchL2WidgetsSidecarIngest({
+        parsedSidecar: { l2Widgets: { [WID]: payload } },
+        statData: h3.host.getSnapshot().statData,
+        hostDeps: {
+          ...h3.deps,
+          getWidgetState: (wid) => h3.host.getL2WidgetState(wid),
+          setWidgetState: (wid, patch) => h3.host.setL2WidgetState(wid, patch),
+        },
+        meta: {
+          chatId: 'p0-1-legacy',
+          messageId: '1',
+          swipeId: '0',
+          source: 'lazy-widget-hydrated',
+        },
+      });
+      assert.equal(legacyReplay.skippedDuplicateIds.includes(WID), true);
+      assert.equal(h3.host.getL2WidgetState(WID).messages.filter((m) => m.packetTitle === '灵石红包').length, 1);
+    } finally {
+      h3.dispose();
+    }
+  } finally {
+    h.dispose();
+  }
+});
+
+test('V3-Reg-17 (P0-2): switching chat mid-save never rolls back into Chat B metadata and suppresses false success toast', async () => {
+  for (const mode of ['legacy', 'empty', 'absent', 'newer']) {
+    let releaseSave;
+    const saveGate = new Promise((r) => {
+      releaseSave = r;
+    });
+    let saveCalls = 0;
+    const h = makeHost({
+      chatId: 'chat-A',
+      state: { version: 1, room: 'only-A', messages: [{ id: 'a1', sender: '甲', text: 'only-in-A' }] },
+    });
+    try {
+      const notices = [];
+      const b = createL2WidgetBridge(h.widget, {
+        ...h.deps,
+        getWidgetState: (wid) => h.host.getL2WidgetState(wid),
+        setWidgetState: (wid, patch) => h.host.setL2WidgetState(wid, patch),
+        triggerImmediateAction: h.host.triggerImmediateL2Action,
+        notify: (level, msg) => notices.push({ level, msg: String(msg || '') }),
+      });
+
+      h.ctx.saveMetadata = () => {
+        saveCalls += 1;
+        return saveCalls === 1 ? saveGate : Promise.resolve(true);
+      };
+      const pendingSend = b.enqueueAction({ kind: 'chat', text: '甲发出的消息' }, { immediate: true });
+      await new Promise((r) => setImmediate(r));
+      assert.equal(saveCalls, 1);
+
+      // Switch to Chat B with fresh chatMetadata object while Chat A save is suspended
+      const chatBMeta =
+        mode === 'absent'
+          ? { marker: 'B' }
+          : mode === 'empty'
+            ? { marker: 'B', [L2_WIDGET_METADATA_KEY]: {} }
+            : {
+                marker: 'B',
+                [L2_WIDGET_METADATA_KEY]: {
+                  [WID]: {
+                    version: 1,
+                    room: 'only-B',
+                    messages: [{ id: 'b1', sender: '乙', text: 'only-in-B' }],
+                    ...(mode === 'newer' ? { v2: { version: 2, rev: 3, lastOpId: 'other-B-op' } } : {}),
+                  },
+                },
+              };
+      const snapBeforeB = structuredClone(chatBMeta);
+      h.ctx.chatId = 'chat-B';
+      h.ctx.chatMetadata = chatBMeta;
+      h.host.getSnapshot();
+
+      releaseSave(true);
+      const res = await pendingSend;
+      b.notify('success', '已即时发往诸天聊天群');
+      // Simulate W02 finally clearing awaitingReply on stale bridge closure
+      b.setWidgetState((prev) => ({ ...prev, awaitingReply: false }));
+
+      assert.equal(res.ok, false);
+      assert.equal(h.wire.length, 0);
+      assert.equal(
+        Object.hasOwn(h.ctx.chatMetadata, L2_WIDGET_METADATA_KEY),
+        Object.hasOwn(snapBeforeB, L2_WIDGET_METADATA_KEY),
+        `Chat B (${mode}) widget metadata key presence must remain untouched`
+      );
+      assert.deepEqual(
+        h.ctx.chatMetadata[L2_WIDGET_METADATA_KEY],
+        snapBeforeB[L2_WIDGET_METADATA_KEY],
+        `Chat B (${mode}) widget metadata must remain byte-for-byte untouched`
+      );
+      assert.equal(
+        notices.some((n) => n.level === 'success'),
+        false,
+        `Chat B (${mode}) must never receive false success toast`
+      );
+    } finally {
+      h.dispose();
+    }
+  }
+});
+
+test('V3-Reg-18 (P1-1): main-chat prompt injection strips stale action when floor or swipe changes mid-save', async () => {
+  for (const kind of ['floor', 'swipe']) {
+    let releaseSave;
+    const saveGate = new Promise((r) => {
+      releaseSave = r;
+    });
+    let saveCalls = 0;
+    const h = makeHost({ chatId: `p1-1-${kind}` });
+    try {
+      const q = await h.bridge.enqueueAction({ kind: 'chat', text: `主聊旧动作-${kind}` }, { immediate: false });
+      assert.equal(q.ok, true);
+      const aid = q.queued.actionId;
+
+      h.ctx.saveMetadata = () => {
+        saveCalls += 1;
+        return saveCalls === 1 ? saveGate : Promise.resolve(true);
+      };
+      const ev = { chat: [{ role: 'user', content: '测试主聊' }] };
+      const p = h.host.injectMainChatPromptsOnReady(ev);
+      await new Promise((r) => setImmediate(r));
+      assert.equal(saveCalls, 1);
+
+      if (kind === 'floor') {
+        h.ctx.chat.push(structuredClone(h.ctx.chat[1]));
+      } else {
+        h.ctx.chat[1].swipe_id = 1;
+      }
+      h.host.getSnapshot();
+
+      releaseSave(true);
+      await p;
+
+      const blob = JSON.stringify(ev.chat);
+      assert.equal(blob.includes(aid), false, `${kind}: stale actionId must not enter ev.chat`);
+      assert.equal(blob.includes(`主聊旧动作-${kind}`), false, `${kind}: stale text must not enter ev.chat`);
+    } finally {
+      h.dispose();
+    }
+  }
+});
+
+test('V3-Reg-19 (P1-2): group new session readback uses actual chatId as body.id and validates group membership', async () => {
+  const origFetch = globalThis.fetch;
+  const origLoc = globalThis.location;
+  const requests = [];
+  const groupId = 'grp_1001';
+  const newChatId = 'grp_chat_uuid_2002';
+  const h = makeHost({ chatId: newChatId });
+  try {
+    h.ctx.groupId = groupId;
+    h.ctx.groups = [{ id: groupId, chat_id: newChatId, chats: [groupId, newChatId] }];
+    h.ctx.getRequestHeaders = () => ({ 'Content-Type': 'application/json' });
+    h.ctx.saveMetadata = async () => undefined; // Real ST saveMetadata returns undefined!
+    Object.defineProperty(globalThis, 'location', { value: { origin: 'http://127.0.0.1:8012' }, configurable: true });
+    globalThis.fetch = async (url, init) => {
+      const body = JSON.parse(String(init?.body || '{}'));
+      requests.push({ url: String(url), body });
+      if (String(url) === '/api/chats/group/get' && body.id === newChatId) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [{ chat_metadata: structuredClone(h.ctx.chatMetadata) }],
+        };
+      }
+      return { ok: true, status: 200, json: async () => [{ chat_metadata: {} }] };
+    };
+
+    const res = await h.bridge.enqueueAction({ kind: 'chat', text: '群组新会话传讯' }, { immediate: false });
+    assert.equal(res.ok, true, 'group new session must succeed when readback uses body.id === chatId');
+    assert.equal(
+      requests.some((r) => r.url === '/api/chats/group/get' && r.body.id === newChatId),
+      true,
+      'must query /api/chats/group/get with id === actual chatId'
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origLoc === undefined) delete globalThis.location;
+    else Object.defineProperty(globalThis, 'location', { value: origLoc, configurable: true });
+    h.dispose();
+  }
+});
+
+test('V3-Reg-20 (P1-3): interleaved dual-host enqueue preserves both hosts pending items across same & different chatIds', async () => {
+  for (const sameChat of [true, false]) {
+    let releaseA;
+    const gateA = new Promise((r) => {
+      releaseA = r;
+    });
+    let callsA = 0;
+    const hA = makeHost({ chatId: 'dual-chat-A' });
+    const hB = makeHost({
+      alongside: true,
+      chatId: sameChat ? 'dual-chat-A' : 'dual-chat-B',
+    });
+    try {
+      hA.ctx.saveMetadata = () => {
+        callsA += 1;
+        return callsA === 1 ? gateA : Promise.resolve(true);
+      };
+      const pA = hA.bridge.enqueueAction({ kind: 'chat', text: '甲延迟入队' }, { immediate: false });
+      await new Promise((r) => setImmediate(r));
+      assert.equal(callsA, 1);
+
+      const rB1 = await hB.bridge.enqueueAction({ kind: 'chat', text: '乙首条入队' }, { immediate: false });
+      assert.equal(rB1.ok, true);
+      const idB1 = rB1.queued.actionId;
+
+      releaseA(true);
+      const rA = await pA;
+      assert.equal(rA.ok, true);
+      assert.equal(hA.bridge.getPendingActions().length, 1);
+      assert.equal(hB.bridge.getPendingActions().length, 1, `sameChat=${sameChat}: Host B pending must survive Host A completion`);
+
+      const rB2 = await hB.bridge.enqueueAction({ kind: 'chat', text: '乙追加第二条' }, { immediate: false });
+      assert.equal(rB2.ok, true);
+      const bHot = hB.bridge.getPendingActions().map((a) => a.actionId || a.id);
+      const bDisk = (hB.host.getL2WidgetState(WID)?.v2?.actionLedger?.active || []).map((a) => a.actionId);
+      assert.equal(bHot.includes(idB1) && bHot.includes(rB2.queued.actionId), true, 'Host B hot queue must keep both items');
+      assert.equal(bDisk.includes(idB1) && bDisk.includes(rB2.queued.actionId), true, 'Host B disk queue must keep both items');
+      assert.equal(hA.bridge.getPendingActions().length, 1, 'Host A must still only see its own item');
+    } finally {
+      hB.dispose();
+      hA.dispose();
+    }
+  }
+});

@@ -2997,6 +2997,9 @@ export function injectTransientMainChatPrompts(evData, entries, opts = {}) {
 
   const finalizeInjection = (confirmRes) => {
     const failedWidgetSet = new Set(Array.isArray(confirmRes?.failedWidgetIds) ? confirmRes.failedWidgetIds : []);
+    const rejectedSnippets = Array.isArray(confirmRes?.rejectedSnippets)
+      ? confirmRes.rejectedSnippets.map((s) => String(s || '').trim()).filter(Boolean)
+      : [];
 
     let injectedCount = 0;
     const sysPrefixEntries = [];
@@ -3006,11 +3009,16 @@ export function injectTransientMainChatPrompts(evData, entries, opts = {}) {
       if (!item || !String(item.content || '').trim()) continue;
       if (item.widgetId && failedWidgetSet.has(item.widgetId)) continue;
       let content = String(item.content).trim();
-      if (failedWidgetSet.size > 0) {
+      if (failedWidgetSet.size > 0 || rejectedSnippets.length > 0) {
         for (const failedWid of failedWidgetSet) {
           if (content.includes(`[${failedWid}]`)) {
             const escaped = failedWid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
             content = content.replace(new RegExp(`- \\[${escaped}\\][\\s\\S]*?(?=\\n- \\[|$)`, 'g'), '').trim();
+          }
+        }
+        for (const snippet of rejectedSnippets) {
+          if (snippet && content.includes(snippet)) {
+            content = content.split(snippet).join('').trim();
           }
         }
         if (!content || content === '【魔眼二级扩展组件单通道协议（l2Widgets）】') continue;
