@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createStHostAdapter } from '../core/stHostAdapter.js';
 import { FORTUNE_ROUTES } from '../modules/fortuneRoutes.js';
+import W01 from '../modules/l2Widgets/tianming-zaohua-tai.js';
 import W02 from '../modules/l2Widgets/xiuzhen-chat-group.js';
 import { collectVisibleActionItems } from '../modules/l2ActionBar.js';
 import {
@@ -980,34 +981,55 @@ test('V3-Reg-16 (P0-1): persisted v2.consumedSidecars blocks reload replay, allo
       h2.dispose();
     }
 
-    // Legacy pre-update save (no v2.consumedSidecars) with existing floor-tagged items blocks passive replay
+    // Legacy pre-update save (multi-reply, same-text multi-reply, non-zero swipe, claimed packet & mixed consumedSidecars)
+    const legacyMultiPayload = {
+      replies: [
+        { sender: '甲', text: '同文合法回复', ts: 2000 },
+        { sender: '乙', text: '同文合法回复', ts: 2001 },
+      ],
+      incomingPacket: { sender: '甲', title: '灵石红包', stone: '下品灵石', qty: 7 },
+      incomingTreasure: { sender: '甲', itemName: '鉴宝古玉', itemKind: '器物', costQty: 1 },
+    };
     const legacyState = {
       version: 1,
       messages: [
-        { id: 'ai_rep_1_0_old1', sender: '甲', text: '同文合法回复' },
-        { id: 'ai_pkt_1_0_old1', sender: '甲', packetTitle: '灵石红包', rewardQty: 7 },
-        { id: 'ai_trs_1_0_old1', sender: '甲', itemName: '鉴宝古玉' },
+        { id: 'ai_rep_1_0_oldtok', sender: '甲', text: '同文合法回复' },
+        { id: 'ai_rep_1_1_oldtok', sender: '乙', text: '同文合法回复' },
+        { id: 'ai_pkt_1_0_oldtok', sender: '甲', packetTitle: '灵石红包', rewardQty: 7, opened: true },
+        { id: 'ai_trs_1_0_oldtok', sender: '甲', itemName: '鉴宝古玉', exchanged: true },
       ],
+      v2: {
+        version: 2,
+        rev: 2,
+        lastOpId: 'other-op',
+        consumedSidecars: [
+          { chatId: 'p0-1-legacy', messageId: '0', swipeId: '0', payloadFingerprint: 'unrelated-newer-entry' },
+        ],
+      },
     };
     const h3 = makeHost({ chatId: 'p0-1-legacy', state: legacyState });
     try {
-      const legacyReplay = dispatchL2WidgetsSidecarIngest({
-        parsedSidecar: { l2Widgets: { [WID]: payload } },
-        statData: h3.host.getSnapshot().statData,
-        hostDeps: {
-          ...h3.deps,
-          getWidgetState: (wid) => h3.host.getL2WidgetState(wid),
-          setWidgetState: (wid, patch) => h3.host.setL2WidgetState(wid, patch),
-        },
-        meta: {
-          chatId: 'p0-1-legacy',
-          messageId: '1',
-          swipeId: '0',
-          source: 'lazy-widget-hydrated',
-        },
-      });
-      assert.equal(legacyReplay.skippedDuplicateIds.includes(WID), true);
-      assert.equal(h3.host.getL2WidgetState(WID).messages.filter((m) => m.packetTitle === '灵石红包').length, 1);
+      h3.ctx.chat[1].swipe_id = 1;
+      for (let openRound = 0; openRound < 2; openRound += 1) {
+        const legacyReplay = dispatchL2WidgetsSidecarIngest({
+          parsedSidecar: { l2Widgets: { [WID]: legacyMultiPayload } },
+          statData: h3.host.getSnapshot().statData,
+          hostDeps: {
+            ...h3.deps,
+            getWidgetState: (wid) => h3.host.getL2WidgetState(wid),
+            setWidgetState: (wid, patch) => h3.host.setL2WidgetState(wid, patch),
+          },
+          meta: {
+            chatId: 'p0-1-legacy',
+            messageId: '1',
+            swipeId: '1',
+            source: 'lazy-widget-hydrated',
+          },
+        });
+        assert.equal(legacyReplay.skippedDuplicateIds.includes(WID), true, `legacy reload #${openRound + 1} must be skipped`);
+        assert.equal(h3.host.getL2WidgetState(WID).messages.filter((m) => m.packetTitle === '灵石红包').length, 1);
+        assert.equal(h3.host.getL2WidgetState(WID).messages.filter((m) => m.text === '同文合法回复').length, 2);
+      }
     } finally {
       h3.dispose();
     }
@@ -1096,41 +1118,58 @@ test('V3-Reg-17 (P0-2): switching chat mid-save never rolls back into Chat B met
   }
 });
 
-test('V3-Reg-18 (P1-1): main-chat prompt injection strips stale action when floor or swipe changes mid-save', async () => {
-  for (const kind of ['floor', 'swipe']) {
+test('V3-Reg-18 (P1-1): main-chat prompt injection strips ALL stale actions across single & dual widgets when context changes mid-save', async () => {
+  for (const kind of ['floor', 'swipe', 'chat', 'destroy']) {
     let releaseSave;
     const saveGate = new Promise((r) => {
       releaseSave = r;
     });
     let saveCalls = 0;
-    const h = makeHost({ chatId: `p1-1-${kind}` });
+    const h = makeHost({ chatId: `p1-1-dual-${kind}` });
     try {
-      const q = await h.bridge.enqueueAction({ kind: 'chat', text: `主聊旧动作-${kind}` }, { immediate: false });
-      assert.equal(q.ok, true);
-      const aid = q.queued.actionId;
+      const w01 = registerL2Widget(W01);
+      const b01 = createL2WidgetBridge(w01, h.deps);
+      const q2 = await h.bridge.enqueueAction({ kind: 'chat', text: `主聊旧动作-W02-${kind}` }, { immediate: false });
+      const q1 = await b01.enqueueAction(
+        { id: 'echo_reg18', kind: 'zaohua-resonance', targetCharName: '灵汐', text: `【识海传念·灵汐】主聊旧动作-W01-${kind}` },
+        { immediate: false }
+      );
+      assert.equal(q2.ok, true);
+      assert.equal(q1.ok, true);
+      const aid2 = q2.queued.actionId;
+      const aid1 = q1.queued.actionId;
 
+      // Hold on the SECOND widget's save so widget #1 has ALREADY saved `sending` when context changes!
       h.ctx.saveMetadata = () => {
         saveCalls += 1;
-        return saveCalls === 1 ? saveGate : Promise.resolve(true);
+        return saveCalls === 2 ? saveGate : Promise.resolve(true);
       };
-      const ev = { chat: [{ role: 'user', content: '测试主聊' }] };
+      const ev = { chat: [{ role: 'user', content: '测试双组件主聊' }] };
       const p = h.host.injectMainChatPromptsOnReady(ev);
-      await new Promise((r) => setImmediate(r));
-      assert.equal(saveCalls, 1);
+      for (let i = 0; i < 10 && saveCalls < 2; i += 1) {
+        await new Promise((r) => setImmediate(r));
+      }
+      assert.equal(saveCalls, 2);
 
       if (kind === 'floor') {
         h.ctx.chat.push(structuredClone(h.ctx.chat[1]));
-      } else {
+      } else if (kind === 'swipe') {
         h.ctx.chat[1].swipe_id = 1;
+      } else if (kind === 'chat') {
+        h.ctx.chatId = 'other-chat-p1-1';
+      } else if (kind === 'destroy') {
+        h.host.destroy();
       }
-      h.host.getSnapshot();
+      if (kind !== 'destroy') h.host.getSnapshot();
 
       releaseSave(true);
       await p;
 
       const blob = JSON.stringify(ev.chat);
-      assert.equal(blob.includes(aid), false, `${kind}: stale actionId must not enter ev.chat`);
-      assert.equal(blob.includes(`主聊旧动作-${kind}`), false, `${kind}: stale text must not enter ev.chat`);
+      assert.equal(blob.includes(aid1), false, `${kind}: stale W01 actionId must not enter ev.chat`);
+      assert.equal(blob.includes(`主聊旧动作-W01-${kind}`), false, `${kind}: stale W01 text must not enter ev.chat`);
+      assert.equal(blob.includes(aid2), false, `${kind}: stale W02 actionId must not enter ev.chat`);
+      assert.equal(blob.includes(`主聊旧动作-W02-${kind}`), false, `${kind}: stale W02 text must not enter ev.chat`);
     } finally {
       h.dispose();
     }

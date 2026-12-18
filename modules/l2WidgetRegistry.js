@@ -541,65 +541,189 @@ function hasPersistedConsumedSidecar(bucket, query) {
 
 /**
  * Fallback duplicate-replay guard for pre-update legacy saves that already persisted W02 items on
- * `(messageId, swipeId)` before `v2.consumedSidecars` existed. Invoked ONLY on passive replays
- * (`!reqId`) when `v2.consumedSidecars` is absent/empty, so legitimate same-text active requests
- * with distinct `requestId`s are NEVER affected.
+ * `displayFloor === messageId` before `v2.consumedSidecars` existed.
+ *
+ * W02's real ID format is `ai_(rep|pkt|trs|bty)_<displayFloor>_<batchIdx>_<nowToken>` (and
+ * `ai_app_<displayFloor>_<nowToken>` for appraisalNote), where `<batchIdx>` is the per-batch item
+ * index (0, 1, 2, ... — NOT swipeId!) and `<nowToken>` is shared across all items created in the
+ * exact same `onIngestSidecar` batch. Grouping by shared `<nowToken>` on `<displayFloor>` accurately
+ * detects multi-reply, same-text multi-reply, non-zero swipe, claimed/unclaimed packet, and mixed
+ * new+legacy saves on passive replays (`!reqId && !v2AttemptId`), without ever blocking distinct
+ * active requests (`reqId` present) or clearing cached sidecars.
  */
-function isLegacyAlreadyIngestedOnFloor(bucket, messageId, swipeId, payload) {
+function isLegacyAlreadyIngestedOnFloor(bucket, messageId, payload) {
   if (!bucket || typeof bucket !== 'object' || !payload || typeof payload !== 'object') return false;
-  const floorTag = `${String(messageId ?? '').trim()}_${String(swipeId ?? '0').trim()}_`;
-  const msgs = Array.isArray(bucket.messages) ? bucket.messages : [];
-  const bounties = Array.isArray(bucket.bounties) ? bucket.bounties : [];
+  const floorStr = Number.isFinite(Number(messageId))
+    ? String(Number(messageId))
+    : String(messageId ?? '0').trim() || '0';
+  const escapedFloor = floorStr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const itemIdRe = new RegExp(`^ai_(rep|pkt|trs)_${escapedFloor}_(\\d+)_([a-z0-9]+)$`, 'i');
+  const appIdRe = new RegExp(`^ai_app_${escapedFloor}_([a-z0-9]+)$`, 'i');
 
-  const checks = [];
-  const replies = Array.isArray(payload.replies) ? payload.replies : [];
-  for (const r of replies) {
-    const txt = String(r?.text || '').trim();
+  const rawReplies = Array.isArray(payload.replies)
+    ? payload.replies
+    : payload.replies
+      ? [payload.replies]
+      : [];
+  const expectedReplies = [];
+  for (const r of rawReplies.slice(0, 6)) {
+    if (typeof r === 'string') {
+      const txt = r.trim();
+      if (txt) expectedReplies.push({ sender: '', text: txt });
+      continue;
+    }
+    if (!r || typeof r !== 'object') continue;
+    const txt = String(r.text || r.content || r.msg || '').trim();
     if (!txt) continue;
-    const sender = String(r?.sender || '').trim();
-    checks.push(
-      msgs.some(
-        (m) =>
-          m &&
-          typeof m === 'object' &&
-          String(m.id || '').startsWith(`ai_rep_${floorTag}`) &&
-          String(m.text || '').trim() === txt &&
-          (!sender || String(m.sender || '').trim() === sender)
-      )
+    const sender = String(r.sender || r.name || '').trim();
+    expectedReplies.push({ sender, text: txt });
+  }
+
+  const rawPackets = [];
+  if (payload.incomingPacket && typeof payload.incomingPacket === 'object') {
+    if (Array.isArray(payload.incomingPacket)) rawPackets.push(...payload.incomingPacket);
+    else rawPackets.push(payload.incomingPacket);
+  }
+  if (Array.isArray(payload.incomingPackets)) {
+    rawPackets.push(...payload.incomingPackets);
+  }
+  const expectedPackets = rawPackets
+    .slice(0, 4)
+    .filter((p) => p && typeof p === 'object')
+    .map((p) => ({
+      title: String(p.title || p.packetTitle || '诸天造化红包').trim(),
+      qty: Math.max(1, Math.floor(Number(p.qty ?? p.rewardQty ?? p.amount ?? 80) || 80)),
+    }));
+
+  const rawTreasures = [];
+  if (payload.incomingTreasure && typeof payload.incomingTreasure === 'object') {
+    if (Array.isArray(payload.incomingTreasure)) rawTreasures.push(...payload.incomingTreasure);
+    else rawTreasures.push(payload.incomingTreasure);
+  }
+  if (Array.isArray(payload.incomingTreasures)) {
+    rawTreasures.push(...payload.incomingTreasures);
+  }
+  const expectedTreasures = rawTreasures
+    .slice(0, 3)
+    .filter((t) => t && typeof t === 'object')
+    .map((t) => String(t.itemName || t.name || t.treasureName || '').trim())
+    .filter(Boolean);
+
+  const rawBounties = [
+    ...(Array.isArray(payload.newBounties) ? payload.newBounties : []),
+    ...(Array.isArray(payload.bounties) ? payload.bounties : []),
+  ];
+  const expectedBounties = rawBounties
+    .slice(0, 6)
+    .filter((b) => b && typeof b === 'object')
+    .map((b) => String(b.title || b.name || '').trim())
+    .filter(Boolean);
+
+  const expectedAppraisal =
+    typeof payload.appraisalNote === 'string' && payload.appraisalNote.trim()
+      ? `【诸天鉴宝】${payload.appraisalNote.trim()}`
+      : '';
+
+  const hasMessageItems =
+    expectedReplies.length > 0 ||
+    expectedPackets.length > 0 ||
+    expectedTreasures.length > 0 ||
+    Boolean(expectedAppraisal);
+  if (!hasMessageItems && expectedBounties.length === 0) return false;
+
+  const bounties = Array.isArray(bucket.bounties) ? bucket.bounties : [];
+  for (const title of expectedBounties) {
+    if (!bounties.some((eb) => eb && String(eb.title || '').trim() === title)) {
+      return false;
+    }
+  }
+  if (!hasMessageItems) {
+    return expectedBounties.length > 0;
+  }
+
+  const msgs = Array.isArray(bucket.messages) ? bucket.messages : [];
+  const batchesByToken = new Map();
+  const ensureBatch = (tok) => {
+    let b = batchesByToken.get(tok);
+    if (!b) {
+      b = { reps: [], pkts: [], trs: [], apps: [] };
+      batchesByToken.set(tok, b);
+    }
+    return b;
+  };
+  for (const m of msgs) {
+    if (!m || typeof m !== 'object') continue;
+    const mid = String(m.id || '').trim();
+    if (!mid) continue;
+    const im = mid.match(itemIdRe);
+    if (im) {
+      const kind = im[1].toLowerCase();
+      const tok = im[3];
+      const batch = ensureBatch(tok);
+      if (kind === 'rep') batch.reps.push(m);
+      else if (kind === 'pkt') batch.pkts.push(m);
+      else if (kind === 'trs') batch.trs.push(m);
+      continue;
+    }
+    const am = mid.match(appIdRe);
+    if (am) {
+      ensureBatch(am[1]).apps.push(m);
+    }
+  }
+
+  const matchDistinct = (expectedList, candidateList, predicate) => {
+    if (expectedList.length === 0) return true;
+    if (candidateList.length < expectedList.length) return false;
+    const used = new Set();
+    for (const exp of expectedList) {
+      let foundIdx = -1;
+      for (let i = 0; i < candidateList.length; i += 1) {
+        if (used.has(i)) continue;
+        if (predicate(candidateList[i], exp)) {
+          foundIdx = i;
+          break;
+        }
+      }
+      if (foundIdx < 0) return false;
+      used.add(foundIdx);
+    }
+    return true;
+  };
+
+  for (const batch of batchesByToken.values()) {
+    const repsOk = matchDistinct(
+      expectedReplies,
+      batch.reps,
+      (m, exp) =>
+        String(m.text || '').trim() === exp.text &&
+        (!exp.sender || String(m.sender || '').trim() === exp.sender)
     );
-  }
-  const pkt = payload.incomingPacket;
-  if (pkt && typeof pkt === 'object' && String(pkt.title || '').trim()) {
-    checks.push(
-      msgs.some(
-        (m) =>
-          m &&
-          typeof m === 'object' &&
-          String(m.id || '').startsWith(`ai_pkt_${floorTag}`) &&
-          String(m.packetTitle || '').trim() === String(pkt.title).trim() &&
-          Number(m.rewardQty || 0) === Number(pkt.qty || 0)
-      )
+    if (!repsOk) continue;
+
+    // Ignore `opened` / `claims` so both claimed and unclaimed legacy packets match!
+    const pktsOk = matchDistinct(
+      expectedPackets,
+      batch.pkts,
+      (m, exp) =>
+        String(m.packetTitle || '').trim() === exp.title &&
+        Number(m.rewardQty || 0) === exp.qty
     );
-  }
-  const trs = payload.incomingTreasure;
-  if (trs && typeof trs === 'object' && String(trs.itemName || '').trim()) {
-    checks.push(
-      msgs.some(
-        (m) =>
-          m &&
-          typeof m === 'object' &&
-          String(m.id || '').startsWith(`ai_trs_${floorTag}`) &&
-          String(m.itemName || '').trim() === String(trs.itemName).trim()
-      )
+    if (!pktsOk) continue;
+
+    // Ignore `exchanged` so both exchanged and unexchanged legacy treasure cards match!
+    const trsOk = matchDistinct(
+      expectedTreasures,
+      batch.trs,
+      (m, expName) => String(m.itemName || '').trim() === expName
     );
+    if (!trsOk) continue;
+
+    if (expectedAppraisal && !batch.apps.some((m) => String(m.text || '').trim() === expectedAppraisal)) {
+      continue;
+    }
+    return true;
   }
-  const newBounties = Array.isArray(payload.newBounties) ? payload.newBounties : [];
-  for (const b of newBounties) {
-    const title = String(b?.title || '').trim();
-    if (!title) continue;
-    checks.push(bounties.some((eb) => eb && String(eb.title || '').trim() === title));
-  }
-  return checks.length > 0 && checks.every(Boolean);
+  return false;
 }
 
 export function subscribeActionLedger(listener) {
@@ -2679,10 +2803,65 @@ export function confirmMainChatActions(entries) {
 
   if (needsAsyncCommit) {
     return (async () => {
+      const allItems = send.matches;
+      const savedWidgets = [];
+      let contextInvalidated = false;
+
+      const abortSavedWidgetIfSameChat = async ({ widgetId, built }) => {
+        const hostRec = resolveHostRecord(send.hostDeps, send.statData, sessionId);
+        if (!hostRec || hostRec.destroyed || isHostDestroyedForStore(send.hostDeps, send.statData, sessionId)) {
+          return;
+        }
+        const liveCtx = hostRec.getStContext?.() || null;
+        const liveChat = liveCtx
+          ? String(hostRec.getActiveChatId ? hostRec.getActiveChatId(liveCtx) : liveCtx.chatId || '').trim()
+          : '';
+        // Never write cleanup into a switched chat!
+        if (liveChat && liveChat !== chatId) return;
+        let cleanupLedger = built.nextLedger;
+        const reqToFail =
+          built.mintedReqId ||
+          built.nextLedger.actionsById[built.actionIds[0]]?.activeRequestId ||
+          '';
+        if (reqToFail) {
+          const failed = failAttempt(cleanupLedger, reqToFail, {
+            reason: '主聊发送前楼层或分支已变化，已中止注入',
+          });
+          if (failed.ok) cleanupLedger = failed.state;
+        }
+        const cleanRes = invalidateLedgerActions(
+          cleanupLedger,
+          (item) => item.widgetId === widgetId && item.chatId === chatId && built.actionIds.includes(item.actionId),
+          'main-chat-context-changed'
+        );
+        cleanupLedger = cleanRes.state;
+        actionLedger = mergeLedgerChanges(actionLedger, cleanupLedger, {
+          chatId,
+          widgetId,
+          actionIds: built.actionIds,
+        });
+        try {
+          await commitDurableActionLedgerAsync(send.hostDeps, {
+            chatId,
+            widgetId,
+            sessionId,
+            candidateLedger: actionLedger,
+            opTag: 'main-chat-abort',
+            statData: send.statData,
+            actionIds: built.actionIds,
+            requireStrongConfirmation: false,
+          });
+        } catch (err) {
+          console.warn('[MysticEye] main-chat-abort cleanup warning:', err);
+        }
+        notifyActionLedgerChanged('invalidated', widgetId, chatId);
+      };
+
       for (const [widgetId, items] of byWidget.entries()) {
-        if (!isMainChatSendContextStillValid(send, items)) {
+        if (!isMainChatSendContextStillValid(send, allItems)) {
+          contextInvalidated = true;
           recordRejectedItems(widgetId, items);
-          continue;
+          break;
         }
         const built = buildWidgetCandidate(widgetId, items);
         if (!built.ok) {
@@ -2703,58 +2882,38 @@ export function confirmMainChatActions(entries) {
             built.actionIds.every((id) => ledger.active.some((a) => a.actionId === id && a.status === ACTION_STATUSES.SENDING)),
         });
         if (!commitRes.ok) {
-          recordRejectedItems(widgetId, items);
-          continue;
-        }
-        // Re-verify floor, swipe, chat, host liveness, and action ownership AFTER async save BEFORE injecting!
-        if (!isMainChatSendContextStillValid(send, items)) {
-          recordRejectedItems(widgetId, items);
-          const hostRec = resolveHostRecord(send.hostDeps, send.statData, sessionId);
-          const liveCtx = hostRec?.getStContext?.() || null;
-          const liveChat = liveCtx
-            ? String(hostRec?.getActiveChatId ? hostRec.getActiveChatId(liveCtx) : liveCtx.chatId || '').trim()
-            : '';
-          if (hostRec && !hostRec.destroyed && (!liveChat || liveChat === chatId)) {
-            let cleanupLedger = built.nextLedger;
-            const reqToFail =
-              built.mintedReqId ||
-              built.nextLedger.actionsById[built.actionIds[0]]?.activeRequestId ||
-              '';
-            if (reqToFail) {
-              const failed = failAttempt(cleanupLedger, reqToFail, {
-                reason: '主聊发送前楼层或分支已变化，已中止注入',
-              });
-              if (failed.ok) cleanupLedger = failed.state;
-            }
-            const cleanRes = invalidateLedgerActions(
-              cleanupLedger,
-              (item) => item.widgetId === widgetId && item.chatId === chatId && built.actionIds.includes(item.actionId),
-              'main-chat-context-changed'
-            );
-            cleanupLedger = cleanRes.state;
-            actionLedger = mergeLedgerChanges(actionLedger, cleanupLedger, {
-              chatId,
-              widgetId,
-              actionIds: built.actionIds,
-            });
-            try {
-              await commitDurableActionLedgerAsync(send.hostDeps, {
-                chatId,
-                widgetId,
-                sessionId,
-                candidateLedger: actionLedger,
-                opTag: 'main-chat-abort',
-                statData: send.statData,
-                actionIds: built.actionIds,
-                requireStrongConfirmation: false,
-              });
-            } catch (err) {
-              console.warn('[MysticEye] main-chat-abort cleanup warning:', err);
-            }
-            notifyActionLedgerChanged('invalidated', widgetId, chatId);
+          if (commitRes.destroyed || commitRes.chatChanged) {
+            contextInvalidated = true;
+            recordRejectedItems(widgetId, items);
+            break;
           }
+          recordRejectedItems(widgetId, items);
           continue;
         }
+        savedWidgets.push({ widgetId, items, built });
+        // Re-verify ENTIRE batch context after EVERY async save!
+        if (!isMainChatSendContextStillValid(send, allItems)) {
+          contextInvalidated = true;
+          break;
+        }
+      }
+
+      // Final batch-wide re-verification right before publishing & injecting ANY widget!
+      if (!contextInvalidated && !isMainChatSendContextStillValid(send, allItems)) {
+        contextInvalidated = true;
+      }
+
+      if (contextInvalidated) {
+        for (const [wid, items] of byWidget.entries()) {
+          recordRejectedItems(wid, items);
+        }
+        for (const saved of savedWidgets) {
+          await abortSavedWidgetIfSameChat(saved);
+        }
+        return { ok: false, confirmedWidgetIds: [], failedWidgetIds, rejectedSnippets };
+      }
+
+      for (const { widgetId, items, built } of savedWidgets) {
         actionLedger = mergeLedgerChanges(actionLedger, built.nextLedger, {
           chatId,
           widgetId,
@@ -6028,8 +6187,7 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
       !reqId &&
       !v2AttemptId &&
       isAppendOnly &&
-      (!Array.isArray(livePersistedBucket?.v2?.consumedSidecars) || livePersistedBucket.v2.consumedSidecars.length === 0) &&
-      isLegacyAlreadyIngestedOnFloor(livePersistedBucket, messageId, swipeId, effectivePayload);
+      isLegacyAlreadyIngestedOnFloor(livePersistedBucket, messageId, effectivePayload);
 
     if (alreadyConsumedPersisted || legacyPassiveDuplicate) {
       skippedDuplicateIds.push(w.id);
