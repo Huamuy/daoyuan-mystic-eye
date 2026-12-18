@@ -750,7 +750,7 @@ function isLegacyAlreadyIngestedOnFloor(bucket, messageId, rawPayload) {
       batch.reps,
       (m, exp) =>
         String(m.text || '').trim() === exp.text &&
-        String(m.sender || '荒天帝').trim() === exp.sender
+        String(m.sender ?? '荒天帝').trim() === exp.sender
     );
     if (!repsOk) continue;
 
@@ -2861,7 +2861,11 @@ export function confirmMainChatActions(entries) {
       const savedWidgets = [];
       let contextInvalidated = false;
 
-      const isSavedWidgetStillCommitted = (saved) => {
+      // Disk ownership check ONLY: true iff disk still holds THIS operation's exact `main-chat-send`
+      // commit (not overwritten by a user cancel or newer write). Safe to run even after swipe/floor
+      // invalidation has already moved memory actions to `invalidated`.
+      const doesDiskStillOwnSavedCommit = (saved) => {
+        if (!saved.opId) return false;
         const store = resolveBoundHostStore(
           send.hostDeps,
           sessionId,
@@ -2869,15 +2873,24 @@ export function confirmMainChatActions(entries) {
           saved.widgetId,
           saved.built.actionIds
         );
-        const canReadStore = typeof store?.getWidgetState === 'function';
-        const liveBucket = canReadStore ? store.getWidgetState(saved.widgetId) : null;
+        if (typeof store?.getWidgetState !== 'function') return false;
+        const liveBucket = store.getWidgetState(saved.widgetId);
         const liveV2 = liveBucket && typeof liveBucket === 'object' ? liveBucket.v2 : null;
-        if (saved.opId && canReadStore) {
-          if (!liveV2 || String(liveV2.lastOpId || '').trim() !== saved.opId) {
-            return false;
-          }
+        if (!liveV2 || String(liveV2.lastOpId || '').trim() !== saved.opId) {
+          return false;
         }
         const liveActive = Array.isArray(liveV2?.actionLedger?.active) ? liveV2.actionLedger.active : null;
+        if (!liveActive) return false;
+        return saved.built.actionIds.every((aid) =>
+          liveActive.some((a) => String(a?.actionId || '') === aid && a.status === ACTION_STATUSES.SENDING)
+        );
+      };
+
+      // Publish/sendability check: requires BOTH disk ownership (when durable) AND live memory sendability.
+      const isSavedWidgetStillSendable = (saved) => {
+        if (saved.opId && !doesDiskStillOwnSavedCommit(saved)) {
+          return false;
+        }
         for (const aid of saved.built.actionIds) {
           const liveAct = actionLedger.actionsById[aid];
           if (!liveAct) return false;
@@ -2888,22 +2901,13 @@ export function confirmMainChatActions(entries) {
               actionLedger.attemptsById[liveAct.activeRequestId]?.channel === 'main-chat' &&
               actionLedger.attemptsById[liveAct.activeRequestId]?.injected === false);
           if (!stillSendableInMem) return false;
-          if (
-            saved.opId &&
-            (!liveActive ||
-              !liveActive.some(
-                (a) => String(a?.actionId || '') === aid && a.status === ACTION_STATUSES.SENDING
-              ))
-          ) {
-            return false;
-          }
         }
         return true;
       };
 
       const abortSavedWidgetIfSameChat = async (saved) => {
         const { widgetId, built } = saved;
-        if (!isSavedWidgetStillCommitted(saved)) {
+        if (!doesDiskStillOwnSavedCommit(saved)) {
           return;
         }
         const hostRec = resolveHostRecord(send.hostDeps, send.statData, sessionId);
@@ -3014,7 +3018,7 @@ export function confirmMainChatActions(entries) {
       for (const saved of savedWidgets) {
         const { widgetId, items, built } = saved;
         // Per-widget liveness check: reject any action cancelled or superseded while awaiting sibling saves
-        if (!isSavedWidgetStillCommitted(saved)) {
+        if (!isSavedWidgetStillSendable(saved)) {
           recordRejectedItems(widgetId, items);
           continue;
         }

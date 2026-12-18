@@ -1079,6 +1079,30 @@ test('V3-Reg-16 (P0-1): persisted v2.consumedSidecars blocks reload replay, allo
         expectedReplies: 2,
         expectedPackets: 0,
       },
+      {
+        name: 'whitespace-only-sender-with-packet',
+        payload: {
+          replies: [
+            { sender: '甲', text: '第一条', ts: 2000 },
+            { sender: '   ', text: '空格发言人', ts: 2001 },
+            '   ：冒号前全空格',
+          ],
+          incomingPacket: { sender: '甲', title: '灵石红包', stone: '下品灵石', qty: 7 },
+          incomingTreasure: { sender: '甲', itemName: '鉴宝古玉', itemKind: '器物', costQty: 1 },
+        },
+        state: {
+          version: 1,
+          messages: [
+            { id: 'ai_rep_1_0_fmt3', sender: '甲', text: '第一条' },
+            { id: 'ai_rep_1_1_fmt3', sender: '', text: '空格发言人' },
+            { id: 'ai_rep_1_2_fmt3', sender: '荒天帝', text: '：冒号前全空格' },
+            { id: 'ai_pkt_1_0_fmt3', sender: '甲', packetTitle: '灵石红包', rewardQty: 7, opened: true },
+            { id: 'ai_trs_1_0_fmt3', sender: '甲', itemName: '鉴宝古玉', exchanged: false },
+          ],
+        },
+        expectedReplies: 3,
+        expectedPackets: 1,
+      },
     ];
     for (const tc of legacyFormatCases) {
       const h4 = makeHost({ chatId: `p0-1-legacy-${tc.name}`, state: tc.state });
@@ -1369,6 +1393,136 @@ test('V3-Reg-18 (P1-1): main-chat prompt injection strips ALL stale actions acro
       );
     } finally {
       h.dispose();
+    }
+  }
+
+  // Swipe invalidation mid-save (direct swipe AND cancel-first-then-swipe, both enqueue orders):
+  // disk `sending` records owned by this main-chat confirm MUST be cleaned up so reload has 0 needs_review!
+  for (const mode of ['direct-swipe', 'cancel-then-swipe']) {
+    for (const order of ['w02-first', 'w01-first']) {
+      let releaseSecondSave;
+      const secondSaveGate = new Promise((r) => {
+        releaseSecondSave = r;
+      });
+      let saveCalls = 0;
+      const chatId = `p1-1-${mode}-${order}`;
+      const h = makeHost({ chatId });
+      try {
+        const w01 = registerL2Widget(W01);
+        const b01 = createL2WidgetBridge(w01, h.deps);
+        let q1;
+        let q2;
+        let firstWid;
+        let secondWid;
+        let firstBridge;
+        if (order === 'w02-first') {
+          q1 = await h.bridge.enqueueAction({ kind: 'chat', text: `分支清理1-${mode}-${order}` }, { immediate: false });
+          q2 = await b01.enqueueAction(
+            { id: `sw_${mode}_${order}`, kind: 'zaohua-resonance', targetCharName: '灵汐', text: `【识海传念·灵汐】分支清理2-${mode}-${order}` },
+            { immediate: false }
+          );
+          firstWid = WID;
+          secondWid = W01.id;
+          firstBridge = h.bridge;
+        } else {
+          q1 = await b01.enqueueAction(
+            { id: `sw_${mode}_${order}`, kind: 'zaohua-resonance', targetCharName: '灵汐', text: `【识海传念·灵汐】分支清理1-${mode}-${order}` },
+            { immediate: false }
+          );
+          q2 = await h.bridge.enqueueAction({ kind: 'chat', text: `分支清理2-${mode}-${order}` }, { immediate: false });
+          firstWid = W01.id;
+          secondWid = WID;
+          firstBridge = b01;
+        }
+        assert.equal(q1.ok, true);
+        assert.equal(q2.ok, true);
+        const aid1 = q1.queued.actionId;
+        const aid2 = q2.queued.actionId;
+
+        h.ctx.saveMetadata = () => {
+          saveCalls += 1;
+          return saveCalls === 2 ? secondSaveGate : Promise.resolve(true);
+        };
+        const ev = { chat: [{ role: 'user', content: `测试分支清理-${mode}-${order}` }] };
+        const injectPromise = h.host.injectMainChatPromptsOnReady(ev);
+        for (let i = 0; i < 10 && saveCalls < 2; i += 1) {
+          await new Promise((r) => setImmediate(r));
+        }
+        assert.equal(saveCalls, 2);
+
+        if (mode === 'cancel-then-swipe') {
+          const cancelRes = await firstBridge.cancelAction(aid1, 'user-cancelled');
+          assert.equal(cancelRes.ok, true, `${mode}/${order}: cancel before swipe must succeed`);
+        }
+
+        // Switch swipe & trigger snapshot so memory actions become `invalidated` before release!
+        h.ctx.chat[1].swipe_id = 1;
+        h.host.getSnapshot();
+
+        releaseSecondSave(true);
+        await injectPromise;
+
+        const blob = JSON.stringify(ev.chat);
+        assert.equal(blob.includes(aid1), false, `${mode}/${order}: aid1 must not enter ev.chat`);
+        assert.equal(blob.includes(aid2), false, `${mode}/${order}: aid2 must not enter ev.chat`);
+
+        const firstDisk = h.host.getL2WidgetState(firstWid);
+        const secondDisk = h.host.getL2WidgetState(secondWid);
+        assert.equal(
+          (firstDisk?.v2?.actionLedger?.active || []).length,
+          0,
+          `${mode}/${order}: first widget disk active must be empty after swipe abort`
+        );
+        assert.equal(
+          (secondDisk?.v2?.actionLedger?.active || []).length,
+          0,
+          `${mode}/${order}: second widget disk active must be empty after swipe abort`
+        );
+        if (mode === 'cancel-then-swipe') {
+          assert.equal(
+            String(firstDisk?.v2?.lastOpId || '').startsWith('cancel::'),
+            true,
+            `${mode}/${order}: cancelled first widget must keep cancel:: opId on disk`
+          );
+        } else {
+          assert.equal(
+            String(firstDisk?.v2?.lastOpId || '').startsWith('main-chat-abort::'),
+            true,
+            `${mode}/${order}: direct-swipe first widget must record main-chat-abort::`
+          );
+        }
+        assert.equal(
+          String(secondDisk?.v2?.lastOpId || '').startsWith('main-chat-abort::'),
+          true,
+          `${mode}/${order}: second widget must record main-chat-abort::`
+        );
+
+        // Cold reload from persisted metadata MUST show 0 needs_review & 0 pending on BOTH widgets!
+        const savedMeta = structuredClone(h.ctx.chatMetadata);
+        h.dispose();
+        const hReload = makeHost({ chatId });
+        try {
+          hReload.ctx.chat[1].swipe_id = 1;
+          hReload.ctx.chatMetadata = structuredClone(savedMeta);
+          hReload.host.getSnapshot();
+          const w01R = registerL2Widget(W01);
+          const b01R = createL2WidgetBridge(w01R, hReload.deps);
+          assert.equal(
+            hReload.bridge.getPendingActions().length,
+            0,
+            `${mode}/${order}: reloaded W02 must have 0 pending / needs_review`
+          );
+          assert.equal(
+            b01R.getPendingActions().length,
+            0,
+            `${mode}/${order}: reloaded W01 must have 0 pending / needs_review`
+          );
+        } finally {
+          hReload.dispose();
+        }
+      } finally {
+        h.dispose();
+      }
     }
   }
 });
