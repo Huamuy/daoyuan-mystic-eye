@@ -97,9 +97,9 @@ export function createFortuneSession(onInvalidate = () => {}) {
     targetRevision++;
     onInvalidate(sessionId, { onlyTargets: true });
   }
-  const invalidate = () => {
+  const invalidate = ({ swipeChanged = false } = {}) => {
     revision++;
-    onInvalidate(sessionId);
+    onInvalidate(sessionId, swipeChanged ? { swipeRevision: revision } : undefined);
   };
   function apply(expected, input) {
     if (!current?.isDaoyuan || !expected.valid()) return false;
@@ -137,7 +137,7 @@ export function createFortuneSession(onInvalidate = () => {}) {
       epochs = new Map();
     } else if (current && current.floor === String(meta.floor ?? '')
       && current.swipe !== String(meta.swipe ?? '')) {
-      invalidate();
+      invalidate({ swipeChanged: true });
     }
     // Old reports used only char::name. Associate a legacy name with the
     // first uniquely observed roster entry, never with a replacement.

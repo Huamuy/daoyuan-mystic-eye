@@ -55,8 +55,8 @@ function makeHost(opts = {}) {
     chatId,
     name2: '《道渊》v5.6',
     extensionSettings: {},
-    chatMetadata: { [L2_WIDGET_METADATA_KEY]: { [WID]: structuredClone(opts.state || { version: 1, room: '测试' }) } },
-    chat: [{ mes: '开局' }, makeMsg(1)],
+    chatMetadata: opts.chatMetadata ?? { [L2_WIDGET_METADATA_KEY]: { [WID]: structuredClone(opts.state || { version: 1, room: '测试' }) } },
+    chat: opts.chat ?? [{ mes: '开局' }, makeMsg(1)],
   };
   if (opts.saveMetadata !== undefined) ctx.saveMetadata = opts.saveMetadata;
   else ctx.saveMetadata = async () => true;
@@ -1724,5 +1724,224 @@ test('V3-Reg-20 (P1-3): interleaved dual-host enqueue preserves both hosts pendi
       hB.dispose();
       hA.dispose();
     }
+  }
+});
+
+function actionProbe(h, widget) {
+  const bridge = createL2WidgetBridge(widget === W02 ? h.widget : registerL2Widget(widget), h.deps);
+  return {
+    bridge,
+    active: () => h.host.getL2WidgetState(widget.id)?.v2?.actionLedger?.active || [],
+    async enqueue(text) {
+      const record = widget === W02
+        ? { kind: 'chat', text }
+        : { id: text, kind: 'zaohua-resonance', targetCharName: '灵汐', text: '【识海传念·灵汐】' + text };
+      const result = await bridge.enqueueAction(record, { immediate: false });
+      assert.equal(result.ok, true, result.reason);
+      return result.queued.actionId;
+    },
+  };
+}
+
+async function readyPrompt(h) {
+  const event = { chat: [{ role: 'user', content: '继续' }] };
+  await h.host.injectMainChatPromptsOnReady(event);
+  return JSON.stringify(event.chat);
+}
+
+// Hold the first metadata acknowledgement, not a timer. A later cancel can finish independently.
+async function whilePromptSaving(h, change) {
+  const held = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let saveCalls = 0;
+  h.ctx.saveMetadata = () => {
+    if (++saveCalls !== 1) return Promise.resolve(true);
+    held.resolve();
+    return release.promise;
+  };
+  const prompt = readyPrompt(h);
+  try {
+    await Promise.race([held.promise, prompt.then(() => assert.fail('主聊未等待保存确认'))]);
+    await change();
+  } finally {
+    release.resolve(true);
+  }
+  return prompt;
+}
+
+function reopenHost(h) {
+  const { chatId, chat, chatMetadata } = structuredClone({
+    chatId: h.ctx.chatId, chat: h.ctx.chat, chatMetadata: h.ctx.chatMetadata,
+  });
+  h.dispose();
+  return makeHost({ chatId, chat, chatMetadata });
+}
+
+for (const widget of [W01, W02]) {
+  test(`V3-Reg-21: ${widget.id} 中止新批次只移除该批，保留上一轮未确认记录并禁止重发`, async () => {
+    for (const cancel of [true, false]) {
+      let h = makeHost();
+      try {
+        const q = actionProbe(h, widget);
+        const x = await q.enqueue('上轮动作');
+        assert.ok((await readyPrompt(h)).includes(x));
+        const a = await q.enqueue('本轮第一条');
+        const b = await q.enqueue('本轮第二条');
+        let prior;
+        const body = await whilePromptSaving(h, async () => {
+          assert.deepEqual(q.active().map(r => r.status), ['sending', 'sending', 'sending']);
+          if (cancel) assert.ok((await q.bridge.cancelAction(a)).ok);
+          prior = structuredClone(q.active().find(r => r.actionId === x));
+          assert.ok(prior.hasExternalAttempt);
+          h.ctx.chat[1].swipe_id = 1;
+          h.host.getSnapshot();
+        });
+        for (const id of [x, a, b]) assert.ok(!body.includes(id));
+        const visible = collectVisibleActionItems(h.host.getSnapshot().statData, { widgetId: widget.id });
+        assert.deepEqual(visible.map(r => [r.actionId, r.status]), [[x, 'needs_review']]);
+        assert.deepEqual(q.active(), [prior], '清理不得覆盖上一轮的存档或引入待发记录');
+        h = reopenHost(h);
+        const reopened = actionProbe(h, widget);
+        const pending = reopened.bridge.getPendingActions();
+        assert.deepEqual(pending.map(r => [r.actionId, r.status]), [[x, 'needs_review']]);
+        const next = await readyPrompt(h);
+        for (const id of [x, a, b]) assert.ok(!next.includes(id));
+      } finally {
+        h.dispose();
+      }
+    }
+  });
+
+  test(`V3-Reg-22: ${widget.id} 跨楼恢复核对来源分支，保留来源未变的积压`, async () => {
+    for (const start of [0, 1]) {
+      for (const changed of [true, false]) {
+        let h = makeHost();
+        try {
+          h.ctx.chat[1].swipe_id = start;
+          h.host.getSnapshot();
+          const q = actionProbe(h, widget);
+          const id = await q.enqueue('跨楼待办');
+          assert.equal(q.active()[0].swipeId, String(start));
+          if (changed) h.ctx.chat[1].swipe_id = 1 - start;
+          // Latest swipe matches the saved one only in the stale case.
+          h.ctx.chat.push({ ...h.makeMsg(2), swipe_id: changed ? start : 1 - start });
+          h = reopenHost(h);
+          const reopened = actionProbe(h, widget);
+          assert.deepEqual(reopened.bridge.getPendingActions().map(r => r.actionId), changed ? [] : [id]);
+          assert.equal((await readyPrompt(h)).includes(id), !changed);
+          assert.equal(reopened.active().some(r => r.actionId === id && r.status === 'sending'), !changed);
+        } finally {
+          h.dispose();
+        }
+      }
+    }
+  });
+}
+
+test('V3-Reg-23: 新分支先入队 C，再完成旧批次的中止，上一轮 X 仍可核对，只有 C 可发', async () => {
+  let h = makeHost();
+  try {
+    const q = actionProbe(h, W02);
+    const x = await q.enqueue('上轮待确认');
+    assert.ok((await readyPrompt(h)).includes(x));
+    const a = await q.enqueue('本轮撤销');
+    const b = await q.enqueue('旧分支');
+    let c;
+    const body = await whilePromptSaving(h, async () => {
+      assert.ok((await q.bridge.cancelAction(a)).ok);
+      h.ctx.chat[1].swipe_id = 1;
+      h.host.getSnapshot();
+      c = await actionProbe(h, W02).enqueue('新分支');
+    });
+    for (const id of [a, b, c, x]) assert.ok(!body.includes(id));
+    assert.deepEqual(q.active().map(r => r.actionId), [x, c]);
+    h = reopenHost(h);
+    assert.deepEqual(h.bridge.getPendingActions().map(r => [r.actionId, r.status]), [[x, 'needs_review'], [c, 'queued']]);
+    const next = await readyPrompt(h);
+    assert.ok(next.includes(c));
+    for (const id of [x, a, b]) assert.ok(!next.includes(id));
+  } finally {
+    h.dispose();
+  }
+});
+
+test('V3-Reg-24: 跨楼动作在编译前或保存期间失去来源分支，不得进入主聊或重开后复活', async () => {
+  for (const when of ['before', 'during', 'missing']) {
+    let h = makeHost();
+    try {
+      const q = actionProbe(h, W02);
+      const id = await q.enqueue('未过期时曾经可见');
+      h.ctx.chat.push(h.makeMsg(2));
+      h.host.getSnapshot();
+      const change = () => {
+        if (when === 'missing') h.ctx.chat[1] = null;
+        else h.ctx.chat[1].swipe_id = 1;
+      };
+      if (when !== 'during') change();
+      const body = await (when === 'during' ? whilePromptSaving(h, change) : readyPrompt(h));
+      assert.ok(!body.includes(id), when);
+      assert.ok(!q.active().some(r => r.actionId === id && r.status === 'sending'));
+      h = reopenHost(h);
+      assert.ok(!h.bridge.getPendingActions().some(r => r.actionId === id));
+      assert.ok(!(await readyPrompt(h)).includes(id));
+    } finally {
+      h.dispose();
+    }
+  }
+});
+
+test('V3-Reg-25: 中止时保留宿主独立写入的活动项与回执，不覆盖同组件其他操作', async () => {
+  const h = makeHost();
+  try {
+    const q = actionProbe(h, W02);
+    const a = await q.enqueue('撤销');
+    const b = await q.enqueue('中止');
+    let other, receipt;
+    await whilePromptSaving(h, async () => {
+      assert.ok((await q.bridge.cancelAction(a)).ok);
+      h.ctx.chat[1].swipe_id = 1;
+      h.host.getSnapshot();
+      // Another writer committed after cancellation. These records exist only on the host.
+      const v2 = h.ctx.chatMetadata[L2_WIDGET_METADATA_KEY][WID].v2;
+      assert.equal(v2.actionLedger.active[0].actionId, b);
+      other = { ...v2.actionLedger.active[0], actionId: 'other-batch', swipeId: '1' };
+      receipt = { actionId: 'prior-receipt', requestId: 'settled', floor: '0' };
+      v2.actionLedger.active.push(other);
+      v2.actionLedger.receipts.push(receipt);
+      v2.rev++;
+      v2.lastOpId = 'enqueue::independent';
+    });
+    assert.deepEqual(q.active(), [other]);
+    assert.deepEqual(h.host.getL2WidgetState(WID).v2.actionLedger.receipts, [receipt]);
+  } finally {
+    h.dispose();
+  }
+});
+
+test('V3-Reg-26: 原主聊回包在换分支后不可认领，人工核对后不再恢复', async () => {
+  let h = makeHost();
+  try {
+    const q = actionProbe(h, W02);
+    const id = await q.enqueue('上轮待确认');
+    assert.ok((await readyPrompt(h)).includes(id));
+    const requestId = getActionLedgerSnapshot().actionsById[id].activeRequestId;
+    h.ctx.chat[1].swipe_id = 1;
+    h.host.getSnapshot();
+    h.ctx.chat.push(h.makeMsg(2));
+    dispatchL2WidgetsSidecarIngest({
+      parsedSidecar: { l2Widgets: { [WID]: { replies: [{ sender: '青莲', text: '旧分支回包' }] } } },
+      meta: { chatId: h.ctx.chatId, messageId: '2', swipeId: '0', requestId },
+      statData: h.host.getSnapshot().statData,
+      hostDeps: h.deps,
+    });
+    assert.equal(getActionLedgerSnapshot().actionsById[id].status, 'needs_review');
+    const current = actionProbe(h, W02);
+    assert.ok((await current.bridge.resolveActionReview(id, { resolution: 'discard' })).ok);
+    assert.deepEqual(current.active(), []);
+    h = reopenHost(h);
+    assert.deepEqual(h.bridge.getPendingActions(), []);
+    assert.ok(!(await readyPrompt(h)).includes(id));
+  } finally {
+    h.dispose();
   }
 });

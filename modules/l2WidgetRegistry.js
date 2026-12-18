@@ -1551,6 +1551,7 @@ async function commitDurableActionLedgerAsync(hostStore, {
   requireStrongConfirmation = false,
   requireSaveCapability = false,
   verifyLedger = null,
+  abortFromSnapshot = null,
 } = {}) {
   const cleanWid = String(widgetId || '').trim();
   const cleanChat = String(chatId || 'default').trim() || 'default';
@@ -1575,14 +1576,25 @@ async function commitDurableActionLedgerAsync(hostStore, {
     return { ok: false, chatMismatch: true, reason: '存档账本聊天归属不匹配' };
   }
 
-  const projected = projectSessionPersistedLedger(candidateLedger, cleanChat, cleanWid, sessionId);
+  const beforeStable = stableJsonStr(beforeObj);
+  if (abortFromSnapshot !== null && beforeStable !== abortFromSnapshot) {
+    return { ok: false, conflict: true, reason: '中止前组件存档已变化' };
+  }
+  // The live queue may already have invalidated another batch on swipe. Aborting
+  // this one is a deletion from the checked host snapshot, never a full re-projection.
+  const projected = abortFromSnapshot === null
+    ? projectSessionPersistedLedger(candidateLedger, cleanChat, cleanWid, sessionId)
+    : {
+        ...beforeObj.v2.actionLedger,
+        active: beforeObj.v2.actionLedger.active.filter((a) => !actionIds.includes(a.actionId)),
+        receipts: beforeObj.v2.actionLedger.receipts ?? [],
+      };
   if (projected.active.length === 0 && projected.receipts.length === 0 && !beforeObj.v2?.actionLedger) {
     return { ok: true, noop: true, persistenceStatus: 'confirmed' };
   }
 
   opSeq += 1;
   const opId = `${opTag}::${cleanWid}::${Date.now()}::${opSeq}`;
-  const beforeStable = stableJsonStr(beforeObj);
   const { nextState, finalProjected, prevRev, prevLastOpId, nextRev } = buildNextLedgerStateCandidate(
     beforeObj,
     existingCheck,
@@ -1781,6 +1793,32 @@ function validateAndRebuildW02MessageRefs(rawState, messageRefs) {
   return { ok: true, text };
 }
 
+// An overflow action belongs to the swipe of its source message, not the
+// swipe of the most recent reply. Missing history must not authorize a send.
+function matchesActionOrigin(item, context, chat) {
+  const origin = String(item.messageId ?? '').trim();
+  const current = String(context.floor ?? '').trim();
+  const swipe = String(item.swipeId ?? '').trim();
+  if (!chat) {
+    // Standalone bridges have only the current snapshot, without ST history.
+    return (!origin || origin === 'latest' || !current || origin === current) &&
+      (!swipe || context.swipe == null || swipe === String(context.swipe));
+  }
+  if (!/^\d+$/.test(origin) || !/^\d+$/.test(current) || Number(origin) > Number(current)) return false;
+  const source = chat[Number(origin)];
+  if (!source || typeof source !== 'object' || Array.isArray(source) || source.is_user) return false;
+  if (source.swipes?.length > 1 && (source.swipe_id == null || !swipe)) return false;
+  return String(source.swipe_id ?? 0) === (swipe || '0');
+}
+
+function actionOriginChat(access, store = null) {
+  const { hostRecord, ctx, liveChatId, destroyed } = getHostContextForStore(
+    store, access.stat, access.context.sessionId
+  );
+  if (!hostRecord && !destroyed) return null;
+  return liveChatId === access.context.chatId && Array.isArray(ctx?.chat) ? ctx.chat : [];
+}
+
 function hydrateWidgetLedgerFromHost(hostStore, access, widgetId) {
   const cleanWid = String(widgetId || '').trim();
   const chatId = String(access?.context?.chatId || 'default').trim() || 'default';
@@ -1801,36 +1839,16 @@ function hydrateWidgetLedgerFromHost(hostStore, access, widgetId) {
     if (!persisted || typeof persisted !== 'object') return;
     if (persisted.chatId && String(persisted.chatId) !== chatId) return;
     hydratedSet.add(hKey);
-    const curFloor = String(access?.context?.floor ?? '').trim();
-    const curFloorNum = curFloor && curFloor !== 'latest' && /^\d+$/.test(curFloor) ? Number(curFloor) : -1;
-    const curSwipe =
-      access?.context?.swipe !== undefined && access?.context?.swipe !== null
-        ? String(access.context.swipe).trim()
-        : '';
+    const chat = actionOriginChat(access, hostStore);
     const rawActive = Array.isArray(persisted.active) ? persisted.active : [];
-    // Keep all externally-sent / needs_review items unconditionally; drop unsent queued/retryable
-    // items from a rolled-back future floor (curFloor < itemFloor) or a different swipe on the same
-    // floor (itemSwipe !== curSwipe), while preserving legitimate forward-floor overflow items.
     const filteredActive = rawActive.filter((item) => {
       if (!item || typeof item !== 'object') return false;
-      const isExternalOrReview =
-        item.status === ACTION_STATUSES.SENDING ||
+      // Unconfirmed writes still need manual review, even on another swipe.
+      return item.status === ACTION_STATUSES.SENDING ||
         item.status === ACTION_STATUSES.SETTLING ||
         item.status === ACTION_STATUSES.NEEDS_REVIEW ||
-        item.externalWriteRisk === true;
-      if (isExternalOrReview) return true;
-      const itemFloor = String(item.messageId ?? '').trim();
-      const itemFloorNum = itemFloor && itemFloor !== 'latest' && /^\d+$/.test(itemFloor) ? Number(itemFloor) : -1;
-      if (curFloorNum >= 0 && itemFloorNum >= 0 && curFloorNum < itemFloorNum) {
-        return false;
-      }
-      const sameOrLatestFloor = curFloorNum < 0 || itemFloorNum < 0 || itemFloorNum === curFloorNum;
-      const itemSwipe =
-        item.swipeId !== undefined && item.swipeId !== null ? String(item.swipeId).trim() : '';
-      if (sameOrLatestFloor && curSwipe !== '' && itemSwipe !== '' && itemSwipe !== curSwipe) {
-        return false;
-      }
-      return true;
+        item.externalWriteRisk === true ||
+        matchesActionOrigin(item, access.context, chat);
     });
     actionLedger = hydratePersistedLedger(
       actionLedger,
@@ -2770,18 +2788,20 @@ function isMainChatSendContextStillValid(send, items = []) {
     return false;
   }
   const liveCtx = hostRec?.getStContext?.() || null;
+  if (hostRec && !Array.isArray(liveCtx?.chat)) return false;
   if (liveCtx) {
     const liveChat = String(
       hostRec?.getActiveChatId ? hostRec.getActiveChatId(liveCtx) : liveCtx.chatId || ''
     ).trim();
-    if (send.originChatId && liveChat && liveChat !== send.originChatId) return false;
-    if (Array.isArray(liveCtx.chat)) {
-      if (send.originChatLength >= 0 && liveCtx.chat.length !== send.originChatLength) return false;
-      const lastMsg = liveCtx.chat.length > 0 ? liveCtx.chat[liveCtx.chat.length - 1] : null;
-      const liveLastSwipe =
-        lastMsg && lastMsg.swipe_id !== undefined && lastMsg.swipe_id !== null ? String(lastMsg.swipe_id) : '';
-      if (send.originLastSwipeId !== '' && liveLastSwipe !== send.originLastSwipeId) return false;
+    if (send.originChatId && liveChat !== send.originChatId) return false;
+    // A previous floor can change while the current floor and chat length stay fixed.
+    for (const item of items) {
+      const action = actionLedger.actionsById[item.actionId];
+      if (!action || !matchesActionOrigin(action, send.info, liveCtx.chat)) return false;
     }
+    if (send.originChatLength >= 0 && liveCtx.chat.length !== send.originChatLength) return false;
+    const liveLastSwipe = String(liveCtx.chat.at(-1)?.swipe_id ?? '');
+    if (send.originLastSwipeId !== '' && liveLastSwipe !== send.originLastSwipeId) return false;
   }
   if (typeof send.hostDeps?.getStatData === 'function') {
     let liveStat = null;
@@ -2929,17 +2949,7 @@ export function confirmMainChatActions(entries) {
       // from the exact same invalidated origin floor/swipe (e.g., sibling B left behind when A was
       // cancelled before swiping). Never touches cancelled actions, newer branch writes, or external
       // `SENDING`/`NEEDS_REVIEW` records from other operations.
-      const resolveAbortableActionIds = (saved) => {
-        const store = resolveBoundHostStore(
-          send.hostDeps,
-          sessionId,
-          chatId,
-          saved.widgetId,
-          saved.built.actionIds
-        );
-        if (typeof store?.getWidgetState !== 'function') return [];
-        const liveBucket = store.getWidgetState(saved.widgetId);
-        const liveV2 = liveBucket && typeof liveBucket === 'object' ? liveBucket.v2 : null;
+      const resolveAbortableActionIds = (saved, liveV2) => {
         const liveActive = Array.isArray(liveV2?.actionLedger?.active) ? liveV2.actionLedger.active : null;
         if (!liveV2 || !liveActive || liveActive.length === 0) return [];
         const exactOwnCommit = Boolean(saved.opId && String(liveV2.lastOpId || '').trim() === saved.opId);
@@ -2992,10 +3002,6 @@ export function confirmMainChatActions(entries) {
 
       const abortSavedWidgetIfSameChat = async (saved) => {
         const { widgetId, built } = saved;
-        const abortIds = resolveAbortableActionIds(saved);
-        if (abortIds.length === 0) {
-          return;
-        }
         const hostRec = resolveHostRecord(send.hostDeps, send.statData, sessionId);
         if (!hostRec || hostRec.destroyed || isHostDestroyedForStore(send.hostDeps, send.statData, sessionId)) {
           return;
@@ -3005,8 +3011,13 @@ export function confirmMainChatActions(entries) {
           ? String(hostRec.getActiveChatId ? hostRec.getActiveChatId(liveCtx) : liveCtx.chatId || '').trim()
           : '';
         // Never write cleanup into a switched or blank chat!
-        if (liveCtx && (!liveChat || liveChat !== chatId)) return;
-        // Start from CURRENT live actionLedger so prior user cancels and newer branch writes are preserved!
+        if (!liveChat || liveChat !== chatId) return;
+        const store = resolveBoundHostStore(send.hostDeps, sessionId, chatId, widgetId, built.actionIds);
+        const stored = store?.getWidgetState?.(widgetId);
+        const abortIds = resolveAbortableActionIds(saved, stored?.v2);
+        if (!abortIds.length) return;
+        const abortFromSnapshot = stableJsonStr(stored);
+        // Change only this batch in memory as well.
         let cleanupLedger = actionLedger;
         const reqToFail =
           built.mintedReqId ||
@@ -3034,7 +3045,7 @@ export function confirmMainChatActions(entries) {
             chatId,
             widgetId,
             sessionId,
-            candidateLedger: actionLedger,
+            abortFromSnapshot,
             opTag: 'main-chat-abort',
             statData: send.statData,
             actionIds: abortIds,
@@ -3236,7 +3247,32 @@ function matchingReplyIds(widget, pending, parsed, requestId, messageId, reproce
     .map((item) => item.actionId);
 }
 
-export function invalidateFortuneActions(sessionId, { onlyTargets = false, group, activeFloor, present } = {}) {
+// Only a previously published batch can have a reply outstanding. A retry
+// staged for the next prompt and an unconfirmed save have not been published.
+function retainMainChatReviewsOnSwipe(sessionId, revision) {
+  for (const id of Object.values(actionLedger.queues).flat()) {
+    const scope = actionScopesById.get(id);
+    if (!scope || scope.sessionId !== sessionId || scope.revision !== revision - 1 || scope.target) continue;
+    const action = actionLedger.actionsById[id];
+    if (!action || action.allowedChannel !== 'main-chat' || restrictedWidget(action.widgetId)) continue;
+    if (action.status === ACTION_STATUSES.SENDING) {
+      const attempt = actionLedger.attemptsById[action.activeRequestId];
+      if (!attempt?.injected || scope.requestId !== action.activeRequestId) continue;
+      actionLedger = markNeedsReview(actionLedger, {
+        actionId: id, reason: '上轮主聊已注入，切换分支后请核对结果',
+      }).state;
+    } else if (action.status !== ACTION_STATUSES.NEEDS_REVIEW) {
+      continue;
+    }
+    // Carry only the review into this revision. Old replies cannot settle it.
+    scope.revision = revision;
+    delete scope.mainFloor;
+    delete scope.requestId;
+  }
+}
+
+export function invalidateFortuneActions(sessionId, { onlyTargets = false, group, activeFloor, present, swipeRevision } = {}) {
+  if (swipeRevision !== undefined) retainMainChatReviewsOnSwipe(sessionId, swipeRevision);
   const res = invalidateLedgerActions(
     actionLedger,
     (item) => {
@@ -3253,6 +3289,8 @@ export function invalidateFortuneActions(sessionId, { onlyTargets = false, group
       }
       const scope = actionScopesById.get(item.actionId);
       if (scope?.sessionId !== sessionId) return false;
+      if (swipeRevision !== undefined && scope.revision === swipeRevision &&
+          item.status === ACTION_STATUSES.NEEDS_REVIEW) return false;
       if (activeFloor !== undefined) {
         if (scope.presence && !present(scope.target)) return true;
         return restrictedWidget(item.widgetId) && scope.floor !== activeFloor && scope.mainFloor !== activeFloor;
@@ -3277,12 +3315,18 @@ function pendingFor(widget, access) {
   const all = getActiveQueue(actionLedger, chatId, widget.id);
   if (!all.length || !access) return [];
   const activeIds = new Set([...access.main, ...access.chips]);
+  const chat = actionOriginChat(access);
   const valid = [];
   const toInvalidate = new Set();
   for (const item of all) {
     const scope = actionScopesById.get(item.actionId);
     if (!scope || !sameAccess(scope, access.context)) continue;
     if (scope.presence && access.context.awaitingScene && !access.context.inScene) continue;
+    if ((item.status === ACTION_STATUSES.QUEUED || item.status === ACTION_STATUSES.RETRYABLE) &&
+        !matchesActionOrigin(item, access.context, chat)) {
+      toInvalidate.add(item.actionId);
+      continue;
+    }
     if (!access.panel || !scope.ids.every((id) => activeIds.has(id)) || !canQueue(widget, access, item.record || item)) {
       toInvalidate.add(item.actionId);
       continue;
