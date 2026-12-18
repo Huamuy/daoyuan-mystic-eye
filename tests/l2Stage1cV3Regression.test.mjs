@@ -1033,6 +1033,93 @@ test('V3-Reg-16 (P0-1): persisted v2.consumedSidecars blocks reload replay, allo
     } finally {
       h3.dispose();
     }
+
+    // Legacy pre-update saves with colon-prefixed string replies, plain string replies (default 荒天帝),
+    // and { author, message } object aliases (both with red packet & pure-reply cases)
+    const legacyFormatCases = [
+      {
+        name: 'colon-prefix-with-packet',
+        payload: {
+          replies: [
+            { sender: '甲', text: '第一条', ts: 2000 },
+            '乙：第二条',
+            '无冒号第三条',
+          ],
+          incomingPacket: { sender: '甲', title: '灵石红包', stone: '下品灵石', qty: 7 },
+          incomingTreasure: { sender: '甲', itemName: '鉴宝古玉', itemKind: '器物', costQty: 1 },
+        },
+        state: {
+          version: 1,
+          messages: [
+            { id: 'ai_rep_1_0_fmt1', sender: '甲', text: '第一条' },
+            { id: 'ai_rep_1_1_fmt1', sender: '乙', text: '第二条' },
+            { id: 'ai_rep_1_2_fmt1', sender: '荒天帝', text: '无冒号第三条' },
+            { id: 'ai_pkt_1_0_fmt1', sender: '甲', packetTitle: '灵石红包', rewardQty: 7, opened: true },
+            { id: 'ai_trs_1_0_fmt1', sender: '甲', itemName: '鉴宝古玉', exchanged: false },
+          ],
+        },
+        expectedReplies: 3,
+        expectedPackets: 1,
+      },
+      {
+        name: 'author-message-pure-replies',
+        payload: {
+          replies: [
+            { author: '丙', message: '别名发言一' },
+            { author: '丁', message: '别名发言二' },
+          ],
+        },
+        state: {
+          version: 1,
+          messages: [
+            { id: 'ai_rep_1_0_fmt2', sender: '丙', text: '别名发言一' },
+            { id: 'ai_rep_1_1_fmt2', sender: '丁', text: '别名发言二' },
+          ],
+        },
+        expectedReplies: 2,
+        expectedPackets: 0,
+      },
+    ];
+    for (const tc of legacyFormatCases) {
+      const h4 = makeHost({ chatId: `p0-1-legacy-${tc.name}`, state: tc.state });
+      try {
+        for (let openRound = 0; openRound < 2; openRound += 1) {
+          const replay = dispatchL2WidgetsSidecarIngest({
+            parsedSidecar: { l2Widgets: { [WID]: tc.payload } },
+            statData: h4.host.getSnapshot().statData,
+            hostDeps: {
+              ...h4.deps,
+              getWidgetState: (wid) => h4.host.getL2WidgetState(wid),
+              setWidgetState: (wid, patch) => h4.host.setL2WidgetState(wid, patch),
+            },
+            meta: {
+              chatId: `p0-1-legacy-${tc.name}`,
+              messageId: '1',
+              swipeId: '0',
+              source: 'lazy-widget-hydrated',
+            },
+          });
+          assert.equal(
+            replay.skippedDuplicateIds.includes(WID),
+            true,
+            `${tc.name} reload #${openRound + 1} must be skipped`
+          );
+          const curMsgs = h4.host.getL2WidgetState(WID).messages;
+          assert.equal(
+            curMsgs.filter((m) => String(m.id || '').startsWith('ai_rep_')).length,
+            tc.expectedReplies,
+            `${tc.name} reload #${openRound + 1} must not duplicate replies`
+          );
+          assert.equal(
+            curMsgs.filter((m) => m.packetTitle === '灵石红包').length,
+            tc.expectedPackets,
+            `${tc.name} reload #${openRound + 1} must not duplicate red packets`
+          );
+        }
+      } finally {
+        h4.dispose();
+      }
+    }
   } finally {
     h.dispose();
   }
@@ -1170,6 +1257,116 @@ test('V3-Reg-18 (P1-1): main-chat prompt injection strips ALL stale actions acro
       assert.equal(blob.includes(`主聊旧动作-W01-${kind}`), false, `${kind}: stale W01 text must not enter ev.chat`);
       assert.equal(blob.includes(aid2), false, `${kind}: stale W02 actionId must not enter ev.chat`);
       assert.equal(blob.includes(`主聊旧动作-W02-${kind}`), false, `${kind}: stale W02 text must not enter ev.chat`);
+    } finally {
+      h.dispose();
+    }
+  }
+
+  // Concurrent cancel of first-saved widget while awaiting sibling widget's main-chat confirmation (both enqueue orders)
+  for (const order of ['w02-first', 'w01-first']) {
+    let releaseSecondSave;
+    const secondSaveGate = new Promise((r) => {
+      releaseSecondSave = r;
+    });
+    let saveCalls = 0;
+    const h = makeHost({ chatId: `p1-1-cancel-${order}` });
+    try {
+      const w01 = registerL2Widget(W01);
+      const b01 = createL2WidgetBridge(w01, h.deps);
+      let qFirst;
+      let qSecond;
+      let firstWidgetId;
+      let secondWidgetId;
+      let firstBridge;
+      let firstText;
+      let secondText;
+
+      if (order === 'w02-first') {
+        firstText = `撤销目标-W02-${order}`;
+        secondText = `保留目标-W01-${order}`;
+        qFirst = await h.bridge.enqueueAction({ kind: 'chat', text: firstText }, { immediate: false });
+        qSecond = await b01.enqueueAction(
+          { id: `echo_${order}`, kind: 'zaohua-resonance', targetCharName: '灵汐', text: `【识海传念·灵汐】${secondText}` },
+          { immediate: false }
+        );
+        firstWidgetId = WID;
+        secondWidgetId = W01.id;
+        firstBridge = h.bridge;
+      } else {
+        firstText = `撤销目标-W01-${order}`;
+        secondText = `保留目标-W02-${order}`;
+        qFirst = await b01.enqueueAction(
+          { id: `echo_${order}`, kind: 'zaohua-resonance', targetCharName: '灵汐', text: `【识海传念·灵汐】${firstText}` },
+          { immediate: false }
+        );
+        qSecond = await h.bridge.enqueueAction({ kind: 'chat', text: secondText }, { immediate: false });
+        firstWidgetId = W01.id;
+        secondWidgetId = WID;
+        firstBridge = b01;
+      }
+      assert.equal(qFirst.ok, true);
+      assert.equal(qSecond.ok, true);
+      const firstAid = qFirst.queued.actionId;
+      const secondAid = qSecond.queued.actionId;
+
+      // Hold the 2nd widget's save while allowing the 1st widget's save and subsequent cancel save to resolve immediately
+      h.ctx.saveMetadata = () => {
+        saveCalls += 1;
+        return saveCalls === 2 ? secondSaveGate : Promise.resolve(true);
+      };
+      const ev = { chat: [{ role: 'user', content: `测试撤销竞态-${order}` }] };
+      const injectPromise = h.host.injectMainChatPromptsOnReady(ev);
+      for (let i = 0; i < 10 && saveCalls < 2; i += 1) {
+        await new Promise((r) => setImmediate(r));
+      }
+      assert.equal(saveCalls, 2);
+
+      // Cancel the first-saved widget while second widget save is suspended
+      const cancelRes = await firstBridge.cancelAction(firstAid, 'user-cancelled');
+      assert.equal(cancelRes.ok, true, `${order}: cancelAction on first widget must succeed`);
+      const firstDiskAfterCancel = h.host.getL2WidgetState(firstWidgetId);
+      assert.equal(
+        String(firstDiskAfterCancel?.v2?.lastOpId || '').startsWith('cancel::'),
+        true,
+        `${order}: disk lastOpId must record cancel`
+      );
+      assert.equal(
+        (firstDiskAfterCancel?.v2?.actionLedger?.active || []).some((a) => a.actionId === firstAid),
+        false,
+        `${order}: cancelled action must be absent from disk active list`
+      );
+
+      releaseSecondSave(true);
+      await injectPromise;
+
+      const blob = JSON.stringify(ev.chat);
+      assert.equal(blob.includes(firstAid), false, `${order}: cancelled widget actionId must NOT enter ev.chat`);
+      assert.equal(blob.includes(firstText), false, `${order}: cancelled widget text must NOT enter ev.chat`);
+      assert.equal(blob.includes(secondAid), true, `${order}: uncancelled sibling actionId MUST enter ev.chat`);
+      assert.equal(blob.includes(secondText), true, `${order}: uncancelled sibling text MUST enter ev.chat`);
+
+      // Verify cancelled widget stays cancelled in BOTH memory and disk, while sibling is sending
+      const firstMemPending = firstBridge.getPendingActions().map((a) => a.actionId || a.id);
+      assert.equal(firstMemPending.includes(firstAid), false, `${order}: cancelled action must not resurrect in memory`);
+      const firstDiskFinal = h.host.getL2WidgetState(firstWidgetId);
+      assert.equal(
+        String(firstDiskFinal?.v2?.lastOpId || '').startsWith('cancel::'),
+        true,
+        `${order}: cancelled widget disk lastOpId must remain cancel`
+      );
+      assert.equal(
+        (firstDiskFinal?.v2?.actionLedger?.active || []).some((a) => a.actionId === firstAid),
+        false,
+        `${order}: cancelled action must not resurrect on disk`
+      );
+      const secondDiskFinal = h.host.getL2WidgetState(secondWidgetId);
+      assert.equal(
+        (secondDiskFinal?.v2?.actionLedger?.active || []).some(
+          (a) => a.actionId === secondAid && a.status === 'sending'
+        ),
+        true,
+        `${order}: uncancelled sibling must remain sending on disk`
+      );
     } finally {
       h.dispose();
     }

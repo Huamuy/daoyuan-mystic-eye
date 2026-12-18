@@ -551,8 +551,8 @@ function hasPersistedConsumedSidecar(bucket, query) {
  * new+legacy saves on passive replays (`!reqId && !v2AttemptId`), without ever blocking distinct
  * active requests (`reqId` present) or clearing cached sidecars.
  */
-function isLegacyAlreadyIngestedOnFloor(bucket, messageId, payload) {
-  if (!bucket || typeof bucket !== 'object' || !payload || typeof payload !== 'object') return false;
+function isLegacyAlreadyIngestedOnFloor(bucket, messageId, rawPayload) {
+  if (!bucket || typeof bucket !== 'object' || !rawPayload || typeof rawPayload !== 'object') return false;
   const floorStr = Number.isFinite(Number(messageId))
     ? String(Number(messageId))
     : String(messageId ?? '0').trim() || '0';
@@ -560,6 +560,46 @@ function isLegacyAlreadyIngestedOnFloor(bucket, messageId, payload) {
   const itemIdRe = new RegExp(`^ai_(rep|pkt|trs)_${escapedFloor}_(\\d+)_([a-z0-9]+)$`, 'i');
   const appIdRe = new RegExp(`^ai_app_${escapedFloor}_([a-z0-9]+)$`, 'i');
 
+  // Mirror W02's RFC 6902 JSON Patch array unpacking 1:1
+  let payload = rawPayload;
+  if (Array.isArray(rawPayload)) {
+    const unpacked = {};
+    const pushInto = (key, val) => {
+      if (!Array.isArray(unpacked[key])) unpacked[key] = [];
+      if (Array.isArray(val)) unpacked[key].push(...val);
+      else if (val !== undefined && val !== null) unpacked[key].push(val);
+    };
+    for (const opItem of rawPayload) {
+      if (!opItem || typeof opItem !== 'object') continue;
+      const op = String(opItem.op || 'add').toLowerCase();
+      if (op !== 'add' && op !== 'replace') continue;
+      const cleanPath = String(opItem.path || '')
+        .replace(/^\/+/, '')
+        .replace(/\/-$/, '');
+      const seg = cleanPath.split('/')[0];
+      const val = opItem.value;
+      if (!seg) {
+        if (val && typeof val === 'object' && !Array.isArray(val)) Object.assign(unpacked, val);
+      } else if (
+        seg === 'replies' ||
+        seg === 'packetClaims' ||
+        seg === 'incomingPackets' ||
+        seg === 'incomingTreasures' ||
+        seg === 'newBounties' ||
+        seg === 'bounties'
+      ) {
+        pushInto(seg, val);
+      } else if (seg === 'incomingPacket' || seg === 'incomingTreasure') {
+        if (Array.isArray(val)) pushInto(`${seg}s`, val);
+        else unpacked[seg] = val;
+      } else {
+        unpacked[seg] = val;
+      }
+    }
+    payload = unpacked;
+  }
+
+  // Mirror W02's parseReplyItem 1:1 (colon speaker split, default sender '荒天帝', text/content/message & sender/name/author)
   const rawReplies = Array.isArray(payload.replies)
     ? payload.replies
     : payload.replies
@@ -568,14 +608,20 @@ function isLegacyAlreadyIngestedOnFloor(bucket, messageId, payload) {
   const expectedReplies = [];
   for (const r of rawReplies.slice(0, 6)) {
     if (typeof r === 'string') {
-      const txt = r.trim();
-      if (txt) expectedReplies.push({ sender: '', text: txt });
+      const trimmed = r.trim();
+      if (!trimmed) continue;
+      const m = trimmed.match(/^([^：:]{1,16})[：:]\s*(.+)$/);
+      if (m) {
+        expectedReplies.push({ sender: m[1].trim(), text: m[2].trim() });
+      } else {
+        expectedReplies.push({ sender: '荒天帝', text: trimmed });
+      }
       continue;
     }
     if (!r || typeof r !== 'object') continue;
-    const txt = String(r.text || r.content || r.msg || '').trim();
+    const txt = String(r.text ?? r.content ?? r.message ?? '').trim();
     if (!txt) continue;
-    const sender = String(r.sender || r.name || '').trim();
+    const sender = String(r.sender || r.name || r.author || '荒天帝').trim();
     expectedReplies.push({ sender, text: txt });
   }
 
@@ -609,15 +655,23 @@ function isLegacyAlreadyIngestedOnFloor(bucket, messageId, payload) {
     .map((t) => String(t.itemName || t.name || t.treasureName || '').trim())
     .filter(Boolean);
 
+  // Mirror W02's normalizeBountyItem validity filter so incomplete bounties W02 dropped never break matching
   const rawBounties = [
     ...(Array.isArray(payload.newBounties) ? payload.newBounties : []),
     ...(Array.isArray(payload.bounties) ? payload.bounties : []),
   ];
-  const expectedBounties = rawBounties
-    .slice(0, 6)
-    .filter((b) => b && typeof b === 'object')
-    .map((b) => String(b.title || b.name || '').trim())
-    .filter(Boolean);
+  const expectedBounties = [];
+  for (const b of rawBounties.slice(0, 6)) {
+    if (!b || typeof b !== 'object') continue;
+    const title = String(b.title || b.name || '').trim();
+    const costItem = String(b.costItem || b.needItem || b.cost || '').trim();
+    if (!title || !costItem) continue;
+    const rewardName = String(b.rewardName || b.reward || b.rewardStone || '').trim();
+    const rewardStone = String(b.rewardStone || '').trim();
+    const rewardStoneQty = Math.max(0, Math.floor(Number(b.rewardStoneQty || 0)));
+    if (!rewardName && !(rewardStone && rewardStoneQty > 0)) continue;
+    expectedBounties.push(title);
+  }
 
   const expectedAppraisal =
     typeof payload.appraisalNote === 'string' && payload.appraisalNote.trim()
@@ -696,7 +750,7 @@ function isLegacyAlreadyIngestedOnFloor(bucket, messageId, payload) {
       batch.reps,
       (m, exp) =>
         String(m.text || '').trim() === exp.text &&
-        (!exp.sender || String(m.sender || '').trim() === exp.sender)
+        String(m.sender || '荒天帝').trim() === exp.sender
     );
     if (!repsOk) continue;
 
@@ -2807,7 +2861,51 @@ export function confirmMainChatActions(entries) {
       const savedWidgets = [];
       let contextInvalidated = false;
 
-      const abortSavedWidgetIfSameChat = async ({ widgetId, built }) => {
+      const isSavedWidgetStillCommitted = (saved) => {
+        const store = resolveBoundHostStore(
+          send.hostDeps,
+          sessionId,
+          chatId,
+          saved.widgetId,
+          saved.built.actionIds
+        );
+        const canReadStore = typeof store?.getWidgetState === 'function';
+        const liveBucket = canReadStore ? store.getWidgetState(saved.widgetId) : null;
+        const liveV2 = liveBucket && typeof liveBucket === 'object' ? liveBucket.v2 : null;
+        if (saved.opId && canReadStore) {
+          if (!liveV2 || String(liveV2.lastOpId || '').trim() !== saved.opId) {
+            return false;
+          }
+        }
+        const liveActive = Array.isArray(liveV2?.actionLedger?.active) ? liveV2.actionLedger.active : null;
+        for (const aid of saved.built.actionIds) {
+          const liveAct = actionLedger.actionsById[aid];
+          if (!liveAct) return false;
+          const stillSendableInMem =
+            liveAct.status === ACTION_STATUSES.QUEUED ||
+            liveAct.status === ACTION_STATUSES.RETRYABLE ||
+            (liveAct.status === ACTION_STATUSES.SENDING &&
+              actionLedger.attemptsById[liveAct.activeRequestId]?.channel === 'main-chat' &&
+              actionLedger.attemptsById[liveAct.activeRequestId]?.injected === false);
+          if (!stillSendableInMem) return false;
+          if (
+            saved.opId &&
+            (!liveActive ||
+              !liveActive.some(
+                (a) => String(a?.actionId || '') === aid && a.status === ACTION_STATUSES.SENDING
+              ))
+          ) {
+            return false;
+          }
+        }
+        return true;
+      };
+
+      const abortSavedWidgetIfSameChat = async (saved) => {
+        const { widgetId, built } = saved;
+        if (!isSavedWidgetStillCommitted(saved)) {
+          return;
+        }
         const hostRec = resolveHostRecord(send.hostDeps, send.statData, sessionId);
         if (!hostRec || hostRec.destroyed || isHostDestroyedForStore(send.hostDeps, send.statData, sessionId)) {
           return;
@@ -2890,7 +2988,7 @@ export function confirmMainChatActions(entries) {
           recordRejectedItems(widgetId, items);
           continue;
         }
-        savedWidgets.push({ widgetId, items, built });
+        savedWidgets.push({ widgetId, items, built, opId: String(commitRes.opId || '').trim() });
         // Re-verify ENTIRE batch context after EVERY async save!
         if (!isMainChatSendContextStillValid(send, allItems)) {
           contextInvalidated = true;
@@ -2913,7 +3011,13 @@ export function confirmMainChatActions(entries) {
         return { ok: false, confirmedWidgetIds: [], failedWidgetIds, rejectedSnippets };
       }
 
-      for (const { widgetId, items, built } of savedWidgets) {
+      for (const saved of savedWidgets) {
+        const { widgetId, items, built } = saved;
+        // Per-widget liveness check: reject any action cancelled or superseded while awaiting sibling saves
+        if (!isSavedWidgetStillCommitted(saved)) {
+          recordRejectedItems(widgetId, items);
+          continue;
+        }
         actionLedger = mergeLedgerChanges(actionLedger, built.nextLedger, {
           chatId,
           widgetId,
@@ -4691,7 +4795,11 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
           if (!commitRes.ok) {
             return { ok: false, saveFailed: true, deferred: Boolean(commitRes.deferred), reason: commitRes.reason || '撤销落盘校验失败' };
           }
-          actionLedger = res.state;
+          actionLedger = mergeLedgerChanges(actionLedger, res.state, {
+            chatId,
+            widgetId,
+            actionIds: [cleanId],
+          });
           notifyActionLedgerChanged('cancel', widgetId, chatId);
           try {
             hostDeps.onWidgetStateChanged?.(widgetId);
@@ -4714,7 +4822,11 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       if (!commitRes.ok) {
         return { ok: false, saveFailed: true, reason: commitRes.reason || '撤销落盘校验失败' };
       }
-      actionLedger = res.state;
+      actionLedger = mergeLedgerChanges(actionLedger, res.state, {
+        chatId,
+        widgetId,
+        actionIds: [cleanId],
+      });
       notifyActionLedgerChanged('cancel', widgetId, chatId);
       try {
         hostDeps.onWidgetStateChanged?.(widgetId);
