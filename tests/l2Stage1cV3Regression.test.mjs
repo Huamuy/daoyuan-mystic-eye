@@ -1525,6 +1525,120 @@ test('V3-Reg-18 (P1-1): main-chat prompt injection strips ALL stale actions acro
       }
     }
   }
+
+  // Same-widget two-action (W02 solo, W01 solo) & dual-widget three-action: cancel A then switch swipe
+  // mid-save -> B must NOT resurrect after cold reload or enter the next swipe-1 main-chat prompt!
+  for (const scenario of ['solo-w02', 'solo-w01', 'dual-w02-pair-plus-w01']) {
+    let releaseHold;
+    const holdGate = new Promise((r) => {
+      releaseHold = r;
+    });
+    let saveCalls = 0;
+    const chatId = `p1-pair-cancel-swipe-${scenario}`;
+    const h = makeHost({ chatId });
+    try {
+      const w01 = registerL2Widget(W01);
+      const b01 = createL2WidgetBridge(w01, h.deps);
+      let qA;
+      let qB;
+      let qC = null;
+      let pairBridge;
+      let pairWid;
+      if (scenario === 'solo-w01') {
+        pairBridge = b01;
+        pairWid = W01.id;
+        qA = await b01.enqueueAction(
+          { id: 'pair_a', kind: 'zaohua-resonance', targetCharName: '灵汐', text: '【识海传念·灵汐】同组件动作A-W01' },
+          { immediate: false }
+        );
+        qB = await b01.enqueueAction(
+          { id: 'pair_b', kind: 'zaohua-resonance', targetCharName: '灵汐', text: '【识海传念·灵汐】同组件动作B-W01' },
+          { immediate: false }
+        );
+      } else {
+        pairBridge = h.bridge;
+        pairWid = WID;
+        qA = await h.bridge.enqueueAction({ kind: 'chat', text: `同组件动作A-${scenario}` }, { immediate: false });
+        qB = await h.bridge.enqueueAction({ kind: 'chat', text: `同组件动作B-${scenario}` }, { immediate: false });
+        if (scenario === 'dual-w02-pair-plus-w01') {
+          qC = await b01.enqueueAction(
+            { id: 'pair_c', kind: 'zaohua-resonance', targetCharName: '灵汐', text: '【识海传念·灵汐】兄弟动作C-W01' },
+            { immediate: false }
+          );
+          assert.equal(qC.ok, true);
+        }
+      }
+      assert.equal(qA.ok, true);
+      assert.equal(qB.ok, true);
+      const aidA = qA.queued.actionId;
+      const aidB = qB.queued.actionId;
+      const aidC = qC?.queued?.actionId || '';
+
+      const holdOnCall = scenario === 'dual-w02-pair-plus-w01' ? 2 : 1;
+      h.ctx.saveMetadata = () => {
+        saveCalls += 1;
+        return saveCalls === holdOnCall ? holdGate : Promise.resolve(true);
+      };
+      const ev1 = { chat: [{ role: 'user', content: `首次主聊-${scenario}` }] };
+      const injectP = h.host.injectMainChatPromptsOnReady(ev1);
+      for (let i = 0; i < 10 && saveCalls < holdOnCall; i += 1) {
+        await new Promise((r) => setImmediate(r));
+      }
+      assert.equal(saveCalls, holdOnCall);
+
+      // Cancel A while save/readback is suspended, then switch to swipe 1
+      const cRes = await pairBridge.cancelAction(aidA, 'user-cancelled');
+      assert.equal(cRes.ok, true, `${scenario}: cancelAction(A) must succeed`);
+      h.ctx.chat[1].swipe_id = 1;
+      h.host.getSnapshot();
+
+      releaseHold(true);
+      await injectP;
+
+      const blob1 = JSON.stringify(ev1.chat);
+      assert.equal(blob1.includes(aidA), false, `${scenario}: A must not enter ev1`);
+      assert.equal(blob1.includes(aidB), false, `${scenario}: B must not enter ev1`);
+      if (aidC) assert.equal(blob1.includes(aidC), false, `${scenario}: C must not enter ev1`);
+
+      assert.equal(
+        (h.host.getL2WidgetState(pairWid)?.v2?.actionLedger?.active || []).length,
+        0,
+        `${scenario}: pair widget disk active must be empty after cancel+swipe`
+      );
+      if (aidC) {
+        assert.equal(
+          (h.host.getL2WidgetState(W01.id)?.v2?.actionLedger?.active || []).length,
+          0,
+          `${scenario}: sibling widget disk active must be empty after swipe`
+        );
+      }
+
+      // Cold reload on swipe 1 and trigger a SECOND main-chat prompt ready: B MUST NOT resurrect!
+      const savedMeta = structuredClone(h.ctx.chatMetadata);
+      h.dispose();
+      const hR = makeHost({ chatId });
+      try {
+        hR.ctx.chat[1].swipe_id = 1;
+        hR.ctx.chatMetadata = structuredClone(savedMeta);
+        hR.host.getSnapshot();
+        const w01R = registerL2Widget(W01);
+        const b01R = createL2WidgetBridge(w01R, hR.deps);
+        assert.equal(hR.bridge.getPendingActions().length, 0, `${scenario}: W02 reloaded pending must be 0`);
+        assert.equal(b01R.getPendingActions().length, 0, `${scenario}: W01 reloaded pending must be 0`);
+
+        const ev2 = { chat: [{ role: 'user', content: `重开后新分支主聊-${scenario}` }] };
+        await hR.host.injectMainChatPromptsOnReady(ev2);
+        const blob2 = JSON.stringify(ev2.chat);
+        assert.equal(blob2.includes(aidA), false, `${scenario}: A must not appear after reload`);
+        assert.equal(blob2.includes(aidB), false, `${scenario}: B must not resurrect into swipe-1 prompt`);
+        if (aidC) assert.equal(blob2.includes(aidC), false, `${scenario}: C must not appear after reload`);
+      } finally {
+        hR.dispose();
+      }
+    } finally {
+      h.dispose();
+    }
+  }
 });
 
 test('V3-Reg-19 (P1-2): group new session readback uses actual chatId as body.id and validates group membership', async () => {

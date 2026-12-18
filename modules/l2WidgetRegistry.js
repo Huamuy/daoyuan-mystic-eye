@@ -1801,15 +1801,53 @@ function hydrateWidgetLedgerFromHost(hostStore, access, widgetId) {
     if (!persisted || typeof persisted !== 'object') return;
     if (persisted.chatId && String(persisted.chatId) !== chatId) return;
     hydratedSet.add(hKey);
-    actionLedger = hydratePersistedLedger(actionLedger, persisted, { chatId, widgetId: cleanWid });
+    const curFloor = String(access?.context?.floor ?? '').trim();
+    const curFloorNum = curFloor && curFloor !== 'latest' && /^\d+$/.test(curFloor) ? Number(curFloor) : -1;
+    const curSwipe =
+      access?.context?.swipe !== undefined && access?.context?.swipe !== null
+        ? String(access.context.swipe).trim()
+        : '';
+    const rawActive = Array.isArray(persisted.active) ? persisted.active : [];
+    // Keep all externally-sent / needs_review items unconditionally; drop unsent queued/retryable
+    // items from a rolled-back future floor (curFloor < itemFloor) or a different swipe on the same
+    // floor (itemSwipe !== curSwipe), while preserving legitimate forward-floor overflow items.
+    const filteredActive = rawActive.filter((item) => {
+      if (!item || typeof item !== 'object') return false;
+      const isExternalOrReview =
+        item.status === ACTION_STATUSES.SENDING ||
+        item.status === ACTION_STATUSES.SETTLING ||
+        item.status === ACTION_STATUSES.NEEDS_REVIEW ||
+        item.externalWriteRisk === true;
+      if (isExternalOrReview) return true;
+      const itemFloor = String(item.messageId ?? '').trim();
+      const itemFloorNum = itemFloor && itemFloor !== 'latest' && /^\d+$/.test(itemFloor) ? Number(itemFloor) : -1;
+      if (curFloorNum >= 0 && itemFloorNum >= 0 && curFloorNum < itemFloorNum) {
+        return false;
+      }
+      const sameOrLatestFloor = curFloorNum < 0 || itemFloorNum < 0 || itemFloorNum === curFloorNum;
+      const itemSwipe =
+        item.swipeId !== undefined && item.swipeId !== null ? String(item.swipeId).trim() : '';
+      if (sameOrLatestFloor && curSwipe !== '' && itemSwipe !== '' && itemSwipe !== curSwipe) {
+        return false;
+      }
+      return true;
+    });
+    actionLedger = hydratePersistedLedger(
+      actionLedger,
+      { ...persisted, active: filteredActive },
+      { chatId, widgetId: cleanWid }
+    );
     if (access?.context) {
-      for (const item of Array.isArray(persisted.active) ? persisted.active : []) {
+      for (const item of filteredActive) {
         const aid = String(item?.actionId || '').trim();
         if (!aid) continue;
+        const itemSwipe =
+          item.swipeId !== undefined && item.swipeId !== null ? String(item.swipeId).trim() : '';
         if (!actionScopesById.has(aid)) {
           actionScopesById.set(aid, {
             ...accessToken(access.context),
             floor: item.messageId || access.context.floor,
+            swipe: itemSwipe !== '' ? itemSwipe : (access.context.swipe ?? '0'),
             presence: false,
             permission: access.context.permission,
             ids: Array.isArray(item.sourceIds) && item.sourceIds.length ? [...item.sourceIds] : [...access.main],
@@ -2859,11 +2897,11 @@ export function confirmMainChatActions(entries) {
     return (async () => {
       const allItems = send.matches;
       const savedWidgets = [];
+      const abortCandidates = [];
       let contextInvalidated = false;
 
-      // Disk ownership check ONLY: true iff disk still holds THIS operation's exact `main-chat-send`
-      // commit (not overwritten by a user cancel or newer write). Safe to run even after swipe/floor
-      // invalidation has already moved memory actions to `invalidated`.
+      // Exact disk ownership check: true iff disk still holds THIS operation's exact `main-chat-send`
+      // commit (not overwritten by a user cancel or newer write).
       const doesDiskStillOwnSavedCommit = (saved) => {
         if (!saved.opId) return false;
         const store = resolveBoundHostStore(
@@ -2884,6 +2922,53 @@ export function confirmMainChatActions(entries) {
         return saved.built.actionIds.every((aid) =>
           liveActive.some((a) => String(a?.actionId || '') === aid && a.status === ACTION_STATUSES.SENDING)
         );
+      };
+
+      // Per-action disk abort selector: finds ONLY the exact action IDs from this batch that still
+      // reside on disk as either our own `SENDING` commit OR an unsent `QUEUED`/`RETRYABLE` sibling
+      // from the exact same invalidated origin floor/swipe (e.g., sibling B left behind when A was
+      // cancelled before swiping). Never touches cancelled actions, newer branch writes, or external
+      // `SENDING`/`NEEDS_REVIEW` records from other operations.
+      const resolveAbortableActionIds = (saved) => {
+        const store = resolveBoundHostStore(
+          send.hostDeps,
+          sessionId,
+          chatId,
+          saved.widgetId,
+          saved.built.actionIds
+        );
+        if (typeof store?.getWidgetState !== 'function') return [];
+        const liveBucket = store.getWidgetState(saved.widgetId);
+        const liveV2 = liveBucket && typeof liveBucket === 'object' ? liveBucket.v2 : null;
+        const liveActive = Array.isArray(liveV2?.actionLedger?.active) ? liveV2.actionLedger.active : null;
+        if (!liveV2 || !liveActive || liveActive.length === 0) return [];
+        const exactOwnCommit = Boolean(saved.opId && String(liveV2.lastOpId || '').trim() === saved.opId);
+        const staleFloor = String(send.info.floor ?? '').trim();
+        const staleSwipe = String(send.info.swipe ?? '0').trim();
+        const abortIds = [];
+        for (const aid of saved.built.actionIds) {
+          const diskItem = liveActive.find((a) => String(a?.actionId || '') === aid);
+          if (!diskItem) continue;
+          if (exactOwnCommit && diskItem.status === ACTION_STATUSES.SENDING) {
+            abortIds.push(aid);
+            continue;
+          }
+          const isUnsentOnDisk =
+            (diskItem.status === ACTION_STATUSES.QUEUED || diskItem.status === ACTION_STATUSES.RETRYABLE) &&
+            !diskItem.hasExternalAttempt &&
+            diskItem.externalWriteRisk !== true;
+          if (!isUnsentOnDisk) continue;
+          const itemFloor = String(diskItem.messageId ?? '').trim();
+          const itemSwipe =
+            diskItem.swipeId !== undefined && diskItem.swipeId !== null ? String(diskItem.swipeId).trim() : '';
+          const floorMatches =
+            !staleFloor || staleFloor === 'latest' || !itemFloor || itemFloor === 'latest' || itemFloor === staleFloor;
+          const swipeMatches = itemSwipe === '' || itemSwipe === staleSwipe;
+          if (floorMatches && swipeMatches) {
+            abortIds.push(aid);
+          }
+        }
+        return abortIds;
       };
 
       // Publish/sendability check: requires BOTH disk ownership (when durable) AND live memory sendability.
@@ -2907,7 +2992,8 @@ export function confirmMainChatActions(entries) {
 
       const abortSavedWidgetIfSameChat = async (saved) => {
         const { widgetId, built } = saved;
-        if (!doesDiskStillOwnSavedCommit(saved)) {
+        const abortIds = resolveAbortableActionIds(saved);
+        if (abortIds.length === 0) {
           return;
         }
         const hostRec = resolveHostRecord(send.hostDeps, send.statData, sessionId);
@@ -2918,14 +3004,15 @@ export function confirmMainChatActions(entries) {
         const liveChat = liveCtx
           ? String(hostRec.getActiveChatId ? hostRec.getActiveChatId(liveCtx) : liveCtx.chatId || '').trim()
           : '';
-        // Never write cleanup into a switched chat!
-        if (liveChat && liveChat !== chatId) return;
-        let cleanupLedger = built.nextLedger;
+        // Never write cleanup into a switched or blank chat!
+        if (liveCtx && (!liveChat || liveChat !== chatId)) return;
+        // Start from CURRENT live actionLedger so prior user cancels and newer branch writes are preserved!
+        let cleanupLedger = actionLedger;
         const reqToFail =
           built.mintedReqId ||
-          built.nextLedger.actionsById[built.actionIds[0]]?.activeRequestId ||
+          built.nextLedger.actionsById[abortIds[0]]?.activeRequestId ||
           '';
-        if (reqToFail) {
+        if (reqToFail && cleanupLedger.attemptsById?.[reqToFail]) {
           const failed = failAttempt(cleanupLedger, reqToFail, {
             reason: '主聊发送前楼层或分支已变化，已中止注入',
           });
@@ -2933,14 +3020,14 @@ export function confirmMainChatActions(entries) {
         }
         const cleanRes = invalidateLedgerActions(
           cleanupLedger,
-          (item) => item.widgetId === widgetId && item.chatId === chatId && built.actionIds.includes(item.actionId),
+          (item) => item.widgetId === widgetId && item.chatId === chatId && abortIds.includes(item.actionId),
           'main-chat-context-changed'
         );
         cleanupLedger = cleanRes.state;
         actionLedger = mergeLedgerChanges(actionLedger, cleanupLedger, {
           chatId,
           widgetId,
-          actionIds: built.actionIds,
+          actionIds: abortIds,
         });
         try {
           await commitDurableActionLedgerAsync(send.hostDeps, {
@@ -2950,7 +3037,7 @@ export function confirmMainChatActions(entries) {
             candidateLedger: actionLedger,
             opTag: 'main-chat-abort',
             statData: send.statData,
-            actionIds: built.actionIds,
+            actionIds: abortIds,
             requireStrongConfirmation: false,
           });
         } catch (err) {
@@ -2989,10 +3076,17 @@ export function confirmMainChatActions(entries) {
             recordRejectedItems(widgetId, items);
             break;
           }
+          abortCandidates.push({ widgetId, items, built, opId: '' });
           recordRejectedItems(widgetId, items);
+          if (!isMainChatSendContextStillValid(send, allItems)) {
+            contextInvalidated = true;
+            break;
+          }
           continue;
         }
-        savedWidgets.push({ widgetId, items, built, opId: String(commitRes.opId || '').trim() });
+        const savedEntry = { widgetId, items, built, opId: String(commitRes.opId || '').trim() };
+        savedWidgets.push(savedEntry);
+        abortCandidates.push(savedEntry);
         // Re-verify ENTIRE batch context after EVERY async save!
         if (!isMainChatSendContextStillValid(send, allItems)) {
           contextInvalidated = true;
@@ -3009,7 +3103,7 @@ export function confirmMainChatActions(entries) {
         for (const [wid, items] of byWidget.entries()) {
           recordRejectedItems(wid, items);
         }
-        for (const saved of savedWidgets) {
+        for (const saved of abortCandidates) {
           await abortSavedWidgetIfSameChat(saved);
         }
         return { ok: false, confirmedWidgetIds: [], failedWidgetIds, rejectedSnippets };
