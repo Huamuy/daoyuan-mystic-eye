@@ -3,6 +3,8 @@
  * coordinator for Stage 1C L2 widgets. Pure browser ES module with zero circular imports.
  */
 
+import { currentNativeChat, nativeDiskMetadata } from './tauriChat.js';
+
 const L2_WIDGET_META_KEY = 'daoyuan_l2_widgets_v1';
 
 let hostSeq = 0;
@@ -47,6 +49,7 @@ function cloneSafe(val) {
 
 export function registerHostAdapterCapabilities({
   getStContext = null,
+  getNativeChat = null,
   getActiveChatId = null,
   getL2WidgetState = null,
   setL2WidgetState = null,
@@ -54,6 +57,7 @@ export function registerHostAdapterCapabilities({
   hostSeq += 1;
   const hostRecord = {
     hostId: `host_${hostSeq}`,
+    getNativeChat: typeof getNativeChat === 'function' ? getNativeChat : null,
     getStContext: typeof getStContext === 'function' ? getStContext : null,
     getActiveChatId: typeof getActiveChatId === 'function' ? getActiveChatId : null,
     getL2WidgetState: typeof getL2WidgetState === 'function' ? getL2WidgetState : null,
@@ -589,21 +593,24 @@ function installTempGlobalStContextHook(captured, expectedCtx) {
 }
 
 /**
- * Resolves the real SillyTavern HTTP readback endpoint for the active chat (single or group).
- * Returns null in offline Node harnesses where `location.origin` / `getRequestHeaders` / `characters` are absent.
+ * Resolve a disk read for the active chat. Tauri's native backend can
+ * operate without an HTTP origin. Offline harnesses without either stay inert.
  */
 function resolveRealStDiskReadRequest(hostRecord, fallbackCtx) {
-  const liveCtx = hostRecord?.getStContext?.() || fallbackCtx;
-  if (!liveCtx || typeof liveCtx.getRequestHeaders !== 'function') return null;
-  if (typeof globalThis.fetch !== 'function') return null;
+  if (hostRecord?.destroyed) return null;
+  const liveCtx = hostRecord?.getStContext ? hostRecord.getStContext() : fallbackCtx;
+  if (!liveCtx) return null;
   const locOrigin = typeof globalThis.location?.origin === 'string' ? globalThis.location.origin : '';
-  if (!/^https?:\/\//i.test(locOrigin)) return null;
+  const http = typeof liveCtx.getRequestHeaders === 'function' &&
+    typeof globalThis.fetch === 'function' && /^https?:\/\//i.test(locOrigin);
 
   const groupId = cleanStr(liveCtx.groupId);
   const activeChatId = cleanStr(
     hostRecord?.getActiveChatId ? hostRecord.getActiveChatId(liveCtx) : liveCtx.chatId || ''
   );
   const char = Array.isArray(liveCtx.characters) ? liveCtx.characters[liveCtx.characterId] : null;
+  const native = currentNativeChat(hostRecord, liveCtx, activeChatId);
+  if (!http && typeof native?.metadata?.get !== 'function') return null;
   if (groupId && activeChatId) {
     // Verify group membership when ST exposes liveCtx.groups so cross-group chat IDs are never read
     if (Array.isArray(liveCtx.groups) && liveCtx.groups.length > 0) {
@@ -619,7 +626,7 @@ function resolveRealStDiskReadRequest(hostRecord, fallbackCtx) {
     // SillyTavern `/api/chats/group/get` resolves the group chat JSONL strictly via `request.body.id`
     // (which equals the actual chatId, NOT groupId when a group has multiple sessions!).
     return {
-      liveCtx,
+      liveCtx, http, native,
       endpoint: '/api/chats/group/get',
       bodyPayload: { id: activeChatId },
       chatId: activeChatId,
@@ -628,7 +635,7 @@ function resolveRealStDiskReadRequest(hostRecord, fallbackCtx) {
   }
   if (char?.name && char?.chat) {
     return {
-      liveCtx,
+      liveCtx, http, native,
       endpoint: '/api/chats/get',
       bodyPayload: {
         ch_name: char.name,
@@ -642,8 +649,36 @@ function resolveRealStDiskReadRequest(hostRecord, fallbackCtx) {
   return null;
 }
 
+// Share the transport between post-save verification and resave checks.
+// Both paths must discard results if the reader was detached or the active
+// character (including another card with the same file name) changed.
+async function readDiskMetadata(host, req) {
+  const stillCurrent = () => {
+    const live = resolveRealStDiskReadRequest(host, req.liveCtx);
+    return live && live.chatId === req.chatId && live.groupId === req.groupId &&
+      live.bodyPayload.avatar_url === req.bodyPayload.avatar_url &&
+      live.bodyPayload.file_name === req.bodyPayload.file_name;
+  };
+  if (req.native) {
+    const meta = await nativeDiskMetadata(req.native, req.liveCtx);
+    if (!stillCurrent()) return null;
+    if (meta) return { meta };
+  }
+  if (!req.http) return null;
+  const resp = await globalThis.fetch(req.endpoint, {
+    method: 'POST',
+    cache: 'no-store',
+    headers: req.liveCtx.getRequestHeaders(),
+    body: JSON.stringify(req.bodyPayload),
+  });
+  if (!resp?.ok) return null;
+  const disk = await resp.json();
+  if (!stillCurrent()) return null;
+  return { meta: Array.isArray(disk) ? disk[0]?.chat_metadata : disk?.chat_metadata || null };
+}
+
 /**
- * Performs an independent same-origin read of the current chat's widget bucket from ST server disk.
+ * Performs an independent read of the current chat's widget bucket from ST server disk.
  * Used both for post-save verification and pre-resave idempotency checks (so a lost HTTP ack
  * never causes duplicate application on manual resave).
  */
@@ -658,15 +693,9 @@ export async function readRealStWidgetBucketFromDisk(
   const req = resolveRealStDiskReadRequest(hostRecord, ctx);
   if (!req) return { supported: false, ok: false, bucket: null, meta: null };
   try {
-    const resp = await globalThis.fetch(req.endpoint, {
-      method: 'POST',
-      cache: 'no-store',
-      headers: req.liveCtx.getRequestHeaders(),
-      body: JSON.stringify(req.bodyPayload),
-    });
-    if (!resp || !resp.ok) return { supported: true, ok: false, bucket: null, meta: null };
-    const disk = await resp.json();
-    const meta = Array.isArray(disk) ? disk[0]?.chat_metadata : disk?.chat_metadata || null;
+    const result = await readDiskMetadata(hostRecord, req);
+    if (!result) return { supported: true, ok: false, bucket: null, meta: null };
+    const { meta } = result;
     const bucket = meta?.[L2_WIDGET_META_KEY]?.[cleanWid] || null;
     return { supported: true, ok: true, bucket, meta, chatId: req.chatId };
   } catch (err) {
@@ -676,7 +705,7 @@ export async function readRealStWidgetBucketFromDisk(
 }
 
 /**
- * Independent server-side readback for real SillyTavern HTTP sessions where
+ * Independent backend readback for real SillyTavern and TauriTavern sessions where
  * `saveMetadata()` resolves `undefined` on both HTTP 200 and HTTP 503, or where
  * a fake 200 response did not actually persist business content on disk.
  * Never executes in offline Node harnesses.
@@ -700,16 +729,9 @@ async function verifyRealStDiskPersistence(
   if (cleanExpGroup && req.groupId && req.groupId !== cleanExpGroup) return false;
 
   try {
-    const resp = await globalThis.fetch(req.endpoint, {
-      method: 'POST',
-      cache: 'no-store',
-      headers: req.liveCtx.getRequestHeaders(),
-      body: JSON.stringify(req.bodyPayload),
-    });
-    if (!resp || !resp.ok) return false;
-    if (hostRecord?.destroyed) return false;
-    const disk = await resp.json();
-    const meta = Array.isArray(disk) ? disk[0]?.chat_metadata : disk?.chat_metadata || null;
+    const result = await readDiskMetadata(hostRecord, req);
+    if (!result || hostRecord?.destroyed) return false;
+    const { meta } = result;
     const bucket = meta?.[L2_WIDGET_META_KEY]?.[cleanWid];
     if (!bucket || cleanStr(bucket.v2?.lastOpId) !== cleanOp) return false;
     if (expectedRev !== null && expectedRev !== undefined && Number(bucket.v2?.rev) !== Number(expectedRev)) {

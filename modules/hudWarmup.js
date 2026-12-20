@@ -1,9 +1,12 @@
+import { observeMobilePreference } from './hudWarmPreference.js';
+
 // Use the ordinary lazy hydration path, one side per idle period. Never
 // activate a tab, select a character or mount a remembered widget in advance.
 export function warmMobileDetails(wrap, options, binding, signal) {
   const drawer = wrap.getRootNode().host;
   const win = wrap.ownerDocument.defaultView;
   if (!drawer || !win?.requestIdleCallback || !wrap.classList.contains('is-mobile-mode')) return;
+  const preference = observeMobilePreference(wrap, drawer, binding, signal);
   const listeners = new AbortController();
   let timer, idle;
   const cancel = () => {
@@ -16,19 +19,24 @@ export function warmMobileDetails(wrap, options, binding, signal) {
     !wrap.ownerDocument.hidden && !options.hostAdapter?.isHostStreaming?.() &&
     !wrap.querySelector('.nyp-layer-l2:is(.is-active,.is-animating)');
   const nextSide = () => {
+    let first = null;
     for (const tpl of wrap.querySelectorAll('template.nyp-l2-tpl[data-nyp-tpl]')) {
       const side = tpl.dataset.nypTpl;
       if (side !== 'left' && side !== 'right') continue;
       const active = side === 'left'
         ? '.nyp-char-detail-view.is-active .nyp-vision-panel.is-active[data-l2-widget-panel]'
         : '.nyp-user-l2-widget-slot.is-active';
-      if (!tpl.content.querySelector(active)) return side;
+      if (tpl.content.querySelector(active)) continue;
+      if (side === preference.side()) return side;
+      first ??= side;
     }
-    return null;
+    return first;
   };
   function schedule() {
     cancel();
-    if (signal.aborted || drawer.inert || listeners.signal.aborted) return;
+    if (signal.aborted || listeners.signal.aborted || drawer.inert ||
+        !drawer.classList.contains('is-open') || wrap.ownerDocument.hidden) return;
+    preference.start();
     if (!wrap.querySelector('template.nyp-l2-tpl')) {
       dispose();
       return;
@@ -47,8 +55,11 @@ export function warmMobileDetails(wrap, options, binding, signal) {
   }
   // A rapid tap wins over warmup. Closing, refreshing or switching chats
   // must not let an old idle callback touch a detached drawer.
+  // Animated opening clears inert one frame before is-open. Watch both
+  // transitions and resume interrupted idle work when the app returns.
   const observer = new MutationObserver(schedule);
-  observer.observe(drawer, { attributes: true, attributeFilter: ['inert'] });
+  observer.observe(drawer, { attributes: true, attributeFilter: ['inert', 'class'] });
+  wrap.ownerDocument.addEventListener('visibilitychange', schedule, { signal: listeners.signal });
   function dispose() {
     cancel();
     observer.disconnect();
