@@ -27,6 +27,7 @@ import {
 } from './core/stHostAdapter.js';
 import { createDaoyuanExtensionHud } from './modules/hudRenderer.js';
 import { createHudHost, isGeometryPatch } from './core/hudHost.js';
+import { warmSidecars } from './core/sidecarWarmup.js';
 import { clearWidgetPendingBuffer, subscribeL2Widgets } from './modules/l2WidgetRegistry.js';
 
 let activeBootCleanup = null;
@@ -379,10 +380,12 @@ export async function bootDaoyuanMysticEyeExtension() {
     tavernHelper: win.TavernHelper,
   });
 
+  const stopWarmup = warmSidecars(() => win.SillyTavern?.getContext?.(), win.Worker);
   await waitMvuReadySafe(3000);
 
   const adapter = createStHostAdapter();
   await adapter.ensurePortraitManager();
+  stopWarmup?.();
 
   const hudHost = createHudHost(adapter, win);
   const hud = createDaoyuanExtensionHud(hudHost);

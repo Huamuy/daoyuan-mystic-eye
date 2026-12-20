@@ -105,6 +105,11 @@ export const HUD_LAYOUT_CSS = `
 
   /* Character detail. Give the text and the face separate areas. */
   .nyp-star-orbit { container-name: nyp-orbit; }
+  .nyp-star-orbit :is(.nyp-orbit-art-bleed, .nyp-orbit-art-scrim)[hidden] { display: none; }
+  /* Avoid animating SVG geometry while the mobile panel itself slides. */
+  .nyp-wrap.is-mobile-mode .nyp-layer-l2.is-animating :is(.nyp-orbit-svg, .nyp-astrolabe-svg) * {
+    animation-play-state: paused !important;
+  }
   .nyp-orbit-headline { white-space: normal; overflow-wrap: anywhere; }
   .nyp-star-orbit.has-art-bleed :is(.nyp-orbit-headline, .nyp-orbit-main-row) { width: 70%; }
   .nyp-star-orbit.has-art-bleed .nyp-orbit-art-bleed { width: 52%; }

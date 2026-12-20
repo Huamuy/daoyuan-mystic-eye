@@ -1114,6 +1114,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
   };
 
   const warmDecodeHeadPortraits = (containerEl) => {
+    if (isNarrowMobile()) return; // The portrait morph is desktop-only. Let WebView decode visible images.
     if (!containerEl) return;
     containerEl.querySelectorAll('img.nyp-head-art-img, img.nyp-circle-avatar-img').forEach((img) => {
       if (typeof img.decode === 'function') {

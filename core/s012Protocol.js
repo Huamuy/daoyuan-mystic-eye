@@ -12,6 +12,7 @@
  */
 
 import { EXT_PROMPT_ID } from './legacyMigration.js';
+import { recentInputs, readWindow } from './sidecarReadCache.js';
 import {
   FORTUNE_UI_REGISTRY,
   isQiyunItemSuppressed,
@@ -2075,7 +2076,7 @@ export function salvageSidecarFromUpdateVarAndJsonPatch(rawText, opts = {}) {
   if (blocks.length === 0) return null;
 
   const acc = createEmptySidecarAccumulator();
-  const aliasMap = buildWidgetAliasLookupMap();
+  const aliasMap = opts?.aliasMap || buildWidgetAliasLookupMap();
   const ctx = {
     aliasMap,
     heroName: String(opts?.heroName || '').trim(),
@@ -2156,7 +2157,7 @@ function getRegisteredL2WidgetIds() {
   }
 }
 
-function getBareSidecarRegexes() {
+function getBareSidecarRegexes(widgetIds = getRegisteredL2WidgetIds()) {
   const baseKeys = [
     '在场',
     '气运补全',
@@ -2170,7 +2171,6 @@ function getBareSidecarRegexes() {
     'xiuzhen-chat-group',
     '诸天聊天群',
   ];
-  const widgetIds = getRegisteredL2WidgetIds();
   const alt = Array.from(new Set([...baseKeys, ...widgetIds]))
     .map(escapeRegExpLiteral)
     .join('|');
@@ -2329,7 +2329,7 @@ export function normalizeParsedSidecarPayload(parsed, opts = {}) {
 
 function extractTrailingBareSidecarJson(strippedThink, opts = {}) {
   const src = String(strippedThink || '');
-  const { globalRe } = getBareSidecarRegexes();
+  const { globalRe } = opts?.bareRegexes || getBareSidecarRegexes();
   const matches = Array.from(src.matchAll(globalRe));
 
   for (let idx = matches.length - 1; idx >= 0; idx -= 1) {
@@ -2462,6 +2462,17 @@ export function parseMysticEyeSidecarFromText(rawText, opts = {}) {
   return parseMysticEyeSidecarDetailed(rawText, opts).parsed;
 }
 
+// Workers have no UI registry. Share the registered IDs and aliases only.
+export function sidecarVocabulary() {
+  return { aliases: [...buildWidgetAliasLookupMap()], ids: getRegisteredL2WidgetIds() };
+}
+
+export function createFloorParser(vocabulary) {
+  const aliasMap = new Map(vocabulary.aliases);
+  const bareRegexes = getBareSidecarRegexes(vocabulary.ids);
+  return ({ text, heroName }) => parseMysticEyeSidecarDetailed(text, { heroName, aliasMap, bareRegexes });
+}
+
 /**
  * Collects sidecar insights up to 60 floors back with Swipe-level caching (`chatItem.extra.nyp_mystic_eye`).
  * Strictly filters out non-character reserved meta-keys (`userSystems`, `l2Widgets`, `$*`) from `在场`
@@ -2490,13 +2501,10 @@ export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 
   const safeMax = Math.max(0, Math.min(chatArr.length - 1, Number(maxIdx)));
   const minScan = Math.max(0, safeMax - Math.max(1, lookbackDepth));
 
-  let latestNonUserIdx = -1;
-  for (let i = safeMax; i >= 0; i -= 1) {
-    if (chatArr[i] && !chatArr[i].is_user) {
-      latestNonUserIdx = i;
-      break;
-    }
-  }
+  const inputs = recentInputs(chatArr, minScan, safeMax);
+  const latestNonUserIdx = inputs.at(-1)?.index ?? -1;
+  const vocabulary = sidecarVocabulary();
+  const details = readWindow(chatArr, vocabulary, inputs, createFloorParser(vocabulary));
 
   const mergedPresent = {};
   const mergedBackfill = {};
@@ -2508,24 +2516,8 @@ export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 
   let latestFloorNames = [];
   let currentFloorNames = [];
   let latestFloorHasSidecar = false;
-  let lastKnownHeroName = '';
-
-  for (let i = minScan; i <= safeMax; i += 1) {
-    const msg = chatArr[i];
-    if (!msg || msg.is_user) continue;
-    const swipeId = Number.isFinite(Number(msg.swipe_id)) ? Number(msg.swipe_id) : 0;
-    const mesText = String(msg.mes || '');
-
-    const heroNameFromFloor = String(
-      safeVal(msg?.variables?.[swipeId]?.stat_data?.主角?.姓名) ||
-        safeVal(msg?.variables?.[0]?.stat_data?.主角?.姓名) ||
-        ''
-    ).trim();
-    if (heroNameFromFloor && heroNameFromFloor !== '未知' && heroNameFromFloor !== '无') {
-      lastKnownHeroName = heroNameFromFloor;
-    }
-    const effectiveHeroName = heroNameFromFloor || lastKnownHeroName;
-    const detailed = parseMysticEyeSidecarDetailed(mesText, { heroName: effectiveHeroName });
+  for (const [position, { index: i, msg, swipeId }] of inputs.entries()) {
+    const detailed = details[position];
     let parsed = detailed.parsed;
     if (parsed) {
       if (i === latestNonUserIdx) {

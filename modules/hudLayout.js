@@ -9,6 +9,8 @@ import { liveWidgetAccess, restrictedWidget } from './l2WidgetAccess.js';
 import { orderLazyWidgetTabs } from '../core/l2WidgetLazyLoader.js';
 import { disposeWidget } from '../core/runtimeGuards.js';
 import { bindHudTabs } from './hudTabs.js';
+import { bindOrbitPortraits } from './hudPortraits.js';
+import { warmMobileDetails } from './hudWarmup.js';
 import { bindL2ActionStatusBar } from './l2ActionBar.js';
 
 const hudState = new WeakMap();
@@ -299,6 +301,7 @@ export function bindHudLayout(wrap, fullTitle, options) {
 
   const tabs = bindHudTabs(wrap, hints, signal);
   const info = snapshotAccess(options.snap.statData);
+  warmMobileDetails(wrap, options, info, signal);
   wrap.__nypSelectFortuneTarget = name => {
     if (!info?.valid() || info.selected === name) return;
     info.selectTarget(name);
@@ -317,6 +320,7 @@ export function bindHudLayout(wrap, fullTitle, options) {
   return {
     hydrate(side) {
       const pane = wrap.querySelector(side === 'left' ? '.is-left-l2' : '.is-right-l2');
+      if (side === 'left') bindOrbitPortraits(pane, signal);
       if (side === 'right') bindFortunePanel(pane, options, signal);
       bindL2ActionStatusBar(pane, side, options, signal);
       tabs.register(pane);
