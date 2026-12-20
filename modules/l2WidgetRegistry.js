@@ -58,6 +58,7 @@ import { activeSubFortunes, checkFortuneAction } from './l2Access.js';
 import { namedRoutes, readHeldFortunes, widgetGroup } from './fortuneRoutes.js';
 import { fortuneContext, snapshotAccess } from './fortuneSession.js';
 import { sourceStat } from './fortuneView.js';
+import { hudBadgeSource, hudReadDeps } from './hudReadView.js';
 import {
   accessToken, liveWidgetAccess, matchesChat, restrictedWidget, sameAccess, targetOptions,
 } from './l2WidgetAccess.js';
@@ -3502,7 +3503,7 @@ function bridgeReader(widget, host) {
   } catch {
     return () => null;
   }
-  return (inventoryOnly = false) => {
+  return (inventoryOnly = false, forMount = false) => {
     try {
       if (widgetLifetimes.get(widget) !== lifetime) return null;
       const snapshot = stat();
@@ -3512,6 +3513,10 @@ function bridgeReader(widget, host) {
       // its effective keys changed. A re-render supplies a fresh bridge.
       const token = inventoryOnly ? { ...initial, groupEpoch: result.context.groupEpoch } : initial;
       if (!sameAccess(token, result.context)) return null;
+      if (!result.panel && forMount && globalDebugForceUnlock && widgetRegistry.get(widget.id) === widget) {
+        const preview = liveWidgetAccess(widget, snapshot, opts, true, true);
+        return preview.panel ? preview : null;
+      }
       pendingFor(widget, result);
       return result.panel ? result : null;
     } catch {
@@ -3895,6 +3900,10 @@ function resolveBridgeOutputMode(hostDeps) {
  * }} [hostDeps]
  */
 export function createL2WidgetBridge(widget, hostDeps = {}) {
+  const badge = hudBadgeSource(widget);
+  if (badge) {
+    return createHeadlessL2WidgetBridge(badge.widget, hudReadDeps(badge.stat, hostDeps));
+  }
   const widgetId = widget?.id || 'unknown-widget';
   const getAccess = bridgeReader(widget, hostDeps);
   const rollback = hostDeps[rollbackKey];
@@ -6867,7 +6876,9 @@ export function collectL2VirtualCharacters(params = {}) {
   for (const w of listL2Widgets({ side: 'all' })) {
     if (w.enabled === false) continue;
     if (typeof w.getVirtualCharacters !== 'function') continue;
-    const { allowed, deps } = resolveDispatchAccess(w, statData, { ...params, side: 'user' });
+    const { allowed, deps } = resolveDispatchAccess(w, statData, {
+      ...params, side: 'user', hostDeps: hudReadDeps(statData, hostDeps),
+    });
     if (!allowed) continue;
     const bridge = createHeadlessL2WidgetBridge(w, deps);
     try {

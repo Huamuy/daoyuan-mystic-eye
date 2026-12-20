@@ -2,11 +2,21 @@ import { displayItem, widgetGroup } from './fortuneRoutes.js';
 import { allowsRestricted, projectFortuneAccess } from './l2Access.js';
 import { readFortuneView, sourceStat } from './fortuneView.js';
 import { eligibleTargets, fortuneContext, snapshotAccess } from './fortuneSession.js';
+import { safeVal } from '../core/vwd.js';
 
 export const restrictedWidget = id =>
   ['L2-03','L2-04','L2-08','L2-09','L2-16'].includes(widgetGroup(id)?.group);
 
-export function liveWidgetAccess(widget, stat, opts, registered) {
+function explicitlyUnderage(person) {
+  const age = String(safeVal(person?.年龄) ?? '').trim();
+  return safeVal(person?.未成年) === true || safeVal(person?.是否成年) === false ||
+    /未成年/.test(age) || /^(?:[零一二三四五六七八九]|十[一二三四五六七]?)周?岁?$/.test(age) ||
+    (/^\d+(?:\.\d+)?\s*(?:周?岁)?$/.test(age) && parseFloat(age) < 18);
+}
+
+// Only the HUD tab list and mount guard request a preview. Never pass it through
+// opts: third-party callers can supply opts on prompts and write bridges.
+export function liveWidgetAccess(widget, stat, opts, registered, preview = false) {
   const group = widgetGroup(widget?.id);
   const options = { ...opts, group: group?.group };
   const source = sourceStat(stat);
@@ -21,7 +31,12 @@ export function liveWidgetAccess(widget, stat, opts, registered) {
   const names = new Set(active.map(e => e.name));
   const keys = widget.matchFortunes || [];
   const matched = name => names.has(name);
-  if (keys.length && !(widget.matchMode === 'all' ? keys.every(matched) : keys.some(matched))) return deny;
+  if (preview) {
+    if (!['L2-02', 'L2-03', 'L2-04'].includes(group?.group) ||
+        ![context.side, 'both'].includes(group.side)) return deny;
+    if (restrictedWidget(widget.id) && (!allowsRestricted(context) ||
+        explicitlyUnderage(safeVal(source?.主角)) || explicitlyUnderage(context.targetRecord))) return deny;
+  } else if (keys.length && !(widget.matchMode === 'all' ? keys.every(matched) : keys.some(matched))) return deny;
 
   let projection = { ...deny, panel: true };
   if (group) {
@@ -32,7 +47,7 @@ export function liveWidgetAccess(widget, stat, opts, registered) {
       held: ids(held), suppressed: ids(held.filter(e => e.suppressed)),
       coveredIds: opts.coveredIds, supersedeBuiltin: widget.supersedeBuiltin,
     });
-    if (!projection.panel) return deny;
+    if (!projection.panel && !preview) return deny;
   }
   // A widget sees its own authorized abilities, never all keys in its
   // group or a sibling's private inventory. 01 needs the full visible list
@@ -62,13 +77,14 @@ export function liveWidgetAccess(widget, stat, opts, registered) {
         charItem: isChar ? opts.charItem || null : null,
         isSpiritPet: isChar && context.isPet,
         statData: view.stat, activeFortunes: [...names], isFortuneActive: matched,
-        debugForceUnlock: false,
+        debugForceUnlock: preview,
       });
       if (allowed === false || typeof allowed?.then === 'function') return deny;
     } catch {
       return deny;
     }
   }
+  if (preview) return { ...deny, panel: true, preview: true };
   return { ...projection, context, records: view.records, stat: view.stat, roster };
 }
 

@@ -2,7 +2,9 @@ import { L2_WIDGET_LAZY_MANIFEST } from './l2Widgets/index.js';
 import { createFortuneSession, snapshotAccess } from './fortuneSession.js';
 import { readFortuneView, visibleSidecar } from './fortuneView.js';
 import { bindFortunePanel } from './fortunePanel.js';
-import { invalidateFortuneActions, getL2Widget, getUnlockedL2Widgets as unlocked } from './l2WidgetRegistry.js';
+import { invalidateFortuneActions, getL2Widget, getL2WidgetDebugForceUnlock,
+  listL2Widgets, resolveWidgetAccess } from './l2WidgetRegistry.js';
+import { makeHudBadgeDescriptor, bindHudReadView } from './hudReadView.js';
 import { liveWidgetAccess, restrictedWidget } from './l2WidgetAccess.js';
 import { orderLazyWidgetTabs } from '../core/l2WidgetLazyLoader.js';
 import { disposeWidget } from '../core/runtimeGuards.js';
@@ -12,8 +14,19 @@ import { bindL2ActionStatusBar } from './l2ActionBar.js';
 const hudState = new WeakMap();
 const tabOrder = new WeakMap();
 
-export function getUnlockedL2Widgets(side, stat, opts) {
-  return orderLazyWidgetTabs(unlocked(side, stat, opts), tabOrder.get(stat) || L2_WIDGET_LAZY_MANIFEST);
+export function getUnlockedL2Widgets(side, stat, opts = {}) {
+  const tabs = [];
+  const options = { ...opts, side };
+  const debug = getL2WidgetDebugForceUnlock();
+  for (const widget of listL2Widgets({ side })) {
+    if (resolveWidgetAccess(widget, stat, options).panel) {
+      tabs.push(makeHudBadgeDescriptor(widget, stat));
+    } else if (debug && liveWidgetAccess(widget, stat, options, true, true).panel) {
+      // No private badges, actions or fabricated inventory for a preview.
+      tabs.push({ ...widget, title: widget.title + '（预览）', getBadge: undefined });
+    }
+  }
+  return orderLazyWidgetTabs(tabs, tabOrder.get(stat) || L2_WIDGET_LAZY_MANIFEST);
 }
 
 // Filter the editor view, not the stored overrides. A disabled descriptor
@@ -41,8 +54,8 @@ export function clearInactiveHud(root, closeDrawer, unmountWidgets) {
   root.replaceChildren();
 }
 
-export function prepareHudSnapshot(host, memory, closeSettings) {
-  const snap = host.getSnapshot();
+export function prepareHudSnapshot(host, memory, closeSettings, force = false) {
+  const snap = host.readHudSnapshot?.(force) ?? host.getSnapshot();
   let state = hudState.get(host);
   if (!state) {
     state = { revision: 0 };
@@ -60,10 +73,14 @@ export function prepareHudSnapshot(host, memory, closeSettings) {
     });
   }
   const view = readFortuneView(stat, { side: 'user' });
+  bindHudReadView(view.stat, snap);
   tabOrder.set(view.stat, host.getEffectiveL2LazyManifest?.() ?? L2_WIDGET_LAZY_MANIFEST);
   const selection = JSON.stringify([binding.revision, binding.swipe,
     [...view.records, ...view.shadowed].map(e => [e.name, e.route?.id, e.use, e.pressure, e.effect, e.suppressed])]);
   const accessChanged = state.sessionId !== binding.sessionId || state.selection !== selection;
+  const debug = getL2WidgetDebugForceUnlock();
+  const debugChanged = state.debug !== debug;
+  state.debug = debug;
   if (memory && state.sessionId && accessChanged) {
     closeSettings?.();
     const changedChat = state.sessionId !== binding.sessionId;
@@ -82,7 +99,7 @@ export function prepareHudSnapshot(host, memory, closeSettings) {
   state.sessionId = binding.sessionId;
   return {
     ...snap, statData: view.stat, sidecarData: visibleSidecar(stat, snap.sidecarData),
-    fortuneView: view, accessChanged, hudState: state,
+    fortuneView: view, accessChanged: accessChanged || debugChanged, hudState: state,
   };
 }
 

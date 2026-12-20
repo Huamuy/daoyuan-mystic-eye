@@ -26,6 +26,7 @@ import {
   waitMvuReadySafe,
 } from './core/stHostAdapter.js';
 import { createDaoyuanExtensionHud } from './modules/hudRenderer.js';
+import { createHudHost, isGeometryPatch } from './core/hudHost.js';
 import { clearWidgetPendingBuffer, subscribeL2Widgets } from './modules/l2WidgetRegistry.js';
 
 let activeBootCleanup = null;
@@ -88,8 +89,8 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
     el.dataset.tone = tone;
   };
 
-  const syncFormFromSettings = () => {
-    const snap = adapter.getSnapshot();
+  const syncFormFromSettings = (snapshot) => {
+    const snap = snapshot?.settings ? snapshot : adapter.getSnapshot();
     const s = snap.settings || {};
     const api = normalizeExtraApiConfig(s.extraApi);
 
@@ -383,7 +384,8 @@ export async function bootDaoyuanMysticEyeExtension() {
   const adapter = createStHostAdapter();
   await adapter.ensurePortraitManager();
 
-  const hud = createDaoyuanExtensionHud(adapter);
+  const hudHost = createHudHost(adapter, win);
+  const hud = createDaoyuanExtensionHud(hudHost);
   const settingsBinding = await mountExtensionSettingsPanel(adapter, hud);
 
   // Mount standardized global frontend JS API (`window.DaoyuanMysticEye`)
@@ -449,7 +451,8 @@ export async function bootDaoyuanMysticEyeExtension() {
   }
   if (typeof adapter.onSettingsChanged === 'function') {
     unbinders.push(
-      adapter.onSettingsChanged(() => {
+      adapter.onSettingsChanged((patch) => {
+        if (isGeometryPatch(patch)) return;
         hud.syncTopbarControls?.();
         settingsBinding?.updateStatus?.();
       })
@@ -465,15 +468,14 @@ export async function bootDaoyuanMysticEyeExtension() {
   if (typeof adapter.onLazyWidgetHydrated === 'function') {
     unbinders.push(
       adapter.onLazyWidgetHydrated((evt) => {
-        void hud.refresh(true);
-        settingsBinding?.updateStatus?.();
+        hudHost.scheduleWidgetRefresh(settingsBinding?.updateStatus);
         apiBridge.emit('l2-widgets', { action: 'lazy-hydrated', ...(evt || {}) });
       })
     );
   }
   unbinders.push(
     subscribeL2Widgets((evt) => {
-      void hud.refresh(true);
+      hudHost.scheduleWidgetRefresh();
       apiBridge.emit('l2-widgets', evt);
     })
   );

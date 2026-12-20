@@ -5590,7 +5590,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
   async function refresh(forceRedraw = false, refreshOpts = {}) {
     if (!doc || destroyed) return;
-    const snap = prepareHudSnapshot(hostAdapter, uiMem, closeApiPopover);
+    const snap = prepareHudSnapshot(hostAdapter, uiMem, closeApiPopover, forceRedraw);
     const {
       statData,
       prevStatData,

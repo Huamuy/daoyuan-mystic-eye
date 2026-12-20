@@ -1,6 +1,7 @@
 import { L2_WIDGET_LAZY_MANIFEST } from './l2Widgets/index.js';
 import { fortuneRoute, widgetGroup } from './fortuneRoutes.js';
 import { accessToken, sameAccess } from './l2WidgetAccess.js';
+import { createPreviewBridge } from './l2Preview.js';
 
 const readers = new WeakMap();
 const coverage = new WeakMap();
@@ -106,9 +107,14 @@ export function trackWidgetCoverage(widget) {
       if (method === 'unmount') return callback?.call(this, root, bridge, ...rest);
       try {
         const read = readers.get(bridge);
-        if (read && !read()?.panel) {
+        const access = read?.(false, true);
+        if (read && !access?.panel) {
           root.replaceChildren?.();
           return false;
+        }
+        if (access?.preview) {
+          bridge = createPreviewBridge(bridge, access.context);
+          rest[0] = { ...rest[0], debugForceUnlock: true };
         }
         const result = callback?.call(this, root, bridge, ...rest);
         if (result?.then) {
@@ -118,7 +124,7 @@ export function trackWidgetCoverage(widget) {
           return;
         }
         if (result === false) failRender(root, attempt);
-        else if (mayCover) markRoot(widget, root, bridge);
+        else if (mayCover && !access?.preview) markRoot(widget, root, bridge);
         if (method === 'mount' && typeof result === 'function') return () => {
           attempts.delete(root);
           clearRoot(root);
