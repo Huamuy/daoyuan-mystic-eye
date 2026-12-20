@@ -243,7 +243,6 @@ export function buildHostFloatingShellCss(themeKey) {
       transition: none !important;
       opacity: 0 !important;
       transform: scale(0.08) !important;
-      border-radius: 28px !important;
       visibility: visible !important;
     }
     #nyp-mvu-floating-drawer.is-open {
@@ -257,6 +256,15 @@ export function buildHostFloatingShellCss(themeKey) {
     }
     #nyp-mvu-floating-drawer.is-sandbox-scoped.is-open {
       z-index: 42;
+    }
+    /* Keep the mobile drawer's clip and shadow stable throughout the zoom.
+       Delay visibility only on exit so the final frame can finish. */
+    #nyp-mvu-floating-drawer.is-mobile-mode {
+      border-radius: 12px;
+      transition: transform 0.18s cubic-bezier(0.32, 0, 0.20, 1), opacity 0.16s ease-out, visibility 0s linear 0.18s;
+    }
+    #nyp-mvu-floating-drawer.is-mobile-mode.is-open {
+      transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease-out;
     }
     #nyp-mvu-floating-drawer.is-dragging {
       transition: none !important;
