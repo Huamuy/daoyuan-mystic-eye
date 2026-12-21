@@ -2,13 +2,15 @@ import { observeMobilePreference } from './hudWarmPreference.js';
 
 // Use the ordinary lazy hydration path, one side per idle period. Never
 // activate a tab, select a character or mount a remembered widget in advance.
-export function warmMobileDetails(wrap, options, binding, signal) {
+export function warmDetails(wrap, options, binding, signal) {
   const drawer = wrap.getRootNode().host;
   const win = wrap.ownerDocument.defaultView;
-  if (!drawer || !win?.requestIdleCallback || !wrap.classList.contains('is-mobile-mode')) return;
-  const preference = observeMobilePreference(wrap, drawer, binding, signal);
+  if (!drawer || !win?.requestIdleCallback) return;
+  const mobile = wrap.classList.contains('is-mobile-mode');
+  const preference = mobile ? observeMobilePreference(wrap, drawer, binding, signal) : null;
   const listeners = new AbortController();
   let timer, idle;
+  let retries = 0;
   const cancel = () => {
     win.clearTimeout(timer);
     if (idle != null) win.cancelIdleCallback(idle);
@@ -27,7 +29,7 @@ export function warmMobileDetails(wrap, options, binding, signal) {
         ? '.nyp-char-detail-view.is-active .nyp-vision-panel.is-active[data-l2-widget-panel]'
         : '.nyp-user-l2-widget-slot.is-active';
       if (tpl.content.querySelector(active)) continue;
-      if (side === preference.side()) return side;
+      if (side === preference?.side()) return side;
       first ??= side;
     }
     return first;
@@ -36,7 +38,7 @@ export function warmMobileDetails(wrap, options, binding, signal) {
     cancel();
     if (signal.aborted || listeners.signal.aborted || drawer.inert ||
         !drawer.classList.contains('is-open') || wrap.ownerDocument.hidden) return;
-    preference.start();
+    preference?.start();
     if (!wrap.querySelector('template.nyp-l2-tpl')) {
       dispose();
       return;
@@ -44,9 +46,16 @@ export function warmMobileDetails(wrap, options, binding, signal) {
     timer = win.setTimeout(() => {
       if (!canWarm()) return;
       // High-refresh devices may never offer an 8ms idle budget.
-      idle = win.requestIdleCallback(() => {
+      idle = win.requestIdleCallback(deadline => {
         idle = null;
         if (!canWarm()) return;
+        // On desktop hover already primes the pointed pane. Leave a busy
+        // frame to interactions; a later hover or click still works normally.
+        if (!mobile && deadline.timeRemaining() < 6) {
+          if (retries++ < 2) schedule();
+          return;
+        }
+        retries = 0;
         const side = nextSide();
         if (side && wrap.__nypHydrateSide?.(side)) schedule();
         else dispose();

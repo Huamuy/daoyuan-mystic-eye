@@ -10,6 +10,7 @@
  */
 
 import { HUD_LAYOUT_CSS } from './hudLayoutStyles.js';
+import { installHudSheet } from './hudSheet.js';
 import { NYP_L2_UI_ASSETS } from './nypL2UiAssets.js';
 import { NYP_L1_UI_ASSETS } from './nypL1UiAssets.js';
 
@@ -677,6 +678,10 @@ export function buildHostFloatingShellCss(themeKey) {
 export function buildNypShadowCss(themeKey, opts = {}) {
   const palette = resolveNypThemePalette(themeKey);
   const isLatestFloor = opts.isLatestFloor !== false;
+  return installHudSheet(opts.shadowRoot, palette, isLatestFloor, composeShadowCss);
+}
+
+function composeShadowCss(palette, isLatestFloor) {
   const headBg = palette.bgEnd || '#0E1C1A';
   const cardBg = palette.bgStart || '#11211F';
   const scrimRgb = hexToRgbTriplet(headBg, '14, 28, 26');

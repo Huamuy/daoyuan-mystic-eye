@@ -9,8 +9,9 @@ import { liveWidgetAccess, restrictedWidget } from './l2WidgetAccess.js';
 import { orderLazyWidgetTabs } from '../core/l2WidgetLazyLoader.js';
 import { disposeWidget } from '../core/runtimeGuards.js';
 import { bindHudTabs } from './hudTabs.js';
+import { releaseHudSheet } from './hudSheet.js';
 import { bindOrbitPortraits } from './hudPortraits.js';
-import { warmMobileDetails } from './hudWarmup.js';
+import { warmDetails } from './hudWarmup.js';
 import { bindL2ActionStatusBar } from './l2ActionBar.js';
 
 const hudState = new WeakMap();
@@ -54,6 +55,7 @@ export function clearInactiveHud(root, closeDrawer, unmountWidgets) {
   unmountWidgets();
   root.querySelector('.nyp-wrap')?.__nypDestroy?.();
   root.replaceChildren();
+  releaseHudSheet(root);
 }
 
 export function prepareHudSnapshot(host, memory, closeSettings, force = false) {
@@ -182,10 +184,14 @@ function fitHeader(row, floor) {
   return () => {
     // Start with the unabridged layout so enlarging the drawer is reversible.
     row.classList.remove('has-crisis-line');
-    floor.textContent = fullFloor;
-    loc.textContent = initial;
-    if (tight()) floor.textContent = compactFloor;
-    if (tight()) loc.textContent = last;
+    if (floor.textContent !== fullFloor) floor.textContent = fullFloor;
+    if (loc.textContent !== initial) loc.textContent = initial;
+    if (!tight()) return;
+    if (compactFloor !== fullFloor) {
+      floor.textContent = compactFloor;
+      if (!tight()) return;
+    }
+    if (initial !== last) loc.textContent = last;
     if (tight()) row.classList.add('has-crisis-line');
   };
 }
@@ -301,7 +307,7 @@ export function bindHudLayout(wrap, fullTitle, options) {
 
   const tabs = bindHudTabs(wrap, hints, signal);
   const info = snapshotAccess(options.snap.statData);
-  warmMobileDetails(wrap, options, info, signal);
+  warmDetails(wrap, options, info, signal);
   wrap.__nypSelectFortuneTarget = name => {
     if (!info?.valid() || info.selected === name) return;
     info.selectTarget(name);
@@ -318,7 +324,7 @@ export function bindHudLayout(wrap, fullTitle, options) {
     }
   };
   return {
-    hydrate(side) {
+    onPaneReady(side) {
       const pane = wrap.querySelector(side === 'left' ? '.is-left-l2' : '.is-right-l2');
       if (side === 'left') bindOrbitPortraits(pane, signal);
       if (side === 'right') bindFortunePanel(pane, options, signal);
@@ -340,7 +346,7 @@ export function bindHudLayout(wrap, fullTitle, options) {
         }, { signal });
       });
     },
-    destroy() {
+    onDestroy() {
       delete wrap.__nypSelectFortuneTarget;
       controller.abort();
       observer?.disconnect();

@@ -6344,7 +6344,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           </div>`
         : '';
 
-    const shadowCss = buildNypShadowCss(themeKey, { isLatestFloor });
+    const shadowCss = buildNypShadowCss(themeKey, { isLatestFloor, shadowRoot });
     // Preserve live API/Prompt popover DOM & unsaved form drafts across HUD refreshes
     const preservedApiPopoverMask =
       isApiPopoverOpen && apiPopoverMaskEl ? apiPopoverMaskEl : null;
@@ -6484,11 +6484,9 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       </div>`;
 
     const wrapEl = shadowRoot.querySelector('.nyp-wrap');
-    const layout = bindHudLayout(wrapEl, `${floorTag} · ${metaTitlePlain}`, { snap, hostAdapter, refresh, mountedCharWidgets, subModalStack, closeSubModal });
     bindDualPaneInteractions(shadowRoot, {
-      onDestroy: layout.destroy,
+      ...bindHudLayout(wrapEl, `${floorTag} · ${metaTitlePlain}`, { snap, hostAdapter, refresh, mountedCharWidgets, subModalStack, closeSubModal }),
       onL2Hydrated: (side) => {
-        layout.hydrate(side);
         if (side === 'right' && uiMem.activeUserL2Tab && uiMem.activeUserL2Tab !== 'qiyun') {
           mountOrUpdateUserWidget(uiMem.activeUserL2Tab);
         } else if (side === 'left') {

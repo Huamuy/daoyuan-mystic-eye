@@ -1019,15 +1019,16 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
   const backdrop = stage.querySelector('.nyp-drawer-backdrop');
 
   let reduceMotion = false;
+  try {
+    reduceMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+  } catch { warnOnce('无法读取减少动态效果偏好，沿用初始值'); }
   const isReducedMotion = () => {
     try {
-      return Boolean(globalThis.window?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+      return Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
     } catch {
-      warnOnce('无法读取减少动态效果偏好，沿用初始值');
       return reduceMotion;
     }
   };
-  reduceMotion = isReducedMotion();
 
   const animSeq = { left: 0, right: 0 };
   const flipState = {
@@ -1581,7 +1582,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
 
     observeWithRafCoalescing(scrollEl, syncThumb);
 
-    syncThumb();
+    if (isLeftRail || typeof ResizeObserver === 'undefined') syncThumb();
     return syncThumb;
   };
 
@@ -2073,12 +2074,13 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       l2El.parentElement?.querySelector(`template.nyp-l2-tpl[data-nyp-tpl="${side}"]`) ||
       l2El.parentElement?.querySelector('template.nyp-l2-tpl');
     if (tpl?.content) {
-      l2El.appendChild(tpl.content.cloneNode(true));
+      l2El.appendChild(tpl.content);
       tpl.remove();
     }
     l2El.dataset.nypHydrated = '1';
     if (side === 'left') bindLeftL2Events();
     else bindRightL2Events();
+    callbacks.onPaneReady?.(side);
     callbacks.onL2Hydrated?.(side);
     return true;
   };

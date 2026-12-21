@@ -134,13 +134,14 @@ export function bindHudTabs(wrap, hints, signal) {
     // Measure once at full width. The trigger and both arrows are siblings
     // of the scroller. Keeping them out of the probe prevents hysteresis.
     const left = bar.scrollLeft;
-    shell.classList.add('is-measuring-tabs');
+    const needsProbe = shell.classList.contains('is-overflowing') || !trigger.hidden;
+    if (needsProbe) shell.classList.add('is-measuring-tabs');
     const overflow = bar.scrollWidth > bar.clientWidth + 1;
     shell.classList.toggle('is-overflowing', overflow);
-    trigger.hidden = !overflow;
-    shell.classList.remove('is-measuring-tabs');
+    if (trigger.hidden === overflow) trigger.hidden = !overflow;
+    if (needsProbe) shell.classList.remove('is-measuring-tabs');
     if (!overflow && picker?.bar === bar) picker.dismiss();
-    bar.scrollLeft = left;
+    if (left) bar.scrollLeft = left;
     if (state.width !== bar.clientWidth) {
       state.width = bar.clientWidth;
       reveal(bar, bar.querySelector(':focus') || bar.querySelector('.is-active'));
@@ -201,7 +202,9 @@ export function bindHudTabs(wrap, hints, signal) {
       observe(shell, bar);
       for (const tab of bar.children) observe(tab, bar);
       annotateScores(bar);
-      measure(bar);
+      // ResizeObserver delivers the initial size before paint. Avoid forcing
+      // layout between construction of each successive character's tabs.
+      if (!resize) measure(bar);
       changes.observe(bar, {
         childList: true, subtree: true,
         attributeFilter: ['aria-selected', 'hidden', 'disabled', 'inert', 'aria-hidden', 'aria-disabled'],
