@@ -1214,7 +1214,7 @@ function mergeSidecarWithExtraOverride(baseSidecar, extraOverride) {
  * Creates the live SillyTavern host adapter consumed by `createDaoyuanExtensionHud`.
  */
 export function createStHostAdapter(opts = {}) {
-  const fortuneAccess = createHostFortuneAccess({ getStContext, getActiveChatId, getL2WidgetState, setL2WidgetState, getNativeChat: () => win?.__TAURITAVERN__?.api?.chat });
+  const fortuneAccess = createHostFortuneAccess({ getStContext, getActiveChatId, getL2WidgetState, setL2WidgetState, displayHeroBranches: DISPLAY_HERO_SYNC_BRANCHES, getNativeChat: () => win?.__TAURITAVERN__?.api?.chat });
   const win = opts?.win || (typeof window !== 'undefined' ? window : globalThis);
   let focusedSystemFortune = '';
   let mvuExtraAnalysisLock = false;

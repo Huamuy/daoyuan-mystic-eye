@@ -1,4 +1,5 @@
 import { L2_WIDGET_LAZY_MANIFEST } from './l2Widgets/index.js';
+import { previewBattle571 } from '../core/s012Protocol.js';
 import { createFortuneSession, snapshotAccess } from './fortuneSession.js';
 import { readFortuneView, visibleSidecar } from './fortuneView.js';
 import { bindFortunePanel } from './fortunePanel.js';
@@ -121,6 +122,7 @@ export function hudRevision(snap, signature) {
 // instrument omit fields. Don't default a genuine zero to a higher track.
 export function readDcTracks(opts) {
   const hd = opts.heavenlyDao ?? opts;
+  if (hd.isInfinite) return { normalEffectiveDc: '∞', activeFortuneDc: '∞', maxCapEffectiveDc: '∞' };
   function firstNumber(...values) {
     for (const value of values) {
       if (typeof value !== 'number' && !(typeof value === 'string' && value.trim())) continue;
@@ -133,6 +135,21 @@ export function readDcTracks(opts) {
     normalEffectiveDc + firstNumber(hd.fortuneSlotBonus, opts.fortuneSlotBonus));
   const maxCapEffectiveDc = firstNumber(hd.maxCapEffectiveDc, opts.maxCapEffectiveDc, activeFortuneDc);
   return { normalEffectiveDc, activeFortuneDc, maxCapEffectiveDc };
+}
+
+export function instrumentData(opts) {
+  const hd = opts.heavenlyDao;
+  if (hd?.isInfinite || [hd?.normalEffectiveDc, hd?.activeFortuneDc, hd?.maxCapEffectiveDc].every(Number.isFinite)) return hd;
+  return { ...hd, ...readDcTracks(opts) };
+}
+
+export function spiritLinesForHud(stat, meta) {
+  const lines = Array.isArray(stat?.$器灵台词) ? stat.$器灵台词 : [];
+  return lines.length || !meta?.moodLine ? lines : [meta.moodLine];
+}
+
+export function modernDcMetric(hd) {
+  return hd.isInfinite ? '超脱独立判定' : `主器+${hd.mainArtifactBonus} 辅物${hd.auxExternalBonus}/5`;
 }
 
 export function renderDcSummary(hd) {
@@ -149,8 +166,24 @@ export function renderActiveDcTrack(dc) {
   </div>`;
 }
 
-export function renderDcRules(normal, active, max, escapedBurstNotes) {
+export function renderDcRules(normal, active, max, escapedBurstNotes, hd) {
+  if (hd?.isInfinite) {
+    return '<div class="nyp-astrolabe-cabin nyp-hd-calculator"><strong>超脱境 · DC ∞</strong><div>直接进入超脱判定，不计算境界差。</div></div>';
+  }
   const remaining = max - active;
+  if (hd?.isV571) {
+    const burn = previewBattle571(hd, { burn: 'regular' });
+    const desperate = previewBattle571(hd, { burn: 'desperate' });
+    return `<details class="nyp-dc-rules">
+      <summary><span>常态 ${normal} ＋ 气运 ${active - normal} ＝ ${active}</span>
+      <span>${modernDcMetric(hd)}</span><span class="nyp-dc-toggle">判定细则</span></summary>
+      <div>器物须声明祭出，主战只取最高一件，满配将辅物补到上限。战力增幅、战斗类真气运、蓄能攻伐和强催合计最多破壁 +25。</div>
+      ${burn ? `<div>单独发动预估 · 常规燃血 ${burn.essenceCost ? burn.effectiveDc : '不可用'} · 强催 ${desperate.hpLock ? desperate.effectiveDc : '不可用'} · 当前生命修正 ${burn.hpModifier}</div>` : ''}
+      <div class="nyp-astro-rule-ladder">Δ0–5 双向交锋，Δ6–10 轻压制，Δ11–16 中压制，Δ17–24 重压制，Δ25–49 大境界压制，Δ≥50 绝对压制。未破壁跨大境界至少按 25–49 档判定。</div>
+      <div>同境助阵每人 +3，结阵另加 2，合计上限 10。主场大阵独立加 10，切磋和大比无效。</div>
+      <div class="nyp-astro-rule-burst">精血大于 40 可燃40精血+4（${hd.burstRef?.canBurnEssence40 ? '可用' : '不足'}）。强催须生命≥80、精血≥60，耗60精血，锁1血、修正−15、破壁+25。两者互斥。越阶自保只修正攻守，不加 DC。</div>
+    </details>`;
+  }
   return `<details class="nyp-dc-rules">
     <summary>
       <span>常态 ${normal} ＋ 气运 ${active - normal} ＝ ${active}</span>

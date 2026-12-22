@@ -55,6 +55,7 @@ import {
 } from '../core/fateProgressionEngine.js';
 import { NON_VWD_ARRAY_KEYS, safeVal } from '../core/vwd.js';
 import { activeSubFortunes, checkFortuneAction } from './l2Access.js';
+import { lingxiLocalBridge, lingxiOutbox, restoreLingxiMessage, recordLingxiEcho } from './lingxiLocal.js';
 import { namedRoutes, readHeldFortunes, widgetGroup } from './fortuneRoutes.js';
 import { fortuneContext, snapshotAccess } from './fortuneSession.js';
 import { sourceStat } from './fortuneView.js';
@@ -316,8 +317,9 @@ export function normalizeExternalVisionTabId(tabId) {
  * @returns {{ activeFortunes: string[], isFortuneActive: (name: string) => boolean }}
  */
 export function extractActiveHeroFortunes(statData) {
-  const activeFortunes = readHeldFortunes(statData).filter(r => !r.suppressed && !r.ambiguous).map(r => r.name);
-  const active = new Set(activeFortunes);
+  const held = readHeldFortunes(statData).filter(r => !r.suppressed && !r.ambiguous);
+  const activeFortunes = held.map(r => r.name);
+  const active = new Set(held.flatMap(r => [r.name, r.route?.name || r.name]));
   return { activeFortunes, isFortuneActive: name => active.has(String(name || '').trim()) };
 }
 
@@ -1045,6 +1047,8 @@ function extractReplyContentSpec(beforeObj, stagedObj) {
 
 function matchesReplyContentOnBucket(bucket, contentSpec, consumedIds = []) {
   if (!bucket || typeof bucket !== 'object') return false;
+  if (contentSpec?.lingxiEcho && !bucket.echoLogs?.some(e =>
+    e?.actionId === contentSpec.lingxiEcho.actionId && e.reply === contentSpec.lingxiEcho.reply)) return false;
   if (contentSpec?.clearedAwaitingReply && bucket.awaitingReply !== false) {
     return false;
   }
@@ -1441,7 +1445,14 @@ async function executeAtomicReplyCommit({
             }),
       },
     };
-    const checked = assertValidWidgetState(mergedCandidate);
+    if (cleanWid === 'tianming-zaohua-tai' && contentSpec?.lingxiEcho &&
+        (beforeObj.v2?.lingxiIntent || beforeObj.v2?.lingxiReceipt?.actionId !== baseState.v2?.lingxiReceipt?.actionId ||
+         !/^\d+$/.test(originFloor))) {
+      return failToNeedsReview({ reason:'原楼层或灵阙记录已变化，请核对', cacheSnapshot:false, staleContext:true });
+    }
+    const checked = assertValidWidgetState(cleanWid === 'tianming-zaohua-tai' && contentSpec?.lingxiEcho
+      ? recordLingxiEcho(beforeObj, mergedCandidate, cleanChat, originFloor, originSwipe, actionId)
+      : mergedCandidate);
     if (!checked.ok) {
       return failToNeedsReview({
         reason: `回包状态校验失败（${checked.reason || '非法状态'}），请核对`,
@@ -1604,6 +1615,7 @@ async function commitDurableActionLedgerAsync(hostStore, {
     projected,
     opId
   );
+  if (cleanWid === 'tianming-zaohua-tai') nextState.v2.lingxiOutbox = lingxiOutbox(finalProjected.active, candidateLedger);
   const checked = assertValidWidgetState(nextState);
   if (!checked.ok) {
     return { ok: false, saveFailed: true, validationFailed: true, reason: checked.reason || '候选状态超限或非法' };
@@ -1705,6 +1717,7 @@ function commitDurableActionLedgerSync(hostStore, {
     opId,
     consumedSidecarRecord
   );
+  if (cleanWid === 'tianming-zaohua-tai') nextState.v2.lingxiOutbox = lingxiOutbox(finalProjected.active, candidateLedger);
   const checked = assertValidWidgetState(nextState);
   if (!checked.ok) {
     return { ok: false, saveFailed: true, validationFailed: true, reason: checked.reason || '候选状态超限或非法' };
@@ -1874,6 +1887,17 @@ function hydrateWidgetLedgerFromHost(hostStore, access, widgetId) {
         }
         if (!actionStoreById.has(aid) && typeof hostStore.setWidgetState === 'function') {
           actionStoreById.set(aid, hostStore);
+        }
+        if (cleanWid === 'tianming-zaohua-tai' && item.kind === 'zaohua-resonance') {
+          const act = actionLedger.actionsById[aid];
+          if (act && !act.record?.text) {
+            const message = restoreLingxiMessage(raw, item);
+            if (message) act.record = { ...act.record, ...message };
+            else if (act.status === ACTION_STATUSES.QUEUED) {
+              act.status = ACTION_STATUSES.NEEDS_REVIEW;
+              act.lastError = '传念原文缺失，请核对旧档，未自动发送';
+            }
+          }
         }
         if (cleanWid === 'xiuzhen-chat-group' && Array.isArray(item.messageRefs) && item.messageRefs.length > 0) {
           const act = actionLedger.actionsById[aid];
@@ -2649,6 +2673,11 @@ export function mutateStatDataSafe(rawStatData, mutatorFn) {
     origBagRaw && typeof origBagRaw === 'object' && origBagRaw.$meta !== undefined
       ? clonePlain(origBagRaw.$meta)
       : undefined;
+  const origWalletRaw = safeVal(clonedRaw.主角?.灵石);
+  const origWalletMeta =
+    origWalletRaw && typeof origWalletRaw === 'object' && !Array.isArray(origWalletRaw) && origWalletRaw.$meta !== undefined
+      ? clonePlain(origWalletRaw.$meta)
+      : undefined;
 
   const returned = mutatorFn(draft);
   const mutatedDraft =
@@ -2685,6 +2714,20 @@ export function mutateStatDataSafe(rawStatData, mutatorFn) {
       }
       if (origBagMeta !== undefined && bag.$meta === undefined) {
         bag.$meta = origBagMeta;
+      }
+    }
+
+    const wallet = mutatedDraft.主角.灵石;
+    if (wallet && typeof wallet === 'object' && !Array.isArray(wallet)) {
+      for (const stoneTier of ['下品灵石', '中品灵石', '上品灵石', '极品灵石', '仙灵石']) {
+        if (wallet[stoneTier] === undefined) continue;
+        const rawBal = safeVal(wallet[stoneTier]);
+        if (typeof rawBal !== 'number' || !Number.isSafeInteger(rawBal) || rawBal < 0) {
+          throw new Error(`灵石余额异常（${stoneTier}），禁止写入负值或非法数值`);
+        }
+      }
+      if (origWalletMeta !== undefined && wallet.$meta === undefined) {
+        wallet.$meta = origWalletMeta;
       }
     }
 
@@ -6033,6 +6076,12 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
     abortExtraApiRequest: (reason) => liveUi() && hostDeps.abortExtraApiRequest?.(reason),
     notify: safeNotify,
   };
+  if (widgetId === 'tianming-zaohua-tai' && !rollback) {
+    Object.assign(bridge, lingxiLocalBridge({
+      host: hostDeps, access: () => allowsWrite() ? getAccess() : null,
+      mutate: bridge.mutateStatData, notify: hostDeps.onWidgetStateChanged,
+    }));
+  }
   return bindBridgeAccess(bridge, getAccess);
 }
 
@@ -6058,6 +6107,7 @@ export function createHeadlessL2WidgetBridge(widget, hostDeps = {}) {
       return base.isMobile;
     },
     isHeadless: true,
+    ...(base.getLingxiScope ? { getLingxiScope: base.getLingxiScope } : {}),
     getActiveSubFortunes: base.getActiveSubFortunes,
     getOutputMode: base.getOutputMode,
     getStatData: base.getStatData,
@@ -6540,6 +6590,14 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
               : replyIds;
         if (stagedMutated || consumedIds.length > 0) {
           const contentSpec = extractReplyContentSpec(beforeObj, stagedState);
+          if (w.id === 'tianming-zaohua-tai') {
+            const echo = stagedState.echoLogs?.find(e => e?.actionId === commitSlot.actionId);
+            if (!echo?.reply) {
+              rejectedIds.push(w.id);
+              continue;
+            }
+            contentSpec.lingxiEcho = { actionId:echo.actionId, reply:echo.reply };
+          }
           const commitPromise = executeAtomicReplyCommit({
             slot: commitSlot,
             widget: w,
@@ -6584,6 +6642,16 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
       const ingestMeta = isReprocess
         ? { chatId, messageId, swipeId, ...meta, sourceBag: picked.sourceBag, isReprocess: true }
         : { chatId, messageId, swipeId, ...meta, sourceBag: picked.sourceBag };
+      if (w.id === 'tianming-zaohua-tai') {
+        bridge.saveLingxiEcho = (state, actionId) => {
+          const scope = rawBridge.getLingxiScope?.();
+          if (!scope || scope.readonly || scope.review || String(scope.floor) !== String(messageId) ||
+              String(access.context.swipe) !== String(swipeId)) return {};
+          return rawBridge.setWidgetState(before => recordLingxiEcho(
+            before, { ...before, ...state }, chatId, messageId, swipeId, actionId
+          ));
+        };
+      }
       const ingestResult = w.sidecarSpec.onIngestSidecar(
         clonePlain(effectivePayload),
         ingestMeta,

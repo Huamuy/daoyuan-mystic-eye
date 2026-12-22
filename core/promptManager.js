@@ -30,6 +30,7 @@ import {
   safeVal,
 } from './s012Protocol.js';
 import { readFortuneView } from '../modules/fortuneView.js';
+import { STONES, hasWallet, stoneBalance } from './cardRules.js';
 import { snapshotAccess } from '../modules/fortuneSession.js';
 import { listOnly } from '../modules/l2ScopedState.js';
 import { restrictedWidget } from '../modules/l2WidgetAccess.js';
@@ -1151,10 +1152,11 @@ export function buildPromptMacroMap(ctx = {}) {
   }
 
   const activeFortunes = [];
-  for (const [qName, qVal] of Object.entries(hero.气运 || {})) {
-    if (!qName || qName.startsWith('$') || !qVal || isQiyunItemSuppressed(qVal)) continue;
-    const eff = String(safeVal(qVal?.效果) || '').trim();
-    activeFortunes.push(eff ? `${qName}（${eff.slice(0, 88)}）` : qName);
+  const visibleFortuneView = readFortuneView(statData, { side: 'user', activeOnly: true });
+  for (const rec of visibleFortuneView.records) {
+    if (!rec?.name || rec.ambiguous || rec.suppressed) continue;
+    const eff = String(rec.effect || '').trim();
+    activeFortunes.push(eff ? `${rec.name}（${eff.slice(0, 88)}）` : rec.name);
   }
 
   const charRows = [];
@@ -1206,9 +1208,17 @@ export function buildPromptMacroMap(ctx = {}) {
     if (carriedItems.length >= 6) break;
   }
 
+  const walletParts = [];
+  if (hasWallet(hero)) {
+    for (const key of STONES) {
+      const bal = stoneBalance(hero, key);
+      if (bal !== null && bal > 0) walletParts.push(`${key}×${bal}`);
+    }
+  }
   const statSnapshot = [
     `主角：${heroName}（${heroGender}）｜境界：${heroRealm}｜所在界：${safeVal(hero.所在界) || '玄天界'}｜宗门：${safeVal(hero.宗门) || '无'}`,
     `六维：生命${safeVal(hero.生命) ?? 100} / 精血${safeVal(hero.精血) ?? 100} / 灵力${safeVal(hero.灵力) ?? 100} / 修为${safeVal(hero.修为) ?? 0} / 神识${safeVal(hero.神识) ?? 100} / 道心${safeVal(hero.道心) ?? 50}`,
+    walletParts.length > 0 ? `灵石账户：${walletParts.join('、')}` : '',
     carriedItems.length > 0 ? `随身器物/储物袋：${carriedItems.join('、')}` : '',
     `世界：${safeVal(world.当前地点) || '未知'}｜时间：${safeVal(world.当前时间) || '未知'}｜危机：${safeVal(world.危机程度) || '无'}`,
   ]

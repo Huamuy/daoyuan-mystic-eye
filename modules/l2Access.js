@@ -1,4 +1,5 @@
 /** A single, side-effect-free projection for visible rows, gates and takeovers. */
+import { isCompanion } from '../core/cardRules.js';
 import { matchedActionSources } from './fortuneRules.js';
 import { fortuneGroup, fortuneRoute, namedRoutes } from './fortuneRoutes.js';
 
@@ -120,6 +121,8 @@ export function checkFortuneAction(access, action = {}) {
 // Ambiguous records are display-only. A conflicting ID must not turn a
 // restricted name into a public fallback, even when no resolver accepts it.
 export function canDisplayUnknown(record, context) {
+  // Companion fortunes and malformed/conflicting prefixed names cannot enter the public custom path.
+  if (isCompanion(record?.name) || /^(?:\[淬炼\+\d+\]\s*)?[淫伪][·・]/.test(String(record?.name || ''))) return false;
   const known = namedRoutes(record.name);
   if (known.length) return known.some(r => r.lane === 'public') || known.some(r => r.lane === 'restricted' && allowsRoute(r, context));
   const base = record.name.replace(/^\[淬炼\+\d+\]\s*/, '').replace(/^真[·・]/,'').replace(/\s*\+\d+$/, '');

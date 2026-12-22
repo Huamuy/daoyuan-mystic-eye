@@ -23,6 +23,7 @@ import {
   resolveFortuneVisionDomains,
   resolveQuadrantCopy,
 } from './fortuneUiRegistry.js';
+import { compareDc571, isInfiniteDcRealm } from '../core/cardRules.js';
 import {
   parseRealBoundedPct,
   parseRealDcNumber,
@@ -224,7 +225,11 @@ function renderDriverLine(drivers, esc) {
   return `<div class="nyp-vision-driver">由${shown}${more}驱动</div>`;
 }
 
-function renderDcWinRateRing(effectiveDc, targetDc) {
+function renderDcWinRateRing(effectiveDc, targetDc, modern = false) {
+  if (modern) {
+    const { delta, label } = compareDc571(effectiveDc, targetDc);
+    return `<div class="nyp-metric-pills"><span class="nyp-mpill is-gold">${delta === null ? label : `Δ${delta} · ${label}（同境或破壁）`}</span></div>`;
+  }
   if (!Number.isFinite(targetDc) || targetDc <= 0 || !Number.isFinite(effectiveDc)) return '';
   const safePlayerDc = Math.max(0, effectiveDc);
   const ratio = Math.min(100, Math.max(0, Math.round((safePlayerDc / (safePlayerDc + targetDc)) * 100)));
@@ -265,7 +270,7 @@ function extractMetricPills(text, skipDcPill, esc) {
 /**
  * Formats a structured tag row (`部位｜描述（DC:xx）`) into verbatim v0.28 `.nyp-tag` / `.nyp-ins-tag`.
  */
-function renderNypStructuredTag(rawLine, cardCls, titleCls, effectiveDc, fallbackRealmDc, esc) {
+function renderNypStructuredTag(rawLine, cardCls, titleCls, effectiveDc, fallbackRealmDc, esc, modern = false) {
   const line = String(rawLine || '').trim();
   const segs = line.split(/[｜|]/).map((s) => s.trim()).filter(Boolean);
   const head = segs[0] || '天机节点';
@@ -275,7 +280,7 @@ function renderNypStructuredTag(rawLine, cardCls, titleCls, effectiveDc, fallbac
   const parsedDc = dcMatch ? Number(dcMatch[1]) : fallbackRealmDc || 0;
   const ringHtml =
     parsedDc > 0 && Number.isFinite(effectiveDc)
-      ? renderDcWinRateRing(effectiveDc, parsedDc)
+      ? renderDcWinRateRing(effectiveDc, parsedDc, modern)
       : '';
   const pillsHtml = extractMetricPills(line, Boolean(ringHtml), esc);
 
@@ -392,7 +397,7 @@ function renderDomainAcupoint(drivers, charItem, sidecar, heroBonuses, allowErot
           'nyp-tag-k',
           heroBonuses?.effectiveDc ?? 0,
           idx === 0 ? targetRealmDc : 0,
-          esc
+          esc, heroBonuses?.heavenlyDao?.isV571
         )
       )
       .join('')}
@@ -428,7 +433,7 @@ function renderDomainSeethrough(drivers, charItem, sidecar, heroBonuses, quadCop
   const adviceDc = adviceDcMatch ? Number(adviceDcMatch[1]) : parseRealDcNumber(charItem?.realm) || 0;
   const ringHtml =
     adviceDc > 0 && Number.isFinite(heroBonuses?.effectiveDc)
-      ? renderDcWinRateRing(heroBonuses.effectiveDc, adviceDc)
+      ? renderDcWinRateRing(heroBonuses.effectiveDc, adviceDc, heroBonuses.heavenlyDao?.isV571)
       : '';
   const pillsHtml = extractMetricPills(finalAdvice, Boolean(ringHtml), esc);
 
@@ -551,7 +556,7 @@ function renderDomainAppraisal(drivers, charItem, sidecar, heroBonuses, quadCopy
   <div class="nyp-tags">
     ${normalized
       .map((rt) =>
-        renderNypStructuredTag(rt, 'nyp-ins-tag', 'nyp-ins-k', heroBonuses?.effectiveDc ?? 0, 0, esc)
+        renderNypStructuredTag(rt, 'nyp-ins-tag', 'nyp-ins-k', heroBonuses?.effectiveDc ?? 0, 0, esc, heroBonuses?.heavenlyDao?.isV571)
       )
       .join('')}
   </div>`;
@@ -582,7 +587,7 @@ function renderDomainSpoiler(drivers, charItem, sidecar, heroBonuses, allowEroti
   <div class="nyp-tags">
     ${list
       .map((sp) =>
-        renderNypStructuredTag(sp, 'nyp-ins-tag', 'nyp-ins-k', heroBonuses?.effectiveDc ?? 0, 0, esc)
+        renderNypStructuredTag(sp, 'nyp-ins-tag', 'nyp-ins-k', heroBonuses?.effectiveDc ?? 0, 0, esc, heroBonuses?.heavenlyDao?.isV571)
       )
       .join('')}
   </div>`;
@@ -597,6 +602,10 @@ function renderDomainDomination(drivers, charItem, sidecar, heroBonuses, allowEr
   const arousal = allowErotic ? parseRealBoundedPct(sidecar?.唤醒) : null;
   const realDaoxin = parseRealBoundedPct(charItem?.rawObj?.道心);
   const targetDc = parseRealDcNumber(charItem?.realm);
+  const modern = heroBonuses?.heavenlyDao?.isV571;
+  const transcendent = heroBonuses?.heavenlyDao?.isInfinite || isInfiniteDcRealm(charItem?.realm, modern);
+  const causalBlocked = modern && (transcendent ||
+    (targetDc !== null && Math.abs(heroBonuses.effectiveDc - targetDc) >= 50));
   const rawDom = String(sidecar?.法则支配 || '').trim();
   const safeDom =
     !allowErotic && /(?:淫|精液|高潮|雌伏|肉便器|发情|排泄|春潮|母狗|羞耻)/.test(rawDom)
@@ -630,7 +639,7 @@ function renderDomainDomination(drivers, charItem, sidecar, heroBonuses, allowEr
   }
 
   // 2) 5D Bodily Permission Matrix (`身体权限`) — strictly gated by `allowErotic`
-  if (allowErotic && driverNames.has('身体权限')) {
+  if (allowErotic && driverNames.has('身体权限') && !transcendent && !causalBlocked) {
     const dcAdvantage =
       targetDc !== null
         ? (heroBonuses?.effectiveDc ?? 0) - targetDc
@@ -691,7 +700,7 @@ function renderDomainDomination(drivers, charItem, sidecar, heroBonuses, allowEr
 
   // 4) Time-Freeze Stasis Dial (`时间停止` / `真·时间停止`)
   const timeFreezeDriver = drivers.find((d) => /时间停止|时停/.test(d.name));
-  if (timeFreezeDriver) {
+  if (timeFreezeDriver && !modern && !transcendent) {
     const heroEffDc = heroBonuses?.effectiveDc ?? 0;
     const tDc = targetDc || 0;
     const freezePct =
@@ -722,7 +731,11 @@ function renderDomainDomination(drivers, charItem, sidecar, heroBonuses, allowEr
 
   // 5) Heaven Edict Law Dial (`真·强制尬舞` / `真·强制拔网线` / `真·强制下线` / `真·强制和解` / `真·强制休假`)
   const edictLawDriver = drivers.find((d) => /^真·强制(?:尬舞|拔网线|下线|和解|休假)$/.test(d.name));
-  if (edictLawDriver) {
+  if (modern && (edictLawDriver || timeFreezeDriver)) {
+    const note = transcendent ? '超脱独立判定' : targetDc === null ? '目标境界待核'
+      : causalBlocked ? '有效差达 50，因果律受限' : '实际差低于 50 时可触发，不增加 DC';
+    subWidgets.push(`<div class="nyp-sub-inst">因果律气运 · ${note}</div>`);
+  } else if (edictLawDriver && !transcendent) {
     const heroEffDc = heroBonuses?.normalEffectiveDc ?? heroBonuses?.effectiveDc ?? 0;
     const tDc = targetDc || 0;
     const daoxinVal = realDaoxin !== null ? realDaoxin : 60;

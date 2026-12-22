@@ -27,14 +27,30 @@ import {
   HEART_SEAL_ISOLATED_ALL_NAMES,
   HEART_SEAL_SPECIAL_POOL_NAMES,
   HEART_SEAL_UNIVERSAL_INSIGHT_NAMES,
+  cardFortuneName,
   getCanonicalTrueCounterpart,
   isFortuneCompatibleWithHeroGender,
   isHeartSealSpecialFortune,
   isHeavyEroFortune,
   isTrueFortuneName,
+  legacyFortuneName,
   lookupCanonical749Fortune,
   stripTrueFortunePrefix,
 } from '../modules/canonicalFortuneCatalog.js';
+import {
+  REALM_TIERS_V56,
+  REALM_TIERS_V571,
+  applyDualStoneDelta,
+  formatBreakthroughLabel,
+  hasWallet,
+  isCompanion,
+  isInfiniteDcRealm,
+  parseDcValue,
+  stoneBalance,
+  stoneKey,
+  uses571,
+} from './cardRules.js';
+import { fortuneRoute, identifyFortune, namedRoutes } from '../modules/fortuneRoutes.js';
 import {
   classifyFortuneHeavenlyDaoSlot,
   safeVal,
@@ -180,27 +196,30 @@ export function isFortuneSecondedByZaohua(fortuneObj) {
  * Formats canonical original-card breakthrough stage label for a given realm index (`0..15`).
  * E.g. 1 -> `炼气一层（DC:1）`, 9 -> `渡劫期（DC:182）`, 10 -> `真仙境初期（DC:217）`, 14 -> `半步超脱境（DC:666）`, 15 -> `超脱境（DC:999）`.
  */
-export function formatCanonicalBreakthroughRealm(realmIndex) {
-  const idx = Math.max(0, Math.min(CANONICAL_MAJOR_REALMS.length - 1, Math.floor(Number(realmIndex) || 0)));
-  return CANONICAL_MAJOR_REALMS[idx]?.breakthroughLabel || '凡人（DC:0）';
+export function formatCanonicalBreakthroughRealm(realmIndex, opts = {}) {
+  const isV571 = Boolean(opts?.isV571 || (opts?.statData ? uses571(opts.statData, opts?.stContext || null) : false));
+  return formatBreakthroughLabel(realmIndex, isV571);
 }
 
 /**
  * Parses major realm index (`0..15`), canonical name, and minor stage bonus from a realm string.
- * Uses explicit priority branches instead of negative lookbehind regex for 100% WebView compatibility.
+ * Supports both v5.6 and v5.7.1 DC benchmarks (`半步超脱 9999`, `超脱 ∞`) while preserving unnamed numeric estimates.
  */
-export function parseMajorRealmInfo(rawRealmStr) {
+export function parseMajorRealmInfo(rawRealmStr, opts = {}) {
   const s = String(safeVal(rawRealmStr) || '').trim();
   if (!s) {
-    return { index: 0, name: '凡人', world: '玄天界', minorBonus: 0, raw: '' };
+    return { index: 0, name: '凡人', world: '玄天界', minorBonus: 0, raw: '', isInfinite: false, unnamed: false };
   }
+  const isV571 = Boolean(opts?.isV571 || (opts?.statData ? uses571(opts.statData, opts?.stContext || null) : false));
+  const dcParsed = parseDcValue(s);
   let matched = null;
+  let unnamed = false;
   // Explicit priority order for Immortal realms & legacy saves (no negative lookbehind):
   // 1) `半步超脱|混元` MUST precede `超脱`
   // 2) `仙帝|大罗` & `玄仙|太乙` MUST precede plain `金仙`
   if (/半步超脱|混元/.test(s)) {
     matched = CANONICAL_MAJOR_REALMS[14];
-  } else if (/超脱|道祖|圣人/.test(s)) {
+  } else if (/超脱|道祖|圣人/.test(s) || dcParsed.isInfinite) {
     matched = CANONICAL_MAJOR_REALMS[15];
   } else if (/仙帝|大罗|仙尊|准圣/.test(s)) {
     matched = CANONICAL_MAJOR_REALMS[13];
@@ -220,28 +239,26 @@ export function parseMajorRealmInfo(rawRealmStr) {
     }
   }
   if (!matched) {
-    // Fallback by explicit original-card DC benchmark table if realm text is unusual
-    const dcM = s.match(/DC\s*[:：]?\s*(\d+)/i);
-    if (dcM) {
-      const dc = Number(dcM[1]);
-      if (dc >= 999) matched = CANONICAL_MAJOR_REALMS[15];
-      else if (dc >= 666) matched = CANONICAL_MAJOR_REALMS[14];
-      else if (dc >= 289) matched = CANONICAL_MAJOR_REALMS[13];
-      else if (dc >= 265) matched = CANONICAL_MAJOR_REALMS[12];
-      else if (dc >= 241) matched = CANONICAL_MAJOR_REALMS[11];
-      else if (dc >= 217) matched = CANONICAL_MAJOR_REALMS[10];
-      else if (dc >= 182) matched = CANONICAL_MAJOR_REALMS[9];
-      else if (dc >= 169) matched = CANONICAL_MAJOR_REALMS[8];
-      else if (dc >= 145) matched = CANONICAL_MAJOR_REALMS[7];
-      else if (dc >= 121) matched = CANONICAL_MAJOR_REALMS[6];
-      else if (dc >= 97) matched = CANONICAL_MAJOR_REALMS[5];
-      else if (dc >= 73) matched = CANONICAL_MAJOR_REALMS[4];
-      else if (dc >= 49) matched = CANONICAL_MAJOR_REALMS[3];
-      else if (dc >= 25) matched = CANONICAL_MAJOR_REALMS[2];
-      else if (dc >= 1) matched = CANONICAL_MAJOR_REALMS[1];
+    unnamed = true;
+    if (dcParsed.isInfinite) {
+      matched = CANONICAL_MAJOR_REALMS[15];
+    } else if (dcParsed.finiteDc !== null) {
+      const dc = dcParsed.finiteDc;
+      if (dc >= 9999) {
+        matched = CANONICAL_MAJOR_REALMS[14];
+      } else {
+        const tiers = isV571 ? REALM_TIERS_V571 : REALM_TIERS_V56;
+        for (let i = tiers.length - 1; i >= 0; i -= 1) {
+          if (Number.isFinite(tiers[i].minDc) && dc >= tiers[i].minDc) {
+            matched = CANONICAL_MAJOR_REALMS[i];
+            break;
+          }
+        }
+      }
     }
   }
   const finalRealm = matched || CANONICAL_MAJOR_REALMS[0];
+  const isInfinite = dcParsed.isInfinite || isInfiniteDcRealm(s, isV571);
   let minorBonus = 0;
   if (/大圆满|圆满|巅峰|九层|十层|十二层|十三层/.test(s)) minorBonus = 6;
   else if (/后期|七层|八层/.test(s)) minorBonus = 4;
@@ -253,6 +270,8 @@ export function parseMajorRealmInfo(rawRealmStr) {
     world: finalRealm.world,
     minorBonus,
     raw: s,
+    isInfinite,
+    unnamed,
   };
 }
 
@@ -553,12 +572,29 @@ export function buildEnhancedEffectText(fortuneName, rawBaseEffect, targetLevel)
  */
 export function inspectFortuneStrengthenTarget(fortuneName, fortuneObj, ledger, mode = 'regular') {
   const name = String(fortuneName || '').trim();
+  const effect = String(safeVal(fortuneObj?.效果) || '').trim();
+  const isSeconded = isFortuneSecondedByZaohua(fortuneObj);
+
+  if (isCompanion(name)) {
+    return {
+      name,
+      eligible: false,
+      lockedReason: '灵根伴生底牌独立留存，不参与强化、进阶或献祭',
+      level: 0,
+      maxLevel: 0,
+      hasCanonicalTruePair: false,
+      trueCounterpartName: '',
+      isHeartSeal: false,
+      isTrue: false,
+      isSeconded,
+      nextPreviewLabel: '伴生底牌（独立留存）',
+    };
+  }
+
   const isTrue = isTrueFortuneName(name);
   const isHeartSeal = isHeartSealSpecialFortune(name);
-  const trueCounterpart = getCanonicalTrueCounterpart(name);
-  const effect = String(safeVal(fortuneObj?.效果) || '').trim();
+  const trueCounterpart = getCanonicalTrueCounterpart(name, effect);
   const level = readFortuneEnhanceLevel(name, effect, ledger);
-  const isSeconded = isFortuneSecondedByZaohua(fortuneObj);
 
   if (isTrue) {
     return {
@@ -930,7 +966,7 @@ export function syncFateLedgerWithState(rawLedger, params = {}) {
   let changed = false;
   const events = [];
   const hero = statData.主角 || {};
-  const realmInfo = parseMajorRealmInfo(hero.境界);
+  const realmInfo = parseMajorRealmInfo(hero.境界, { statData });
   const signals = detectHeartSealSignals(statData, sidecarData);
   const effectiveChatLen =
     Number.isFinite(Number(chatLength)) && Number(chatLength) > 0
@@ -1204,25 +1240,93 @@ export function resolveHeroGenderKind(statData) {
 function buildOwnedBaseNameSet(statData) {
   const ownedExact = new Set();
   const ownedBase = new Set();
-  const qMap = statData?.主角?.气运 && typeof statData.主角.气运 === 'object' ? statData.主角.气运 : {};
-  for (const k of Object.keys(qMap)) {
+  const ownedIds = new Set();
+  const qMap = safeVal(statData?.主角?.气运);
+  const entries = qMap && typeof qMap === 'object' && !Array.isArray(qMap) ? Object.entries(qMap) : [];
+  for (const [k, rawVal] of entries) {
     const clean = String(k || '').trim();
-    if (!clean || clean.startsWith('$')) continue;
+    if (!clean || clean.startsWith('$') || isCompanion(clean)) continue;
     ownedExact.add(clean);
-    ownedBase.add(stripTrueFortunePrefix(clean));
+    const val = safeVal(rawVal);
+    const effect = typeof val === 'string' ? val : String(safeVal(val?.效果 ?? val?.描述) || '').trim();
+    const cleanEffect = stripEnhanceMarkersFromEffect(effect);
+    const route = identifyFortune({
+      name: clean,
+      id: typeof val === 'object' ? val?.id || val?.fortuneId || val?.catalogId || val?.目录ID : '',
+      poolId: typeof val === 'object' ? val?.poolId || val?.来源池 || val?.来源池ID : '',
+      effect: cleanEffect || effect,
+    });
+    if (route) {
+      ownedIds.add(route.id);
+      if (route.pairedId) ownedIds.add(route.pairedId);
+      if (route.id !== 'dy555_heavy_female_738' && route.id !== 'dy555_normal_213' && route.id !== 'dy555_true_14') {
+        ownedBase.add(stripTrueFortunePrefix(route.name));
+      }
+      continue;
+    }
+    const legacy = legacyFortuneName(clean);
+    if (clean === '淫·吞噬进化') {
+      ownedIds.add('dy555_heavy_female_738');
+      continue;
+    }
+    if (clean === '伪·吞噬进化') {
+      ownedIds.add('dy555_normal_213');
+      ownedIds.add('dy555_true_14');
+      continue;
+    }
+    if (clean === '真·吞噬进化') {
+      ownedIds.add('dy555_true_14');
+      ownedIds.add('dy555_normal_213');
+      continue;
+    }
+    if (clean === '吞噬进化') {
+      if (/物理意义上|交合过的男性对象/.test(cleanEffect)) {
+        ownedIds.add('dy555_heavy_female_738');
+      } else if (/吞噬万物/.test(cleanEffect)) {
+        ownedIds.add('dy555_normal_213');
+        ownedIds.add('dy555_true_14');
+      } else {
+        ownedIds.add('dy555_normal_213');
+        ownedIds.add('dy555_heavy_female_738');
+      }
+      continue;
+    }
+    ownedExact.add(legacy);
+    ownedBase.add(stripTrueFortunePrefix(legacy));
   }
-  return { ownedExact, ownedBase };
+  return { ownedExact, ownedBase, ownedIds };
+}
+
+function resolveDrawOutputName(catalogEntry, statData, stContext = null) {
+  if (!catalogEntry) return '';
+  return uses571(statData, stContext) ? cardFortuneName(catalogEntry) : catalogEntry.name;
+}
+
+function cardEffect(entry, modern) {
+  if (!entry) return '';
+  return modern ? fortuneRoute(entry.id)?.cardText || entry.desc : entry.desc;
+}
+
+function strengthenBase(ledger, name, previous, statData) {
+  const saved = stripEnhanceMarkersFromEffect(safeVal(previous?.效果));
+  const route = identifyFortune({ name, effect: saved });
+  const base = ledger.fortuneBaseEffects[name];
+  if (uses571(statData) && route) {
+    if (base === route.desc || (!base && saved === route.desc)) return route.cardText;
+    return base || saved || route.cardText;
+  }
+  return base || saved || route?.desc || '';
 }
 
 /**
  * Builds the purified regular breakthrough draw pool:
- *  - 100% strictly authentic 749 catalog
+ *  - 100% strictly authentic 749 catalog (never includes 20 天·/玖· companions)
  *  - Excludes ALL Heart-Seal special pool fortunes AND their authentic `真·` pairs (e.g. `真·重瞳者`)
  *  - Excludes negative flaws (`NEGATIVE_FORTUNE_RE`)
  *  - Excludes ALL `真·` fortunes at source when `difficulty === '困难'`
  *  - Excludes heavy-ero pools unless `includeHeavyEro === true`
  *  - Strict entry-level gender compatibility (`genderScope` across ero_male / ero_female / ero_neutral / heavy_general / heavy_female)
- *  - Excludes already-owned fortunes (bidirectional `base <-> 真·` deduplication)
+ *  - Excludes already-owned fortunes (catalog ID + pool-aware `base <-> 真·` + v5.7.1 `伪·/淫·` alias deduplication)
  */
 export function getEligibleBreakthroughPool(statData, opts = {}) {
   const diffTier = normalizeDifficultyTier(
@@ -1230,13 +1334,14 @@ export function getEligibleBreakthroughPool(statData, opts = {}) {
   );
   const includeHeavyEro = Boolean(typeof opts === 'object' && opts ? opts.includeHeavyEro : false);
   const gender = resolveHeroGenderKind(statData);
-  const { ownedExact, ownedBase } = buildOwnedBaseNameSet(statData);
-  const seen = new Set();
+  const { ownedExact, ownedBase, ownedIds } = buildOwnedBaseNameSet(statData);
+  const isV571Save = uses571(statData, opts?.stContext);
+  const seenIds = new Set();
   const out = [];
 
   for (const item of CANONICAL_749_FORTUNES) {
-    if (seen.has(item.name)) continue;
-    seen.add(item.name);
+    if (seenIds.has(item.id)) continue;
+    seenIds.add(item.id);
 
     // 1) Bidirectional physical isolation of Heart-Seal special pool (incl. 真·重瞳者)
     if (HEART_SEAL_ISOLATED_ALL_NAMES.has(item.name)) continue;
@@ -1244,8 +1349,18 @@ export function getEligibleBreakthroughPool(statData, opts = {}) {
     // 2) Physical ban on innate `真·` fortunes in Hard mode
     if (diffTier === '困难' && item.isTrue) continue;
 
-    // 3) Exclude already owned (both exact and bidirectional base<->真·)
-    if (ownedExact.has(item.name) || ownedBase.has(stripTrueFortunePrefix(item.name))) continue;
+    // 3) Exclude already owned (exact ID, card alias, legacy name, and non-homonym base<->真·)
+    //    On legacy v5.6 saves (unprefixed keys), also prevent drawing a homonym that would overwrite an existing key!
+    const v571Name = cardFortuneName(item);
+    const outKey = isV571Save ? v571Name : item.name;
+    if (ownedIds.has(item.id) || ownedExact.has(v571Name) || ownedExact.has(outKey)) continue;
+    if (item.id === 'dy555_heavy_female_738') {
+      if (ownedIds.has('dy555_heavy_female_738')) continue;
+    } else if (item.id === 'dy555_normal_213' || item.id === 'dy555_true_14') {
+      if (ownedIds.has('dy555_normal_213') || ownedIds.has('dy555_true_14') || ownedExact.has('真·吞噬进化')) continue;
+    } else if (ownedExact.has(item.name) || ownedBase.has(stripTrueFortunePrefix(item.name))) {
+      continue;
+    }
 
     // 4) Heavy-ero toggle gate (default OFF)
     if (!includeHeavyEro && isHeavyEroFortune(item)) continue;
@@ -1267,13 +1382,14 @@ export function getEligibleBreakthroughPool(statData, opts = {}) {
  */
 export function getEligibleHeartSealDrawPool(statData) {
   const gender = resolveHeroGenderKind(statData);
-  const { ownedExact, ownedBase } = buildOwnedBaseNameSet(statData);
+  const { ownedExact, ownedBase, ownedIds } = buildOwnedBaseNameSet(statData);
   const out = [];
 
   for (const name of HEART_SEAL_SPECIAL_POOL_NAMES) {
     const entry = CANONICAL_749_BY_NAME.get(name);
     if (!entry) continue;
-    if (ownedExact.has(name) || ownedBase.has(name)) continue;
+    const v571Name = cardFortuneName(entry);
+    if (ownedIds.has(entry.id) || ownedExact.has(name) || ownedExact.has(v571Name) || ownedBase.has(name)) continue;
 
     if (!HEART_SEAL_UNIVERSAL_INSIGHT_NAMES.has(name)) {
       if (!isFortuneCompatibleWithHeroGender(entry, gender)) continue;
@@ -1600,21 +1716,27 @@ export function generateBreakthroughTripleOffer(rawLedger, statData, optsOrRng =
   const prevNames = new Set(isConsumingReroll ? ledger.pendingTripleOffer.map((c) => c.name) : []);
   const profile = getDifficultyProfile(ledger.difficulty);
   const picks = [];
-  const chosenNames = new Set();
-  const nonDupPool = prevNames.size > 0 ? pool.filter((x) => !prevNames.has(x.name)) : pool;
+  const chosenKeys = new Set();
+  const currentNames = uses571(statData, opts.stContext);
+  const outputKey = (item) => currentNames ? cardFortuneName(item) : item.name;
+  const nonDupPool = prevNames.size > 0
+    ? pool.filter((x) => !prevNames.has(x.name) && !prevNames.has(cardFortuneName(x)))
+    : pool;
   const working = nonDupPool.length >= Math.min(3, pool.length) ? [...nonDupPool] : [...pool];
   const targetCount = Math.min(3, working.length);
 
   for (let i = 0; i < targetCount; i += 1) {
-    const available = working.filter((x) => !chosenNames.has(x.name));
+    const available = working.filter((x) => !chosenKeys.has(outputKey(x)));
     const picked = pickWeightedFromPool(available, profile.trueRate, rng);
     if (!picked) break;
-    chosenNames.add(picked.name);
+    const outName = outputKey(picked);
+    chosenKeys.add(outName);
     picks.push({
-      name: picked.name,
+      id: picked.id,
+      name: outName,
       poolId: picked.poolId,
       poolLabel: picked.poolLabel,
-      desc: picked.desc,
+      desc: cardEffect(picked, currentNames),
       isTrue: picked.isTrue,
     });
   }
@@ -1677,8 +1799,14 @@ export function prepareBreakthroughDrawExecution(rawLedger, statData, opts = {})
   }
 
   let selected = null;
+  let chosenOffer = null;
   if (chosenName) {
-    selected = pool.find((item) => item.name === chosenName);
+    chosenOffer = pending?.find((c) => c?.name === chosenName) || null;
+    const matches = pool.filter(item =>
+      (!chosenOffer?.id || item.id === chosenOffer.id) &&
+      (!chosenOffer?.poolId || item.poolId === chosenOffer.poolId) &&
+      (item.name === chosenName || cardFortuneName(item) === chosenName));
+    selected = matches.length === 1 ? matches[0] : null;
     if (!selected) {
       return { ok: false, ledger, reason: '所选气运已拥有或不再符合当前突破条件' };
     }
@@ -1691,37 +1819,42 @@ export function prepareBreakthroughDrawExecution(rawLedger, statData, opts = {})
     return { ok: false, ledger, reason: '未能从常规突破池抽到有效气运' };
   }
 
+  const outputName = resolveDrawOutputName(selected, statData, opts.stContext || null);
+  if (Object.hasOwn(safeVal(statData?.主角?.气运) || {}, outputName)) {
+    return { ok: false, ledger, reason: '同名气运已存在，请核对来源池' };
+  }
+  const selectedWithOutput = { ...selected, name: outputName, desc: cardEffect(selected, uses571(statData, opts.stContext)) };
   const prevCore = snapshotLedgerCoreWithoutOps(ledger);
-  const mvuEntry = buildCanonicalMvuQiyunEntry(selected);
+  const mvuEntry = buildCanonicalMvuQiyunEntry(selectedWithOutput);
 
   ledger.availableBreakthroughDraws = Math.max(0, ledger.availableBreakthroughDraws - 1);
   ledger.pendingTripleOffer = null;
   if (!selected.isTrue) {
-    ledger.fortuneBaseEffects[selected.name] = selected.desc;
+    ledger.fortuneBaseEffects[outputName] = mvuEntry.效果;
   }
   ledger.historyLog.push({
     ts: Date.now(),
     type: 'breakthrough-draw',
-    text: `破境造化抽得${selected.isTrue ? '真·气运' : '气运'}「${selected.name}」（剩余 ${ledger.availableBreakthroughDraws} 次）`,
+    text: `破境造化抽得${selected.isTrue ? '真·气运' : '气运'}「${outputName}」（剩余 ${ledger.availableBreakthroughDraws} 次）`,
   });
   if (ledger.historyLog.length > 30) ledger.historyLog = ledger.historyLog.slice(-30);
   ledger.updatedAt = Date.now();
 
   recordFloorQiyunOperation(ledger, floorKey, prevCore, {
-    addedKeys: [selected.name],
-    mutatedAfterMap: { [selected.name]: mvuEntry },
+    addedKeys: [outputName],
+    mutatedAfterMap: { [outputName]: mvuEntry },
   });
 
   const statMutator = (draft) => {
     if (!draft.主角 || typeof draft.主角 !== 'object') draft.主角 = {};
     if (!draft.主角.气运 || typeof draft.主角.气运 !== 'object') draft.主角.气运 = {};
-    draft.主角.气运[selected.name] = clonePlainSafe(mvuEntry);
+    draft.主角.气运[outputName] = clonePlainSafe(mvuEntry);
   };
 
   return {
     ok: true,
     ledger,
-    drawnFortune: selected,
+    drawnFortune: selectedWithOutput,
     mvuEntry,
     statMutator,
   };
@@ -1747,6 +1880,9 @@ export function prepareRegularStrengthenExecution(rawLedger, statData, opts = {}
   const ledger = normalizeFateLedger(rawLedger, rawLedger?.chatId);
   const qMap = statData?.主角?.气运 && typeof statData.主角.气运 === 'object' ? statData.主角.气运 : {};
   const cleanTarget = String(targetName || '').trim();
+  if (isCompanion(cleanTarget)) {
+    return { ok: false, ledger, reason: '灵根伴生底牌独立留存，不参与强化、进阶或献祭' };
+  }
   if (!cleanTarget || !qMap[cleanTarget]) {
     return { ok: false, ledger, reason: '请先选择一项当前拥有的普通气运作为强化目标' };
   }
@@ -1756,11 +1892,13 @@ export function prepareRegularStrengthenExecution(rawLedger, statData, opts = {}
     return { ok: false, ledger, reason: targetInfo.lockedReason || '该气运当前无法在常规炉鼎强化' };
   }
 
+  const rawFodderList = Array.isArray(fodderNames) ? fodderNames.map((n) => String(n || '').trim()).filter(Boolean) : [];
+  if (rawFodderList.some((n) => isCompanion(n))) {
+    return { ok: false, ledger, reason: '灵根伴生底牌独立留存，禁止作为献祭耗材' };
+  }
   const cleanFodders = Array.from(
     new Set(
-      (Array.isArray(fodderNames) ? fodderNames : [])
-        .map((n) => String(n || '').trim())
-        .filter((n) => n && n !== cleanTarget && Boolean(qMap[n]))
+      rawFodderList.filter((n) => n && n !== cleanTarget && Boolean(qMap[n]))
     )
   );
   if (cleanFodders.length === 0) {
@@ -1799,12 +1937,12 @@ export function prepareRegularStrengthenExecution(rawLedger, statData, opts = {}
 
   if (succeeded) {
     const nextLv = targetInfo.level + 1;
-    const truePair = getCanonicalTrueCounterpart(cleanTarget);
+    const truePair = getCanonicalTrueCounterpart(cleanTarget, safeVal(beforeTargetObj?.效果));
     if (truePair && nextLv >= MAX_TRUE_EVOLVE_STEP) {
       evolvedToTrue = true;
       resultFortuneName = truePair.name;
       newLevel = MAX_TRUE_EVOLVE_STEP;
-      const evolvedEntry = buildCanonicalMvuQiyunEntry(truePair);
+      const evolvedEntry = buildCanonicalMvuQiyunEntry({ ...truePair, desc: cardEffect(truePair, uses571(statData)) });
       removedMap[cleanTarget] = beforeTargetObj;
       addedKeys.push(truePair.name);
       mutatedAfterMap[truePair.name] = evolvedEntry;
@@ -1812,10 +1950,7 @@ export function prepareRegularStrengthenExecution(rawLedger, statData, opts = {}
       delete ledger.fortuneBaseEffects[cleanTarget];
     } else {
       newLevel = Math.min(targetInfo.maxLevel, nextLv);
-      const baseEff =
-        ledger.fortuneBaseEffects[cleanTarget] ||
-        lookupCanonical749Fortune(cleanTarget)?.desc ||
-        stripEnhanceMarkersFromEffect(safeVal(beforeTargetObj?.效果));
+      const baseEff = strengthenBase(ledger, cleanTarget, beforeTargetObj, statData);
       ledger.fortuneBaseEffects[cleanTarget] = baseEff;
       ledger.fortuneEnhanceLevels[cleanTarget] = newLevel;
 
@@ -1960,6 +2095,9 @@ export function prepareHeartSealExecution(rawLedger, statData, opts = {}) {
     drawCandidate = specialPool[pickIdx];
   } else {
     const cleanTarget = String(targetName || '').trim();
+    if (isCompanion(cleanTarget)) {
+      return { ok: false, ledger, reason: '灵根伴生底牌独立留存，禁止通过道侣心印强化' };
+    }
     if (!cleanTarget || !qMap[cleanTarget]) {
       return { ok: false, ledger, reason: '请选择一项已拥有的道侣心印专属气运进行强化' };
     }
@@ -1983,21 +2121,22 @@ export function prepareHeartSealExecution(rawLedger, statData, opts = {}) {
 
   if (succeeded) {
     if (act === 'draw' && drawCandidate) {
-      resultFortuneName = drawCandidate.name;
-      const entry = buildCanonicalMvuQiyunEntry(drawCandidate);
-      addedKeys.push(drawCandidate.name);
-      mutatedAfterMap[drawCandidate.name] = entry;
-      ledger.fortuneBaseEffects[drawCandidate.name] = drawCandidate.desc;
+      const outName = resolveDrawOutputName(drawCandidate, statData, opts.stContext || null);
+      resultFortuneName = outName;
+      const entry = buildCanonicalMvuQiyunEntry({ ...drawCandidate, name: outName, desc: cardEffect(drawCandidate, uses571(statData)) });
+      addedKeys.push(outName);
+      mutatedAfterMap[outName] = entry;
+      ledger.fortuneBaseEffects[outName] = entry.效果;
     } else if (act === 'strengthen' && targetInfo) {
       const cleanTarget = targetInfo.name;
       const beforeTargetObj = clonePlainSafe(qMap[cleanTarget]);
       const nextLv = targetInfo.level + 1;
-      const truePair = getCanonicalTrueCounterpart(cleanTarget);
+      const truePair = getCanonicalTrueCounterpart(cleanTarget, safeVal(beforeTargetObj?.效果));
       if (truePair && nextLv >= MAX_TRUE_EVOLVE_STEP) {
         evolvedToTrue = true;
         resultFortuneName = truePair.name;
         newLevel = MAX_TRUE_EVOLVE_STEP;
-        const evolvedEntry = buildCanonicalMvuQiyunEntry(truePair);
+        const evolvedEntry = buildCanonicalMvuQiyunEntry({ ...truePair, desc: cardEffect(truePair, uses571(statData)) });
         removedMap[cleanTarget] = beforeTargetObj;
         addedKeys.push(truePair.name);
         mutatedAfterMap[truePair.name] = evolvedEntry;
@@ -2006,10 +2145,7 @@ export function prepareHeartSealExecution(rawLedger, statData, opts = {}) {
       } else {
         resultFortuneName = cleanTarget;
         newLevel = nextLv;
-        const baseEff =
-          ledger.fortuneBaseEffects[cleanTarget] ||
-          lookupCanonical749Fortune(cleanTarget)?.desc ||
-          stripEnhanceMarkersFromEffect(safeVal(beforeTargetObj?.效果));
+        const baseEff = strengthenBase(ledger, cleanTarget, beforeTargetObj, statData);
         ledger.fortuneBaseEffects[cleanTarget] = baseEff;
         ledger.fortuneEnhanceLevels[cleanTarget] = nextLv;
         mutatedBeforeMap[cleanTarget] = beforeTargetObj;
@@ -2102,7 +2238,7 @@ export function prunePersistedFateLedgers(ledgersMap) {
 export function buildFateSummaryView(rawLedger, statData, opts = {}) {
   const ledger = normalizeFateLedger(rawLedger, rawLedger?.chatId);
   const hero = statData?.主角 && typeof statData.主角 === 'object' ? statData.主角 : {};
-  const realmInfo = parseMajorRealmInfo(hero.境界);
+  const realmInfo = parseMajorRealmInfo(hero.境界, { statData });
   const nextRealmIdx = Math.min(CANONICAL_MAJOR_REALMS.length - 1, realmInfo.index + 1);
   const nextRealmName =
     realmInfo.index < CANONICAL_MAJOR_REALMS.length - 1
@@ -2114,7 +2250,7 @@ export function buildFateSummaryView(rawLedger, statData, opts = {}) {
       : 0;
 
   const qMap = hero.气运 && typeof hero.气运 === 'object' ? hero.气运 : {};
-  const ownedEntries = Object.entries(qMap).filter(([k]) => k && !k.startsWith('$'));
+  const ownedEntries = Object.entries(qMap).filter(([k]) => k && !k.startsWith('$') && !isCompanion(k));
   const regularTargets = ownedEntries.map(([name, obj]) =>
     inspectFortuneStrengthenTarget(name, obj, ledger, 'regular')
   );
@@ -2272,6 +2408,9 @@ export function classifyGrantItemCategory(rawInput) {
         ? rawInput
         : {};
   const explicitCat = String(item.category ?? item.类别 ?? 'auto').trim().toLowerCase();
+  if (explicitCat === '灵石' || explicitCat === 'stone' || explicitCat === 'stones') {
+    return '灵石';
+  }
   if (explicitCat === '储物袋' || explicitCat === 'bag' || explicitCat === 'storage') {
     return '储物袋';
   }
@@ -2337,8 +2476,12 @@ export function recordFloorInstantOperation(ledger, floorKey, delta = {}) {
       artifactAfterMap: {},
       manualAfterMap: {},
       bagDeltas: {},
+      stoneDeltas: {},
     };
     ledger.floorInstantOps[floorKey] = rec;
+  }
+  if (!rec.stoneDeltas || typeof rec.stoneDeltas !== 'object') {
+    rec.stoneDeltas = {};
   }
 
   for (const [k, origVal] of Object.entries(delta.qiyunRemovedMap || {})) {
@@ -2367,6 +2510,14 @@ export function recordFloorInstantOperation(ledger, floorKey, delta = {}) {
       delta: nextNetDelta,
       desc: String(bagPatch.desc || prevRec?.desc || '机缘所得灵物。'),
     };
+  }
+
+  for (const [sKey, rawStoneDelta] of Object.entries(delta.stoneDeltas || {})) {
+    const canonKey = stoneKey(sKey);
+    if (!canonKey) continue;
+    const addDelta = Math.trunc(Number(rawStoneDelta) || 0);
+    if (addDelta === 0) continue;
+    rec.stoneDeltas[canonKey] = (Math.trunc(Number(rec.stoneDeltas[canonKey]) || 0)) + addDelta;
   }
 
   const keys = Object.keys(ledger.floorInstantOps);
@@ -2495,8 +2646,21 @@ export function applyFloorInstantOpsToStatData(ledger, statData, floorKey, opts 
     }
   }
 
-  const applied = qiyunCount > 0 || bagCount > 0 || artifactCount > 0 || manualCount > 0;
-  return { applied, qiyunCount, bagCount, artifactCount, manualCount };
+  // 5) Replay v5.7.1 主角.灵石 wallet via idempotent net `delta` (never touches 储物袋, preserves VWD tuples, blocks negatives)
+  let stoneCount = 0;
+  if (Object.keys(rec.stoneDeltas || {}).length > 0 && hasWallet(hero)) {
+    for (const [sKey, rawDelta] of Object.entries(rec.stoneDeltas || {})) {
+      const netDelta = Math.trunc(Number(rawDelta) || 0);
+      if (netDelta === 0) continue;
+      if (fromBaseline) {
+        const res = applyDualStoneDelta(statData, sKey, netDelta);
+        if (res.ok) stoneCount += 1;
+      }
+    }
+  }
+
+  const applied = qiyunCount > 0 || bagCount > 0 || stoneCount > 0 || artifactCount > 0 || manualCount > 0;
+  return { applied, qiyunCount, bagCount, stoneCount, artifactCount, manualCount };
 }
 
 /**
@@ -2545,7 +2709,10 @@ export function prepareGrantRewardsExecution(rawLedger, statData, batchSpec = {}
     artifactAfterMap: {},
     manualAfterMap: {},
     bagDeltas: {},
+    stoneDeltas: {},
   };
+  const walletMode = hasWallet(hero);
+  const liveWalletStat = walletMode ? { 主角: clonePlainSafe(hero) } : null;
 
   // 1. Process Fortunes
   for (const rawF of rawFortunes) {
@@ -2555,21 +2722,34 @@ export function prepareGrantRewardsExecution(rawLedger, statData, batchSpec = {}
         : rawF && typeof rawF === 'object'
           ? rawF
           : null;
-    const name = String(fObj?.name ?? fObj?.名称 ?? '').trim();
+    const inputName = String(fObj?.name ?? fObj?.名称 ?? '').trim();
+    const catalogHit = identifyFortune({
+      name: inputName, id: fObj?.id ?? fObj?.catalogId, poolId: fObj?.poolId ?? fObj?.来源池,
+      effect: fObj?.效果 ?? fObj?.desc ?? fObj?.effect,
+    });
+    if (!catalogHit && namedRoutes(inputName).length) {
+      skipped.push({ kind: 'fortune', name: inputName, reason: '气运来源不明或与目录冲突' });
+      continue;
+    }
+    const name = catalogHit ? resolveDrawOutputName(catalogHit, statData, opts.stContext) : inputName;
     if (!name || name.startsWith('$')) {
       skipped.push({ kind: 'fortune', name: name || '(空)', reason: '气运名称无效' });
       continue;
     }
+    if (isCompanion(name)) {
+      skipped.push({ kind: 'fortune', name, reason: '灵根伴生底牌由原卡独立留存，插件不写入或覆盖' });
+      continue;
+    }
 
     const overwrite = fObj?.overwrite !== undefined ? Boolean(fObj.overwrite) : defaultOverwrite;
-    const catalogHit = lookupCanonical749Fortune(name);
+    const defaultEffect = cardEffect(catalogHit, uses571(statData, opts.stContext));
     const canonicalDefaults = buildCanonicalMvuQiyunEntry({
       name,
-      desc: fObj?.desc ?? fObj?.效果 ?? fObj?.effect ?? catalogHit?.desc ?? '',
+      desc: fObj?.desc ?? fObj?.效果 ?? fObj?.effect ?? defaultEffect,
     });
 
     const explicitEffect = String(
-      fObj?.效果 ?? fObj?.desc ?? fObj?.effect ?? catalogHit?.desc ?? ''
+      fObj?.效果 ?? fObj?.desc ?? fObj?.effect ?? defaultEffect
     ).trim();
     const explicitType = String(fObj?.类型 ?? fObj?.type ?? canonicalDefaults.类型).trim();
     const explicitStatus = String(
@@ -2589,12 +2769,13 @@ export function prepareGrantRewardsExecution(rawLedger, statData, batchSpec = {}
     if (!overwrite) {
       // 1a) Skip base mortal fortune if protagonist already owns its `真·` counterpart
       if (!isTrueFortuneName(name)) {
-        const trueName = getCanonicalTrueCounterpart(name)?.name || `真·${name}`;
-        if (liveQiyun[trueName] || liveQiyun[`真・${name}`]) {
+        const truePair = getCanonicalTrueCounterpart(name, nextEntry.效果);
+        const trueName = truePair?.name || '';
+        if (trueName && (liveQiyun[trueName] || liveQiyun[trueName.replace(/^真·/, '真・')])) {
           skipped.push({
             kind: 'fortune',
             name,
-            reason: `已拥有上位「${liveQiyun[trueName] ? trueName : `真・${name}`}」，防降级自动跳过`,
+            reason: `已拥有上位「${liveQiyun[trueName] ? trueName : trueName.replace(/^真·/, '真・')}」，防降级自动跳过`,
           });
           continue;
         }
@@ -2628,12 +2809,18 @@ export function prepareGrantRewardsExecution(rawLedger, statData, batchSpec = {}
     let upgradedFromBase = '';
     if (isTrueFortuneName(name) && opts?.keepMortalOnTrue !== true) {
       const baseName = stripTrueFortunePrefix(name);
-      if (baseName && baseName !== name && liveQiyun[baseName]) {
-        instantDelta.qiyunRemovedMap[baseName] = clonePlainSafe(liveQiyun[baseName]);
-        delete liveQiyun[baseName];
-        delete ledger.fortuneEnhanceLevels[baseName];
-        delete ledger.fortuneBaseEffects[baseName];
-        upgradedFromBase = baseName;
+      const candidates = baseName === '吞噬进化'
+        ? ['伪·吞噬进化', '吞噬进化']
+        : [baseName, `伪·${baseName}`, `淫·${baseName}`];
+      for (const cand of candidates) {
+        if (!cand || cand === name || !liveQiyun[cand]) continue;
+        if (cand === '吞噬进化' && !getCanonicalTrueCounterpart(cand, safeVal(liveQiyun[cand]?.效果))) continue;
+        instantDelta.qiyunRemovedMap[cand] = clonePlainSafe(liveQiyun[cand]);
+        delete liveQiyun[cand];
+        delete ledger.fortuneEnhanceLevels[cand];
+        delete ledger.fortuneBaseEffects[cand];
+        upgradedFromBase = cand;
+        break;
       }
     }
 
@@ -2668,38 +2855,69 @@ export function prepareGrantRewardsExecution(rawLedger, statData, batchSpec = {}
 
     const overwrite = itObj?.overwrite !== undefined ? Boolean(itObj.overwrite) : defaultOverwrite;
     const category = classifyGrantItemCategory(itObj);
+    const canonStone = stoneKey(name);
 
-    if (category === '储物袋') {
+    if (canonStone && (category === '灵石' || category === '储物袋') && walletMode) {
+      const rawDelta = itObj?.数量 ?? itObj?.count ?? itObj?.qty ?? 1;
+      const deltaCount = Math.trunc(Number(rawDelta));
+      if (!Number.isSafeInteger(deltaCount) || deltaCount === 0) {
+        skipped.push({ kind: 'item', name: canonStone, reason: '灵石数量增量无效或为 0' });
+        continue;
+      }
+      const applied = applyDualStoneDelta(liveWalletStat, canonStone, deltaCount);
+      if (!applied.ok) {
+        skipped.push({ kind: 'item', name: canonStone, reason: applied.reason || '灵石余额不足或账户异常' });
+        continue;
+      }
+      instantDelta.stoneDeltas[canonStone] = (instantDelta.stoneDeltas[canonStone] || 0) + deltaCount;
+      grantedItems.push({
+        name: canonStone,
+        category: '灵石',
+        countDelta: deltaCount,
+        totalCount: applied.after,
+        entry: applied.after,
+      });
+      continue;
+    }
+
+    if (category === '储物袋' || category === '灵石') {
       const rawDelta = itObj?.数量 ?? itObj?.count ?? itObj?.qty ?? 1;
       const deltaCount = Math.round(Number(rawDelta));
       if (!Number.isFinite(deltaCount) || deltaCount === 0) {
         skipped.push({ kind: 'item', name, reason: '储物袋物品数量增量为 0' });
         continue;
       }
-      const prevItem = liveBag[name];
+      const targetBagKey = canonStone && canonStone === '仙灵石' && !(name in liveBag) && ('仙石' in liveBag)
+        ? '仙石'
+        : name;
+      const prevItem = liveBag[targetBagKey];
       const prevQty = Number(safeVal(prevItem?.数量) || 0);
       const nextQty = prevQty + deltaCount;
+      if (canonStone && nextQty < 0) {
+        skipped.push({ kind: 'item', name: targetBagKey, reason: `${targetBagKey}余额不足` });
+        continue;
+      }
       const desc =
         String(itObj?.描述 ?? itObj?.desc ?? safeVal(prevItem?.描述) ?? '').trim() ||
         '机缘所得灵物。';
 
       if (nextQty <= 0) {
-        delete liveBag[name];
+        delete liveBag[targetBagKey];
       } else {
-        liveBag[name] = { 描述: desc, 数量: nextQty };
+        liveBag[targetBagKey] = { 描述: desc, 数量: nextQty };
       }
 
-      const prevRecorded = instantDelta.bagDeltas[name];
-      instantDelta.bagDeltas[name] = {
+      const prevRecorded = instantDelta.bagDeltas[targetBagKey];
+      instantDelta.bagDeltas[targetBagKey] = {
         delta: (Number(prevRecorded?.delta) || 0) + deltaCount,
         desc,
       };
       grantedItems.push({
-        name,
+        name: targetBagKey,
         category: '储物袋',
         countDelta: deltaCount,
         totalCount: Math.max(0, nextQty),
-        entry: nextQty > 0 ? clonePlainSafe(liveBag[name]) : null,
+        entry: nextQty > 0 ? clonePlainSafe(liveBag[targetBagKey]) : null,
       });
       continue;
     }
@@ -2919,6 +3137,15 @@ export function prepareGrantRewardsExecution(rawLedger, statData, batchSpec = {}
       }
       for (const [qKey, qVal] of Object.entries(instantDelta.qiyunAfterMap)) {
         draft.主角.气运[qKey] = clonePlainSafe(qVal);
+      }
+    }
+
+    if (Object.keys(instantDelta.stoneDeltas).length > 0) {
+      for (const [sKey, sDelta] of Object.entries(instantDelta.stoneDeltas)) {
+        const res = applyDualStoneDelta(draft, sKey, sDelta);
+        if (!res.ok) {
+          throw new Error(res.reason || '灵石账户写入失败');
+        }
       }
     }
 

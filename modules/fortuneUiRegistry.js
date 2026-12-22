@@ -13,7 +13,8 @@
 
 import { ROWS } from './fortuneRouteData.js';
 import { safeVal } from '../core/vwd.js';
-import { CANONICAL_749_FORTUNES, lookupCanonical749Fortune } from './canonicalFortuneCatalog.js';
+import { isCompanion } from '../core/cardRules.js';
+import { CANONICAL_749_FORTUNES, legacyFortuneName, lookupCanonical749Fortune } from './canonicalFortuneCatalog.js';
 
 export const USER_SYSTEM_TEMPLATE_META = {
   u1_point_idle: {
@@ -536,14 +537,17 @@ export function isStarOrbitFortune(fortuneName) {
  */
 export function lookupFortuneUiEntry(fortuneName) {
   const raw = String(fortuneName || '').trim();
-  if (!raw) return null;
+  if (!raw || isCompanion(raw)) return null;
   const cleaned = stripFortuneEnhanceAffix(raw).replace(/^真・/, '真·');
-  const baseName = cleaned.replace(/^真·/, '');
+  const legacy = legacyFortuneName(cleaned);
+  const baseName = legacy.replace(/^真·/, '');
   return (
     FORTUNE_UI_REGISTRY[raw] ||
     EXTENDED_CHAR_VISION_REGISTRY[raw] ||
     FORTUNE_UI_REGISTRY[cleaned] ||
     EXTENDED_CHAR_VISION_REGISTRY[cleaned] ||
+    FORTUNE_UI_REGISTRY[legacy] ||
+    EXTENDED_CHAR_VISION_REGISTRY[legacy] ||
     FORTUNE_UI_REGISTRY[baseName] ||
     EXTENDED_CHAR_VISION_REGISTRY[baseName] ||
     null
@@ -797,6 +801,7 @@ export function isTrueTierFortune(fortuneName, fortuneType = '', fortuneEffect =
  */
 export function resolveFortuneVisionDomains(fortuneName, fortuneDesc = '') {
   const raw = String(fortuneName || '').trim();
+  if (!raw || isCompanion(raw)) return [];
   const cleaned = stripFortuneEnhanceAffix(raw).replace(/^真・/, '真·');
   if (!cleaned || cleaned === '好感度显示') return [];
 
@@ -807,6 +812,9 @@ export function resolveFortuneVisionDomains(fortuneName, fortuneDesc = '') {
 
   // Authoritative 749 catalog gate: official non-char_hud fortunes MUST NOT fall through to fuzzy desc regex
   if (lookupCanonical749Fortune(cleaned) || lookupCanonical749Fortune(cleaned.replace(/^真·/, ''))) {
+    return [];
+  }
+  if (/^[伪淫][·・]/.test(cleaned)) {
     return [];
   }
 
@@ -829,12 +837,14 @@ export function resolveFortuneVisionDomains(fortuneName, fortuneDesc = '') {
  */
 export function resolveUserSystemSpec(fortuneName, fortuneDesc = '') {
   const name = String(fortuneName || '').trim();
-  if (!name) return null;
+  if (!name || isCompanion(name)) return null;
   const cleaned = stripFortuneEnhanceAffix(name).replace(/^真・/, '真·');
-  const reg = FORTUNE_UI_REGISTRY[name] || FORTUNE_UI_REGISTRY[cleaned];
+  const legacy = legacyFortuneName(cleaned);
+  const reg = FORTUNE_UI_REGISTRY[name] || FORTUNE_UI_REGISTRY[cleaned] || FORTUNE_UI_REGISTRY[legacy];
   if (reg) {
     return reg.side === 'user_system' ? { name, ...reg } : null;
   }
+  if (/^[伪淫][·・]/.test(cleaned)) return null;
   // Support custom system fortunes explicitly containing 系统 / 面板 / 模拟器 / 聊天群 / 签到
   if (/(?:系统|模拟器|聊天群|当铺|拍卖会|打卡机)/.test(cleaned)) {
     return {

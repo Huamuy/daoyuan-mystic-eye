@@ -28,7 +28,7 @@ export function liveWidgetAccess(widget, stat, opts, registered, preview = false
 
   const view = readFortuneView(source, options);
   const active = view.records.filter(e => !e.suppressed && !e.ambiguous);
-  const names = new Set(active.map(e => e.name));
+  const names = new Set(active.flatMap(e => [e.name, e.route?.name || e.name]));
   const keys = widget.matchFortunes || [];
   const matched = name => names.has(name);
   if (preview) {
@@ -58,7 +58,7 @@ export function liveWidgetAccess(widget, stat, opts, registered, preview = false
     const visible = active.filter(e => group ? allIds.has(e.route?.id) : e.route?.lane === 'public');
     view.stat.主角.气运 = Object.fromEntries(visible.map(e => [e.name, displayItem(e)]));
     names.clear();
-    for (const e of visible) names.add(e.name);
+    for (const e of visible) { names.add(e.name); if (e.route) names.add(e.route.name); }
   }
   if (group?.group === 'L2-04' && context.side === 'user' && context.hero === 'male') {
     for (const t of eligibleTargets(source)) {

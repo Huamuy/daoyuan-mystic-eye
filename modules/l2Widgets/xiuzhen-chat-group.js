@@ -124,6 +124,61 @@ const getStatSectionObject = (stat, sectionKey, createIfMissing = false) => {
   return sec;
 };
 
+const STONE_TIERS = ['下品灵石', '中品灵石', '上品灵石', '极品灵石', '仙灵石'];
+
+const normalizeStoneKey = (key) => {
+  const clean = String(key ?? '').trim();
+  if (clean === '仙石') return '仙灵石';
+  return STONE_TIERS.includes(clean) ? clean : '';
+};
+
+const hasHeroWallet = (stat) => {
+  const hero = getStatHeroObject(stat, false);
+  return Boolean(hero && Object.hasOwn(hero, '灵石'));
+};
+
+const getHeroWalletObject = (stat) => {
+  if (!hasHeroWallet(stat)) return null;
+  const hero = getStatHeroObject(stat, false);
+  const wallet = unwrapMvuVal(hero?.灵石);
+  return wallet && typeof wallet === 'object' && !Array.isArray(wallet) ? wallet : null;
+};
+
+const isWalletStoneKey = (stat, key) => Boolean(normalizeStoneKey(key) && hasHeroWallet(stat));
+
+const readWalletStoneQty = (stat, key) => {
+  const canon = normalizeStoneKey(key);
+  if (!canon) return null;
+  const wallet = getHeroWalletObject(stat);
+  if (!wallet) return null;
+  const raw = wallet[canon];
+  if (raw === undefined) return 0;
+  const val = unwrapMvuVal(raw);
+  return typeof val === 'number' && Number.isSafeInteger(val) && val >= 0 ? val : null;
+};
+
+const writeWalletStoneQty = (stat, key, nextQty) => {
+  const canon = normalizeStoneKey(key);
+  if (!canon || readWalletStoneQty(stat, canon) === null || !Number.isSafeInteger(nextQty) || nextQty < 0) {
+    throw new Error('灵石账户异常或余额不足，已暂停写入');
+  }
+  const wallet = getHeroWalletObject(stat);
+  setMvuPreservingTuple(wallet, canon, nextQty);
+  return nextQty;
+};
+
+const resolveLegacyBagStoneKey = (bag, key) => {
+  const clean = String(key ?? '').trim();
+  const canon = normalizeStoneKey(clean);
+  if (!canon || canon !== '仙灵石') return clean;
+  if (bag && typeof bag === 'object' && !Array.isArray(bag)) {
+    if (Object.hasOwn(bag, clean)) return clean;
+    if (Object.hasOwn(bag, '仙灵石')) return '仙灵石';
+    if (Object.hasOwn(bag, '仙石')) return '仙石';
+  }
+  return clean === '仙石' ? '仙石' : '仙灵石';
+};
+
 const getStatBagObject = (stat, createIfMissing = false) =>
   getStatSectionObject(stat, '储物袋', createIfMissing);
 
@@ -135,11 +190,51 @@ const readBagItemQty = (stat, key) => {
   return Number.isFinite(qty) && qty > 0 ? Math.floor(qty) : 0;
 };
 
+const readAssetQty = (stat, key) => {
+  if (!stat || !key) return 0;
+  if (isWalletStoneKey(stat, key)) {
+    const bal = readWalletStoneQty(stat, key);
+    return bal === null ? 0 : bal;
+  }
+  if (normalizeStoneKey(key) === '仙灵石') {
+    return readBagItemQty(stat, resolveLegacyBagStoneKey(getStatBagObject(stat, false), key));
+  }
+  return readBagItemQty(stat, key);
+};
+
+const isAssetWalletCorrupt = (stat, key) => isWalletStoneKey(stat, key) && readWalletStoneQty(stat, key) === null;
+
 const readBagItemDesc = (stat, key) => {
   const bag = getStatBagObject(stat, false);
   if (!bag || !key) return '';
-  const item = unwrapMvuVal(bag[key]);
+  const targetKey = resolveLegacyBagStoneKey(bag, key);
+  const item = unwrapMvuVal(bag[targetKey]);
   return String(unwrapMvuVal(item?.描述) || '');
+};
+
+const writeAssetQty = (stat, key, nextQty, fallbackDesc = '') => {
+  if (!stat || !key) return 0;
+  const cleanQty = Math.trunc(Number(nextQty));
+  if (!Number.isSafeInteger(cleanQty) || cleanQty < 0) {
+    throw new Error(`资产「${key}」余额不足，禁止写入负值`);
+  }
+  if (isWalletStoneKey(stat, key)) {
+    return writeWalletStoneQty(stat, key, cleanQty);
+  }
+  const bag = getStatBagObject(stat, cleanQty > 0);
+  const targetKey = resolveLegacyBagStoneKey(bag, key);
+  return writeBagItemQty(stat, targetKey, cleanQty, fallbackDesc);
+};
+
+const syncMvuDisplayHeroWallet = (mvuBucket) => {
+  if (!mvuBucket || typeof mvuBucket !== 'object') return;
+  const statHero = unwrapMvuVal(mvuBucket?.stat_data?.主角);
+  const displayHero = unwrapMvuVal(mvuBucket?.display_data?.主角);
+  if (!statHero || !displayHero || typeof statHero !== 'object' || typeof displayHero !== 'object') return;
+  if (statHero.灵石 !== undefined) {
+    const statWallet = unwrapMvuVal(statHero.灵石);
+    setMvuPreservingTuple(displayHero, '灵石', clonePlainData(statWallet));
+  }
 };
 
 const writeBagItemQty = (stat, key, nextQty, fallbackDesc = '') => {
@@ -358,8 +453,26 @@ const readLiveStatDataCompat = (bridge) => {
   return (typeof bridge?.getStatData === 'function' ? bridge.getStatData() : null) || {};
 };
 
-const applyTargetSectionDiff = (targetStat, nextStat, bagKeys, artifactKeys, artKeys) => {
+const applyTargetSectionDiff = (targetStat, nextStat, bagKeys, artifactKeys, artKeys, stoneKeys = new Set()) => {
   if (!targetStat || typeof targetStat !== 'object') return;
+  // Older floor ledgers track every item under netBagDeltas, including wallet currencies.
+  if (hasHeroWallet(nextStat) && bagKeys.size) {
+    const inventory = new Set();
+    for (const key of bagKeys) {
+      if (normalizeStoneKey(key)) stoneKeys.add(normalizeStoneKey(key));
+      else inventory.add(key);
+    }
+    bagKeys = inventory;
+  }
+  if (stoneKeys.size > 0 && hasHeroWallet(targetStat)) {
+    for (const k of stoneKeys) {
+      const nextBal = readWalletStoneQty(nextStat, k);
+      if (nextBal === null) {
+        throw new Error('灵石账户异常，暂停同步');
+      }
+      writeWalletStoneQty(targetStat, k, nextBal);
+    }
+  }
   if (bagKeys.size > 0) {
     const targetBag = getStatBagObject(targetStat, true);
     const nextBag = getStatBagObject(nextStat, false) || {};
@@ -434,7 +547,18 @@ const mutateStatDataCompat = async (bridge, mutatorFn, opts = {}) => {
   mutatorFn(nextStat);
   sanitizeStatDataForZod(nextStat);
 
-  // Collect changed keys across 储物袋 / 器物 / 功法 so both channels perform idempotent target assignment (ZERO double-deduction)
+  // Collect changed keys across 灵石 / 储物袋 / 器物 / 功法 so both channels perform idempotent target assignment (ZERO double-deduction)
+  const stoneKeys = new Set();
+  if (hasHeroWallet(baseStatBefore) || hasHeroWallet(nextStat)) {
+    for (const k of STONE_TIERS) {
+      const prevBal = readWalletStoneQty(baseStatBefore, k);
+      const nextBal = readWalletStoneQty(nextStat, k);
+      if (prevBal !== nextBal) {
+        stoneKeys.add(k);
+      }
+    }
+  }
+
   const bagKeys = new Set();
   const beforeBag = getStatBagObject(baseStatBefore, false) || {};
   const afterBag = getStatBagObject(nextStat, false) || {};
@@ -472,7 +596,7 @@ const mutateStatDataCompat = async (bridge, mutatorFn, opts = {}) => {
   // Channel 1: Sync host in-memory snapshot via bridge.mutateStatData using idempotent target values
   if (typeof bridge?.mutateStatData === 'function') {
     const hostRes = await bridge.mutateStatData((draft) => {
-      applyTargetSectionDiff(draft, nextStat, bagKeys, artifactKeys, artKeys);
+      applyTargetSectionDiff(draft, nextStat, bagKeys, artifactKeys, artKeys, stoneKeys);
     });
     if (hostRes && typeof hostRes === 'object' && hostRes.ok === false) {
       return { ok: false, blocked: Boolean(hostRes.blocked) };
@@ -489,8 +613,9 @@ const mutateStatDataCompat = async (bridge, mutatorFn, opts = {}) => {
       if (!freshFloorMvu.stat_data || typeof freshFloorMvu.stat_data !== 'object') {
         freshFloorMvu.stat_data = clonePlainData(nextStat);
       } else {
-        applyTargetSectionDiff(freshFloorMvu.stat_data, nextStat, bagKeys, artifactKeys, artKeys);
+        applyTargetSectionDiff(freshFloorMvu.stat_data, nextStat, bagKeys, artifactKeys, artKeys, stoneKeys);
       }
+      syncMvuDisplayHeroWallet(freshFloorMvu);
       if (freshFloorMvu.schema === undefined) {
         freshFloorMvu.schema = '没有用别管这个';
       }
@@ -501,8 +626,9 @@ const mutateStatDataCompat = async (bridge, mutatorFn, opts = {}) => {
         if (!chatMvu.stat_data || typeof chatMvu.stat_data !== 'object') {
           chatMvu.stat_data = clonePlainData(freshFloorMvu.stat_data);
         } else {
-          applyTargetSectionDiff(chatMvu.stat_data, nextStat, bagKeys, artifactKeys, artKeys);
+          applyTargetSectionDiff(chatMvu.stat_data, nextStat, bagKeys, artifactKeys, artKeys, stoneKeys);
         }
+        syncMvuDisplayHeroWallet(chatMvu);
         if (chatMvu.schema === undefined) {
           chatMvu.schema = freshFloorMvu.schema;
         }
@@ -546,7 +672,7 @@ const statMatchesLedger = (statData, ledger) => {
   for (const [k, delta] of Object.entries(bagDeltas)) {
     if (!Number(delta)) continue;
     checkedCount += 1;
-    const cur = readBagItemQty(statData, k);
+    const cur = readAssetQty(statData, k);
     const exp = Number(expectedBag[k] ?? 0);
     if (cur !== exp) return false;
   }
@@ -572,10 +698,13 @@ const applyLedgerToStatDataInPlace = (statData, ledger) => {
   for (const [k, deltaRaw] of Object.entries(ledger.netBagDeltas || {})) {
     const delta = Math.trunc(Number(deltaRaw || 0));
     if (!delta) continue;
-    const cur = readBagItemQty(statData, k);
-    const merged = Math.max(0, cur + delta);
+    if (isAssetWalletCorrupt(statData, k)) continue;
+    const cur = readAssetQty(statData, k);
+    if (isWalletStoneKey(statData, k) && cur === nextExpectedBag[k]) continue;
+    const merged = cur + delta;
+    if (merged < 0) continue;
     const desc = readBagItemDesc(statData, k) || `${k}（诸天聊天群本层资产）`;
-    writeBagItemQty(statData, k, merged, desc);
+    writeAssetQty(statData, k, merged, desc);
     nextExpectedBag[k] = merged;
     changed = true;
   }
@@ -1644,7 +1773,17 @@ export default {
   mount(rootEl, initialBridge, initialCtx) {
     let bridge = initialBridge;
     let liveCtx = initialCtx && typeof initialCtx === 'object' ? initialCtx : {};
-    const STONE_KEYS = ['下品灵石', '中品灵石', '上品灵石', '极品灵石', '仙石'];
+    const STONE_KEYS = ['下品灵石', '中品灵石', '上品灵石', '极品灵石', '仙灵石'];
+    const inFlightOps = new Set();
+    const withOpLock = async (lockKey, fn) => {
+      if (inFlightOps.has(lockKey)) return false;
+      inFlightOps.add(lockKey);
+      try {
+        return await fn();
+      } finally {
+        inFlightOps.delete(lockKey);
+      }
+    };
 
     const CORE_MEMBERS = [
       {
@@ -1950,7 +2089,7 @@ export default {
 
     const unwrapVal = unwrapMvuVal;
 
-    const getBagQty = (stat, key) => readBagItemQty(stat, key);
+    const getBagQty = (stat, key) => readAssetQty(stat, key);
 
     const getHostOutputMode = () => {
       try {
@@ -2240,10 +2379,10 @@ export default {
           const delta = Math.trunc(Number(rawDelta || 0));
           if (!delta) continue;
           if (!(k in nextLedger.baseBag)) {
-            nextLedger.baseBag[k] = readBagItemQty(baseStatBefore, k);
+            nextLedger.baseBag[k] = readAssetQty(baseStatBefore, k);
           }
           nextLedger.netBagDeltas[k] = (Number(nextLedger.netBagDeltas[k]) || 0) + delta;
-          nextLedger.expectedBag[k] = readBagItemQty(afterStat, k);
+          nextLedger.expectedBag[k] = readAssetQty(afterStat, k);
         }
         for (const [name, obj] of Object.entries(grantedArtifacts || {})) {
           if (name && obj) nextLedger.grantedArtifacts[name] = clonePlainData(obj);
@@ -2570,7 +2709,7 @@ export default {
     };
 
     // Action: Open Red Packet
-    const handleOpenRedPacket = async (msgId) => {
+    const handleOpenRedPacket = async (msgId) => withOpLock(`open-pkt:${msgId}`, async () => {
       try {
         const st = ensureState();
         const msgs = Array.isArray(st.messages) ? [...st.messages] : [];
@@ -2591,18 +2730,22 @@ export default {
         const rewardQty = Math.max(1, Math.floor(Number(pkt.rewardQty || 60)));
         const bonusItem = String(pkt.bonusItem || '');
         const bonusQty = Math.max(0, Math.floor(Number(pkt.bonusQty || 0)));
+        if (isAssetWalletCorrupt(stat, rewardItem) || (bonusItem && isAssetWalletCorrupt(stat, bonusItem))) {
+          bridge.notify('warning', '主角灵石账户异常，暂停入账');
+          return;
+        }
 
         const res = await mutateStatDataCompat(bridge, (draft) => {
-          const curMain = readBagItemQty(draft, rewardItem);
-          writeBagItemQty(
+          const curMain = readAssetQty(draft, rewardItem);
+          writeAssetQty(
             draft,
             rewardItem,
             curMain + rewardQty,
             readBagItemDesc(draft, rewardItem) || `来自诸天聊天群「${pkt.packetTitle}」的灵石/灵物`
           );
           if (bonusItem && bonusQty > 0) {
-            const curBonus = readBagItemQty(draft, bonusItem);
-            writeBagItemQty(
+            const curBonus = readAssetQty(draft, bonusItem);
+            writeAssetQty(
               draft,
               bonusItem,
               curBonus + bonusQty,
@@ -2661,10 +2804,10 @@ export default {
       } catch (err) {
         bridge.notify('error', `拆开红包失败：${err?.message || '未知异常'}`);
       }
-    };
+    });
 
     // Action: Send Red Packet (deduct real stones or bag item)
-    const handleCreateRedPacket = async ({ title, mode, targetName, itemKey, qty }) => {
+    const handleCreateRedPacket = async ({ title, mode, targetName, itemKey, qty }) => withOpLock('send-pkt', async () => {
       if (isMvuExtraAnalysisRunning(localMvuUpdateLock)) {
         bridge.notify('warning', 'MVU 正在进行变量解析，请待解析完成后再操作');
         return false;
@@ -2676,9 +2819,13 @@ export default {
       }
       try {
         const stat = readLiveStatDataCompat(bridge);
+        if (isAssetWalletCorrupt(stat, itemKey)) {
+          bridge.notify('warning', '主角灵石账户异常，暂停发包');
+          return false;
+        }
         const available = getBagQty(stat, itemKey);
         if (available < cleanQty) {
-          bridge.notify('warning', `储物袋中「${itemKey}」仅有 ${available}，不足 ${cleanQty}`);
+          bridge.notify('warning', `${isWalletStoneKey(stat, itemKey) ? '灵石账户' : '储物袋'}中「${itemKey}」仅有 ${available}，不足 ${cleanQty}`);
           return false;
         }
         const heroName = String(unwrapVal(stat?.主角?.姓名) || '我');
@@ -2687,8 +2834,9 @@ export default {
         const shortTime = worldTime.split('·').pop()?.trim() || '方才';
 
         const res = await mutateStatDataCompat(bridge, (draft) => {
-          const cur = readBagItemQty(draft, itemKey);
-          writeBagItemQty(draft, itemKey, cur - cleanQty, readBagItemDesc(draft, itemKey));
+          const cur = readAssetQty(draft, itemKey);
+          if (cur < cleanQty) throw new Error(`${itemKey}余额不足`);
+          writeAssetQty(draft, itemKey, cur - cleanQty, readBagItemDesc(draft, itemKey));
         });
         if (!res?.ok) return false;
 
@@ -2744,7 +2892,7 @@ export default {
         bridge.notify('error', `发红包失败：${err?.message || '未知异常'}`);
         return false;
       }
-    };
+    });
 
     // Action: Showcase treasure from protagonist's real 器物 / 功法 / 储物袋
     const handleShowcaseTreasure = async ({ category, itemName, askPriceStone, askPriceQty, note }) => {
@@ -2813,8 +2961,8 @@ export default {
       }
     };
 
-    // Action: Exchange for a group member's treasure card (full-category routing: 功法 / 储物袋灵物丹药 / 器物)
-    const handleBuyTreasureCard = async (msgId) => {
+    // Action: Exchange for a group member's treasure card (full-category routing: 功法 / 灵石 / 储物袋灵物丹药 / 器物)
+    const handleBuyTreasureCard = async (msgId) => withOpLock(`buy:${msgId}`, async () => {
       try {
         if (isMvuExtraAnalysisRunning(localMvuUpdateLock)) {
           bridge.notify('warning', 'MVU 正在进行变量解析，请待解析完成后再操作');
@@ -2830,6 +2978,10 @@ export default {
         const stat = readLiveStatDataCompat(bridge);
         const costStone = String(card.costStone || '上品灵石');
         const costQty = Math.max(1, Math.floor(Number(card.costQty || 1)));
+        if (isAssetWalletCorrupt(stat, costStone)) {
+          bridge.notify('warning', '主角灵石账户异常，暂停易物');
+          return false;
+        }
         if (getBagQty(stat, costStone) < costQty) {
           bridge.notify('warning', `${costStone}不足 ${costQty}，暂无法与${card.sender}易物`);
           return false;
@@ -2861,15 +3013,16 @@ export default {
             : null;
 
         const res = await mutateStatDataCompat(bridge, (draft) => {
-          const curCost = readBagItemQty(draft, costStone);
-          writeBagItemQty(draft, costStone, curCost - costQty, readBagItemDesc(draft, costStone));
+          const curCost = readAssetQty(draft, costStone);
+          if (curCost < costQty) throw new Error(`${costStone}余额不足`);
+          writeAssetQty(draft, costStone, curCost - costQty, readBagItemDesc(draft, costStone));
 
           if (isArt && artObj) {
             const gongfa = getStatSectionObject(draft, '功法', true);
             gongfa[itemName] = clonePlainData(artObj);
           } else if (isBagItem) {
-            const curItemQty = readBagItemQty(draft, itemName);
-            writeBagItemQty(
+            const curItemQty = readAssetQty(draft, itemName);
+            writeAssetQty(
               draft,
               itemName,
               curItemQty + grantQty,
@@ -2925,10 +3078,10 @@ export default {
         bridge.notify('error', `易物交割失败：${err?.message || '未知异常'}`);
         return false;
       }
-    };
+    });
 
     // Action: Complete World Bounty (full-category reward ledger & rollback parity)
-    const handleCompleteBounty = async (bountyId) => {
+    const handleCompleteBounty = async (bountyId) => withOpLock(`bounty:${bountyId}`, async () => {
       try {
         if (isMvuExtraAnalysisRunning(localMvuUpdateLock)) {
           bridge.notify('warning', 'MVU 正在进行变量解析，请待解析完成后再操作');
@@ -2941,8 +3094,12 @@ export default {
         const b = bounties[idx];
         const stat = readLiveStatDataCompat(bridge);
 
+        if (isAssetWalletCorrupt(stat, b.costItem) || (b.rewardStone && isAssetWalletCorrupt(stat, b.rewardStone))) {
+          bridge.notify('warning', '主角灵石账户异常，暂停交付悬赏');
+          return;
+        }
         if (getBagQty(stat, b.costItem) < b.costQty) {
-          bridge.notify('warning', `储物袋「${b.costItem}」不足 ${b.costQty}，无法交付悬赏`);
+          bridge.notify('warning', `${isWalletStoneKey(stat, b.costItem) ? '灵石账户' : '储物袋'}「${b.costItem}」不足 ${b.costQty}，无法交付悬赏`);
           return;
         }
 
@@ -2976,12 +3133,13 @@ export default {
             : null;
 
         const res = await mutateStatDataCompat(bridge, (draft) => {
-          const curCost = readBagItemQty(draft, b.costItem);
-          writeBagItemQty(draft, b.costItem, curCost - b.costQty, readBagItemDesc(draft, b.costItem));
+          const curCost = readAssetQty(draft, b.costItem);
+          if (curCost < b.costQty) throw new Error(`${b.costItem}余额不足`);
+          writeAssetQty(draft, b.costItem, curCost - b.costQty, readBagItemDesc(draft, b.costItem));
 
           if (hasExplicitStone) {
-            const curS = readBagItemQty(draft, b.rewardStone);
-            writeBagItemQty(
+            const curS = readAssetQty(draft, b.rewardStone);
+            writeAssetQty(
               draft,
               b.rewardStone,
               curS + Number(b.rewardStoneQty),
@@ -2995,8 +3153,8 @@ export default {
             const gongfa = getStatSectionObject(draft, '功法', true);
             gongfa[rewardName] = clonePlainData(rewardArtObj);
           } else if (shouldGrantBagReward) {
-            const curBag = readBagItemQty(draft, rewardName);
-            writeBagItemQty(
+            const curBag = readAssetQty(draft, rewardName);
+            writeAssetQty(
               draft,
               rewardName,
               curBag + bagRewardQty,
@@ -3055,10 +3213,10 @@ export default {
       } catch (err) {
         bridge.notify('error', `交付悬赏失败：${err?.message || '未知异常'}`);
       }
-    };
+    });
 
-    // Action: Daily Group Sign-in (keyed to 世界.当前时间)
-    const handleSignIn = async () => {
+    // Action: Daily Group Sign-in (keyed to 世界.当前时间, guarded against concurrent double-click)
+    const handleSignIn = async () => withOpLock('signin', async () => {
       try {
         if (isMvuExtraAnalysisRunning(localMvuUpdateLock)) {
           bridge.notify('warning', 'MVU 正在进行变量解析，请待解析完成后再操作');
@@ -3071,9 +3229,13 @@ export default {
           bridge.notify('info', '当前时辰已签到，可在左栏推进修真历后再次签到');
           return;
         }
+        if (isAssetWalletCorrupt(stat, '下品灵石')) {
+          bridge.notify('warning', '主角灵石账户异常，暂停签到');
+          return;
+        }
         const res = await mutateStatDataCompat(bridge, (draft) => {
-          const cur = readBagItemQty(draft, '下品灵石');
-          writeBagItemQty(
+          const cur = readAssetQty(draft, '下品灵石');
+          writeAssetQty(
             draft,
             '下品灵石',
             cur + 60,
@@ -3113,10 +3275,10 @@ export default {
       } catch (err) {
         bridge.notify('error', `群签到失败：${err?.message || '未知异常'}`);
       }
-    };
+    });
 
     // Action: Redeem Points Shop Item
-    const handleRedeemPoints = async (itemSpec) => {
+    const handleRedeemPoints = async (itemSpec) => withOpLock(`redeem:${itemSpec?.name || ''}`, async () => {
       try {
         if (isMvuExtraAnalysisRunning(localMvuUpdateLock)) {
           bridge.notify('warning', 'MVU 正在进行变量解析，请待解析完成后再操作');
@@ -3138,14 +3300,19 @@ export default {
             : null;
         const key = itemSpec.stoneKey || itemSpec.name;
         const addQty = Math.max(1, Math.floor(Number(itemSpec.qty || 1)));
+        const stat = readLiveStatDataCompat(bridge);
+        if (!redeemedArtObj && isAssetWalletCorrupt(stat, key)) {
+          bridge.notify('warning', '主角灵石账户异常，暂停兑换');
+          return;
+        }
 
         const res = await mutateStatDataCompat(bridge, (draft) => {
           if (redeemedArtObj) {
             const gongfa = getStatSectionObject(draft, '功法', true);
             gongfa[itemSpec.name] = clonePlainData(redeemedArtObj);
           } else {
-            const cur = readBagItemQty(draft, key);
-            writeBagItemQty(draft, key, cur + addQty, readBagItemDesc(draft, key) || itemSpec.desc);
+            const cur = readAssetQty(draft, key);
+            writeAssetQty(draft, key, cur + addQty, readBagItemDesc(draft, key) || itemSpec.desc);
           }
         });
         if (!res?.ok) return;
@@ -3175,7 +3342,7 @@ export default {
       } catch (err) {
         bridge.notify('error', `积分兑换失败：${err?.message || '未知异常'}`);
       }
-    };
+    });
 
     // Build reusable sub-panel DOM (used BOTH in narrow-view openSubModal AND Big-Screen right inner drawer!)
     const renderSubPanelContent = (containerEl, panelSpec, onDone) => {
@@ -3187,8 +3354,15 @@ export default {
       const members = getAllRosterMembers(stat);
 
       if (panelSpec.kind === 'send-packet') {
-        const bagKeys = Object.keys(bag).filter((k) => !k.startsWith('$') && getBagQty(stat, k) > 0);
-        const itemOptions = bagKeys.length > 0 ? bagKeys : ['下品灵石'];
+        const walletActive = hasHeroWallet(stat);
+        const stoneOptions = walletActive
+          ? STONE_TIERS.filter((k) => getBagQty(stat, k) > 0)
+          : [];
+        const bagKeys = Object.keys(bag).filter(
+          (k) => !k.startsWith('$') && !(walletActive && normalizeStoneKey(k)) && getBagQty(stat, k) > 0
+        );
+        const combined = [...stoneOptions, ...bagKeys];
+        const itemOptions = combined.length > 0 ? combined : ['下品灵石'];
         const presetTarget = String(panelSpec.data?.targetName || '');
         const defaultMode = presetTarget ? 'exclusive' : 'lucky';
 
@@ -3268,7 +3442,7 @@ export default {
         for (const k of Object.keys(arts).filter((x) => !x.startsWith('$'))) {
           choices.push({ category: '功法', name: k });
         }
-        for (const k of Object.keys(bag).filter((x) => !x.startsWith('$') && !STONE_KEYS.includes(x))) {
+        for (const k of Object.keys(bag).filter((x) => !x.startsWith('$') && !normalizeStoneKey(x))) {
           choices.push({ category: '储物袋', name: k });
         }
 
@@ -4294,7 +4468,8 @@ export default {
         for (const [k, deltaRaw] of Object.entries(ledger.netBagDeltas || {})) {
           const delta = Math.trunc(Number(deltaRaw || 0));
           if (!delta) continue;
-          const liveQty = readBagItemQty(persistedStat, k);
+          if (isAssetWalletCorrupt(persistedStat, k)) continue;
+          const liveQty = readAssetQty(persistedStat, k);
           if (liveQty !== Number(shiftedExpected[k] ?? 0)) {
             shiftedExpected[k] = liveQty;
             shiftedBase[k] = Math.max(0, liveQty - delta);
@@ -4332,6 +4507,7 @@ export default {
           }
           try {
             if (typeof rt.mvu.replaceMvuData === 'function') {
+              syncMvuDisplayHeroWallet(nextMvu);
               await rt.mvu.replaceMvuData(nextMvu, exactScope);
               if (shouldSyncToChatVariables(rt.stCtx)) {
                 const chatMvu = clonePlainData(rt.mvu.getMvuData({ type: 'chat' }) || {});
@@ -4346,6 +4522,7 @@ export default {
                     new Set(Object.keys(ledger.grantedArts || {}))
                   );
                 }
+                syncMvuDisplayHeroWallet(chatMvu);
                 if (chatMvu.schema === undefined) chatMvu.schema = nextMvu.schema;
                 await rt.mvu.replaceMvuData(chatMvu, { type: 'chat' });
               }
@@ -4514,6 +4691,7 @@ export default {
       ) {
         // Atomic in-memory merge BEFORE upstream cn(e) or host Mvu.replaceMvuData persists to disk!
         const mergeRes = applyLedgerToStatDataInPlace(varsObj.stat_data, ledger);
+        if (mergeRes.changed) syncMvuDisplayHeroWallet(varsObj);
         if (varsObj.schema === undefined) {
           varsObj.schema = '没有用别管这个';
         }
@@ -5396,9 +5574,10 @@ export default {
       if (hasStatChanges) {
         void mutateStatDataCompat(bridge, (draft) => {
           for (const [key, delta] of Object.entries(aggBagDeltas)) {
-            const cur = readBagItemQty(draft, key);
-            const nextQty = cur + Number(delta);
-            writeBagItemQty(draft, key, nextQty, readBagItemDesc(draft, key) || `${key}（回滚退还）`);
+            if (isAssetWalletCorrupt(draft, key)) continue;
+            const cur = readAssetQty(draft, key);
+            const nextQty = Math.max(0, cur + Math.trunc(Number(delta)));
+            writeAssetQty(draft, key, nextQty, readBagItemDesc(draft, key) || `${key}（回滚退还）`);
           }
           const arts = getStatSectionObject(draft, '器物', false);
           if (arts) {

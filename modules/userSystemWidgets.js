@@ -23,6 +23,7 @@ import {
   parseRealBoundedPct,
 } from '../core/s012Protocol.js';
 import { readFortuneView } from './fortuneView.js';
+import { STONES, hasWallet, stoneBalance } from '../core/cardRules.js';
 import { resolveSupersededFortuneSets } from './l2WidgetRegistry.js';
 
 function defaultEsc(val) {
@@ -156,7 +157,7 @@ function renderU1PointIdle(entry, statData, esc) {
     .slice(0, 4);
 
   const bonuses = computeRealHeroBonuses(String(hero.境界 || ''), hero.气运 || {}, {}, statData);
-  const hdNormal = bonuses.normalEffectiveDc ?? bonuses.effectiveDc;
+  const hdNormal = bonuses.heavenlyDao?.isInfinite ? '∞' : bonuses.normalEffectiveDc ?? bonuses.effectiveDc;
   const hdMax = bonuses.maxCapEffectiveDc ?? hdNormal;
 
   const metricsHtml = `<div class="nyp-sub-metrics">
@@ -378,6 +379,10 @@ function renderU4ChatStream(entry, statData, esc) {
  */
 function renderU5TradeSectBeast(entry, statData, esc) {
   const hero = statData?.主角 || {};
+  const walletMode = hasWallet(hero);
+  const walletRows = walletMode
+    ? STONES.map((k) => [k, stoneBalance(hero, k)]).filter(([, v]) => v !== null && v > 0)
+    : [];
   const bagObj = hero.储物袋 && typeof hero.储物袋 === 'object' ? hero.储物袋 : {};
   const bagItems = Object.entries(bagObj)
     .filter(([k, v]) => k && !k.startsWith('$') && v && Number(v.数量) > 0)
@@ -424,9 +429,18 @@ function renderU5TradeSectBeast(entry, statData, esc) {
             })
             .join('')}
         </div>`
-      : bagItems.length > 0 || qiwuItems.length > 0
+      : walletRows.length > 0 || bagItems.length > 0 || qiwuItems.length > 0
         ? `<div class="nyp-sys-subtable">
-            <div class="nyp-sys-subhead">储物资粮与法宝契册</div>
+            <div class="nyp-sys-subhead">${walletMode ? '灵石账户、储物资粮与法宝契册' : '储物资粮与法宝契册'}</div>
+            ${walletRows
+              .map(
+                ([sName, sVal]) =>
+                  `<div class="nyp-sys-ledger-row">
+                    <span class="nyp-sys-row-name">${esc(sName)}</span>
+                    <span class="nyp-sys-row-meta">灵石账户 · ×${sVal}</span>
+                  </div>`
+              )
+              .join('')}
             ${bagItems
               .map(
                 ([iName, iVal]) => `<div class="nyp-sys-ledger-row">

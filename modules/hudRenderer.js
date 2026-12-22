@@ -16,7 +16,7 @@ import {
   switchExtraApiProviderProfile,
   validateExtraApiCredentials,
 } from '../core/extraApiEngine.js';
-import { bindHudLayout, clearInactiveHud, getUnlockedL2Widgets, hudRevision, prepareHudSnapshot, renderDcSummary, visibleWidgetOptions } from './hudLayout.js';
+import { bindHudLayout, clearInactiveHud, getUnlockedL2Widgets, hudRevision, modernDcMetric, prepareHudSnapshot, renderDcSummary, spiritLinesForHud, visibleWidgetOptions } from './hudLayout.js';
 import {
   CANONICAL_DIFFICULTIES,
   CANONICAL_MAJOR_REALMS,
@@ -6162,8 +6162,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       : '';
 
     const jadeEntries = Object.entries(statData?.玉简 || {}).filter(([k]) => !k.startsWith('$'));
-    const savedLines = Array.isArray(statData?.$器灵台词) ? statData.$器灵台词 : [];
-    const spiritLines = savedLines.length || !lingxiHudMeta?.moodLine ? savedLines : [lingxiHudMeta.moodLine];
+    const spiritLines = spiritLinesForHud(statData, lingxiHudMeta);
     const jadeSlipHtml = jadeEntries.length > 0 || spiritLines.length > 0
       ? `<details class="nyp-l2-subfold" data-subfold="jade-spirit"${uiMem.jadeSpiritFoldOpen ? ' open' : ''}>
           <summary><span>▸ 传讯玉简 &amp; 器灵（×${jadeEntries.length}）</span><span class="nyp-qy-chev">▾</span></summary>
@@ -6206,6 +6205,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           `修炼 +${bonuses.cultivationPct || 0}%`,
         ];
 
+    if (hd.isV571) summaryMetrics[2] = modernDcMetric(hd);
     const dcChunksHtml = renderDcSummary(hd);
 
     const heroRealmShort = heroRealm.replace(/[（(][^）)]*[）)]/g, '').trim() || heroRealm;

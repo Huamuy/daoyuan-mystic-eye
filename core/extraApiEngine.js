@@ -36,7 +36,7 @@ import {
 } from '../modules/l2WidgetRegistry.js';
 import { resolveHostRecord } from '../modules/l2HostStoreCoordinator.js';
 import { snapshotAccess } from '../modules/fortuneSession.js';
-import { sourceStat } from '../modules/fortuneView.js';
+import { readFortuneView, sourceStat } from '../modules/fortuneView.js';
 import {
   assembleExtraModelMessages,
   buildImmediateL2ActionMessages,
@@ -953,9 +953,9 @@ export function buildCompactSidecarAnalysisPrompt(statData, latestNarrativeText 
   const heroGender = String(safeVal(hero.性别) || '男').trim();
   const heroRealm = String(safeVal(hero.境界) || '凡人（DC:0）').trim();
 
-  const qiyunNames = Object.entries(hero.气运 || {})
-    .filter(([k, v]) => k && !k.startsWith('$') && v !== null && v !== undefined)
-    .map(([k]) => k)
+  const qiyunNames = readFortuneView(statData, { side: 'user', activeOnly: true })
+    .records.filter((r) => r?.name && !r.ambiguous && !r.suppressed)
+    .map((r) => r.name)
     .slice(0, 24);
 
   const charEntries = [];

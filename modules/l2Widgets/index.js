@@ -17,7 +17,7 @@ export const L2_WIDGET_CLOUD_DEFAULTS = {
 export const L2_WIDGET_LAZY_MANIFEST = [
   {
     "id": "tianming-zaohua-tai",
-    "version": "1.0.0",
+    "version": "1.0.3",
     "title": "寸阴灵阙",
     "icon": "灵",
     "side": "both",
@@ -27,8 +27,8 @@ export const L2_WIDGET_LAZY_MANIFEST = [
     "bundledLocal": true,
     "localChunkPath": "modules/l2Widgets/tianming-zaohua-tai.js",
     "remoteFile": "tianming-zaohua-tai.js",
-    "sha256": "2293aa50bd70639226a7981564a1c0bf157989752d1bc12acef246568649e10d",
-    "byteLength": 126250
+    "sha256": "453c6bdf320847a6dc721428bea41353120f26e92a16c791cd2eb94422e7fcfe",
+    "byteLength": 138384
   },
   {
     "id": "xiuzhen-chat-group",
@@ -45,8 +45,8 @@ export const L2_WIDGET_LAZY_MANIFEST = [
     "bundledLocal": true,
     "localChunkPath": "modules/l2Widgets/xiuzhen-chat-group.js",
     "remoteFile": "xiuzhen-chat-group.js",
-    "sha256": "e66f4b647bbe6fdb40402f019a570fb17b035f3876f8bb53d56a71c21a61700e",
-    "byteLength": 214463
+    "sha256": "dafee8963839c9af6bfbf5a1b7b57f6d03ca93767b123159251c109bb39de030",
+    "byteLength": 222063
   },
   {
     "id": "daoqu-yudie",

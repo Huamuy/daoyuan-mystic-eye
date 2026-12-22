@@ -3,7 +3,8 @@
  * scope, status or an alternate description back into a player's MVU record.
  */
 import { safeVal } from '../core/vwd.js';
-import { CANONICAL_749_FORTUNES } from './canonicalFortuneCatalog.js';
+import { isCompanion } from '../core/cardRules.js';
+import { CANONICAL_749_FORTUNES, cardFortuneName } from './canonicalFortuneCatalog.js';
 import { GROUPS, ROWS, RULE_NOTES } from './fortuneRouteData.js';
 import { isQiyunItemSuppressed } from './fortuneUiRegistry.js';
 
@@ -20,7 +21,7 @@ export const fortuneGroup = group => groups.get(group) || null;
 export const widgetGroup = widgetId => byWidget.get(widgetId) || null;
 export const fortuneRoute = id => byId.get(id) || null;
 export const groupRoutes = group => perGroup.get(group) || empty;
-export const namedRoutes = name => byName.get(name) || empty;
+export const namedRoutes = name => byName.get(String(name ?? '')) || empty;
 
 export const FORTUNE_ROUTES = Object.freeze(ROWS.map((row, index) => {
   const [id, group, role, pairedId, blueprintScope, activationScope, proposedLane, feature,
@@ -38,6 +39,7 @@ export const FORTUNE_ROUTES = Object.freeze(ROWS.map((row, index) => {
   if (!byName.has(entry.name)) byName.set(entry.name, []);
   if (!perGroup.has(group)) perGroup.set(group, []);
   byName.get(entry.name).push(route);
+  if (!entry.isTrue) byName.set(cardFortuneName(entry), [route]);
   perGroup.get(group).push(route);
   return route;
 }));
@@ -73,7 +75,7 @@ export function readHeldFortunes(statData) {
   for (const [key, raw] of Object.entries(fortunes)) {
     const name = key.trim();
     const value = safeVal(raw);
-    if (!name || name.startsWith('$') || value == null || Array.isArray(value)) continue;
+    if (isCompanion(name) || !name || name.startsWith('$') || value == null || Array.isArray(value)) continue;
     if (typeof value !== 'string' && typeof value !== 'object') continue;
     const item = typeof value === 'string' ? { 效果: value } : value;
     const effect = text(item.效果 ?? item.描述);
@@ -99,6 +101,12 @@ export function readHeldFortunes(statData) {
 export function displayItem(record) {
   return { ...record.item, 类型: record.type, 效果: record.effect,
     使用状态: record.use, 压制状态: record.reason || record.pressure };
+}
+
+export function* displayedFortunes(qiyunMap) {
+  for (const record of readHeldFortunes({ 主角: { 气运: qiyunMap } })) {
+    yield [record.name, displayItem(record), record.suppressed];
+  }
 }
 
 // Source text is always from the save. Operations without a complete rule

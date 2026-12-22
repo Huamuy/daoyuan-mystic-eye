@@ -186,6 +186,19 @@ for (const baseName of HEART_SEAL_SPECIAL_POOL_NAMES) {
   }
 }
 
+import { isCompanion } from '../core/cardRules.js';
+
+// Exact aliases only. The two 吞噬进化 entries belong to different pools.
+export function cardFortuneName(entry) {
+  return entry.isTrue ? entry.name : (entry.poolId === 'normal' ? '伪·' : '淫·') + entry.name;
+}
+const cardAliases = new Map(CANONICAL_749_FORTUNES.map(e => [cardFortuneName(e), e]));
+export const legacyFortuneName = (name) => {
+  const clean = String(name ?? '').trim();
+  if (!clean) return '';
+  return cardAliases.get(clean)?.name || clean;
+};
+
 export function stripTrueFortunePrefix(rawName) {
   return String(rawName || '').trim().replace(/^真[·・]/, '');
 }
@@ -196,20 +209,38 @@ export function isTrueFortuneName(rawName) {
 
 export function lookupCanonical749Fortune(rawName) {
   const clean = String(rawName || '').trim();
-  if (!clean) return null;
-  return CANONICAL_749_BY_NAME.get(clean) || CANONICAL_749_BY_NAME.get(clean.replace(/^真・/, '真·')) || null;
+  if (!clean || isCompanion(clean)) return null;
+  return cardAliases.get(clean) || CANONICAL_749_BY_NAME.get(clean) || CANONICAL_749_BY_NAME.get(clean.replace(/^真・/, '真·')) || null;
 }
 
-export function getCanonicalTrueCounterpart(rawName) {
+export function getCanonicalTrueCounterpart(rawName, effectHint) {
   const clean = String(rawName || '').trim();
-  if (!clean || isTrueFortuneName(clean)) return null;
-  return CANONICAL_TRUE_PAIR_MAP.get(clean) || null;
+  if (!clean || isTrueFortuneName(clean) || isCompanion(clean)) return null;
+  if (/^淫·吞噬进化$/.test(clean)) return null;
+  if (/^伪·吞噬进化$/.test(clean)) return CANONICAL_TRUE_PAIR_MAP.get('吞噬进化') || null;
+  if (clean === '吞噬进化') {
+    if (effectHint !== undefined) {
+      const eff = String(effectHint || '')
+        .replace(/^\[淬炼\+\d+\]\s*/g, '')
+        .replace(/【淬炼\+\d+】[\s\S]*$/g, '')
+        .trim();
+      if (!eff || /物理意义上|交合过的男性对象/.test(eff)) return null;
+      const normalDesc = CANONICAL_749_FORTUNES.find((e) => e.id === 'dy555_normal_213')?.desc || '';
+      if (eff === normalDesc || /吞噬万物/.test(eff)) {
+        return CANONICAL_TRUE_PAIR_MAP.get('吞噬进化') || null;
+      }
+      return null;
+    }
+  }
+  return CANONICAL_TRUE_PAIR_MAP.get(legacyFortuneName(clean)) || null;
 }
 
 export function isHeartSealSpecialFortune(rawName) {
   const clean = String(rawName || '').trim();
-  if (!clean) return false;
+  if (!clean || isCompanion(clean)) return false;
   if (HEART_SEAL_ISOLATED_ALL_NAMES.has(clean)) return true;
-  const base = stripTrueFortunePrefix(clean);
+  const legacy = legacyFortuneName(clean);
+  if (HEART_SEAL_ISOLATED_ALL_NAMES.has(legacy)) return true;
+  const base = stripTrueFortunePrefix(legacy);
   return HEART_SEAL_SPECIAL_POOL_NAMES.has(base);
 }

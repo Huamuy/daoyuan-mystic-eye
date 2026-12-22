@@ -5,11 +5,10 @@
  * with zero chat-input writes and full `.nyp-sys-cabin` / `.nyp-sys-tabs` L2 integration.
  */
 
-import { displayItem, readHeldFortunes } from './fortuneRoutes.js';
+import { displayedFortunes } from './fortuneRoutes.js';
 import { dragScrollRail, warnOnce } from '../core/runtimeGuards.js';
-import { readDcTracks, renderActiveDcTrack, renderDcRules } from './hudLayout.js';
+import { instrumentData, renderActiveDcTrack, renderDcRules } from './hudLayout.js';
 import {
-  isQiyunItemSuppressed,
   KUNZE_SELF_BODY_NAMES,
   QIANYUAN_SELF_BODY_NAMES,
 } from './fortuneUiRegistry.js';
@@ -485,7 +484,7 @@ export function renderCharStarOrbitInstrument(opts, esc = escapeNypHtml) {
 export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
   const gold = '#F4D795';
   const jade = '#6FE8CD';
-  const hd = opts.heavenlyDao || null;
+  const hd = instrumentData(opts);
   const baseDc = Number.isFinite(hd?.baseDc) ? hd.baseDc : (Number(opts.baseDc) || 0);
   const manualBonus = Number.isFinite(hd?.manualBonus) ? hd.manualBonus : 0;
   const spiritRootBonus = Number.isFinite(hd?.spiritRootBonus) ? hd.spiritRootBonus : 0;
@@ -493,7 +492,13 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
   const fortuneSlotBonus = Number.isFinite(hd?.fortuneSlotBonus)
     ? hd.fortuneSlotBonus
     : (Number(opts.fortuneSlotBonus) || 0);
-  const { normalEffectiveDc, activeFortuneDc, maxCapEffectiveDc } = readDcTracks(opts);
+  if (hd.isInfinite) return renderDcRules(null, null, null, '', hd);
+  const normalEffectiveDc = Number.isFinite(hd?.normalEffectiveDc)
+    ? hd.normalEffectiveDc
+    : (Number(opts.normalEffectiveDc) ?? Number(opts.effectiveDc) ?? baseDc);
+  const maxCapEffectiveDc = Number.isFinite(hd?.maxCapEffectiveDc)
+    ? hd.maxCapEffectiveDc
+    : (Number(opts.maxCapEffectiveDc) ?? (normalEffectiveDc + fortuneSlotBonus));
   const isMortal = Boolean(hd?.isMortal ?? (baseDc <= 0));
   const hasCrossRealmArtifact = Boolean(hd?.hasCrossRealmArtifact);
   const canBloodBurn = Boolean(hd?.canBloodBurn ?? hd?.burstRef?.canBurnEssence40);
@@ -507,7 +512,7 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
   const isIgnoreSup = Boolean(opts.ignoreSuppression ?? opts.visionIgnoreSuppression);
   const rawCrossDelta = Math.max(0, Math.round(Number(opts.crossRealmDelta) || 0));
   const powerNorm = Math.min(1, Math.max(0.22, Math.sqrt(Math.max(0.02, (maxCapEffectiveDc + 2) / 140))));
-  const slotRatio = ((normalExternalBonus / 3) * 0.5 + (fortuneSlotBonus > 0 ? 0.5 : 0));
+  const slotRatio = ((normalExternalBonus / (hd.isV571 ? 10 : 3)) * 0.5 + (fortuneSlotBonus > 0 ? 0.5 : 0));
   const slotNorm = Math.min(1, Math.max(0.20, 0.20 + slotRatio * 0.78));
   const cultPctNum = Math.max(0, Math.round(opts.cultivationPct || 0));
   const cultNorm = Math.min(1, Math.max(0.18, Math.sqrt(Math.max(0.02, (cultPctNum + activeCountNum * 6) / 220))));
@@ -534,7 +539,7 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
     : `nyp-ast-${Math.max(0, Math.round(normalEffectiveDc))}-${Math.max(0, Math.round(maxCapEffectiveDc))}-${Math.max(0, Math.round(normalExternalBonus))}-${Math.max(0, Math.round(fortuneSlotBonus))}-${cultPctNum}-${isIgnoreSup ? 'i' : rawCrossDelta}-${activeCountNum}`;
 
   const powerStr = `战力 DC:${normalEffectiveDc}`;
-  const slotStr = `外物 ${normalExternalBonus}/3`;
+  const slotStr = `外物 ${normalExternalBonus}/${hd.isV571 ? 10 : 3}`;
   const cultVal = `+${cultPctNum}%`;
   const cultStr = `修炼${cultVal}`;
   const visionText = isIgnoreSup
@@ -548,7 +553,7 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
     `<span class="nyp-hd-fpart"><em>境界</em><b>${baseDc}</b></span>`,
     `<span class="nyp-hd-fgroup"><span class="nyp-hd-fop">+</span><span class="nyp-hd-fpart"><em>功法</em><b>${manualBonus}</b></span></span>`,
     `<span class="nyp-hd-fgroup"><span class="nyp-hd-fop">+</span><span class="nyp-hd-fpart"><em>灵根</em><b>${spiritRootBonus}</b></span></span>`,
-    `<span class="nyp-hd-fgroup"><span class="nyp-hd-fop">+</span><span class="nyp-hd-fpart"><em>外物</em><b>${normalExternalBonus}/3</b></span></span>`,
+    `<span class="nyp-hd-fgroup"><span class="nyp-hd-fop">+</span><span class="nyp-hd-fpart"><em>外物</em><b>${normalExternalBonus}/${hd.isV571 ? 10 : 3}</b></span></span>`,
     `<span class="nyp-hd-fgroup"><span class="nyp-hd-fop">+</span><span class="nyp-hd-fpart is-slot"><em>气运槽</em><b>+${fortuneSlotBonus}</b></span></span>`,
   ].join('');
 
@@ -570,8 +575,8 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
             <span class="nyp-astro-track-lbl">常态有效 DC</span>
             <strong class="nyp-astro-track-num">${normalEffectiveDc}</strong>
           </div>
-          ${renderActiveDcTrack(activeFortuneDc)}
-          <div class="nyp-astro-track-cell is-max" title="实战催动主动气运（+15封顶不叠加）与满配外物上限 DC">
+          ${renderActiveDcTrack(hd.activeFortuneDc)}
+          <div class="nyp-astro-track-cell is-max" title="催动气运（+${hd.isV571 ? 25 : 15}封顶不叠加）与满配外物上限 DC">
             <span class="nyp-astro-track-lbl">催动满配上限</span>
             <strong class="nyp-astro-track-num">${maxCapEffectiveDc}</strong>
           </div>
@@ -704,11 +709,11 @@ export function renderUserAstrolabeInstrument(opts, esc = escapeNypHtml) {
         <span class="nyp-astro-plaque is-bottom">${esc(cultStr)}</span>
       </div>
     </div>
-    <div class="nyp-astro-formula-line" title="天道有效 DC 五段拆解：境界 + 功法(最高非未入门) + 灵根(品阶优先) + 同阶外物(上限+3) + 主动气运槽(+15封顶)">
+    <div class="nyp-astro-formula-line" title="境界 + 功法 + 灵根 + ${hd.isV571 ? '主器物(最高+5) + 辅物(上限+5) + 破壁(+25封顶)' : '同阶外物(上限+3) + 主动气运槽(+15封顶)'}">
       ${formulaParts}
     </div>
     <div class="nyp-astro-rule-bar">
-      ${renderDcRules(normalEffectiveDc, activeFortuneDc, maxCapEffectiveDc, esc(burstNotes.join(' · ')))}
+      ${renderDcRules(normalEffectiveDc, hd.activeFortuneDc, maxCapEffectiveDc, esc(burstNotes.join(' · ')), hd)}
     </div>
   </div>`;
 }
@@ -730,16 +735,14 @@ export function renderSymmetricDaoBodyCabin(heroGender, qiyunMap, openState = tr
         : new Set();
   const entries = [];
 
-  for (const record of readHeldFortunes({ 主角: { 气运: qiyunMap } })) {
-    const { name } = record;
-    const q = displayItem(record);
+  for (const [name, q, isSup] of displayedFortunes(qiyunMap)) {
+    if (!name || name.startsWith('$') || !q || typeof q !== 'object') continue;
     if (supersededSet.has(name)) continue;
     const desc = String(q.效果 || '').trim();
     const isHit = targetSet.has(name) || (isFemale && /[（(]M[)）]/i.test(`${name} ${desc}`));
     if (!isHit) continue;
     const useState = String(q.使用状态 || '常驻').trim() || '常驻';
     const supState = String(q.压制状态 || '正常').trim() || '正常';
-    const isSup = isQiyunItemSuppressed(q);
     let subdomain = isFemale ? '受动共鸣' : '纯阳圣体';
     if (isFemale) {
       if (/淫纹|烙印|刻印|图腾|奴隶印记|低贱之证/.test(name)) subdomain = '灵纹烙印';
@@ -1489,6 +1492,7 @@ export function bindDualPaneInteractions(root, callbacks = {}) {
       const isolateRightL1 = !isNarrowMobile() && rightOpen;
       rightUserL1Btn.tabIndex = isolateRightL1 ? -1 : 0;
       if (isolateRightL1) {
+        if (rightUserL1Btn.matches(':focus')) rightUserL1Btn.blur();
         rightUserL1Btn.setAttribute('aria-hidden', 'true');
       } else {
         rightUserL1Btn.removeAttribute('aria-hidden');

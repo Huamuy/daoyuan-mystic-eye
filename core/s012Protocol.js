@@ -23,6 +23,14 @@ import {
 } from '../modules/fortuneUiRegistry.js';
 import { cacheableSidecar, readFortuneView } from '../modules/fortuneView.js';
 import { confirmMainChatActions, listL2Widgets, resolveSupersededFortuneSets, subscribeActionLedger } from '../modules/l2WidgetRegistry.js';
+import { legacyFortuneName } from '../modules/canonicalFortuneCatalog.js';
+import {
+  getCombatRuleSpec,
+  isCompanion,
+  isInfiniteDcRealm,
+  parseDcValue,
+  uses571,
+} from './cardRules.js';
 
 import { NON_VWD_ARRAY_KEYS, safeVal } from './vwd.js';
 export { NON_VWD_ARRAY_KEYS, safeVal, isQiyunItemSuppressed };
@@ -214,12 +222,26 @@ export function isExtraModelAnalysisCall(evData, mvuGlobal, mvuUpdateLock = fals
 
 /**
  * Pure S0 helper: parses integer DC from strings like `化神后期（DC:103）`.
+ * Returns `null` for `DC:∞` so finite arithmetic never silently yields `NaN`.
+ * Use `parseRealDcMeta()` when handling v5.7.1 transcendent `∞` realms.
  */
 export function parseRealDcNumber(realmStr) {
-  const m = String(safeVal(realmStr) ?? '').match(/DC\s*[:：]?\s*([+-]?\d+)/i);
-  if (!m) return null;
-  const n = Number(m[1]);
-  return Number.isFinite(n) ? n : null;
+  const parsed = parseDcValue(realmStr);
+  return parsed.finiteDc;
+}
+
+export function parseRealDcMeta(realmStr, isV571 = false) {
+  const parsed = parseDcValue(realmStr);
+  const infinite = parsed.isInfinite || isInfiniteDcRealm(realmStr, isV571);
+  if (infinite) {
+    return { dc: Infinity, finiteDc: null, isInfinite: true, display: '∞' };
+  }
+  return {
+    dc: parsed.finiteDc,
+    finiteDc: parsed.finiteDc,
+    isInfinite: false,
+    display: parsed.finiteDc !== null ? String(parsed.finiteDc) : '',
+  };
 }
 
 /**
@@ -395,12 +417,27 @@ const NEGATIVE_FORTUNE_RE =
  * NOTE: Beneficial `（M）` Kunze fortunes with counter-attack or cultivation gains (e.g. 快感反噬/被缚之舞/破碎新生)
  * are NEVER blanket-classified as `negative_flaw`.
  */
-export function classifyFortuneHeavenlyDaoSlot(qName, effText = '', qType = '') {
+export function classifyFortuneHeavenlyDaoSlot(qName, effText = '', qType = '', opts = {}) {
   const name = String(qName || '').trim();
   const eff = String(effText || '').trim();
   const typeStr = String(qType || '').trim();
   const blob = `${name} ${eff}`;
+  const isV571 = Boolean(opts?.isV571);
   const isTrue = /^真[·・]/.test(name);
+  const isPseudo = name.includes('伪');
+  const isEroPrefixed = /^淫[·・]/.test(name);
+
+  if (isCompanion(name)) {
+    return {
+      slot: 'companion_isolated',
+      label: '灵根伴生底牌（独立留存，插件不计加成）',
+      countsAsSameRealmExternal: false,
+      countsAsCrossRealmArtifact: false,
+      eligibleForActiveFortune15: false,
+      eligibleForActiveFortune25: false,
+      isCompanion: true,
+    };
+  }
 
   if (!isTrue && (NEGATIVE_TYPE_RE.test(typeStr) || NEGATIVE_FORTUNE_RE.test(blob))) {
     return {
@@ -409,6 +446,94 @@ export function classifyFortuneHeavenlyDaoSlot(qName, effText = '', qType = '') 
       countsAsSameRealmExternal: false,
       countsAsCrossRealmArtifact: false,
       eligibleForActiveFortune15: false,
+      eligibleForActiveFortune25: false,
+    };
+  }
+
+  if (isV571) {
+    if (isPseudo) {
+      return {
+        slot: 'pseudo_fortune',
+        label: '伪气运（DC+0，不破壁）',
+        countsAsSameRealmExternal: false,
+        countsAsCrossRealmArtifact: false,
+        eligibleForActiveFortune15: false,
+        eligibleForActiveFortune25: false,
+      };
+    }
+
+    if (isEroPrefixed || /因果律|绝对免伤|免除本轮常规伤害|时间回溯|常识修改|催眠|强制交互|情欲因果|控场|反伤|反弹伤害|强制(?:尬舞|拔网线|下线|和解|休假)|时间停止/.test(blob)) {
+      return {
+        slot: 'causal_or_ero',
+        label: '因果律/淫系气运（DC+0，有效DC差<50生效）',
+        countsAsSameRealmExternal: false,
+        countsAsCrossRealmArtifact: false,
+        eligibleForActiveFortune15: false,
+        eligibleForActiveFortune25: false,
+        causalLimitDelta: 50,
+      };
+    }
+
+    if (/一次性保命|替死|复活甲|免死一次|濒死触发.*失效/.test(blob)) {
+      return {
+        slot: 'one_shot_lifesaver',
+        label: '一次性保命底牌（DC+0，绝境触发）',
+        countsAsSameRealmExternal: false,
+        countsAsCrossRealmArtifact: false,
+        eligibleForActiveFortune15: false,
+        eligibleForActiveFortune25: false,
+      };
+    }
+
+    if (CROSS_REALM_ARTIFACT_NAME_RE.test(name) || /越阶外物双模式|蓄能攻伐/.test(eff)) {
+      return {
+        slot: 'cross_realm_artifact',
+        label: '越阶外物（自保+20 / 蓄能或拼命+25破壁）',
+        countsAsSameRealmExternal: false,
+        countsAsCrossRealmArtifact: true,
+        eligibleForActiveFortune15: true,
+        eligibleForActiveFortune25: true,
+      };
+    }
+
+    const excludedAsCombatBody = EXCLUDE_COMBAT_BODY_RE.test(blob);
+    const isCombatBody =
+      !excludedAsCombatBody &&
+      (POSITIVE_COMBAT_BODY_NAME_RE.test(name) || /\[天道槽位\]\s*常驻计入同阶外物/.test(eff));
+    const isRareBody = isCombatBody && /真·|极品|先天|太古|混沌|异火|神体|帝体|圣体/.test(blob);
+
+    if (isCombatBody) {
+      return {
+        slot: 'same_realm_external_body',
+        label: isTrue
+          ? `辅助外物 +${isRareBody ? 2 : 1} · 真气运破壁 +25`
+          : `辅助外物 +${isRareBody ? 2 : 1}（阵营上限+5）`,
+        countsAsSameRealmExternal: true,
+        externalWeight: isRareBody ? 2 : 1,
+        countsAsCrossRealmArtifact: false,
+        eligibleForActiveFortune15: isTrue,
+        eligibleForActiveFortune25: isTrue,
+      };
+    }
+
+    if (isTrue || /战力增幅|\[天道槽位\]\s*斗法(?:催动|搏杀|危局|攻心)|主动气运\s*\+(?:15|25)/.test(eff)) {
+      return {
+        slot: 'active_fortune_25',
+        label: '战力/真气运（+25 破壁，上限+25不叠）',
+        countsAsSameRealmExternal: false,
+        countsAsCrossRealmArtifact: false,
+        eligibleForActiveFortune15: true,
+        eligibleForActiveFortune25: true,
+      };
+    }
+
+    return {
+      slot: 'non_combat',
+      label: '非战气运（DC+0，不破壁）',
+      countsAsSameRealmExternal: false,
+      countsAsCrossRealmArtifact: false,
+      eligibleForActiveFortune15: false,
+      eligibleForActiveFortune25: false,
     };
   }
 
@@ -458,26 +583,26 @@ export function classifyFortuneHeavenlyDaoSlot(qName, effText = '', qType = '') 
 
 /**
  * Two-stage priority parser for `stat_data.主角.灵根`:
- *  Stage 1: Explicit grade prefix (`天品 +3 / 地品 +2 / 玄品 +1 / 黄品·凡品 +0`) ALWAYS wins immediately
- *           (prevents `玄品异灵根` from being misread as `+2` or `黄品双灵根` as `+2`).
- *  Stage 2: Fallback to root form ONLY when no explicit grade word appears.
+ *  v5.6:   天品 +3 / 地品 +2 / 玄品 +1 / 黄品·凡品 +0
+ *  v5.7.1: 天品 +4 / 地品 +2 / 玄品 +1 / 黄品·凡品 +0
  */
-export function parseSpiritRootBonus(spiritRootStr, isMortal = false) {
+export function parseSpiritRootBonus(spiritRootStr, isMortal = false, opts = {}) {
   if (isMortal) return { bonus: 0, tierLabel: '凡人无灵根加成', source: 'mortal_guard' };
   const s = String(safeVal(spiritRootStr) || '').trim();
   if (!s || /^(?:未知|无|—|-)$/.test(s)) {
     return { bonus: 0, tierLabel: '未明（+0）', source: 'empty' };
   }
+  const spec = getCombatRuleSpec(Boolean(opts?.isV571)).spiritRoot;
 
   // Stage 1: Explicit grade prefix takes absolute precedence
   if (/天品|仙品|神品|圣品|极品灵根/.test(s)) {
-    return { bonus: 3, tierLabel: '天品（+3）', source: 'explicit_tier' };
+    return { bonus: spec.tian, tierLabel: `天品（+${spec.tian}）`, source: 'explicit_tier' };
   }
   if (/地品/.test(s)) {
-    return { bonus: 2, tierLabel: '地品（+2）', source: 'explicit_tier' };
+    return { bonus: spec.di, tierLabel: `地品（+${spec.di}）`, source: 'explicit_tier' };
   }
   if (/玄品/.test(s)) {
-    return { bonus: 1, tierLabel: '玄品（+1）', source: 'explicit_tier' };
+    return { bonus: spec.xuan, tierLabel: `玄品（+${spec.xuan}）`, source: 'explicit_tier' };
   }
   if (/黄品|凡品|废灵根|伪灵根|无灵根|杂灵根/.test(s)) {
     return { bonus: 0, tierLabel: '黄品/凡品（+0）', source: 'explicit_tier' };
@@ -485,45 +610,52 @@ export function parseSpiritRootBonus(spiritRootStr, isMortal = false) {
 
   // Stage 2: Root form fallback (only when no explicit grade keyword was found)
   if (/天灵根|极品单灵根|混沌灵根|仙灵根|神灵根|鸿蒙灵根|源初|先天道胎|先天纯阳圣骨|先天剑骨|单灵根/.test(s)) {
-    return { bonus: 3, tierLabel: '天品推算（+3）', source: 'form_fallback' };
+    return { bonus: spec.tian, tierLabel: `天品推算（+${spec.tian}）`, source: 'form_fallback' };
   }
   if (/地灵根|变异灵根|异灵根|雷灵根|冰灵根|风灵根|暗灵根|光灵根|剑灵根|太阴.*灵根|纯阳.*灵根|双灵根|真灵根/.test(s)) {
-    return { bonus: 2, tierLabel: '地品推算（+2）', source: 'form_fallback' };
+    return { bonus: spec.di, tierLabel: `地品推算（+${spec.di}）`, source: 'form_fallback' };
   }
   if (/玄灵根|三灵根|上品灵根/.test(s)) {
-    return { bonus: 1, tierLabel: '玄品推算（+1）', source: 'form_fallback' };
+    return { bonus: spec.xuan, tierLabel: `玄品推算（+${spec.xuan}）`, source: 'form_fallback' };
   }
   return { bonus: 0, tierLabel: '黄品及以下（+0）', source: 'default' };
 }
 
 /**
- * Parses highest learned manual grade from `stat_data.主角.功法` (non-stacking: 天+6 / 地+3 / 玄+1 / 黄+0).
+ * Parses highest learned manual grade from `stat_data.主角.功法`:
+ *  v5.6:   天+6 / 地+3 / 玄+1 / 黄+0
+ *  v5.7.1: 天+6 / 地+4 / 玄+2 / 黄+0
  */
-export function parseHighestManualBonus(manualsMap, isMortal = false) {
+export function parseHighestManualBonus(manualsMap, isMortal = false, opts = {}) {
   if (isMortal) return { bonus: 0, tierLabel: '凡人无功法加成', bestManualName: '' };
   if (!manualsMap || typeof manualsMap !== 'object') {
     return { bonus: 0, tierLabel: '无功法（+0）', bestManualName: '' };
   }
+  const spec = getCombatRuleSpec(Boolean(opts?.isV571)).manual;
   let bestBonus = 0;
   let bestTier = '黄阶及以下（+0）';
   let bestName = '';
 
-  for (const [mName, mVal] of Object.entries(manualsMap)) {
+  for (const [mName, rawManual] of Object.entries(safeVal(manualsMap) || {})) {
+    const mVal = safeVal(rawManual);
     if (!mName || mName.startsWith('$') || !mVal || typeof mVal !== 'object') continue;
     const stage = String(safeVal(mVal.境界) || '').trim();
     if (/未入门|未修|未习|无/.test(stage)) continue;
-    const blob = `${mName} ${String(safeVal(mVal.类型) || '')} ${stage} ${String(safeVal(mVal.描述) || '')}`;
+    const type = String(safeVal(mVal.类型) || '');
+    const blob = opts.isV571
+      ? [mVal.品阶, mVal.等级, type, mName].map(v => String(safeVal(v) || '')).find(v => /[天地玄黄仙神圣][阶品]|仙经|仙诀|帝经|帝诀|神诀/.test(v)) || ''
+      : `${mName} ${type} ${stage} ${String(safeVal(mVal.描述) || '')}`;
     let b = 0;
     let tier = '黄阶及以下（+0）';
     if (/天阶|天品|仙品|仙经|仙诀|帝经|帝诀|神品|神诀|镇派|太古|圣阶|圣品/.test(blob)) {
-      b = 6;
-      tier = '天阶（+6）';
+      b = spec.tian;
+      tier = `天阶（+${spec.tian}）`;
     } else if (/地阶|地品|镇宗|上乘|灵诀|秘典/.test(blob)) {
-      b = 3;
-      tier = '地阶（+3）';
+      b = spec.di;
+      tier = `地阶（+${spec.di}）`;
     } else if (/玄阶|玄品|中乘/.test(blob)) {
-      b = 1;
-      tier = '玄阶（+1）';
+      b = spec.xuan;
+      tier = `玄阶（+${spec.xuan}）`;
     }
     if (b > bestBonus || (b === bestBonus && !bestName)) {
       bestBonus = b;
@@ -535,58 +667,93 @@ export function parseHighestManualBonus(manualsMap, isMortal = false) {
   return { bonus: bestBonus, tierLabel: bestTier, bestManualName: bestName };
 }
 
+function mainArtifactBonus571(grade, type, name) {
+  const tier = [grade, type, name].map(s => s.match(/[下中上极]品/)?.[0]).find(Boolean);
+  return ({ 下品: 1, 中品: 2, 上品: 3, 极品: 5 })[tier] ?? 0;
+}
+
 /**
- * Pure read-only Heavenly Dao Effective DC Calculator strictly conforming to《修仙战斗系统·天道判定规则》.
- * Computes dual tracks:
- *  - `normalEffectiveDc = baseDc + manualBonus + spiritRootBonus + normalExternalBonus`
- *  - `activeFortuneDc   = normalEffectiveDc + fortuneSlotBonus` (`fortuneSlotBonus ∈ {0, 15}`)
- *  - `maxCapEffectiveDc = baseDc + manualBonus + spiritRootBonus + 3 + fortuneSlotBonus`
+ * Pure read-only Heavenly Dao Effective DC Calculator supporting BOTH v5.6 and v5.7.1 rules.
+ * - v5.6:   功法(6/3/1) + 灵根(3/2/1) + 同阶外物(上限+3) + 主动气运(+15)
+ * - v5.7.1: 功法(6/4/2) + 灵根(4/2/1) + 主战器物最高1件(1/2/3/5) + 辅助外物(1/2, 上限+5) + 战力/真气运破壁(+25) + 主场大阵参考(+10) + 合击(+3/+2, 上限+10)
+ * - 超脱境(DC:∞): handled independently without numeric subtraction.
+ * - 20 天·/玖· companion fortunes are strictly isolated and excluded from combat bonuses.
  */
-export function computeHeavenlyDaoEffectiveDc(statData, sidecarData = null) {
-  const hero = statData?.主角 && typeof statData.主角 === 'object' ? statData.主角 : {};
+export function computeHeavenlyDaoEffectiveDc(statData, sidecarData = null, opts = {}) {
+  const hero = safeVal(statData?.主角) || {};
+  const isV571 = opts?.isV571 !== undefined ? Boolean(opts.isV571) : uses571(statData, opts?.stContext || null);
+  const spec = getCombatRuleSpec(isV571);
   const realmStr = String(safeVal(hero.境界) || '凡人（DC:0）').trim();
-  const baseDc = Math.max(0, parseRealDcNumber(realmStr) ?? 0);
+  const dcMeta = parseRealDcMeta(realmStr, isV571);
+  const isInfinite = dcMeta.isInfinite;
+  const baseDc = isInfinite ? Infinity : Math.max(0, dcMeta.finiteDc ?? 0);
   const isMortal =
+    !isInfinite &&
     baseDc <= 0 &&
     !/炼气|筑基|金丹|元婴|化神|炼虚|合体|大乘|渡劫|真仙|散仙|人仙|地仙|天仙|金仙|玄仙|仙帝|半步超脱|超脱|混元|太乙|大罗|道祖/.test(realmStr);
 
-  const manualInfo = parseHighestManualBonus(hero.功法, isMortal);
-  const rootInfo = parseSpiritRootBonus(hero.灵根, isMortal);
+  const manualInfo = parseHighestManualBonus(hero.功法, isMortal, { isV571 });
+  const rootInfo = parseSpiritRootBonus(hero.灵根, isMortal, { isV571 });
 
   const externalSources = [];
   let hasCrossRealmArtifact = false;
   const crossRealmArtifacts = [];
+  let mainArtifactBonus = 0;
+  let mainArtifactName = '';
 
   // 1. Active undamaged `主角.器物` (NEVER counts `储物袋`)
-  const artifactsMap = hero.器物 && typeof hero.器物 === 'object' ? hero.器物 : {};
-  for (const [aName, aVal] of Object.entries(artifactsMap)) {
+  const artifactsMap = safeVal(hero.器物) || {};
+  const declared = Array.isArray(opts.declaredArtifacts) ? new Set(opts.declaredArtifacts) : null;
+  for (const [aName, rawArtifact] of Object.entries(artifactsMap)) {
+    const aVal = safeVal(rawArtifact);
     if (!aName || aName.startsWith('$') || !aVal || typeof aVal !== 'object') continue;
     const wear = Number(safeVal(aVal.损耗度) ?? 0);
     const st = String(safeVal(aVal.状态) || '正常').trim();
-    const grade = String(safeVal(aVal.等级) || '').trim();
+    const grade = String(safeVal(aVal.等级) || safeVal(aVal.品阶) || '').trim();
+    const typeText = String(safeVal(aVal.类型) || '').trim();
     const desc = String(safeVal(aVal.描述) || '').trim();
     if (Number.isFinite(wear) && wear >= 100) continue;
     if (/损毁|破碎|封印|死寂|失效|未启用|未开启|休眠|遗失|损坏|报废/.test(st)) continue;
-    if (/帝兵|仙器|至宝|越阶外物|极道/.test(`${aName} ${grade} ${desc}`)) {
+    const cross = isV571 ? /越阶|蓄能攻伐/.test(`${typeText} ${grade} ${st}`) : /帝兵|仙器|至宝|越阶外物|极道/.test(`${aName} ${grade} ${desc}`);
+    if (cross) {
       hasCrossRealmArtifact = true;
       crossRealmArtifacts.push(aName);
     }
-    externalSources.push({ name: aName, category: '器物', bonus: 1 });
+    if (isV571) {
+      if (isMortal || cross || /储备|未祭出|未装备|收起|未使用/.test(st)) continue;
+      // An explicit round declaration overrides the equipment preview, including an empty list.
+      const configured = /已祭出|催动中|使用中/.test(st);
+      if (declared ? !declared.has(aName) : !configured) continue;
+      if (/辅助|防御|辅物|异火|大阵/.test(typeText + grade)) {
+        const rare = /极品|稀有|稀缺/.test(grade + typeText);
+        externalSources.push({ name: aName, category: '辅助器物', bonus: rare ? 2 : 1 });
+      } else {
+        const bonus = mainArtifactBonus571(grade, typeText, aName);
+        if (bonus > mainArtifactBonus) {
+          mainArtifactBonus = bonus;
+          mainArtifactName = aName;
+        }
+      }
+    } else {
+      externalSources.push({ name: aName, category: '器物', bonus: 1 });
+    }
   }
 
-  // 2. Active non-suppressed fortunes (combat bodies -> same-realm external +1; non-negative -> fortune slot +15)
-  const qiyunMap = hero.气运 && typeof hero.气运 === 'object' ? hero.气运 : {};
+  // 2. Active non-suppressed fortunes (20 天·/玖· companions strictly excluded)
+  const qiyunMap = safeVal(hero.气运) || {};
   const sidecarComp =
     sidecarData?.气运补全 && typeof sidecarData.气运补全 === 'object' ? sidecarData.气运补全 : {};
   const eligibleFortuneNames = [];
   const negativeFortuneNames = [];
-  for (const [qName, qVal] of Object.entries(qiyunMap)) {
-    if (!qName || qName.startsWith('$') || isQiyunItemSuppressed(qVal)) continue;
+  for (const [qName, rawFortune] of Object.entries(qiyunMap)) {
+    const qVal = safeVal(rawFortune);
+    if (!qName || qName.startsWith('$') || isCompanion(qName) || isQiyunItemSuppressed(qVal)) continue;
     const rawEff = String(safeVal(qVal?.效果) ?? safeVal(qVal?.描述) ?? '').trim();
     const rawType = String(safeVal(qVal?.类型) || '').trim();
     const sideEff = String(safeVal(sidecarComp[qName]) || '').trim();
     const eff = rawEff || sideEff;
-    const cls = classifyFortuneHeavenlyDaoSlot(qName, eff, rawType);
+    const cls = classifyFortuneHeavenlyDaoSlot(qName, eff, rawType, { isV571 });
+    if (cls.isCompanion) continue;
     if (cls.slot === 'negative_flaw') {
       negativeFortuneNames.push(qName);
       continue;
@@ -595,16 +762,21 @@ export function computeHeavenlyDaoEffectiveDc(statData, sidecarData = null) {
       hasCrossRealmArtifact = true;
       crossRealmArtifacts.push(qName);
     }
-    if (cls.countsAsSameRealmExternal) {
-      externalSources.push({ name: qName, category: '体质/血脉', bonus: 1 });
+    if (cls.countsAsSameRealmExternal && (!isV571 || opts.declaredFortunes?.includes(qName) || /催动中|使用中|已激发/.test(String(safeVal(qVal?.使用状态))))) {
+      externalSources.push({
+        name: qName,
+        category: '体质/血脉',
+        bonus: isV571 ? (cls.externalWeight || 1) : 1,
+      });
     }
-    if (cls.eligibleForActiveFortune15) {
+    const eligibleForSlot = isV571 ? Boolean(cls.eligibleForActiveFortune25) : Boolean(cls.eligibleForActiveFortune15);
+    if (eligibleForSlot) {
       eligibleFortuneNames.push(qName);
     }
   }
 
   // 3. Active combat-ready `stat_data.灵宠`
-  const petsMap = statData?.灵宠 && typeof statData.灵宠 === 'object' ? statData.灵宠 : {};
+  const petsMap = !isV571 && statData?.灵宠 && typeof statData.灵宠 === 'object' ? statData.灵宠 : {};
   for (const [pName, pVal] of Object.entries(petsMap)) {
     if (!pName || pName.startsWith('$') || !pVal || typeof pVal !== 'object') continue;
     const st = String(safeVal(pVal.状态) || '正常').trim();
@@ -615,17 +787,26 @@ export function computeHeavenlyDaoEffectiveDc(statData, sidecarData = null) {
   }
 
   const rawExternalCount = externalSources.length;
-  const normalExternalBonus = Math.min(3, rawExternalCount);
-  const fortuneSlotBonus = eligibleFortuneNames.length > 0 ? 15 : 0;
+  const rawExternalSum = externalSources.reduce((sum, src) => sum + (Number(src.bonus) || 1), 0);
+  const auxCap = spec.auxExternal.cap;
+  const auxExternalBonus = isV571 && isMortal ? 0 : Math.min(auxCap, rawExternalSum);
+  const normalExternalBonus = isV571 ? mainArtifactBonus + auxExternalBonus : auxExternalBonus;
+  const fortuneSlotBonus = eligibleFortuneNames.length > 0 && !(isV571 && isMortal) ? spec.fortuneBreakBonus : 0;
 
-  const normalEffectiveDc = baseDc + manualInfo.bonus + rootInfo.bonus + normalExternalBonus;
-  const activeFortuneDc = normalEffectiveDc + fortuneSlotBonus;
-  const maxCapEffectiveDc = baseDc + manualInfo.bonus + rootInfo.bonus + 3 + fortuneSlotBonus;
+  const normalBonusTotal = manualInfo.bonus + rootInfo.bonus + normalExternalBonus;
+  const normalEffectiveDc = isInfinite ? Infinity : baseDc + normalBonusTotal;
+  const activeFortuneDc = isInfinite ? Infinity : normalEffectiveDc + fortuneSlotBonus;
+  const maxCapExternal = isV571 ? (isMortal ? 0 : mainArtifactBonus + auxCap) : auxCap;
+  const maxCapEffectiveDc = isInfinite ? Infinity : baseDc + manualInfo.bonus + rootInfo.bonus + maxCapExternal + fortuneSlotBonus;
 
   const heroHp = parseRealBoundedPct(hero.生命) ?? 100;
   const heroEssence = parseRealBoundedPct(hero.精血) ?? 100;
 
   return {
+    ruleVersion: spec.version,
+    isV571,
+    isInfinite,
+    effectiveDcDisplay: isInfinite ? '∞' : String(normalEffectiveDc),
     baseDc,
     isMortal,
     manualBonus: manualInfo.bonus,
@@ -633,33 +814,79 @@ export function computeHeavenlyDaoEffectiveDc(statData, sidecarData = null) {
     bestManualName: manualInfo.bestManualName,
     spiritRootBonus: rootInfo.bonus,
     spiritRootTierLabel: rootInfo.tierLabel,
+    mainArtifactBonus,
+    mainArtifactName,
+    auxExternalBonus,
+    auxExternalCap: auxCap,
     normalExternalBonus,
     rawExternalCount,
     externalSources,
     fortuneSlotBonus,
+    fortuneSlotCap: spec.fortuneBreakBonus,
     eligibleFortuneCount: eligibleFortuneNames.length,
     eligibleFortuneNames,
     negativeFortuneNames,
     hasCrossRealmArtifact,
     crossRealmArtifacts,
-    normalBonusTotal: manualInfo.bonus + rootInfo.bonus + normalExternalBonus,
+    homeArrayBonusRef: spec.homeArrayBonus,
+    coOpRef: spec.coOp,
+    suppressionBrackets: spec.brackets,
+    normalBonusTotal,
     normalEffectiveDc,
     activeFortuneDc,
     maxCapEffectiveDc,
     burstRef: {
       heroHp,
       heroEssence,
-      canBurnEssence40: heroEssence >= 40,
-      canDesperateCrossRealm: hasCrossRealmArtifact && heroHp >= 80 && heroEssence >= 60,
+      burnEssenceBonus: spec.burnEssence.bonus,
+      canBurnEssence40: isV571 ? !isMortal && !isInfinite && heroHp > 0 && heroEssence > 40 : heroEssence >= 40,
+      desperateBonus: spec.desperateBurst.bonus,
+      desperateHpLock: spec.desperateBurst.hpLock,
+      canDesperateCrossRealm: hasCrossRealmArtifact && heroHp >= 80 && heroEssence >= 60 && (!isV571 || (!isMortal && !isInfinite)),
     },
+  };
+}
+
+// Read-only round preview. The card owns declarations, dice, injury and MVU settlement.
+export function previewBattle571(hd, round = {}) {
+  if (!hd?.isV571 || hd.isInfinite || hd.isMortal) return null;
+  const rules = getCombatRuleSpec(true);
+  const { heroHp, canDesperateCrossRealm, canBurnEssence40 } = hd.burstRef;
+  if (heroHp <= 0) return null;
+  const friendly = round.mode === '友好切磋';
+  const contest = round.mode === '宗门大比';
+  const desperate = round.burn === 'desperate' && canDesperateCrossRealm && !friendly && !contest;
+  const regular = round.burn === 'regular' && canBurnEssence40;
+  const formationAllowed = !contest || round.team === true;
+  // Only present, living, same-major-realm allies eligible against this opponent count.
+  const allies = formationAllowed && Number.isSafeInteger(round.eligibleAllies) ? Math.max(0, round.eligibleAllies) : 0;
+  const coOp = allies ? Math.min(rules.coOp.cap, allies * rules.coOp.perAlly + (round.formation ? rules.coOp.formation : 0)) : 0;
+  const home = round.homeArray && !friendly && !contest ? rules.homeArrayBonus : 0;
+  const active = hd.eligibleFortuneNames.includes(round.fortune);
+  const charged = hd.crossRealmArtifacts.includes(round.chargedArtifact);
+  const substitute = charged && round.realmGap >= 2 && Number.isFinite(round.artifactBaseDc) && round.artifactBaseDc > hd.baseDc;
+  const base = substitute ? round.artifactBaseDc : hd.baseDc;
+  const breakBonus = !substitute && (active || desperate || charged) ? rules.fortuneBreakBonus : 0;
+  const burnBonus = regular ? rules.burnEssence.bonus : 0;
+  const hpModifier = desperate ? rules.desperateBurst.penalty : heroHp >= 70 ? 0 : heroHp >= 40 ? -5 : heroHp >= 10 ? -15 : -30;
+  const allyAux = round.allyBurn && allies ? Math.min(rules.burnEssence.allyAuxBonus, hd.auxExternalCap - hd.auxExternalBonus) : 0;
+  return {
+    effectiveDc: base + hd.normalBonusTotal + breakBonus + burnBonus + coOp + home + allyAux,
+    broken: Boolean(substitute || breakBonus), breakBonus, coOp, home, hpModifier,
+    hpLock: desperate ? rules.desperateBurst.hpLock : null,
+    essenceCost: desperate ? rules.desperateBurst.minEssence : regular ? rules.burnEssence.cost : 0,
   };
 }
 
 export function lookupCanonicalFortunePreset(qName, effText = '') {
   const cleanName = String(qName || '').trim();
-  if (!cleanName) return null;
+  if (!cleanName || isCompanion(cleanName)) return null;
+  const mappedName = legacyFortuneName(cleanName);
   if (CANONICAL_FORTUNE_BONUS_PRESETS[cleanName]) {
     return CANONICAL_FORTUNE_BONUS_PRESETS[cleanName];
+  }
+  if (CANONICAL_FORTUNE_BONUS_PRESETS[mappedName]) {
+    return CANONICAL_FORTUNE_BONUS_PRESETS[mappedName];
   }
   const strippedTrue = cleanName.replace(/^真[·・]/, '');
   if (cleanName.startsWith('真·') || cleanName.startsWith('真・')) {
@@ -673,7 +900,7 @@ export function lookupCanonicalFortunePreset(qName, effText = '') {
     }
     return { mult: 2.5, cultPct: 45, ignoreSuppression: true };
   }
-  const blob = `${cleanName} ${effText}`;
+  const blob = `${mappedName} ${effText}`;
   if (/圣体|道体|仙体|神体|帝体|剑骨|重瞳|天命/.test(blob)) {
     return { mult: 1.8, cultPct: 35, crossDelta: 15 };
   }
@@ -712,7 +939,7 @@ export function computeRealHeroBonuses(heroRealm, qiyunMap, sidecarData = null, 
 
   const entries = qiyunMap && typeof qiyunMap === 'object' ? Object.entries(qiyunMap) : [];
   for (const [qName, qVal] of entries) {
-    if (!qName || qName.startsWith('$')) continue;
+    if (!qName || qName.startsWith('$') || isCompanion(qName)) continue;
     if (isQiyunItemSuppressed(qVal)) continue;
     activeCount += 1;
 
@@ -867,7 +1094,10 @@ export function normalizeFortuneClauseItem(rawClause, idx = 0) {
  * enriching brief chips via canonical preset lookup when the save lacks explicit numeric tags
  * and deduplicating stacked `[机制] 【法则机制】` prefixes.
  */
-export function extractRealFortuneClauses(rawEffect, fortuneName = '') {
+export function extractRealFortuneClauses(rawEffect, fortuneName = '', opts = {}) {
+  if (fortuneName && isCompanion(fortuneName)) {
+    return { clauses: [], clauseItems: [], explicitTags: [] };
+  }
   const cleaned = String(safeVal(rawEffect) || '').trim();
   const explicitTags = [];
   const pushTag = (t) => {
@@ -878,15 +1108,22 @@ export function extractRealFortuneClauses(rawEffect, fortuneName = '') {
   };
 
   if (fortuneName) {
-    const slotInfo = classifyFortuneHeavenlyDaoSlot(fortuneName, cleaned);
+    const modern = opts.isV571 ?? /^[伪淫]·/.test(fortuneName);
+    const slotInfo = classifyFortuneHeavenlyDaoSlot(fortuneName, cleaned, '', { isV571: modern });
     if (slotInfo.slot === 'cross_realm_artifact') {
       pushTag('越阶外物');
     } else if (slotInfo.slot === 'same_realm_external_body') {
-      pushTag('同阶外物+1');
+      pushTag(opts?.isV571 ? `辅助外物+${slotInfo.externalWeight || 1}` : '同阶外物+1');
     } else if (slotInfo.slot === 'negative_flaw') {
       pushTag('负面+0');
+    } else if (slotInfo.slot === 'pseudo_fortune') {
+      pushTag('伪气运+0');
+    } else if (slotInfo.slot === 'causal_or_ero') {
+      pushTag('因果律Δ<50');
+    } else if (slotInfo.slot === 'active_fortune_25') {
+      pushTag('破壁气运+25');
     } else if (slotInfo.slot === 'active_fortune_15') {
-      pushTag('主动气运+15');
+      pushTag(opts.isV571 === false ? '主动气运+15' : '主动气运');
     }
   }
 

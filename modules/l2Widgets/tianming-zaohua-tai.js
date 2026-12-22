@@ -1,25 +1,25 @@
 /**
- * 寸阴灵阙（器灵：灵汐 · 含天命造化台首舱）— 《道渊 v5.6》常驻本命器灵养成二级挂件 (`tianmingZaohuaTaiWidget.js`, v1.1.0)
+ * 寸阴灵阙 · 《道渊 v5.6》常驻本命器灵灵汐，复用宿主枢机
  *
  * 100% 浏览器原生 ES Module（零外部 import / 零 TS / 零 JSX / 零空 catch / 6/6 工坊护栏全绿）：
  *  - 严守《道渊 v5.6》封闭 ZOD Schema：
  *      · 主角气运借调 4 键 `{ 类型, 效果, 使用状态, 压制状态: '造化台借调' }`（严禁 delete 主键，绝不写入第 5 键）
  *      · 凝躯统一作为「本命器灵」写入 `stat_data.人物['灵汐']` 精确 11 键（零越界键，绝不写入道侣分支）
  *      · 玉简同步写入 `stat_data.玉简['灵汐']` 精确 5 键（关系恒为「本命器灵」），`历史记录` 严格为普通字典对象 `{}`
- *  - 精确对齐《道渊 v5.6》`uid=122` 14 档离散境界 DC 表（0, 1~10, 25~34, ..., 182, ..., 289~298）
+ *  - 对齐《道渊 v5.6》`uid=122` 16 档离散境界 DC 表（仙帝 289~298、半步超脱 666、超脱 999）
  *    并收紧前两幕大境界上限 `<= T_hero`、第 3~5 幕 `<= T_hero + 1`，杜绝前期跨多阶崩坏
  *  - 对齐 `uid=336` `<battle_judge>` `[助阵:灵汐]` 同大境界 +2/+3 DC 与借调主动气运 +15 不叠算
  *  - 对齐 `uid=17` 免闭关周期与灵石消耗的双修独立通道（米氏双曲软上限 ×3.50）
- *  - 对齐 `uid=173` 灵汐（识海本命器灵、灵玥之姐）身份锚定；第 0 幕主对话瞬态注入严格返回 ""
+ *  - 对齐 `uid=173` 灵汐（识海本命器灵、灵玥之姐）身份锚定；无待办时主对话零增量
  */
 
 const WIDGET_ID = 'tianming-zaohua-tai';
-const WIDGET_VERSION = '1.0.0';
+const WIDGET_VERSION = '1.0.3';
 const LINGXI_NAME = '灵汐';
 const SECONDED_STATUS = '造化台借调';
 
 /**
- * 《道渊 v5.6》uid=122 权威 14 档离散境界刻度表（绝不产出断层非法 DC）
+ * 《道渊》v5.6 与 v5.7.1 uid=122 双版 16 档派生刻度，不用于重写玩家自定义 DC。
  */
 const V56_REALM_TIERS = Object.freeze([
   { index: 0, name: '凡人', minDc: 0, maxDc: 0, singlePoint: true },
@@ -36,9 +36,63 @@ const V56_REALM_TIERS = Object.freeze([
   { index: 11, name: '金仙', minDc: 241, maxDc: 250, singlePoint: false },
   { index: 12, name: '玄仙', minDc: 265, maxDc: 274, singlePoint: false },
   { index: 13, name: '仙帝', minDc: 289, maxDc: 298, singlePoint: false },
-  { index: 14, name: '半步超脱', minDc: 300, maxDc: 300, singlePoint: true },
-  { index: 15, name: '超脱', minDc: 315, maxDc: 315, singlePoint: true },
+  { index: 14, name: '半步超脱', minDc: 666, maxDc: 666, singlePoint: true },
+  { index: 15, name: '超脱', minDc: 999, maxDc: 999, singlePoint: true },
 ]);
+
+const V571_REALM_TIERS = Object.freeze([
+  { index: 0, name: '凡人', minDc: 0, maxDc: 0, step: 0, singlePoint: true },
+  { index: 1, name: '炼气', minDc: 2, maxDc: 20, step: 2, singlePoint: false },
+  { index: 2, name: '筑基', minDc: 45, maxDc: 60, step: 5, singlePoint: false },
+  { index: 3, name: '金丹', minDc: 85, maxDc: 100, step: 5, singlePoint: false },
+  { index: 4, name: '元婴', minDc: 125, maxDc: 140, step: 5, singlePoint: false },
+  { index: 5, name: '化神', minDc: 165, maxDc: 180, step: 5, singlePoint: false },
+  { index: 6, name: '炼虚', minDc: 205, maxDc: 220, step: 5, singlePoint: false },
+  { index: 7, name: '合体', minDc: 245, maxDc: 260, step: 5, singlePoint: false },
+  { index: 8, name: '大乘', minDc: 285, maxDc: 300, step: 5, singlePoint: false },
+  { index: 9, name: '渡劫', minDc: 325, maxDc: 325, step: 0, singlePoint: true },
+  { index: 10, name: '真仙', minDc: 350, maxDc: 365, step: 5, singlePoint: false },
+  { index: 11, name: '金仙', minDc: 390, maxDc: 405, step: 5, singlePoint: false },
+  { index: 12, name: '玄仙', minDc: 430, maxDc: 445, step: 5, singlePoint: false },
+  { index: 13, name: '仙帝', minDc: 470, maxDc: 485, step: 5, singlePoint: false },
+  { index: 14, name: '半步超脱', minDc: 9999, maxDc: 9999, step: 0, singlePoint: true },
+  { index: 15, name: '超脱', minDc: Infinity, maxDc: Infinity, step: 0, singlePoint: true, isInfinite: true },
+]);
+
+const COMPANION_FORTUNE_SET = new Set([
+  '天·杂鱼读档—重来一次吧', '天·因果倒打—反弹啦笨蛋', '天·天道偏心—强行改命',
+  '天·本尊赏赐—破烂变宝', '天·混沌乱炖—替你擦屁股', '天·装死大法—骗过笨蛋',
+  '天·空气杂鱼—存在抹除', '天·笨蛋开窍—强行灌顶', '天·出厂重置—焕然一新', '天·雷劫放水—私吞补品',
+  '玖·彼岸花开—赖床护命', '玖·月瞳一瞥—看穿把戏', '玖·红尘一扇—顺手牵羊',
+  '玖·万法归寂—懒得动手', '玖·太素清茶—顺手喂口', '玖·瑶池红绳—拎包带走',
+  '玖·木簪一划—嫌弃剪断', '玖·人间甜糖—听你唠叨', '玖·赤足一脚—踹开枷锁', '玖·银铃轻晃—把魂喊回',
+]);
+
+const STONE_TIERS_W01 = Object.freeze(['下品灵石', '中品灵石', '上品灵石', '极品灵石', '仙灵石']);
+const STONE_WEIGHTS_100 = Object.freeze({
+  下品灵石: 1,
+  中品灵石: 100,
+  上品灵石: 10000,
+  极品灵石: 1000000,
+  仙灵石: 100000000,
+  仙石: 100000000,
+});
+
+function isCompanionFortuneW01(name) {
+  return COMPANION_FORTUNE_SET.has(String(name ?? '').trim());
+}
+
+function detectStatUses571(statData) {
+  const hero = safeVal(statData?.主角);
+  if (hero && typeof hero === 'object' && !Array.isArray(hero) && Object.hasOwn(hero, '灵石')) return true;
+  const realm = String(safeVal(hero?.境界) || '').trim();
+  if (/DC\s*[:：]\s*(?:∞|Infinity|9999\b)/i.test(realm)) return true;
+  const qMap = safeVal(hero?.气运);
+  if (qMap && typeof qMap === 'object' && !Array.isArray(qMap)) {
+    if (Object.keys(qMap).some((n) => /^[伪淫]·/.test(n) || isCompanionFortuneW01(n))) return true;
+  }
+  return false;
+}
 
 /**
  * 4+2 天道阵眼配置（初始四象 4 槽，第 3 幕开太阴，第 5 幕开太阳）
@@ -62,6 +116,18 @@ const SLOT_ENHANCE_TIERS = Object.freeze([
   { nextLv: 4, essenceCost: 130, minHeroDc: 73, minRealmLabel: '元婴期（DC≥73）', minStones: 8000 },
   { nextLv: 5, essenceCost: 200, minHeroDc: 97, minRealmLabel: '化神期（DC≥97）', minStones: 25000 },
 ]);
+
+const SLOT_ENHANCE_TIERS_V571 = Object.freeze([
+  { nextLv: 1, essenceCost: 20, minHeroDc: 2, minRealmLabel: '炼气期（DC≥2）', minStones: 100 },
+  { nextLv: 2, essenceCost: 45, minHeroDc: 45, minRealmLabel: '筑基期（DC≥45）', minStones: 500 },
+  { nextLv: 3, essenceCost: 80, minHeroDc: 85, minRealmLabel: '金丹期（DC≥85）', minStones: 2000 },
+  { nextLv: 4, essenceCost: 130, minHeroDc: 125, minRealmLabel: '元婴期（DC≥125）', minStones: 8000 },
+  { nextLv: 5, essenceCost: 200, minHeroDc: 165, minRealmLabel: '化神期（DC≥165）', minStones: 25000 },
+]);
+
+function getSlotEnhanceTiers(isV571) {
+  return isV571 ? SLOT_ENHANCE_TIERS_V571 : SLOT_ENHANCE_TIERS;
+}
 
 const CANONICAL_LINGXI_PERSONALITY =
   '可爱自然、嘴快护短，爱结合当下场景撒娇调情或吐槽支招；心底始终牵挂流落玄天界的亲妹妹灵玥';
@@ -135,7 +201,7 @@ const ACT_CHRONICLES = Object.freeze([
     act: 0,
     title: '第零幕 · 灵胎蕴神',
     short: '灵胎未凝',
-    requirement: '尚未借调气运入阵，灵汐安栖识海（零写入、零注入）',
+    requirement: '尚未借调气运入阵，灵汐安栖识海，可与她私语',
     reward: '保持识海静默，随时可择运凝躯',
   },
   {
@@ -149,28 +215,28 @@ const ACT_CHRONICLES = Object.freeze([
     act: 2,
     title: '第二幕 · 三态通玄',
     short: '三态通玄',
-    requirement: '有效槽位 ≥ 2，或任意阵眼温养 ≥ +1，或完成 1 次灵汐共鸣',
+    requirement: '以原有第2幕进度为准，温养与传念不推进剧情',
     reward: '解锁已激活形态的「外观幻化锁定」与双修加速进阶',
   },
   {
     act: 3,
     title: '第三幕 · 五极衍化',
     short: '五极衍化',
-    requirement: '有效槽位 ≥ 3，且主角金丹期（DC≥49）或总温养 ≥ +2',
+    requirement: '以原有第3幕进度为准，温养与传念不推进剧情',
     reward: '开启第 5 槽【太阴衍眼】；灵汐大境界上限由同阶放宽至主角 +1 大境界',
   },
   {
     act: 4,
     title: '第四幕 · 天命同辉',
     short: '天命同辉',
-    requirement: '有效槽位 ≥ 4，且情谊 ≥ 75 或含真·/合欢核心运或总温养 ≥ +4',
+    requirement: '以原有第4幕进度为准，温养与传念不推进剧情',
     reward: '神通具化共鸣升华，双修基础通道增幅进一步抬升',
   },
   {
     act: 5,
     title: '第五幕 · 太初造化',
     short: '太初造化',
-    requirement: '有效槽位 ≥ 5，且主角化神期（DC≥97）或总温养 ≥ +6',
+    requirement: '以原有第5幕进度为准，温养与传念不推进剧情',
     reward: '开启第 6 槽【太阳衍眼】；造化台圆满大成，灵汐道躯威能尽显',
   },
 ]);
@@ -256,6 +322,7 @@ function createDefaultProductionState() {
   return {
     schemaVersion: 4,
     activeChatId: '',
+    realmOrigin: {},
     actStage: 0,
     zaohuaEssence: 0,
     firstCondenseBonusClaimed: false,
@@ -306,7 +373,11 @@ function normalizeState(raw) {
   return {
     schemaVersion: 4,
     activeChatId: typeof raw.activeChatId === 'string' ? raw.activeChatId : '',
-    actStage: Math.max(0, Math.min(5, Math.floor(Number(raw.actStage) || 0))),
+    realmOrigin: {
+      npc: typeof raw.realmOrigin?.npc === 'string' ? raw.realmOrigin.npc : '',
+      jade: typeof raw.realmOrigin?.jade === 'string' ? raw.realmOrigin.jade : '',
+    },
+    actStage: /^[0-5]$/.test(String(raw.actStage)) ? Number(raw.actStage) : 0,
     zaohuaEssence: Math.max(0, Math.floor(Number(raw.zaohuaEssence) || 0)),
     firstCondenseBonusClaimed: Boolean(raw.firstCondenseBonusClaimed),
     resonanceCount: Math.max(0, Math.floor(Number(raw.resonanceCount) || 0)),
@@ -337,32 +408,37 @@ function normalizeState(raw) {
 }
 
 /**
- * 解析主角境界文本至 v5.6 14 档离散境界索引 (0..13) 与精确 DC
+ * 解析主角境界至双版 (v5.6 / v5.7.1) 16 档索引 (0..15)，显式 DC 与超脱 ∞ 独立保留。
  */
-function parseHeroRealmInfo(realmRaw) {
+function parseHeroRealmInfo(realmRaw, isV571 = false) {
   const text = String(safeVal(realmRaw) || '凡人（DC:0）').trim();
-  const dcMatch = text.match(/DC\s*[:：]\s*(\d+)/i);
+  const tiers = isV571 ? V571_REALM_TIERS : V56_REALM_TIERS;
+  const isInfiniteText = /DC\s*[:：]\s*(?:∞|Infinity\b)/i.test(text);
+  const dcMatch = isInfiniteText ? null : text.match(/DC\s*[:：]\s*(\d+)/i) || text.match(/^(\d+)$/);
   const parsedDc = dcMatch ? Number(dcMatch[1]) : NaN;
 
   // 1. 优先按大境界关键词定位（先显式区分 半步超脱 与 超脱）
   let tierIdx = -1;
   if (text.includes('半步超脱')) {
     tierIdx = 14;
+  } else if (isInfiniteText || text.includes('超脱')) {
+    tierIdx = 15;
   } else {
-    for (let i = V56_REALM_TIERS.length - 1; i >= 0; i -= 1) {
-      if (text.includes(V56_REALM_TIERS[i].name)) {
+    for (let i = tiers.length - 3; i >= 0; i -= 1) {
+      if (text.includes(tiers[i].name)) {
         tierIdx = i;
         break;
       }
     }
   }
 
-  // 2. 无关键词时按 DC 数值就近吸附至合法档位
+  // 无名数值只估算阶位，不能反向作为原档的境界来源。
+  const unnamed = tierIdx < 0;
   if (tierIdx < 0) {
     if (Number.isFinite(parsedDc) && parsedDc > 0) {
       tierIdx = 0;
-      for (let i = 0; i < V56_REALM_TIERS.length; i += 1) {
-        if (parsedDc >= V56_REALM_TIERS[i].minDc) {
+      for (let i = 0; i < tiers.length; i += 1) {
+        if (Number.isFinite(tiers[i].minDc) && parsedDc >= tiers[i].minDc) {
           tierIdx = i;
         }
       }
@@ -371,11 +447,13 @@ function parseHeroRealmInfo(realmRaw) {
     }
   }
 
-  const tier = V56_REALM_TIERS[tierIdx] || V56_REALM_TIERS[0];
+  const tier = tiers[tierIdx] || tiers[0];
+  const isInfinite = Boolean(isInfiniteText || (isV571 && tier.isInfinite && !Number.isFinite(parsedDc)));
+  const span = !tier.singlePoint && Number.isFinite(tier.maxDc) ? Math.max(1, tier.maxDc - tier.minDc) : 1;
   let subOffset = 0;
-  if (!tier.singlePoint) {
+  if (!tier.singlePoint && !isInfinite) {
     if (Number.isFinite(parsedDc) && parsedDc >= tier.minDc && parsedDc <= tier.maxDc) {
-      subOffset = parsedDc - tier.minDc;
+      subOffset = Math.round(((parsedDc - tier.minDc) / span) * 9);
     } else if (text.includes('圆满') || text.includes('巅峰')) {
       subOffset = 9;
     } else if (text.includes('后期')) {
@@ -386,38 +464,85 @@ function parseHeroRealmInfo(realmRaw) {
       subOffset = 1;
     }
   }
-  const effectiveDc = Number.isFinite(parsedDc)
-    ? parsedDc
-    : tier.singlePoint
-      ? tier.minDc
-      : tier.minDc + subOffset;
+  const effectiveDc = isInfinite
+    ? Infinity
+    : Number.isFinite(parsedDc)
+      ? parsedDc
+      : tier.singlePoint
+        ? tier.minDc
+        : Math.round(tier.minDc + (subOffset / 9) * span);
 
   return {
     text,
     tierIndex: tier.index,
     tierName: tier.name,
     dc: effectiveDc,
+    dcDisplay: isInfinite ? '∞' : String(effectiveDc),
+    isInfinite,
+    uncertain: unnamed && (!isInfinite && (!Number.isFinite(parsedDc) || parsedDc > tier.maxDc)),
     subOffset,
   };
 }
 
 /**
- * 将离散档位索引 (0..13) 与小境界进度 (0..0.999) 精确吸附为《道渊 v5.6》uid=122 合法境界字串与精确 DC
+ * 将索引 (0..15) 与小境界进度吸附到当前版本 (v5.6 / v5.7.1) 离散刻度。
  */
-function snapToV56DiscreteRealm(tierFloat) {
+function snapToV56DiscreteRealm(tierFloat, isV571 = false) {
+  const tiers = isV571 ? V571_REALM_TIERS : V56_REALM_TIERS;
   const clampedFloat = Math.max(0, Math.min(15.99, Number.isFinite(tierFloat) ? tierFloat : 0));
   const tierIdx = Math.max(0, Math.min(15, Math.floor(clampedFloat)));
   const frac = Math.max(0, Math.min(0.99, clampedFloat - tierIdx));
-  const tier = V56_REALM_TIERS[tierIdx] || V56_REALM_TIERS[0];
+  const tier = tiers[tierIdx] || tiers[0];
 
   if (tier.singlePoint) {
+    const isInfinite = Boolean(tier.isInfinite);
+    const dcLabel = isInfinite ? '∞' : String(tier.minDc);
+    const title = isV571 && tier.index === 9
+      ? '渡劫期'
+      : isV571 && tier.index >= 14
+        ? `${tier.name}境`
+        : tier.name;
     return {
       tierIndex: tier.index,
       tierName: tier.name,
       subStage: '',
       dc: tier.minDc,
+      dcDisplay: dcLabel,
+      isInfinite,
       xiuwei: Math.max(5, Math.min(99, Math.round(frac * 100))),
-      realmText: `${tier.name}（DC:${tier.minDc}）`,
+      realmText: `${title}（DC:${dcLabel}）`,
+    };
+  }
+
+  if (isV571) {
+    if (tier.index === 1) {
+      const layer = Math.max(1, Math.min(10, Math.floor(frac * 10) + 1));
+      const layerNames = ['', '一层', '二层', '三层', '四层', '五层', '六层', '七层', '八层', '九层', '十层'];
+      const dc = layer * 2;
+      return {
+        tierIndex: tier.index,
+        tierName: tier.name,
+        subStage: layerNames[layer],
+        dc,
+        dcDisplay: String(dc),
+        isInfinite: false,
+        xiuwei: Math.max(8, Math.min(99, Math.round(frac * 100))),
+        realmText: `炼气${layerNames[layer]}（DC:${dc}）`,
+      };
+    }
+    const stageIdx = Math.max(0, Math.min(3, Math.floor(frac * 4)));
+    const stages = ['初期', '中期', '后期', '圆满'];
+    const dc = tier.minDc + stageIdx * (tier.step || 5);
+    const suffix = tier.index >= 10 && tier.index <= 13 ? '境' : '';
+    return {
+      tierIndex: tier.index,
+      tierName: tier.name,
+      subStage: stages[stageIdx],
+      dc,
+      dcDisplay: String(dc),
+      isInfinite: false,
+      xiuwei: Math.max(8, Math.min(99, Math.round(frac * 100))),
+      realmText: `${tier.name}${suffix}${stages[stageIdx]}（DC:${dc}）`,
     };
   }
 
@@ -430,31 +555,42 @@ function snapToV56DiscreteRealm(tierFloat) {
     tierName: tier.name,
     subStage,
     dc,
+    dcDisplay: String(dc),
+    isInfinite: false,
     xiuwei,
     realmText: `${tier.name}${subStage}（DC:${dc}）`,
   };
 }
 
 /**
- * 只读折算主角储物袋灵石总额（下品灵石当量），绝不修改/扣除主角灵石
+ * 只读折算主角灵石总额（下品灵石当量，相邻品阶 100:1），绝不修改/扣除主角灵石。
+ * 新版存在 `主角.灵石` 账户时严格只读账户（零值不回退、禁与储物袋相加）；旧档读储物袋并兼容仙石/仙灵石。
  */
 function computeHeroSpiritStoneEquivalent(statData) {
-  const bag = safeVal(statData?.主角?.储物袋);
-  if (!bag || typeof bag !== 'object') return 0;
-  const weights = {
-    下品灵石: 1,
-    中品灵石: 10,
-    上品灵石: 100,
-    极品灵石: 1000,
-    仙石: 10000,
-  };
+  const hero = safeVal(statData?.主角);
+  if (!hero || typeof hero !== 'object' || Array.isArray(hero)) return 0;
+  if (Object.hasOwn(hero, '灵石')) {
+    const wallet = safeVal(hero.灵石);
+    if (!wallet || typeof wallet !== 'object' || Array.isArray(wallet)) return 0;
+    let total = 0;
+    for (const k of STONE_TIERS_W01) {
+      const raw = wallet[k];
+      if (raw === undefined) continue;
+      const val = safeVal(raw);
+      if (typeof val !== 'number' || !Number.isSafeInteger(val) || val < 0) return 0;
+      total += val * STONE_WEIGHTS_100[k];
+    }
+    return Math.floor(total);
+  }
+  const bag = safeVal(hero.储物袋);
+  if (!bag || typeof bag !== 'object' || Array.isArray(bag)) return 0;
   let total = 0;
-  for (const [k, mult] of Object.entries(weights)) {
+  for (const [k, mult] of Object.entries(STONE_WEIGHTS_100)) {
     const item = safeVal(bag[k]);
     if (!item || typeof item !== 'object') continue;
     const qty = Number(safeVal(item.数量));
     if (Number.isFinite(qty) && qty > 0) {
-      total += qty * mult;
+      total += Math.floor(qty) * mult;
     }
   }
   return Math.floor(total);
@@ -464,10 +600,9 @@ function isExternallySuppressed(qItem) {
   if (!qItem || typeof qItem !== 'object') return false;
   const sup = String(safeVal(qItem.压制状态) || '正常').trim();
   const use = String(safeVal(qItem.使用状态) || '常驻').trim();
-  if (sup === SECONDED_STATUS) {
-    return /(?:未激活|已耗尽|失效|封印)/.test(use);
-  }
-  return /(?:压制|封印|受损|禁锢|失效)/.test(sup) || /(?:未激活|已耗尽|失效|封印)/.test(use);
+  const blocked = value => !/^(?:未压制|未受压制|无压制|未封印|未受损|未借调|未耗尽)$/.test(value) &&
+    /压制|封印|受损|损坏|禁锢|失效|借调|耗尽|未激活/.test(value);
+  return (sup !== SECONDED_STATUS && blocked(sup)) || blocked(use);
 }
 
 /**
@@ -475,15 +610,32 @@ function isExternallySuppressed(qItem) {
  */
 function resolveCanonicalSafe(bridge, rawName, qItem = null) {
   const clean = String(rawName || '').trim();
+  if (!clean || isCompanionFortuneW01(clean)) {
+    return {
+      ok: false,
+      rawName: clean,
+      canonicalName: '',
+      poolId: '',
+      poolLabel: '',
+      category: 'normal',
+      isTrue: false,
+      baseName: '',
+      trueName: '',
+      hasTrueEvolution: false,
+    };
+  }
   if (typeof bridge?.resolveCanonicalFortune === 'function') {
     const res = bridge.resolveCanonicalFortune(clean);
     if (res && typeof res === 'object') return res;
   }
   // 极简离线兜底（仅当脱离新版 bridge 单测时）
   const isTrue = clean.startsWith('真·');
+  const isPseudo = clean.startsWith('伪·');
+  const isEroPrefix = clean.startsWith('淫·');
   const eff = String(safeVal(qItem?.效果) || '');
-  const isEro = /(?:双修|合欢|淫纹|炉鼎|媚骨|名器|调教|精液|爱液|高潮|魅魔|春药|发情)/.test(clean + eff);
+  const isEro = isEroPrefix || (!isPseudo && /(?:双修|合欢|淫纹|炉鼎|媚骨|名器|调教|精液|爱液|高潮|魅魔|春药|发情)/.test(clean + eff));
   const category = isTrue ? 'true' : isEro ? 'ero' : 'normal';
+  const stripped = clean.replace(/^[真伪淫]·/, '');
   return {
     ok: Boolean(clean),
     rawName: clean,
@@ -492,8 +644,8 @@ function resolveCanonicalSafe(bridge, rawName, qItem = null) {
     poolLabel: isTrue ? '真·逆天气运' : isEro ? '合欢/禁忌池' : '普通（凡道）气运',
     category,
     isTrue,
-    baseName: isTrue ? clean.slice(2) : clean,
-    trueName: isTrue ? clean : `真·${clean}`,
+    baseName: stripped,
+    trueName: isTrue ? clean : `真·${stripped}`,
     hasTrueEvolution: false,
   };
 }
@@ -553,30 +705,28 @@ function isYinyangResonanceFortune(uiEntry, fortuneName, effectText) {
 }
 
 /**
- * 在主角当前 `stat_data.主角.气运` 中定位已装备气运（支持 `X -> 真·X` 原位自动进化识别）
+ * 在主角当前 `stat_data.主角.气运` 中按原键定位已装备气运，不自动认领进阶项
  */
-function locateFortuneInHeroMap(heroQiyun, equippedName, canonicalInfo) {
+function locateFortuneInHeroMap(heroQiyun, equippedName) {
   if (!heroQiyun || typeof heroQiyun !== 'object' || !equippedName) {
     return { found: false, liveKey: '', item: null, evolvedFrom: '' };
   }
   if (heroQiyun[equippedName] && typeof safeVal(heroQiyun[equippedName]) === 'object') {
     return { found: true, liveKey: equippedName, item: safeVal(heroQiyun[equippedName]), evolvedFrom: '' };
   }
-  const trueName = canonicalInfo?.trueName || (equippedName.startsWith('真·') ? equippedName : `真·${equippedName}`);
-  if (trueName && heroQiyun[trueName] && typeof safeVal(heroQiyun[trueName]) === 'object') {
-    return { found: true, liveKey: trueName, item: safeVal(heroQiyun[trueName]), evolvedFrom: equippedName };
-  }
+  // 普通版消失不代表已授权接管真版，重新择运后再绑定。
   return { found: false, liveKey: '', item: null, evolvedFrom: '' };
 }
 
 /**
  * 核心真实数值引擎：实时计算三态权重和、灵汐离散境界（含收紧大境界上限）、战力、助阵合击资格、
- * 双修独立通道倍率、分流神通/系统清单与五幕自然达成阶位。
+ * 双修独立通道倍率、分流神通/系统清单与存档幕数。
  */
-function computeZaohuaDerived(state, statData, bridge) {
+function computeZaohuaDerived(state, statData, bridge, borrowing = []) {
   const hero = safeVal(statData?.主角) || {};
   const heroQiyun = safeVal(hero.气运) || {};
-  const heroRealm = parseHeroRealmInfo(hero.境界);
+  const isV571 = detectStatUses571(statData);
+  const heroRealm = parseHeroRealmInfo(hero.境界, isV571);
   const heroStones = computeHeroSpiritStoneEquivalent(statData);
 
   const existingNpc = safeVal(statData?.人物?.[LINGXI_NAME]) || null;
@@ -587,8 +737,10 @@ function computeZaohuaDerived(state, statData, bridge) {
     Number.isFinite(existingBond) ? Math.max(0, Math.min(100, Math.round(existingBond))) : 0
   );
 
-  // 先粗估当前已装备且未失效槽位数与温养总和，以确定当前幕数与解锁槽位
+  // 先核对各阵眼是否仍有有效借运。
   const rawEvaluations = [];
+  const sources = Object.values(state.slots).some(s=>s.fortuneName) && bridge?.getLingxiScope
+    ? bridge.getLingxiScope()?.sources || [] : null;
   for (const spec of SLOT_SPECS) {
     const slotRec = state.slots[spec.slotId] || { slotId: spec.slotId, fortuneName: '', enhanceLevel: 0, equippedAtFloor: 0 };
     const eqName = String(slotRec.fortuneName || '').trim();
@@ -616,7 +768,7 @@ function computeZaohuaDerived(state, statData, bridge) {
     }
 
     const baseCanon = resolveCanonicalSafe(bridge, eqName, null);
-    const located = locateFortuneInHeroMap(heroQiyun, eqName, baseCanon);
+    const located = locateFortuneInHeroMap(heroQiyun, eqName);
     if (!located.found || !located.item) {
       rawEvaluations.push({
         spec,
@@ -644,7 +796,11 @@ function computeZaohuaDerived(state, statData, bridge) {
     const qItem = located.item;
     const canon = resolveCanonicalSafe(bridge, liveName, qItem);
     const uiEntry = lookupUiEntrySafe(bridge, liveName);
-    const suppressed = isExternallySuppressed(qItem);
+    const ledger = state.secondmentLedger[liveName];
+    const source = sources?.find(s=>s.key===liveName);
+    const changed = sources && (!source || (ledger?.source && (!sameSource(ledger.source,source) ||
+      ledger.slotId !== spec.slotId || (source.pressure !== SECONDED_STATUS && !borrowing.includes(liveName)))));
+    const suppressed = changed || isExternallySuppressed(qItem);
     const active = !suppressed && canon.ok;
     const fateEnhanceLv = extractFateEnhanceLvSafe(bridge, liveName, qItem, statData);
     const slotEnhanceMult = 1 + 0.18 * slotRec.enhanceLevel;
@@ -679,7 +835,7 @@ function computeZaohuaDerived(state, statData, bridge) {
       slotRec,
       equippedName: eqName,
       liveName,
-      status: suppressed ? 'suppressed' : canon.ok ? 'active' : 'non_canonical',
+      status: changed ? 'changed' : suppressed ? 'suppressed' : canon.ok ? 'active' : 'non_canonical',
       active,
       canonical: canon,
       uiEntry,
@@ -698,46 +854,10 @@ function computeZaohuaDerived(state, statData, bridge) {
     });
   }
 
-  // 计算五幕推进阶位（不倒退，但若全卸空归隐则标记 isDormant）
-  const activeCountAll = rawEvaluations.filter((e) => e.active).length;
-  const totalEnhanceLv = rawEvaluations.reduce((acc, e) => acc + (e.slotRec.enhanceLevel || 0), 0);
-  const hasHighTierCore = rawEvaluations.some(
-    (e) => e.active && (e.canonical?.category === 'true' || e.canonical?.category === 'ero')
-  );
-
-  let derivedAct = state.actStage;
-  if (activeCountAll >= 1 && derivedAct < 1) derivedAct = 1;
-  if (
-    derivedAct >= 1 &&
-    (activeCountAll >= 2 || totalEnhanceLv >= 1 || state.resonanceCount >= 1) &&
-    derivedAct < 2
-  ) {
-    derivedAct = 2;
-  }
-  if (
-    derivedAct >= 2 &&
-    activeCountAll >= 3 &&
-    (heroRealm.dc >= 49 || totalEnhanceLv >= 2) &&
-    derivedAct < 3
-  ) {
-    derivedAct = 3;
-  }
-  if (
-    derivedAct >= 3 &&
-    activeCountAll >= 4 &&
-    (effectiveBond >= 75 || hasHighTierCore || totalEnhanceLv >= 4) &&
-    derivedAct < 4
-  ) {
-    derivedAct = 4;
-  }
-  if (
-    derivedAct >= 4 &&
-    activeCountAll >= 5 &&
-    (heroRealm.dc >= 97 || totalEnhanceLv >= 6) &&
-    derivedAct < 5
-  ) {
-    derivedAct = 5;
-  }
+  // 只认已开放阵眼的首次有效借运。后续剧情进度仅从已有存档读取。
+  const first = rawEvaluations.some(e => e.active && e.spec.unlockAct === 0);
+  const derivedAct = Math.max(state.actStage, first ? 1 : 0);
+  const totalEnhanceLv = rawEvaluations.reduce((sum, e) => sum + e.slotRec.enhanceLevel, 0);
 
   // 标注各槽解锁状态并仅统计已解锁槽位的有效权重
   const slots = rawEvaluations.map((e) => ({
@@ -794,8 +914,8 @@ function computeZaohuaDerived(state, statData, bridge) {
   const formInfo = FORM_META[displayForm] || FORM_META.qingling;
 
   // 灵汐离散境界计算 — 严格执行收紧后的大境界上限：
-  // 第 0 幕固定凡人；第 1~2 幕最高不超过主角当前大境界 T_hero；第 3~5 幕最高不超过 min(13, T_hero + 1)
-  let lingxiRealm = snapToV56DiscreteRealm(0);
+  // 第 0 幕固定凡人；第 1~2 幕不超过主角大境界；第 3~5 幕最高 min(15, T_hero + 1)。
+  let lingxiRealm = snapToV56DiscreteRealm(0, isV571);
   if (isCondensed) {
     const actIdx = Math.max(1, Math.min(5, derivedAct));
     const alpha = ACT_ALPHA[actIdx] || 0.58;
@@ -810,11 +930,11 @@ function computeZaohuaDerived(state, statData, bridge) {
     const maxAllowedFloat = maxMajorTier + 0.98;
     const minFloorFloat = heroRealm.tierIndex >= 1 ? 1.05 : 0;
     const boundedFloat = Math.max(minFloorFloat, Math.min(maxAllowedFloat, rawTierFloat));
-    lingxiRealm = snapToV56DiscreteRealm(boundedFloat);
+    lingxiRealm = snapToV56DiscreteRealm(boundedFloat, isV571);
   }
 
   const combatPower = isCondensed
-    ? Math.round(lingxiRealm.dc * 12 + rawCombat * 10)
+    ? (lingxiRealm.isInfinite ? '∞' : Math.round(lingxiRealm.dc * 12 + rawCombat * 10))
     : 0;
 
   // 米氏双曲软上限：双修独立通道速率倍率 (uid=17)
@@ -829,18 +949,24 @@ function computeZaohuaDerived(state, statData, bridge) {
   const systemDominations = activeSlots.filter((s) => s.effectRole === 'system');
   const activeCastSkills = combatManifests.filter((s) => s.isActiveType);
 
-  // uid=336 <battle_judge> [助阵:灵汐] 合击资格判定
+  // uid=336 <battle_judge> [助阵:灵汐] 合击资格判定（双版同步：v5.7.1 +3/结阵+2上限+10；v5.6 +2/结阵+1上限+6）
   let assistTier = 'dormant';
   let assistLabel = '识海静默（未凝躯）';
   let assistShortPrompt = '';
   if (isCondensed) {
     if (lingxiRealm.tierIndex >= heroRealm.tierIndex) {
       assistTier = 'same_realm';
-      assistLabel = '[助阵:灵汐] 同大境界合击 +2 DC / 结阵 +3 DC';
-      assistShortPrompt = '斗法[助阵:灵汐]同大境界合击+2DC/结阵+3DC';
+      assistLabel = isV571
+        ? '[助阵:灵汐] 同大境界合击 +3 DC / 结阵 +5 DC（阵营上限 +10）'
+        : '[助阵:灵汐] 同大境界合击 +2 DC / 结阵 +3 DC';
+      assistShortPrompt = isV571
+        ? '斗法[助阵:灵汐]同大境界合击+3DC/结阵+5DC(阵营上限+10)'
+        : '斗法[助阵:灵汐]同大境界合击+2DC/结阵+3DC';
     } else if (lingxiRealm.tierIndex === heroRealm.tierIndex - 1) {
       assistTier = 'sub_realm';
-      assistLabel = '次阶掠阵协防（温养阵眼可晋升同大境界 +2/+3 DC 合击）';
+      assistLabel = isV571
+        ? '次阶掠阵协防（温养阵眼可晋升同大境界 +3/+5 DC 合击）'
+        : '次阶掠阵协防（温养阵眼可晋升同大境界 +2/+3 DC 合击）';
       assistShortPrompt = '斗法[助阵:灵汐]次阶掠阵协防';
     } else {
       assistTier = 'support';
@@ -854,6 +980,7 @@ function computeZaohuaDerived(state, statData, bridge) {
     : [];
 
   return {
+    isV571,
     heroRealm,
     heroStones,
     slots,
@@ -872,6 +999,7 @@ function computeZaohuaDerived(state, statData, bridge) {
     formInfo,
     unlockedForms,
     lingxiRealm,
+    realmSync: resolveRealmSync(statData, state, heroRealm, lingxiRealm.realmText),
     rawCombat: Number(rawCombat.toFixed(2)),
     combatPower,
     dualCultivationRate,
@@ -887,12 +1015,30 @@ function computeZaohuaDerived(state, statData, bridge) {
   };
 }
 
+// 同名、相同 DC 和描述前缀都无法证明是本组件上次写入。人物和玉简独立比对。
+function resolveRealmSync(stat, state, hero, text) {
+  const partner = safeVal(stat?.道侣?.[LINGXI_NAME]);
+  const npc = safeVal(stat?.人物?.[LINGXI_NAME]);
+  const jade = safeVal(stat?.玉简?.[LINGXI_NAME]);
+  const owns = (value, key, relation) => value == null || safeVal(value) === '' ||
+    (!hero.uncertain && typeof value === 'string' && value === state.realmOrigin[key] &&
+      safeVal(relation) === '本命器灵');
+  const writeNpc = !partner && owns(npc?.境界, 'npc', npc?.关系阶段);
+  const writeJade = state.syncYujianEnabled && owns(jade?.境界, 'jade', jade?.关系);
+  const differs = (!writeNpc && safeVal((partner || npc)?.境界) !== text) ||
+    (state.syncYujianEnabled && !writeJade && safeVal(jade?.境界) !== text);
+  return {
+    writeNpc, writeJade,
+    notice: hero.uncertain ? '主角阶位待核对，以下为推算。' : differs ? '保留原档境界，以下为推算。' : '',
+  };
+}
+
 /**
  * 严格白名单构造《道渊 v5.6》精确 11 键 `stat_data.人物['灵汐']`
  * 凝躯统一作为「本命器灵」入驻人物表，绝不覆盖主剧情产生的伤势/消耗/心境成长，绝不与道侣表冲突
  */
 function buildExactV56Npc11(derived, state, existingNpc) {
-  const prev = existingNpc && typeof existingNpc === 'object' ? existingNpc : {};
+  const prev = safeVal(existingNpc) || {};
   const combatNames = derived.combatManifests.map((s) => s.liveName);
   const sysNames = derived.systemDominations.map((s) => s.liveName);
   const useCanonicalAct1Look = derived.derivedAct <= 1;
@@ -935,12 +1081,12 @@ function buildExactV56Npc11(derived, state, existingNpc) {
   return {
     性别: '女',
     头衔: useCanonicalAct1Look ? '本命器灵 · 灵汐' : activeMeta.name,
-    境界: derived.lingxiRealm.realmText,
+    境界: derived.realmSync.writeNpc ? derived.lingxiRealm.realmText : prev.境界,
     好感: favor,
     关系阶段: '本命器灵',
     生命: Number.isFinite(prevHp) && prevHp >= 0 && prevHp <= 100 ? Math.round(prevHp) : 100,
     灵力: Number.isFinite(prevMp) && prevMp >= 0 && prevMp <= 100 ? Math.round(prevMp) : 100,
-    修为: derived.lingxiRealm.xiuwei,
+    修为: !derived.realmSync.writeNpc && prev.修为 != null ? prev.修为 : derived.lingxiRealm.xiuwei,
     道心: Number.isFinite(prevDaoxin) && prevDaoxin >= 0 && prevDaoxin <= 100 ? Math.round(prevDaoxin) : 85,
     性格: safePersonality,
     描述: safeDesc,
@@ -952,7 +1098,7 @@ function buildExactV56Npc11(derived, state, existingNpc) {
  * 【关键修正】历史记录必须严格为普通对象 `{}`（z.record），绝不能赋值为 `[]`！
  */
 function buildExactV56Yujian5(derived, existingYujian) {
-  const prev = existingYujian && typeof existingYujian === 'object' ? existingYujian : {};
+  const prev = safeVal(existingYujian) || {};
   const rawHist = safeVal(prev.历史记录);
   const preservedHistory =
     rawHist && typeof rawHist === 'object' && !Array.isArray(rawHist)
@@ -960,7 +1106,7 @@ function buildExactV56Yujian5(derived, existingYujian) {
       : {};
   return {
     性别: '女',
-    境界: derived.lingxiRealm.realmText,
+    境界: derived.realmSync.writeJade ? derived.lingxiRealm.realmText : prev.境界,
     关系: '本命器灵',
     好感度: derived.effectiveBond,
     历史记录: preservedHistory,
@@ -1027,70 +1173,36 @@ function collectHeroCanonicalFortunes(statData, state, bridge) {
 async function commitStateAndSyncMvu(bridge, nextStateRaw, opts = {}) {
   const statBefore = bridge.getStatData() || {};
   const state = normalizeState(nextStateRaw);
-  const derived = computeZaohuaDerived(state, statBefore, bridge);
+  const previousOrigin = { ...state.realmOrigin };
+  const derived = computeZaohuaDerived(state, statBefore, bridge, opts.secondFortunes);
 
-  // 自动晋级五幕与首凝 +25 造化灵韵奖励（回滚态严禁重复派发）
+  // 不因读取、重算、回滚或传念补发奖励。
   state.actStage = derived.derivedAct;
   state.unlockedForms = derived.unlockedForms;
-  if (!opts.isRollback && derived.isCondensed && !state.firstCondenseBonusClaimed) {
+  if (opts.secondFortunes?.length && !nextStateRaw.actStage && derived.isCondensed && !state.firstCondenseBonusClaimed) {
     state.firstCondenseBonusClaimed = true;
     state.zaohuaEssence += 25;
   }
   state.isDaolvPromoted = false;
   state.bondLevel = derived.effectiveBond;
 
-  // 若槽位中的气运在主角侧已进化为 `真·X`，自动原位更新槽位名与账本键
-  for (const s of derived.slots) {
-    if (s.evolvedFrom && s.liveName && s.liveName !== s.equippedName) {
-      state.slots[s.spec.slotId].fortuneName = s.liveName;
-      if (state.secondmentLedger[s.evolvedFrom]) {
-        state.secondmentLedger[s.liveName] = {
-          ...state.secondmentLedger[s.evolvedFrom],
-          slotId: s.spec.slotId,
-        };
-        delete state.secondmentLedger[s.evolvedFrom];
-      }
-    }
+  // 无法证明来源时不自动接管同名进阶运。
+  const token = opts.token ?? bridge.getLingxiScope?.();
+  const sources = opts.sources || [];
+
+  if (derived.isCondensed || derived.isDormant) {
+    const { writeNpc, writeJade } = derived.realmSync;
+    if (writeNpc) state.realmOrigin.npc = derived.lingxiRealm.realmText;
+    else delete state.realmOrigin.npc;
+    if (writeJade) state.realmOrigin.jade = derived.lingxiRealm.realmText;
+    else if (state.syncYujianEnabled) delete state.realmOrigin.jade;
   }
-
-  // 记录楼层回退快照（供 MESSAGE_SWIPED / MESSAGE_DELETED 级联恢复，含 moodLine 与 echoLogs）
-  const floorKey = String(opts.floorKey || '').trim();
-  if (floorKey) {
-    state.floorSnapshots[floorKey] = {
-      actStage: state.actStage,
-      zaohuaEssence: state.zaohuaEssence,
-      firstCondenseBonusClaimed: state.firstCondenseBonusClaimed,
-      resonanceCount: state.resonanceCount,
-      unlockedForms: [...state.unlockedForms],
-      transmogLockedForm: state.transmogLockedForm,
-      bondLevel: state.bondLevel,
-      isDaolvPromoted: state.isDaolvPromoted,
-      syncYujianEnabled: state.syncYujianEnabled,
-      moodLine: state.moodLine,
-      pendingEchoSummary: state.pendingEchoSummary,
-      echoLogs: cloneJson(state.echoLogs, []),
-      slots: cloneJson(state.slots, createEmptySlots()),
-      secondmentLedger: cloneJson(state.secondmentLedger, {}),
-    };
-    const snapKeys = Object.keys(state.floorSnapshots);
-    if (snapKeys.length > 24) {
-      delete state.floorSnapshots[snapKeys[0]];
-    }
-  }
-
-  bridge.setWidgetState(state);
-
   // 若第 0 幕未凝躯且无待归还借调且无手动移除需求，严格零写入 stat_data
   const restoreList = Array.isArray(opts.restoreFortunes) ? opts.restoreFortunes : [];
   const secondList = Array.isArray(opts.secondFortunes) ? opts.secondFortunes : [];
-  const removeNpc = Boolean(opts.removeNpcFromStat);
-  const needCompanionSync = derived.isCondensed || derived.isDormant || Boolean(opts.forceCompanionSync) || removeNpc;
+  const needCompanionSync = derived.isCondensed || derived.isDormant;
 
-  if (!needCompanionSync && restoreList.length === 0 && secondList.length === 0) {
-    return { ok: true, state, derived, skippedMvu: true };
-  }
-
-  const res = await bridge.mutateStatData((draft) => {
+  const change = !needCompanionSync && !restoreList.length && !secondList.length ? null : (draft) => {
     if (!draft.主角 || typeof draft.主角 !== 'object') draft.主角 = {};
     if (!draft.主角.气运 || typeof draft.主角.气运 !== 'object') draft.主角.气运 = {};
 
@@ -1117,55 +1229,41 @@ async function commitStateAndSyncMvu(bridge, nextStateRaw, opts = {}) {
       }
     }
 
-    // 3. 同步所有当前活跃槽位借调标记（防止重算冲刷）
-    if (opts.replayAllActiveSecondments) {
-      for (const s of derived.activeSlots) {
-        const curItem = safeVal(draft.主角.气运[s.liveName]);
-        if (curItem && typeof curItem === 'object' && !isExternallySuppressed(curItem)) {
-          draft.主角.气运[s.liveName] = normalizeV56Fortune4Keys(curItem, SECONDED_STATUS);
-        }
-      }
-    }
-
-    // 4. 精确同步 人物(11键·本命器灵) 与 玉简(5键·保对象历史)，绝不触碰道侣分支
-    if (removeNpc) {
-      if (draft.人物 && typeof draft.人物 === 'object' && draft.人物[LINGXI_NAME]) {
-        delete draft.人物[LINGXI_NAME];
-      }
-      return draft;
-    }
-
+    // 不因重载、重算而重新压制已被其他操作改动的气运。
     if (derived.isCondensed || derived.isDormant) {
-      const latestDerived = computeZaohuaDerived(state, draft, bridge);
-      const hasDaolvLingxi = Boolean(
-        draft.道侣 && typeof draft.道侣 === 'object' && draft.道侣[LINGXI_NAME]
-      );
-      if (hasDaolvLingxi) {
-        // 道侣 / 人物严格互斥：若原卡已将灵汐晋升道侣，绝不往人物表重复写入同名条目，仅同步境界
-        if (draft.人物 && typeof draft.人物 === 'object' && draft.人物[LINGXI_NAME]) {
-          delete draft.人物[LINGXI_NAME];
-        }
-        const curDaolv = safeVal(draft.道侣[LINGXI_NAME]);
-        if (curDaolv && typeof curDaolv === 'object') {
-          draft.道侣[LINGXI_NAME] = {
-            ...curDaolv,
-            境界: latestDerived.lingxiRealm.realmText,
-          };
-        }
-      } else {
-        if (!draft.人物 || typeof draft.人物 !== 'object') draft.人物 = {};
-        draft.人物[LINGXI_NAME] = buildExactV56Npc11(latestDerived, state, draft.人物[LINGXI_NAME]);
+      const latest = computeZaohuaDerived({ ...state, realmOrigin: previousOrigin }, draft, bridge);
+      const npc = safeVal(draft.人物?.[LINGXI_NAME]);
+      const owned = !npc || (safeVal(npc.关系阶段) === '本命器灵' &&
+        String(safeVal(npc.描述) || '').startsWith('主角识海本命器灵灵汐'));
+      if (!draft.道侣?.[LINGXI_NAME] && owned) {
+        draft.人物 ??= {};
+        draft.人物[LINGXI_NAME] = buildExactV56Npc11(latest, state, npc);
       }
-
-      if (state.syncYujianEnabled) {
-        if (!draft.玉简 || typeof draft.玉简 !== 'object') draft.玉简 = {};
-        draft.玉简[LINGXI_NAME] = buildExactV56Yujian5(latestDerived, draft.玉简[LINGXI_NAME]);
+      const jade = safeVal(draft.玉简?.[LINGXI_NAME]);
+      if (state.syncYujianEnabled && (!jade || !jade.关系 || safeVal(jade.关系) === '本命器灵')) {
+        draft.玉简 ??= {};
+        draft.玉简[LINGXI_NAME] = buildExactV56Yujian5(latest, jade);
       }
     }
     return draft;
-  });
-
-  return { ok: Boolean(res?.ok), state, derived, mvuRes: res };
+  };
+  let result;
+  try {
+    if (bridge.commitLingxiLocal) {
+      result = await bridge.commitLingxiLocal({ token, next: state, change, sources, kind: opts.kind || 'sync' });
+    } else if (!isRealSillyTavernHost()) {
+      // Standalone component harness only.
+      const res = change ? await bridge.mutateStatData(change) : {ok:true};
+      if (res?.ok) bridge.setWidgetState(state);
+      result = res;
+    } else {
+      result = {ok:false,reason:'请先更新宿主再操作灵阙。'};
+    }
+  } catch (err) {
+    result = { ok:false, reason: err?.message || '同步未确认，请核对。' };
+  }
+  if (!result?.ok) bridge.notify?.('warning', result?.reason || '同步未确认，请重开核对。');
+  return { ...result, state, derived };
 }
 
 /**
@@ -1200,37 +1298,10 @@ function buildLingxiSituationRadar(statData) {
 }
 
 /**
- * 构建主对话瞬态活体锚点（上限 255 字，永不截断防串戏身份锚点；第 0 幕无待办私语时严格返回 "" 省流）
+ * 传念统一由 on_demand 模板携带，避免主聊再次注入同一私语或空闲摘要。
  */
-function buildLingxiMainChatSummary(state, statData, bridge) {
-  const derived = computeZaohuaDerived(state, statData, bridge);
-  const pendingWhisper = String(state.pendingEchoSummary || '').trim();
-  const mood = String(state.moodLine || '').trim();
-
-  if (!derived.isCondensed) {
-    if (!pendingWhisper) return '';
-    const base = `【灵汐·识海本命器灵(胞妹灵玥在玄天界，不在识海)】主角刚于识海私语：「${pendingWhisper.slice(0, 48)}」。请在本轮正文或 $器灵台词 中以原卡灵汐可爱自然、护短机灵口吻自然接话回应。`;
-    return base.slice(0, 255);
-  }
-
-  const anchor = '【灵汐·本命器灵(胞妹灵玥在玄天界，不在识海)】';
-  const realmCompact = derived.lingxiRealm.realmText.replace(/（|）/g, (m) => (m === '（' ? '(' : ')'));
-  const castTag =
-    derived.activeCastSkills.length > 0
-      ? `,代发[${derived.activeCastSkills[0].liveName}](+15不叠)`
-      : '';
-  const rateStr = `×${derived.dualCultivationRate.toFixed(2)}`;
-  const coreRule = `原卡灵汐本体(${realmCompact})｜${derived.assistShortPrompt}${castTag}｜双修${rateStr}`;
-  const tailParts = [];
-  if (pendingWhisper) {
-    tailParts.push(`刚收主角私语「${pendingWhisper.slice(0, 36)}」请自然回应`);
-  } else if (mood) {
-    tailParts.push(`心声「${mood.slice(0, 28)}」`);
-  }
-  tailParts.push('沿用原卡灵汐可爱自然、爱吐槽撒娇又护短的口吻，与 $器灵台词 保持同一人格');
-
-  const full = `${anchor}${coreRule}｜${tailParts.join('；')}。`;
-  return full.length > 255 ? `${full.slice(0, 254)}。` : full;
+function buildLingxiMainChatSummary() {
+  return '';
 }
 
 /**
@@ -1262,10 +1333,64 @@ function renderFormEmblemSvg(formId, size = 34) {
 
 // CSS 样式已直接内联在下方 export default.css 模板字面量中，供静态护栏审计器零覆盖直读。
 
+function derivedSlotOpen(state, slotId) {
+  return SLOT_SPECS.some(s => s.slotId === slotId && state.actStage >= s.unlockAct);
+}
+
+function sameSource(expected, actual) {
+  return expected && actual && ['key','id','poolId','use','type','effect'].every(k => expected[k] === actual[k]);
+}
+
+function confirmLocal(bridge, title, text, run, parent = null) {
+  const token = bridge.getLingxiScope?.();
+  const before = JSON.stringify(normalizeState(bridge.getWidgetState()));
+  const hero = JSON.stringify(bridge.getStatData()?.主角);
+  let running = false;
+  const apply = async () => {
+    if (running) return;
+    running = true;
+    if (before !== JSON.stringify(normalizeState(bridge.getWidgetState())) ||
+        hero !== JSON.stringify(bridge.getStatData()?.主角) ||
+        (bridge.getLingxiScope && (!token || token.readonly || token.review ||
+          token.key !== bridge.getLingxiScope()?.key))) {
+      bridge.notify('warning','阵眼、余额或聊天已变化，请重新查看。');
+      bridge.closeSubModal?.();
+      return;
+    }
+    try { await run(token); }
+    finally { bridge.closeSubModal?.(); }
+  };
+  if (!bridge.openSubModal && !isRealSillyTavernHost()) return apply();
+  const render = body => {
+    body.innerHTML = `<div class="dyw-tmzh-modal-body">
+      <strong>${escapeHtml(title)}</strong><div class="dyw-tmzh-item-desc">${escapeHtml(text)}</div>
+      <div class="dyw-tmzh-action-row"><button class="dyw-tmzh-btn dyw-tmzh-btn-ghost" data-tmzh-cancel>取消</button>
+      <button class="dyw-tmzh-btn dyw-tmzh-btn-primary" data-tmzh-confirm>确认</button></div></div>`;
+    body.querySelector('[data-tmzh-cancel]').onclick = () => bridge.closeSubModal();
+    body.querySelector('[data-tmzh-confirm]').onclick = async () => {
+      body.querySelectorAll('button').forEach(b => { b.disabled = true; });
+      await apply();
+    };
+  };
+  if (parent) render(parent);
+  else bridge.openSubModal({title,render});
+}
+
+function returnSource(token, name, ledger) {
+  const current = token?.sources.find(x => x.key === name);
+  if (!current || current.pressure !== SECONDED_STATUS || !ledger || current.use !== ledger.origUse ||
+      !sameSource(ledger.source, current)) return null;
+  return current;
+}
+
 function openFortunePickerModal(bridge, state, slotId, rerender) {
+  const opened = bridge.getLingxiScope?.();
+  if (!derivedSlotOpen(state, slotId)) return;
   const statData = bridge.getStatData() || {};
-  const candidates = collectHeroCanonicalFortunes(statData, state, bridge);
+  const candidates = collectHeroCanonicalFortunes(statData, state, bridge)
+    .filter(c => !isCompanionFortuneW01(c.name) && opened?.sources.some(s => s.key === c.name));
   const slotSpec = SLOT_SPECS.find((s) => s.slotId === slotId) || SLOT_SPECS[0];
+  viewMemory(bridge).slot = slotId;
   let activeFilter = 'all';
 
   bridge.openSubModal({
@@ -1336,7 +1461,7 @@ function openFortunePickerModal(bridge, state, slotId, rerender) {
                 .join('');
 
         modalBodyEl.innerHTML = `<div class="dyw-tmzh-modal-body">
-          <div class="dyw-tmzh-item-desc">借调气运将保留主角原有 4 键结构并标为「造化台借调」（主角暂停重复生效，卸下或回退无损归还）。</div>
+          <div class="dyw-tmzh-item-desc">借给灵汐后，这一运在你身上暂时停用。归还时保留阵眼的温养等级。</div>
           <div class="dyw-tmzh-filter-row">${filterBtns}</div>
           <div class="dyw-tmzh-picker-list">${listHtml}</div>
         </div>`;
@@ -1353,57 +1478,42 @@ function openFortunePickerModal(bridge, state, slotId, rerender) {
             const chosenName = btn.getAttribute('data-tmzh-pick') || '';
             if (!chosenName) return;
             const latestState = normalizeState(bridge.getWidgetState());
-            const latestStat = bridge.getStatData() || {};
-            const heroQiyun = safeVal(latestStat?.主角?.气运) || {};
-            const targetQ = safeVal(heroQiyun[chosenName]);
-            if (!targetQ || typeof targetQ !== 'object') {
-              bridge.notify('warning', `未在主角气运中找到「${chosenName}」`);
+            const candidate = candidates.find(c => c.name === chosenName);
+            const source = opened?.sources.find(x => x.key === chosenName);
+            const prev = latestState.slots[slotId]?.fortuneName;
+            const origin = SLOT_SPECS.find(s => latestState.slots[s.slotId].fortuneName === chosenName);
+            const old = latestState.secondmentLedger[prev];
+            const restore = prev && returnSource(opened, prev, old);
+            const existing = latestState.secondmentLedger[chosenName];
+            const moved = origin && returnSource(opened, chosenName, existing);
+            if (!candidate || candidate.isExternallySuppressed || !source || prev === chosenName ||
+                !derivedSlotOpen(latestState, slotId) || (prev && !restore) ||
+                (origin ? !moved : existing || source.pressure === SECONDED_STATUS) ||
+                JSON.stringify(state) !== JSON.stringify(latestState) ||
+                JSON.stringify(opened) !== JSON.stringify(bridge.getLingxiScope?.())) {
+              bridge.notify('warning','气运来源、阵眼或压制状态已变化，请先核对原档。');
               return;
             }
-
-            const restoreFortunes = [];
-            const prevInSlot = latestState.slots[slotId]?.fortuneName || '';
-            if (prevInSlot && prevInSlot !== chosenName) {
-              const prevLedger = latestState.secondmentLedger[prevInSlot];
-              restoreFortunes.push({
-                name: prevInSlot,
-                origSuppress: prevLedger?.origSuppress || '正常',
-              });
-              delete latestState.secondmentLedger[prevInSlot];
-            }
-
-            // 若该气运原在其他阵眼，从原阵眼移出并保留两槽各自的温养等级
-            for (const spec of SLOT_SPECS) {
-              if (spec.slotId !== slotId && latestState.slots[spec.slotId].fortuneName === chosenName) {
-                latestState.slots[spec.slotId].fortuneName = '';
-              }
-            }
-
-            const curSup = String(safeVal(targetQ.压制状态) || '正常').trim();
-            const curUse = String(safeVal(targetQ.使用状态) || '常驻').trim();
-            if (!latestState.secondmentLedger[chosenName]) {
-              latestState.secondmentLedger[chosenName] = {
-                slotId,
-                origSuppress: curSup === SECONDED_STATUS ? '正常' : curSup,
-                origUse: curUse,
-                secondedAtFloor: 0,
+            const text = [
+              `「${chosenName}」移入${slotSpec.short} +${latestState.slots[slotId].enhanceLevel}，主角暂时停用此运。`,
+              origin && `${origin.short}腾空，保留 +${latestState.slots[origin.slotId].enhanceLevel}。`,
+              prev && `「${prev}」归还主角。`,
+              !latestState.firstCondenseBonusClaimed && !latestState.actStage && '首凝获得 25 灵韵。',
+            ].filter(Boolean).join('');
+            confirmLocal(bridge, '确认借运', text, async token => {
+              if (prev) delete latestState.secondmentLedger[prev];
+              if (origin) latestState.slots[origin.slotId].fortuneName = '';
+              latestState.slots[slotId].fortuneName = chosenName;
+              latestState.secondmentLedger[chosenName] = existing ? { ...existing, slotId } : {
+                slotId, source, origSuppress: source.pressure, origUse: source.use, secondedAtFloor: token.floor,
               };
-            } else {
-              latestState.secondmentLedger[chosenName].slotId = slotId;
-            }
-
-            latestState.slots[slotId].fortuneName = chosenName;
-
-            const result = await commitStateAndSyncMvu(bridge, latestState, {
-              secondFortunes: [chosenName],
-              restoreFortunes,
-              forceCompanionSync: true,
-            });
-            bridge.closeSubModal();
-            if (result.ok) {
-              bridge.notify('success', `已借调「${chosenName}」入${slotSpec.label}，灵汐道躯即时共鸣`);
-            }
-            rerender();
+              const res = await commitStateAndSyncMvu(bridge, latestState, {
+                token, kind:'borrow', sources:[source, restore].filter(Boolean), secondFortunes:[chosenName],
+                restoreFortunes:prev ? [{name:prev, origSuppress:old.origSuppress}] : [],
+              });
+              if (res.ok) bridge.notify('success', `「${chosenName}」已入${slotSpec.label}。`);
+              rerender();
+            }, modalBodyEl);
           });
         });
       };
@@ -1456,7 +1566,8 @@ function openChronicleModal(bridge, state, derived, rerender) {
           const val = btn.getAttribute('data-tmzh-transmog') || '';
           const nextState = normalizeState(bridge.getWidgetState());
           nextState.transmogLockedForm = val || null;
-          await commitStateAndSyncMvu(bridge, nextState, { forceCompanionSync: derived.isCondensed });
+          const res = await commitStateAndSyncMvu(bridge, nextState, {kind:'form'});
+          if (!res.ok) return;
           bridge.notify('info', val ? `已将灵汐外观幻化锁定为「${FORM_META[val]?.name}」` : '已恢复按三池权重自动判定形态');
           bridge.closeSubModal();
           rerender();
@@ -1528,61 +1639,177 @@ function renderFateCabinHtml(bridge) {
       console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] getFateState failed:', err);
     }
   }
-  const diffLabel = String(fateState?.difficulty || fateState?.difficultyLabel || '普通').trim();
-  const availDraws = Math.max(0, Number(fateState?.availableBreakthroughDraws || 0));
-  const pendingSealsCount = Array.isArray(fateState?.pendingSeals) ? fateState.pendingSeals.length : 0;
-  const canOpen = typeof bridge?.openFateWorkbench === 'function';
-  const fullSubText =
-    availDraws > 0
-      ? `天道·${diffLabel} · 破境余 ${availDraws} 次 · 气运强化`
-      : `天道·${diffLabel} · 破境抽命 / 气运强化`;
-  const compactSubText =
-    availDraws > 0 ? `天道·${diffLabel} · 余 ${availDraws} 次` : `天道·${diffLabel} · 强化`;
-
-  return `<div class="nyp-fate-strip${pendingSealsCount > 0 ? ' has-pending-seal' : ''}" data-tmzh-fate-cabin="1">
-    <div class="nyp-fate-strip-ops">
-      <button type="button" class="nyp-fate-open-btn" data-fate-open="draw" ${canOpen ? '' : 'disabled'} title="打开天命造化台（原卡天道难度 / 破境抽命 / 气运强化 / 红鸾心印）">
-        <span class="nyp-fate-btn-main">✦ 天命造化台</span>
-        <span class="nyp-fate-btn-sub is-full-sub">${escapeHtml(fullSubText)}</span>
-        <span class="nyp-fate-btn-sub is-compact-sub">${escapeHtml(compactSubText)}</span>
-      </button>
-      ${
-        pendingSealsCount > 0
-          ? `<button type="button" class="nyp-fate-open-btn is-seal" data-fate-open="heart-seal" ${canOpen ? '' : 'disabled'} title="启封待结道侣红鸾心印（专池抽命 / 免祭强化）">♡ 红鸾心印 (${pendingSealsCount})</button>`
-          : ''
-      }
-    </div>
-  </div>`;
+  const seals = fateState?.pendingSeals?.length || 0;
+  const draws = Number(fateState?.availableBreakthroughDraws || 0);
+  const label = seals ? `红鸾心印 · ${seals}` : draws ? `破境待抽 · ${draws}` : '枢机';
+  return `<button type="button" class="dyw-tmzh-chip-btn" data-fate-open="${seals ? 'heart-seal' : 'draw'}">${escapeHtml(label)} ↗</button>`;
 }
+
+// Keep navigation state only for the active chat and revision, never in the save.
+const panelMemory = new Map();
+function viewMemory(bridge) {
+  const key = bridge.getLingxiScope?.()?.key || bridge;
+  if (!panelMemory.has(key)) {
+    if (panelMemory.size >= 12) panelMemory.delete(panelMemory.keys().next().value);
+    panelMemory.set(key,{});
+  }
+  return panelMemory.get(key);
+}
+const scrollBindings = new WeakMap();
+function rememberScroll(root, panel) {
+  scrollBindings.get(root)?.();
+  let el = root;
+  while (el && !/auto|scroll/.test(getComputedStyle(el).overflowY)) el = el.parentElement;
+  if (!el) return;
+  const save = () => { if (root.isConnected && el.clientHeight) panel.scroll=el.scrollTop; };
+  el.addEventListener('scroll',save,{passive:true});
+  if (panel.scroll) el.scrollTop=panel.scroll;
+  scrollBindings.set(root,()=>{ el.removeEventListener('scroll',save); scrollBindings.delete(root); });
+}
+
+function safetyMessage(bridge) {
+  const scope = bridge.getLingxiScope?.();
+  if (bridge.getLingxiScope && !scope) return '此页已失效，请重新打开当前聊天。';
+  if (scope?.readonly) return '存档异常、版本较新或超出回档窗口，只可查看。请核对同一聊天的备份。';
+  if (scope?.review) return `待核对 · 原有 ${scope.review.beforeEssence} 灵韵，预计余 ${scope.review.afterEssence}。请核对原卡与同层备份，勿重复操作。`;
+  return '';
+}
+
+function renderWhisper(state, bridge, condensed=false) {
+  const live = bridge.getPendingActions?.().filter(a => a.kind === 'zaohua-resonance') || [];
+  const logs = [...state.echoLogs.filter(e=>e && !live.some(a=>a.echoId===e.id)), ...live.map(a=>({
+    text:a.whisper || a.text, pending:true, status:a.status, channel:a.channel,
+  }))].slice(-4);
+  const history = logs.map(e=>{
+    const status = {queued:'已留待下轮', sending:'正在传念…', retryable:'传念未完成，请查看动作栏',
+      needs_review:'结果待核对，请勿重发', settling:'正在保存回响…'}[e.status];
+    const reply = e.reply || status || (e.pending ? '旧传念待核对' : '');
+    return `<div class="dyw-tmzh-item"><div class="dyw-tmzh-item-title">你 · ${escapeHtml(e.text||'')}</div>
+      <div class="dyw-tmzh-item-desc">灵汐 · ${escapeHtml(reply)}</div></div>`;
+  }).join('');
+  const draft = bridge.getDraft?.();
+  const channel = draft?.input?.channel || state.chatChannel;
+  const instant = channel === 'immediate';
+  return `<div class="dyw-tmzh-card" data-tmzh-whisper>
+    <div class="dyw-tmzh-sec-head"><span class="dyw-tmzh-sec-title">${condensed?'灵汐私语':'识海传念'}</span>
+    <span class="dyw-tmzh-sec-sub">共鸣 ${state.resonanceCount} 次</span></div>
+    ${history}
+    <div class="dyw-tmzh-channel-row">
+      <button class="dyw-tmzh-chip-btn${instant?' is-active':''}" data-tmzh-channel="immediate">即刻传念</button>
+      <button class="dyw-tmzh-chip-btn${instant?'':' is-active'}" data-tmzh-channel="main-chat">随下轮回应</button>
+    </div>
+    <div class="dyw-tmzh-item-desc" data-tmzh-cost>${instant?'发送将调用一次模型。':'随下一次主聊发出，不另行调用模型。'}</div>
+    <input class="dyw-tmzh-input" aria-label="与灵汐私语" maxlength="80" data-tmzh-resonance-input placeholder="想对灵汐说些什么？" value="${escapeHtml(draft?.input?.text||'')}">
+    <div class="dyw-tmzh-action-row">
+      <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-ghost" data-tmzh-clear>清空草稿</button>
+      <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-primary" data-tmzh-resonance-send ${live.length?'disabled':''}>${live.length?'等待回响':instant?'发送传念':'留待下轮'}</button>
+    </div></div>`;
+}
+
+function bindWhisper(rootEl, bridge, rerender) {
+  const box = rootEl.querySelector('[data-tmzh-whisper]');
+  if (!box) return;
+  const input = box.querySelector('input');
+  const send = box.querySelector('[data-tmzh-resonance-send]');
+  const scope = bridge.getLingxiScope?.()?.key;
+  box.dataset.viewKey = scope || '';
+  let channel = box.querySelector('.is-active').dataset.tmzhChannel;
+  const saveDraft = () => {
+    if (scope !== bridge.getLingxiScope?.()?.key || !box.isConnected) return;
+    if (input.value) bridge.setDraft?.({kind:'zaohua-resonance',input:{text:input.value,channel}});
+    else bridge.discardDraft?.();
+  };
+  input.addEventListener('input', saveDraft);
+  box.querySelector('[data-tmzh-clear]').onclick = () => { input.value=''; saveDraft(); input.focus(); };
+  box.querySelectorAll('[data-tmzh-channel]').forEach(btn => {
+    btn.onclick = () => {
+      if (send.disabled) return;
+      channel = btn.dataset.tmzhChannel;
+      box.querySelectorAll('[data-tmzh-channel]').forEach(el=>el.classList.toggle('is-active',el===btn));
+      const instant = channel==='immediate';
+      send.textContent = instant?'发送传念':'留待下轮';
+      box.querySelector('[data-tmzh-cost]').textContent = instant?'发送将调用一次模型。':'随下一次主聊发出，不另行调用模型。';
+      saveDraft();
+    };
+  });
+  const submit = async () => {
+    const text = input.value.trim().slice(0,80);
+    if (!text || send.disabled || !box.isConnected || safetyMessage(bridge) || scope !== bridge.getLingxiScope?.()?.key) return;
+    const echoId = `echo_${Date.now()}_${Math.random().toString(36).slice(2,8)}`;
+    const instant = channel === 'immediate';
+    send.disabled = true;
+    input.readOnly = true;
+    saveDraft();
+    try {
+      const result = await bridge.enqueueAction({echoId,kind:'zaohua-resonance',targetCharName:LINGXI_NAME,
+        text,channel}, {immediate:instant});
+      if (scope !== bridge.getLingxiScope?.()?.key) return;
+      if (result?.ok) {
+        if (bridge.getDraft?.()?.input?.text === input.value) bridge.discardDraft?.();
+        input.value = '';
+      } else {
+        bridge.notify('warning',result?.needsReview?'回响待核对，请勿重发。':result?.reason || '传念未确认，草稿已保留。');
+      }
+    } catch (err) {
+      bridge.notify('warning',`传念结果待核对，勿重复发送。${err?.message || ''}`);
+    } finally {
+      input.readOnly = false;
+      if (box.isConnected) { input.blur(); rerender(); }
+    }
+  };
+  bindProtectedInputEvents(input,()=>void submit());
+  send.onclick=submit;
+}
+
+function guardView(rootEl, bridge) {
+  const msg = safetyMessage(bridge);
+  if (msg) {
+    const el = document.createElement('div');
+    el.className='dyw-tmzh-empty';
+    el.setAttribute('role','status');
+    el.textContent=msg;
+    rootEl.prepend(el);
+    rootEl.querySelectorAll('button,input').forEach(btn=>{btn.disabled=true;});
+    rootEl.querySelectorAll('[data-tmzh-bind-form]').forEach(el=>{el.inert=true;});
+  }
+}
+
 
 function renderUserSideView(rootEl, bridge, state, derived, rerender) {
   const activeMeta = derived.isCondensed ? derived.formInfo : DORMANT_FORM_META;
   const formToneKey = derived.isCondensed ? derived.displayForm : 'dormant';
   const accentVars = `--tmzh-accent:${activeMeta.accent};--tmzh-accent-soft:${activeMeta.softBg};--tmzh-accent-border:${activeMeta.border};`;
   const actMeta = ACT_CHRONICLES[derived.derivedAct] || ACT_CHRONICLES[0];
-  const realmDisplay = derived.isCondensed ? derived.lingxiRealm.realmText : '残晷灵胎 · 识海栖魂（凡人 DC:0）';
+  const realmDisplay = derived.isCondensed ? derived.realmSync.notice + derived.lingxiRealm.realmText : '识海器灵';
   const formTagText = derived.isCondensed
     ? `${derived.formInfo.honorific}${state.transmogLockedForm ? '·幻化' : ''}`
     : DORMANT_FORM_META.honorific;
-  const heroTitleText = derived.isCondensed
-    ? `灵汐 · ${derived.formInfo.name}`
-    : `灵汐 · ${DORMANT_FORM_META.name}`;
+  const heroTitleText = derived.isCondensed ? '灵汐 · 已凝躯' : '灵汐 · 识海相伴';
+  const emptyHint = !derived.isCondensed && !derived.isDormant
+    ? '<div class="dyw-tmzh-item-desc">得一可借之运，便可凝躯。此刻也能与灵汐传念。</div>' : '';
+  const panel = viewMemory(bridge);
+  const selected = derivedSlotOpen(state,panel.slot) ? panel.slot : 'slot_1';
 
   const slotsHtml = derived.slots
     .map((s) => {
       const locked = !s.unlocked;
-      const eq = Boolean(s.equippedName);
-      const nextTier = SLOT_ENHANCE_TIERS[s.slotRec.enhanceLevel] || null;
+      const picked = s.spec.slotId === selected;
+      const conflict = s.status === 'changed' || s.status === 'non_canonical';
+      const eq = !conflict && Boolean(s.equippedName) && s.status !== 'missing';
+      const nextTier = getSlotEnhanceTiers(derived.isV571)[s.slotRec.enhanceLevel] || null;
+      const dcReached = derived.heroRealm.isInfinite || derived.heroRealm.dc >= (nextTier?.minHeroDc || 0);
       const canEnhance =
         !locked &&
         Boolean(nextTier) &&
         state.zaohuaEssence >= (nextTier?.essenceCost || 99999) &&
-        derived.heroRealm.dc >= (nextTier?.minHeroDc || 0) &&
+        dcReached &&
         derived.heroStones >= (nextTier?.minStones || 0);
 
       let metaLine = s.spec.roleHint;
       if (locked) {
         metaLine = `第 ${s.spec.unlockAct} 幕解锁`;
+      } else if (conflict) {
+        metaLine = '来源或状态已变化，暂停助阵。请核对原档。';
       } else if (eq) {
         const roleTxt = s.effectRole === 'system' ? '系统统御' : '神通具化';
         const lvTxt = s.fateEnhanceLv > 0 ? ` · 运+${s.fateEnhanceLv}` : '';
@@ -1605,14 +1832,14 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender) {
             ? `<button type="button" class="dyw-tmzh-btn ${canEnhance ? 'dyw-tmzh-btn-primary' : 'dyw-tmzh-btn-ghost'}" data-tmzh-enhance="${s.spec.slotId}" title="需灵韵${nextTier.essenceCost} / ${nextTier.minRealmLabel} / 灵石当量${nextTier.minStones}(不扣除)">温养+${nextTier.nextLv}</button>`
             : `<button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-ghost" disabled>圆满+5</button>`);
 
-      return `<div class="dyw-tmzh-slot ${locked ? 'is-locked' : eq ? 'is-equipped' : ''} ${s.status === 'suppressed' ? 'is-suppressed' : ''}">
+      return `<div data-slot="${s.spec.slotId}" class="dyw-tmzh-slot ${picked ? 'is-selected' : ''} ${locked ? 'is-locked' : eq ? 'is-equipped' : ''} ${s.status === 'suppressed' ? 'is-suppressed' : ''}">
         <div class="dyw-tmzh-slot-head">
-          <span class="dyw-tmzh-slot-name">${escapeHtml(s.spec.short)}阵眼</span>
+          <button type="button" class="dyw-tmzh-slot-name" data-select-slot="${s.spec.slotId}" aria-pressed="${picked}" ${locked?'disabled':''}>${escapeHtml(s.spec.short)}</button>
           <span class="dyw-tmzh-slot-lv">+${s.slotRec.enhanceLevel}</span>
         </div>
-        <div class="dyw-tmzh-slot-fortune ${eq ? '' : 'is-empty'}">${escapeHtml(eq ? s.liveName : '虚位以待')}</div>
-        <div class="dyw-tmzh-slot-meta">${escapeHtml(metaLine)}</div>
-        <div class="dyw-tmzh-slot-btns">${btnsHtml}</div>
+        <div class="dyw-tmzh-slot-fortune ${eq ? '' : 'is-empty'}">${escapeHtml(conflict ? '待核对' : eq ? s.liveName : '虚位以待')}</div>
+        <div class="dyw-tmzh-slot-meta">${escapeHtml(metaLine)}${nextTier && !locked ? '<br>温养需 ' + nextTier.essenceCost + ' 灵韵' : ''}</div>
+        <div class="dyw-tmzh-slot-btns" ${picked?'':'hidden'}>${btnsHtml}</div>
       </div>`;
     })
     .join('');
@@ -1625,7 +1852,7 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender) {
     const stateLabel = isCurrent ? '当前显化' : isUnlocked ? '已启' : '待启';
     return `<div class="dyw-tmzh-portrait-slot ${isCurrent ? 'is-current' : ''}" data-tmzh-form-card="${fId}">
       <div class="dyw-tmzh-portrait-thumb-wrap" data-tmzh-bind-form="${fId}" title="点击预览或绑定「${escapeHtml(fMeta.name)}」专属立绘">
-        <img class="dyw-tmzh-portrait-thumb" src="${escapeHtml(pPair.url)}" data-tmzh-portrait-form="${fId}" data-fallback-src="${escapeHtml(pPair.fallbackUrl)}" alt="${escapeHtml(fMeta.short)}" loading="lazy" />
+        <img class="dyw-tmzh-portrait-thumb" data-portrait-src="${escapeHtml(pPair.url)}" data-tmzh-portrait-form="${fId}" data-fallback-src="${escapeHtml(pPair.fallbackUrl)}" alt="${escapeHtml(fMeta.short)}" loading="lazy" />
         <span class="dyw-tmzh-portrait-state">${escapeHtml(stateLabel)}</span>
       </div>
       <div class="dyw-tmzh-portrait-cap">${escapeHtml(fMeta.short)}</div>
@@ -1633,47 +1860,20 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender) {
     </div>`;
   }).join('');
 
-  const retreatBtnHtml = derived.isDormant
-    ? `<button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-ghost" data-tmzh-retreat="1">收回名录</button>`
-    : '';
   const viewCharBtnHtml = derived.isCondensed
-    ? `<button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-ghost" data-tmzh-jump-lingxi="1">灵汐详览</button>`
-    : '';
+    ? '<button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-ghost" data-tmzh-jump-lingxi="1">看灵汐</button>'
+    : '<button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-ghost" data-tmzh-go-echo>识海传念</button>';
 
   const latestSpiritQuote =
     derived.activeSpiritLines.length > 0
       ? derived.activeSpiritLines[derived.activeSpiritLines.length - 1]
       : '';
-  const liveMoodText = String(state.moodLine || latestSpiritQuote || '').trim();
+  const liveMoodText = String(latestSpiritQuote || state.moodLine || '').trim();
   const liveMoodHtml = liveMoodText
     ? `<div class="dyw-tmzh-mood-bar"><span class="dyw-tmzh-mood-tag">灵汐心语</span><span class="dyw-tmzh-mood-text">${escapeHtml(liveMoodText)}</span></div>`
     : '';
-  const chatChannel = state.chatChannel === 'main-chat' ? 'main-chat' : 'immediate';
-  const userEchoListHtml =
-    state.echoLogs.length === 0
-      ? `<div class="dyw-tmzh-empty">灵汐正于识海相伴，随时可发一句传念与她搭话。</div>`
-      : state.echoLogs
-          .slice(-4)
-          .map((log) => {
-            const userLine = log.text
-              ? `<div class="dyw-tmzh-chat-msg is-user"><span class="dyw-tmzh-chat-role">你</span><span class="dyw-tmzh-chat-body">${escapeHtml(log.text)}</span></div>`
-              : '';
-            const replyText = log.reply
-              ? log.reply
-              : log.pending
-                ? log.channel === 'main-chat'
-                  ? '（已送入识海，灵汐将在下轮主剧情中自然接话）'
-                  : '（灵汐感应中…）'
-                : '';
-            const lingxiLine = replyText
-              ? `<div class="dyw-tmzh-chat-msg is-lingxi${log.pending ? ' is-pending' : ''}"><span class="dyw-tmzh-chat-role">灵汐</span><span class="dyw-tmzh-chat-body">${escapeHtml(replyText)}</span></div>`
-              : '';
-            return `${userLine}${lingxiLine}`;
-          })
-          .join('');
-
   rootEl.innerHTML = `<div class="dyw-tmzh" style="${accentVars}" data-tmzh-side="user" data-tmzh-act="${derived.derivedAct}" data-tmzh-form="${formToneKey}">
-    ${renderFateCabinHtml(bridge)}
+
 
     <div class="dyw-tmzh-card dyw-tmzh-hero">
       <div class="dyw-tmzh-hero-top">
@@ -1684,50 +1884,29 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender) {
             <span class="dyw-tmzh-form-tag is-form-${formToneKey}">${escapeHtml(formTagText)}</span>
           </div>
           <div class="dyw-tmzh-epigraph">「${escapeHtml(activeMeta.epigraph)}」</div>
-          <div class="dyw-tmzh-realm-line">${escapeHtml(realmDisplay)} · ${escapeHtml(actMeta.title)}</div>
+          <div class="dyw-tmzh-realm-line">${escapeHtml(realmDisplay)} · ${escapeHtml(actMeta.short)}</div>
         </div>
       </div>
-      ${liveMoodHtml}
-
-      <div class="dyw-tmzh-kpi-grid">
-        <div class="dyw-tmzh-kpi">
-          <span class="dyw-tmzh-kpi-label">造化战力</span>
-          <span class="dyw-tmzh-kpi-val">${derived.combatPower}</span>
-        </div>
-        <div class="dyw-tmzh-kpi">
-          <span class="dyw-tmzh-kpi-label">双修倍率</span>
-          <span class="dyw-tmzh-kpi-val">×${derived.dualCultivationRate.toFixed(2)}</span>
-        </div>
-        <div class="dyw-tmzh-kpi">
-          <span class="dyw-tmzh-kpi-label">造化灵韵</span>
-          <span class="dyw-tmzh-kpi-val">${state.zaohuaEssence}</span>
-        </div>
-      </div>
-
-      <div class="dyw-tmzh-assist-bar">${escapeHtml(derived.assistLabel)}</div>
-
-      <div class="dyw-tmzh-portraits-block">
-        <div class="dyw-tmzh-sec-head">
-          <span class="dyw-tmzh-sec-title">三态立绘预览与一键绑图</span>
-          <span class="dyw-tmzh-sec-sub">独立形态槽位 · 失链静默降级</span>
-        </div>
-        <div class="dyw-tmzh-portraits-strip">${portraitsStripHtml}</div>
-      </div>
-
+      ${emptyHint}
       <div class="dyw-tmzh-action-row">
         <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-primary" data-tmzh-quick-equip="1">${derived.isCondensed ? '继续择运' : '择运凝躯'}</button>
-        <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-ghost" data-tmzh-chronicle="1">五幕绘卷 / 幻化</button>
-        <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-ghost" data-tmzh-toggle-yujian="1">玉简同步：${state.syncYujianEnabled ? '开' : '关'}</button>
         ${viewCharBtnHtml}
-        ${retreatBtnHtml}
+        ${renderFateCabinHtml(bridge)}
       </div>
     </div>
-
     <div class="dyw-tmzh-card">
       <div class="dyw-tmzh-sec-head">
-        <span class="dyw-tmzh-sec-title">三态道躯权重 · 4+2 天道阵眼</span>
-        <span class="dyw-tmzh-sec-sub">已借调 ${derived.activeSlots.length}/${derived.slots.filter((s) => s.unlocked).length} 阵眼</span>
+        <span class="dyw-tmzh-sec-title">天道阵眼</span>
+        <span class="dyw-tmzh-sec-sub">已借 ${derived.activeSlots.length}/${derived.slots.filter(s => s.unlocked).length} · ${state.zaohuaEssence} 灵韵</span>
       </div>
+      <div class="dyw-tmzh-slot-grid">${slotsHtml}</div>
+      <div class="dyw-tmzh-cost" data-slot-cost></div>
+    </div>
+    <div class="dyw-tmzh-card">
+      <div class="dyw-tmzh-sec-head"><span class="dyw-tmzh-sec-title">三态幻化</span>
+        <button type="button" class="dyw-tmzh-chip-btn" data-tmzh-chronicle="1">绘卷与幻化</button>
+      </div>
+      <div class="dyw-tmzh-item-desc">战力 <strong class="dyw-tmzh-kpi-val">${derived.isCondensed ? derived.combatPower : '—'}</strong> · 双修 ×${derived.dualCultivationRate.toFixed(2)}</div>
       <div class="dyw-tmzh-weights-bar">
         <div class="dyw-tmzh-weight-chip ${derived.naturalForm === 'qingling' && derived.isCondensed ? 'is-active' : ''}">
           <span>素曜·清灵</span>
@@ -1742,27 +1921,41 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender) {
           <strong>${derived.formWeights.taichu.toFixed(2)}</strong>
         </div>
       </div>
-      <div class="dyw-tmzh-slot-grid">${slotsHtml}</div>
+      <details class="dyw-tmzh-portrait-fold"><summary>三态立绘与绑图</summary>
+        <div class="dyw-tmzh-portraits-strip">${portraitsStripHtml}</div>
+      </details>
+      <button type="button" class="dyw-tmzh-chip-btn" data-tmzh-toggle-yujian="1">玉简同步 · ${state.syncYujianEnabled ? '开' : '关'}</button>
     </div>
-
-    <div class="dyw-tmzh-card">
-      <div class="dyw-tmzh-sec-head">
-        <span class="dyw-tmzh-sec-title">识海传念 · 灵汐私语</span>
-        <span class="dyw-tmzh-sec-sub">共鸣 ${state.resonanceCount} 次 · 情谊 ${derived.effectiveBond}</span>
-      </div>
-      <div class="dyw-tmzh-channel-row">
-        <button type="button" class="dyw-tmzh-chip-btn${chatChannel === 'immediate' ? ' is-active' : ''}" data-tmzh-channel="immediate">即刻私聊</button>
-        <button type="button" class="dyw-tmzh-chip-btn${chatChannel === 'main-chat' ? ' is-active' : ''}" data-tmzh-channel="main-chat">随下轮剧情回应（0额外消耗）</button>
-      </div>
-      <div class="dyw-tmzh-chat-list">${userEchoListHtml}</div>
-      <div class="dyw-tmzh-form-row">
-        <input type="text" class="dyw-tmzh-input" data-tmzh-resonance-input="1" placeholder="在识海里跟灵汐说句话（如：刚那人不对劲 / 聊聊现状）" maxlength="80" />
-        <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-primary" data-tmzh-resonance-send="1">${chatChannel === 'immediate' ? '即刻传念' : '留待下轮'}</button>
-      </div>
-    </div>
+    ${derived.isCondensed ? '' : liveMoodHtml + renderWhisper(state,bridge)}
   </div>`;
 
-  // 绑定首舱原版天命造化台八角贴图入口按钮（stopPropagation 杜绝外层宿主委托双重唤起）
+
+  const select = id => {
+    panel.slot=id;
+    rootEl.querySelectorAll('[data-slot]').forEach(el=>{
+      const active=el.dataset.slot===id;
+      el.classList.toggle('is-selected',active);
+      el.querySelector('[data-select-slot]').setAttribute('aria-pressed',String(active));
+      el.querySelector('.dyw-tmzh-slot-btns').hidden=!active;
+    });
+    const slot = derived.slots.find(s=>s.spec.slotId===id);
+    const tier = SLOT_ENHANCE_TIERS[slot.slotRec.enhanceLevel];
+    rootEl.querySelector('[data-slot-cost]').textContent =
+      `${slot.spec.short} +${slot.slotRec.enhanceLevel} · 余 ${state.zaohuaEssence} 灵韵` +
+      (tier ? ` · 温养需 ${tier.essenceCost}` : ' · 圆满');
+  };
+  rootEl.querySelectorAll('[data-slot]').forEach(el=>el.addEventListener('click',ev=>{
+    if (ev.target.closest('.dyw-tmzh-slot-btns') || el.classList.contains('is-locked')) return;
+    select(el.dataset.slot);
+  }));
+  rootEl.querySelector('[data-tmzh-go-echo]')?.addEventListener('click',()=>{
+    const input=rootEl.querySelector('[data-tmzh-resonance-input]');
+    input?.focus();
+    input?.scrollIntoView({block:'nearest'});
+  });
+  select(selected);
+  rememberScroll(rootEl, panel);
+
   rootEl.querySelectorAll('[data-fate-open]').forEach((btn) => {
     btn.addEventListener('click', (ev) => {
       ev.stopPropagation();
@@ -1773,27 +1966,29 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender) {
     });
   });
 
-  // 绑定三态立绘静默容灾与一键绑图
+  // 收起时不下载立绘，展开后才交给浏览器解码。
+  const portraits = rootEl.querySelector('.dyw-tmzh-portrait-fold');
+  portraits?.addEventListener('toggle', () => {
+    if (portraits.open) portraits.querySelectorAll('img[data-portrait-src]').forEach(img => {
+      img.src = img.dataset.portraitSrc;
+      delete img.dataset.portraitSrc;
+    });
+  });
   rootEl.querySelectorAll('img[data-tmzh-portrait-form]').forEach((imgEl) => {
+    const tried = new Set();
     imgEl.addEventListener('error', () => {
       const formId = imgEl.getAttribute('data-tmzh-portrait-form') || '';
       const fallbackSrc = imgEl.getAttribute('data-fallback-src') || '';
-      const retryCount = Number(imgEl.getAttribute('data-retry-count') || '0');
-      const curSrc = imgEl.currentSrc || imgEl.getAttribute('src') || '';
-      if (retryCount < 4 && typeof bridge?.evictDeadPortrait === 'function') {
-        imgEl.setAttribute('data-retry-count', String(retryCount + 1));
-        const healed = bridge.evictDeadPortrait(curSrc, LINGXI_NAME, formId);
-        const nextUrl = typeof healed === 'string' ? healed : healed?.url || '';
-        if (nextUrl && nextUrl !== curSrc) {
-          imgEl.src = nextUrl;
-          return;
-        }
-      }
-      if (fallbackSrc && imgEl.getAttribute('src') !== fallbackSrc) {
-        imgEl.src = fallbackSrc;
-      }
+      const curSrc = imgEl.getAttribute('src') || '';
+      tried.add(curSrc);
+      const healed = tried.size <= 3 && bridge.evictDeadPortrait?.(curSrc, LINGXI_NAME, formId);
+      const next = [typeof healed === 'string' ? healed : healed?.url, fallbackSrc]
+        .find(url=>url && !tried.has(url));
+      if (next) imgEl.src=next;
+      else imgEl.replaceWith(document.createTextNode('灵'));
     });
   });
+
 
   rootEl.querySelectorAll('[data-tmzh-bind-form]').forEach((el) => {
     el.addEventListener('click', () => {
@@ -1818,22 +2013,14 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender) {
   rootEl.querySelector('[data-tmzh-toggle-yujian]')?.addEventListener('click', async () => {
     const nextState = normalizeState(bridge.getWidgetState());
     nextState.syncYujianEnabled = !nextState.syncYujianEnabled;
-    await commitStateAndSyncMvu(bridge, nextState, { forceCompanionSync: derived.isCondensed });
+    const res = await commitStateAndSyncMvu(bridge, nextState, {kind:'jade'});
+    if (!res.ok) return;
     bridge.notify('info', `灵汐玉简传讯同步已${nextState.syncYujianEnabled ? '开启' : '关闭'}`);
     rerender();
   });
 
   rootEl.querySelector('[data-tmzh-jump-lingxi]')?.addEventListener('click', () => {
     bridge.navigateToPeer({ side: 'char', charName: LINGXI_NAME, widgetId: WIDGET_ID });
-  });
-
-  rootEl.querySelector('[data-tmzh-retreat]')?.addEventListener('click', async () => {
-    const nextState = normalizeState(bridge.getWidgetState());
-    const res = await commitStateAndSyncMvu(bridge, nextState, { removeNpcFromStat: true });
-    if (res.ok) {
-      bridge.notify('info', '灵汐已静归识海，名录条目已收起');
-    }
-    rerender();
   });
 
   rootEl.querySelectorAll('[data-tmzh-equip]').forEach((btn) => {
@@ -1850,119 +2037,59 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender) {
       const eqName = nextState.slots[slotId]?.fortuneName || '';
       if (!eqName) return;
       const ledger = nextState.secondmentLedger[eqName];
-      nextState.slots[slotId].fortuneName = '';
-      delete nextState.secondmentLedger[eqName];
-      const res = await commitStateAndSyncMvu(bridge, nextState, {
-        restoreFortunes: [{ name: eqName, origSuppress: ledger?.origSuppress || '正常' }],
-        forceCompanionSync: true,
-      });
-      if (res.ok) {
-        bridge.notify('info', `已卸下「${eqName}」，气运已无损归还主角（阵眼温养等级永久保留）`);
+      const source = returnSource(bridge.getLingxiScope?.(), eqName, ledger);
+      if (!source || ledger.slotId !== slotId) {
+        bridge.notify('warning', '借运凭据缺失或已被外部改动，未解除压制。请核对原档。');
+        return;
       }
-      rerender();
-    });
-  });
-
-  rootEl.querySelectorAll('[data-tmzh-enhance]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const slotId = btn.getAttribute('data-tmzh-enhance') || '';
-      const nextState = normalizeState(bridge.getWidgetState());
       const slot = nextState.slots[slotId];
-      if (!slot || slot.enhanceLevel >= 5) return;
-      const tier = SLOT_ENHANCE_TIERS[slot.enhanceLevel];
-      if (!tier) return;
-      const curDerived = computeZaohuaDerived(nextState, bridge.getStatData() || {}, bridge);
-      if (nextState.zaohuaEssence < tier.essenceCost) {
-        bridge.notify('warning', `造化灵韵不足：温养 +${tier.nextLv} 需 ${tier.essenceCost} 灵韵（当前 ${nextState.zaohuaEssence}）`);
-        return;
-      }
-      if (curDerived.heroRealm.dc < tier.minHeroDc) {
-        bridge.notify('warning', `主角境界未达门槛：温养 +${tier.nextLv} 需 ${tier.minRealmLabel}`);
-        return;
-      }
-      if (curDerived.heroStones < tier.minStones) {
-        bridge.notify('warning', `灵石蕴藏门槛未达：需储物袋灵石当量 ≥ ${tier.minStones}（仅校核不扣除，当前 ${curDerived.heroStones}）`);
-        return;
-      }
-      nextState.zaohuaEssence -= tier.essenceCost;
-      slot.enhanceLevel = tier.nextLv;
-      await commitStateAndSyncMvu(bridge, nextState, { forceCompanionSync: curDerived.isCondensed });
-      bridge.notify('success', `${SLOT_SPECS.find((x) => x.slotId === slotId)?.label || '阵眼'}已温养至 +${tier.nextLv}（永久继承）`);
-      rerender();
+      const label = SLOT_SPECS.find(x => x.slotId === slotId).short;
+      const last = derived.activeSlots.length === 1 ? '灵汐将回到识海。' : '';
+      confirmLocal(bridge, '确认归还', `归还「${eqName}」，${label}保留 +${slot.enhanceLevel}。${last}`, async token => {
+        slot.fortuneName = '';
+        delete nextState.secondmentLedger[eqName];
+        const res = await commitStateAndSyncMvu(bridge, nextState, {
+          kind:'return', token, sources:[source], restoreFortunes:[{name:eqName,origSuppress:ledger.origSuppress}],
+        });
+        if (res.ok) bridge.notify('success', `已归还「${eqName}」，${label}保留 +${slot.enhanceLevel}。`);
+        rerender();
+      });
     });
   });
 
-  rootEl.querySelectorAll('[data-tmzh-channel]').forEach((btn) => {
+  rootEl.querySelectorAll('[data-tmzh-enhance]').forEach(btn => {
     btn.addEventListener('click', () => {
-      const nextCh = btn.getAttribute('data-tmzh-channel') === 'main-chat' ? 'main-chat' : 'immediate';
-      const curState = normalizeState(bridge.getWidgetState());
-      if (curState.chatChannel === nextCh) return;
-      curState.chatChannel = nextCh;
-      bridge.setWidgetState(curState);
-      rerender();
-    });
-  });
-
-  const inputEl = rootEl.querySelector('[data-tmzh-resonance-input]');
-  const sendBtn = rootEl.querySelector('[data-tmzh-resonance-send]');
-  const handleSendResonance = async () => {
-    const text = String(inputEl?.value || '').trim();
-    if (!text) {
-      bridge.notify('info', '先输入一句想对灵汐说的话吧');
-      return;
-    }
-    if (inputEl) inputEl.value = '';
-    const nextState = normalizeState(bridge.getWidgetState());
-    const useImmediate = nextState.chatChannel !== 'main-chat';
-    const echoId = `echo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    nextState.resonanceCount += 1;
-    nextState.pendingEchoSummary = text.slice(0, 80);
-    nextState.echoLogs = [
-      ...nextState.echoLogs.slice(-14),
-      {
-        id: echoId,
-        at: Date.now(),
-        speaker: '道主传念',
-        text,
-        reply: '',
-        pending: true,
-        channel: useImmediate ? 'immediate' : 'main-chat',
-      },
-    ];
-    await commitStateAndSyncMvu(bridge, nextState, { forceCompanionSync: derived.isCondensed });
-    rerender();
-    const actionRes = await bridge.enqueueAction(
-      {
-        id: echoId,
-        kind: 'zaohua-resonance',
-        text: `【识海传念·灵汐】${text}`,
-        targetCharName: LINGXI_NAME,
-        form: derived.derivedAct <= 1 ? '原卡灵汐本体' : derived.formInfo.name,
-        realm: derived.lingxiRealm.realmText,
-      },
-      { immediate: useImmediate }
-    );
-    if (useImmediate && actionRes && actionRes.ok === false) {
-      const failState = normalizeState(bridge.getWidgetState());
-      const targetLog = failState.echoLogs.find((item) => item && item.id === echoId && item.pending);
-      if (targetLog) {
-        targetLog.pending = false;
-        targetLog.reply = '（方才神念未接通，可稍后重试或切换「随下轮剧情回应」）';
-        bridge.setWidgetState(failState);
+      if (btn.disabled) return;
+      const slotId = btn.dataset.tmzhEnhance;
+      const current = normalizeState(bridge.getWidgetState());
+      const slot = current.slots[slotId];
+      const live = computeZaohuaDerived(current, bridge.getStatData(), bridge);
+      const tier = slot && getSlotEnhanceTiers(live.isV571)[slot.enhanceLevel];
+      if (!tier || !derivedSlotOpen(current, slotId)) return;
+      const dcGap = live.heroRealm.isInfinite ? 0 : (tier.minHeroDc - live.heroRealm.dc);
+      const gaps = [[tier.essenceCost - current.zaohuaEssence, '灵韵'], [dcGap, 'DC'],
+        [tier.minStones - live.heroStones, '下品灵石当量']].filter(([n]) => n > 0);
+      if (gaps.length) {
+        bridge.notify('warning', '还差 ' + gaps.map(([n, u]) => n + ' ' + u).join('、'));
+        return;
       }
-    }
-    rerender();
-  };
-
-  if (inputEl) {
-    bindProtectedInputEvents(inputEl, () => {
-      void handleSendResonance();
+      const label = SLOT_SPECS.find(x => x.slotId === slotId).short;
+      const msg = `消耗 ${tier.essenceCost} 灵韵，余 ${current.zaohuaEssence - tier.essenceCost}。境界 DC ${live.heroRealm.dcDisplay}，灵石 ${live.heroStones}，均已达标，灵石不扣除。`;
+      confirmLocal(bridge, `${label} +${slot.enhanceLevel} → +${tier.nextLv}`, msg, async token => {
+        btn.disabled = true;
+        current.zaohuaEssence -= tier.essenceCost;
+        slot.enhanceLevel = tier.nextLv;
+        const res = await commitStateAndSyncMvu(bridge,current,{kind:'enhance',token});
+        if (res.ok) bridge.notify('success', `${label}已温养至 +${tier.nextLv}，余 ${current.zaohuaEssence} 灵韵。`);
+        rerender();
+      });
     });
-  }
-  sendBtn?.addEventListener('click', () => {
-    void handleSendResonance();
   });
+
+  bindWhisper(rootEl,bridge,rerender);
+  guardView(rootEl,bridge);
 }
+
 
 function renderCharSideView(rootEl, bridge, state, derived) {
   const activeMeta = derived.isCondensed ? derived.formInfo : DORMANT_FORM_META;
@@ -1973,7 +2100,9 @@ function renderCharSideView(rootEl, bridge, state, derived) {
       ? `<div class="dyw-tmzh-empty">尚未借调战力/体质气运具化本命神通</div>`
       : derived.combatManifests
           .map((s) => {
-            const castBadge = s.isActiveType ? ' · 可代发主动(+15不叠)' : ' · 常驻具化';
+            const castBadge = s.isActiveType
+              ? (derived.isV571 ? ' · 可代发主动(真气运+25破壁不叠)' : ' · 可代发主动(+15不叠)')
+              : ' · 常驻具化';
             const lvTag = s.fateEnhanceLv > 0 ? ` · 运+${s.fateEnhanceLv}` : '';
             return `<div class="dyw-tmzh-item">
               <div class="dyw-tmzh-item-title">${escapeHtml(s.liveName)}（${escapeHtml(s.spec.short)} +${s.slotRec.enhanceLevel}${escapeHtml(lvTag)}）</div>
@@ -1999,22 +2128,6 @@ function renderCharSideView(rootEl, bridge, state, derived) {
           })
           .join('');
 
-  const logsHtml =
-    state.echoLogs.length === 0
-      ? `<div class="dyw-tmzh-empty">灵汐正于识海静候道主传念搭话。</div>`
-      : state.echoLogs
-          .slice(-4)
-          .reverse()
-          .map((log) => {
-            const lineTitle = log.text ? `你：${log.text}` : log.speaker || '识海回响';
-            const lineBody = log.reply || (log.pending ? '（灵汐感应中…）' : '');
-            return `<div class="dyw-tmzh-item">
-              <div class="dyw-tmzh-item-title">${escapeHtml(lineTitle)}</div>
-              <div class="dyw-tmzh-item-desc">${escapeHtml(lineBody || log.text || '')}</div>
-            </div>`;
-          })
-          .join('');
-
   const charMoodText = String(
     state.moodLine ||
       (derived.activeSpiritLines.length > 0
@@ -2036,7 +2149,7 @@ function renderCharSideView(rootEl, bridge, state, derived) {
             <span class="dyw-tmzh-form-tag is-form-${formToneKey}">本命器灵 · ${escapeHtml(activeMeta.honorific)}</span>
           </div>
           <div class="dyw-tmzh-epigraph">「${escapeHtml(activeMeta.epigraph)}」</div>
-          <div class="dyw-tmzh-realm-line">${escapeHtml(derived.lingxiRealm.realmText)} · 战力 ${derived.combatPower} · 双修 ×${derived.dualCultivationRate.toFixed(2)}</div>
+          <div class="dyw-tmzh-realm-line">${escapeHtml(derived.realmSync.notice + derived.lingxiRealm.realmText)} · 战力 ${derived.combatPower} · 双修 ×${derived.dualCultivationRate.toFixed(2)}</div>
         </div>
       </div>
       ${charMoodHtml}
@@ -2061,15 +2174,14 @@ function renderCharSideView(rootEl, bridge, state, derived) {
       </div>
       <div class="dyw-tmzh-list">${systemHtml}</div>
     </div>
-
-    <div class="dyw-tmzh-card">
-      <div class="dyw-tmzh-sec-head">
-        <span class="dyw-tmzh-sec-title">识海心语 · 灵汐传念回响</span>
-        <span class="dyw-tmzh-sec-sub">情谊 ${derived.effectiveBond}</span>
-      </div>
-      <div class="dyw-tmzh-list">${logsHtml}</div>
-    </div>
+    ${renderWhisper(state,bridge,true)}
   </div>`;
+  rememberScroll(rootEl,viewMemory(bridge));
+  bindWhisper(rootEl,bridge,()=>{
+    const next=normalizeState(bridge.getWidgetState());
+    renderCharSideView(rootEl,bridge,next,computeZaohuaDerived(next,bridge.getStatData(),bridge));
+  });
+  guardView(rootEl,bridge);
 
   rootEl.querySelector('[data-tmzh-back-user]')?.addEventListener('click', () => {
     bridge.navigateToPeer({ side: 'user', widgetId: WIDGET_ID });
@@ -2120,10 +2232,37 @@ export default {
 .dyw-tmzh-modal-body *::after {
   box-sizing: border-box;
 }
-/* 1:1 承接宿主原版 .nyp-fate-strip 八角切图入口条，仅消除额外下边距避免与 flex gap 叠加 */
-.dyw-tmzh > .nyp-fate-strip {
-  margin-bottom: 0;
+.dyw-tmzh .dyw-tmzh-slot-btns[hidden] { display:none; }
+.dyw-tmzh[data-tmzh-side="user"] .dyw-tmzh-epigraph { display:none; }
+.dyw-tmzh[data-tmzh-side="user"] .dyw-tmzh-slot:not(.is-selected) .dyw-tmzh-slot-meta { display:none; }
+.dyw-tmzh .dyw-tmzh-slot.is-selected { grid-column:1/-1; }
+.dyw-tmzh .dyw-tmzh-slot.is-locked .dyw-tmzh-slot-fortune { display:none; }
+.dyw-tmzh .dyw-tmzh-slot-grid .dyw-tmzh-slot.is-locked .dyw-tmzh-slot-meta { display:block; }
+.dyw-tmzh .dyw-tmzh-slot-btns button { max-width:100%; }
+.dyw-tmzh .dyw-tmzh-cost { overflow-wrap:anywhere; }
+.dyw-tmzh .dyw-tmzh-chip-btn { max-width:100%; }
+.dyw-tmzh .dyw-tmzh-portrait-fold { min-width:0; }
+.is-mobile-mode .dyw-tmzh .dyw-tmzh-slot-btns .dyw-tmzh-btn { min-height:38px; max-height:none; }
+.dyw-tmzh .dyw-tmzh-slot.is-selected {
+  border-color:var(--nyp-gold,#d7b776);
+  background:color-mix(in srgb,var(--nyp-accent,#e2c285) 12%,var(--nyp-bg1,#11241d));
 }
+.dyw-tmzh button.dyw-tmzh-slot-name {
+  background:none; border:none; padding:0; cursor:pointer; text-align:left; flex:1;
+  font:700 15px/1.4 "Noto Serif SC",serif; color:var(--nyp-gold,#e6c381);
+}
+.dyw-tmzh-slot:not(.is-locked),.dyw-tmzh-portrait-fold summary { cursor:pointer; }
+.dyw-tmzh-portrait-fold summary { color:var(--nyp-gold,#e6c381); padding:4px 0; }
+.dyw-tmzh-cost {
+  font-size:13px; text-align:center; padding:8px; border-top:1px solid var(--nyp-border,#a99764);
+  color:var(--nyp-gold,#e6c381); background:var(--nyp-bg1,#11241d);
+}
+.dyw-tmzh [data-tmzh-whisper] { min-width:0; }
+.dyw-tmzh [data-tmzh-resonance-input] { width:100%; min-height:42px; }
+.dyw-tmzh .dyw-tmzh-slot-btns button { flex:1; min-width:0; }
+.dyw-tmzh .dyw-tmzh-sec-head { flex-wrap:wrap; }
+.dyw-tmzh [data-slot] { overflow-wrap:anywhere; }
+
 .dyw-tmzh-card {
   width: 100%;
   min-width: 0;
@@ -2927,6 +3066,7 @@ export default {
       honorific: activeMeta.honorific,
       epigraph: activeMeta.epigraph,
       realmText: derived.lingxiRealm.realmText,
+      realmNotice: derived.realmSync.notice,
       moodLine: state.moodLine || '',
       latestSpiritLine,
     };
@@ -2965,13 +3105,11 @@ export default {
   },
 
   /**
-   * 主对话瞬态活体锚点（第 0 幕无待办私语时返回 "" 零抢戏；激活或有私语时 <= 255 字）
+   * 空闲轮始终零增量，传念只走按需协议。
    */
   mainChatContextMaxChars: 260,
-  buildMainChatContext(bridge) {
-    const state = normalizeState(bridge.getWidgetState());
-    const statData = bridge.getStatData() || {};
-    return buildLingxiMainChatSummary(state, statData, bridge);
+  buildMainChatContext() {
+    return buildLingxiMainChatSummary();
   },
 
   mount(rootEl, bridge, ctx) {
@@ -2988,12 +3126,14 @@ export default {
     };
     render();
     return () => {
+      scrollBindings.get(rootEl)?.();
       rootEl.innerHTML = '';
     };
   },
 
   update(rootEl, bridge, ctx) {
-    if (isInputFocusedInside(rootEl)) return;
+    if (isInputFocusedInside(rootEl) && !safetyMessage(bridge) &&
+        rootEl.querySelector('[data-tmzh-whisper]')?.dataset.viewKey === (bridge.getLingxiScope?.()?.key || '')) return;
     const state = normalizeState(bridge.getWidgetState());
     const statData = bridge.getStatData() || {};
     const derived = computeZaohuaDerived(state, statData, bridge);
@@ -3033,6 +3173,9 @@ export default {
         })
         .filter(Boolean);
       const parts = [
+        '灵汐与原卡 $器灵台词 为同一位识海本命器灵。遇见灵玥时以姐姐身份共情。未凝躯也可在识海私语。',
+        derived.realmSync.notice,
+        derived.assistShortPrompt,
         `阶段:第${derived.derivedAct}幕(${derived.isCondensed ? `已凝躯·${derived.lingxiRealm.realmText}` : '识海器灵态'})｜灵韵:${state.zaohuaEssence}｜情谊:${derived.effectiveBond}｜阵眼:${slotSummary}｜双修×${derived.dualCultivationRate.toFixed(2)}`,
       ];
       if (radar.alerts.length > 0) {
@@ -3048,7 +3191,7 @@ export default {
     },
     template: [
       '【{{widget_title}}（{{widget_id}}）活体器灵·灵汐互动协议】',
-      '身份铁律：你是《道渊 v5.6》主角识海本命器灵「灵汐」，当年为护亲妹妹「灵玥」逃生自爆修为化灵。重要防串戏：灵玥是流落玄天界寻「澪之果」续命的活人妹妹，绝不在识海里，也不是你的任何形态；未在局势或剧情中遇见灵玥/蓬莱前不要强行剧透。',
+      '身份铁律：你是《道渊》主角识海本命器灵「灵汐」，当年为护亲妹妹「灵玥」逃生自爆修为化灵。重要防串戏：灵玥是流落玄天界寻「澪之果」续命的活人妹妹，绝不在识海里，也不是你的任何形态；未在局势或剧情中遇见灵玥/蓬莱前不要强行剧透。',
       '人设与口吻：完全沿用原卡灵汐本体——可爱自然、嘴快护短、爱结合当下场景物品/女修/战局吐槽、撒娇、调情或给实在主意；紧接下方「主剧情台词」与「近期对话」保持连续记忆，严禁复读旧词，严禁说出“承君气运/愿伴君勘破仙途迷雾”之类机械客服套话。',
       '当前活体状态与记忆：\n{{widget_context}}',
       '本轮主角传念/待结算动作：{{widget_pending}}',
@@ -3071,24 +3214,42 @@ export default {
         return;
       }
 
-      // 保存当前楼层变动前快照用于回滚（含 moodLine 与 echoLogs，防止删楼残留未来记忆）
-      if (!state.floorSnapshots[floorKey]) {
+      // Only the active attempt in this chat may consume a whisper. The registry
+      // already verifies the expected assistant floor for main-chat responses.
+      const pending = (bridge.getPendingActions?.() || []).filter(a =>
+        a.kind === 'zaohua-resonance' && a.status === 'sending' && a.chatId === chatId &&
+        (reqId ? a.activeRequestId === reqId :
+          meta?.source === 'message-received' && a.channel === 'main-chat'));
+      const reply = typeof payload.echoReply === 'string' ? payload.echoReply.trim().slice(0,140) : '';
+      if (pending.length !== 1 || !reply || meta?.isReprocess || safetyMessage(bridge)) {
+        return {ok:false, reason:'传念归属或回响无法确认'};
+      }
+      const action = pending[0];
+      const echoId = action.echoId || action.actionId;
+      const legacy = state.echoLogs.filter(e => e?.pending && e.text &&
+        (action.text === e.text || action.text === '【识海传念·灵汐】' + e.text));
+      const matched = state.echoLogs.find(e => e?.id === echoId) ||
+        (!action.echoId && legacy.length === 1 ? legacy[0] : null);
+      if ((!action.echoId && !matched) || (matched && !matched.pending) ||
+          state.echoLogs.some(e=>e?.actionId===action.actionId)) return {ok:false,reason:'旧传念无法唯一认领'};
+
+      // The host keeps a single 16-floor journal. Only older standalone
+      // bridges need a separate per-reply fallback snapshot.
+      if (!bridge.getLingxiScope && !state.floorSnapshots[floorKey]) {
         state.floorSnapshots[floorKey] = {
-          actStage: state.actStage,
           zaohuaEssence: state.zaohuaEssence,
-          firstCondenseBonusClaimed: state.firstCondenseBonusClaimed,
           resonanceCount: state.resonanceCount,
-          unlockedForms: [...state.unlockedForms],
-          transmogLockedForm: state.transmogLockedForm,
           bondLevel: state.bondLevel,
-          isDaolvPromoted: state.isDaolvPromoted,
-          syncYujianEnabled: state.syncYujianEnabled,
           moodLine: state.moodLine,
+          chatChannel: state.chatChannel,
           pendingEchoSummary: state.pendingEchoSummary,
           echoLogs: cloneJson(state.echoLogs, []),
-          slots: cloneJson(state.slots, createEmptySlots()),
-          secondmentLedger: cloneJson(state.secondmentLedger, {}),
         };
+        for (const key of Object.keys(state.floorSnapshots)) {
+          if (key.startsWith(chatId+'::') && Number(key.slice(chatId.length+2)) <= Number(messageId)-16) {
+            delete state.floorSnapshots[key];
+          }
+        }
       }
 
       const essenceDelta = Math.max(0, Math.min(35, Math.round(Number(payload.essenceDelta) || 0)));
@@ -3098,52 +3259,27 @@ export default {
       if (typeof payload.moodLine === 'string' && payload.moodLine.trim()) {
         state.moodLine = payload.moodLine.trim().slice(0, 64);
       }
-      if (typeof payload.echoReply === 'string' && payload.echoReply.trim()) {
-        const cleanReply = payload.echoReply.trim().slice(0, 140);
-        const nextLogs = cloneJson(state.echoLogs, []);
-        let matchedIdx = -1;
-        if (reqId) {
-          matchedIdx = nextLogs.findIndex((item) => item && item.id === reqId);
-        }
-        if (matchedIdx < 0) {
-          for (let i = nextLogs.length - 1; i >= 0; i -= 1) {
-            if (nextLogs[i] && nextLogs[i].pending) {
-              matchedIdx = i;
-              break;
-            }
-          }
-        }
-        if (matchedIdx >= 0) {
-          nextLogs[matchedIdx] = {
-            ...nextLogs[matchedIdx],
-            reply: cleanReply,
-            pending: false,
-            repliedAt: Date.now(),
-          };
-          state.echoLogs = nextLogs.slice(-18);
-        } else {
-          state.echoLogs = [
-            ...nextLogs.slice(-17),
-            {
-              id: reqId || `reply_${Date.now()}`,
-              at: Date.now(),
-              speaker: '灵汐回响',
-              text: '',
-              reply: cleanReply,
-              pending: false,
-            },
-          ];
-        }
-        state.pendingEchoSummary = '';
-      }
+      if (!matched) state.resonanceCount += 1;
+      const entry = matched || {id:echoId, at:Date.now(), speaker:'道主传念', text:action.whisper || action.text, channel:action.channel};
+      Object.assign(entry, {reply, pending:false, repliedAt:Date.now(), actionId:action.actionId});
+      if (!matched) state.echoLogs = [...state.echoLogs.slice(-17),entry];
+      if (action.channel) state.chatChannel = action.channel;
+      state.pendingEchoSummary = state.echoLogs.find(e => e?.pending)?.text || '';
       state.ingestedFloors[idemKey] = Date.now();
       const keys = Object.keys(state.ingestedFloors);
       if (keys.length > 60) delete state.ingestedFloors[keys[0]];
 
-      void commitStateAndSyncMvu(bridge, state, { forceCompanionSync: state.actStage >= 1 });
+      // Immediate replies use the registry's staged bridge. Never start a second asynchronous MVU write here.
+      const saved = bridge.saveLingxiEcho
+        ? bridge.saveLingxiEcho(state, action.actionId) : bridge.setWidgetState(state);
+      if (!saved?.ingestedFloors?.[idemKey]) return {ok:false,reason:'回响保存未确认'};
+      return {ok:true,consumedActionIds:[action.actionId]};
     },
 
     onRollbackFloor(meta, bridge) {
+      const raw = bridge.getWidgetState();
+      if (Number(raw?.schemaVersion)>4 || Number(raw?.v2?.version)>2 || raw?.v2?.rollbackReadonly ||
+          raw?.v2?.lingxiIntent || ['browse-history','view-history'].includes(meta?.reason)) return;
       const state = normalizeState(bridge.getWidgetState());
       const chatId = String(meta?.chatId || 'default');
       const rawMsgId = meta?.messageId ?? 'latest';
@@ -3178,19 +3314,6 @@ export default {
       }
       if (!chosenSnap || !chosenSnapKey) return;
 
-      const prevLedger = cloneJson(state.secondmentLedger, {});
-      const nextLedger = cloneJson(chosenSnap.secondmentLedger, {});
-      const restoreFortunes = [];
-      for (const [fName, rec] of Object.entries(prevLedger)) {
-        if (!nextLedger[fName]) {
-          restoreFortunes.push({
-            name: fName,
-            origSuppress: rec?.origSuppress || '正常',
-          });
-        }
-      }
-      const secondFortunes = Object.keys(nextLedger);
-
       const restoredState = normalizeState({
         ...state,
         ...chosenSnap,
@@ -3213,16 +3336,13 @@ export default {
         }
       }
 
-      void commitStateAndSyncMvu(bridge, restoredState, {
-        isRollback: true,
-        restoreFortunes,
-        secondFortunes,
-        forceCompanionSync: restoredState.actStage >= 1 || state.actStage >= 1,
-      });
+      // 1C 已先回退本地操作。旧版私语快照仅在同步回调有效期内恢复，
+      // 不向回退后的原卡异步补写人物，也不按旧名字重新借还气运。
+      bridge.setWidgetState(restoredState);
     },
 
     /**
-     * MVU 变量重算 / Zod 完成后幂等回放：若当前处于凝躯或借调态，自动恢复 '造化台借调' 与 人物/道侣/玉简['灵汐']，
+     * MVU 重算后只同步灵汐自有记录，不重新压制已变化的气运，
      * 绝不覆盖重算产生的更高好感/亲密与玉简历史字典 `{}`
      */
     async onReconcileStatData(meta, bridge) {
@@ -3232,10 +3352,8 @@ export default {
       if (!derived.isCondensed && Object.keys(state.secondmentLedger).length === 0) {
         return;
       }
-      await commitStateAndSyncMvu(bridge, state, {
-        replayAllActiveSecondments: true,
-        forceCompanionSync: derived.isCondensed,
-      });
+      if (safetyMessage(bridge)) return;
+      await commitStateAndSyncMvu(bridge, state, {kind:'sync'});
     },
   },
 };

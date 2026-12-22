@@ -168,6 +168,9 @@ export function captureL2Request(start, widgetId = '', requestId = '', opts = {}
 }
 
 export function createHostFortuneAccess(hostCaps = {}) {
+  if (Array.isArray(hostCaps.displayHeroBranches) && !hostCaps.displayHeroBranches.includes('灵石')) {
+    hostCaps.displayHeroBranches.splice(1, 0, '灵石');
+  }
   const session = createFortuneSession(invalidateFortuneActions);
   const hostRecord = registerHostAdapterCapabilities(hostCaps);
   /** @type {Map<string, { fn: (snap: any, parsed: any) => boolean, widgetId: string, ts: number }>} */
