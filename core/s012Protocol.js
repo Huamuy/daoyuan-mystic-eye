@@ -1994,6 +1994,7 @@ function applyOutOfBoundsPathEntry(acc, segments, value, ctx = {}) {
   // 3. Explicit `/在场/<charName>[/...]`
   if (root === '在场') {
     if (segments.length === 1 && isPlainObject(value)) {
+      ctx.onRoster?.();
       for (const [k, v] of Object.entries(value)) {
         const wid = resolveCanonicalL2WidgetId(k, aliasMap);
         if (wid && isPlainObject(v)) {
@@ -2011,6 +2012,7 @@ function applyOutOfBoundsPathEntry(acc, segments, value, ctx = {}) {
         return true;
       }
       if (!isReservedNonCharSidecarKey(segments[1])) {
+        ctx.onRoster?.();
         setNestedPathMerge(acc.在场, segments.slice(1), value);
         return true;
       }
@@ -2316,6 +2318,7 @@ export function salvageSidecarFromUpdateVarAndJsonPatch(rawText, opts = {}) {
   const aliasMap = opts?.aliasMap || buildWidgetAliasLookupMap();
   const ctx = {
     aliasMap,
+    onRoster: opts.onRoster,
     heroName: String(opts?.heroName || '').trim(),
     targetWidgetId: String(opts?.targetWidgetId || '').trim(),
   };
@@ -2440,6 +2443,7 @@ export function normalizeParsedSidecarPayload(parsed, opts = {}) {
     const acc = createEmptySidecarAccumulator();
     const foldCtx = {
       aliasMap,
+      onRoster: opts.onRoster,
       heroName: String(opts?.heroName || '').trim(),
       targetWidgetId: String(opts?.targetWidgetId || '').trim(),
     };
@@ -2497,6 +2501,8 @@ export function normalizeParsedSidecarPayload(parsed, opts = {}) {
     return hasAnySidecarContent(acc) ? acc : null;
   }
 
+  // Normalization fills in an empty roster. Keep omission distinct from an
+  // explicit empty list in the private per-floor parser result.
   const rawPresent = isPlainObject(parsed.在场) ? parsed.在场 : {};
   const cleanPresent = {};
   const hoistedL2Widgets = {};
@@ -2553,6 +2559,11 @@ export function normalizeParsedSidecarPayload(parsed, opts = {}) {
     }
     if (isReservedNonCharSidecarKey(k)) continue;
     cleanPresent[k] = v;
+  }
+  // A misplaced widget alone is an omitted roster. An actual empty
+  // declaration still means that nobody remains on scene.
+  if (Object.hasOwn(parsed,'在场') && (!Object.keys(rawPresent).length || Object.keys(cleanPresent).length)) {
+    opts.onRoster?.();
   }
 
   return {
@@ -2707,7 +2718,13 @@ export function sidecarVocabulary() {
 export function createFloorParser(vocabulary) {
   const aliasMap = new Map(vocabulary.aliases);
   const bareRegexes = getBareSidecarRegexes(vocabulary.ids);
-  return ({ text, heroName }) => parseMysticEyeSidecarDetailed(text, { heroName, aliasMap, bareRegexes });
+  return ({ text, heroName }) => {
+    let rosterDeclared = false;
+    const result = parseMysticEyeSidecarDetailed(text, {
+      heroName, aliasMap, bareRegexes, onRoster: () => { rosterDeclared = true; },
+    });
+    return { ...result, rosterDeclared };
+  };
 }
 
 /**
@@ -2752,6 +2769,8 @@ export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 
   let latestFloorUserSystems = {};
   let latestFloorNames = [];
   let currentFloorNames = [];
+  let scanFloorNames;
+  let scanRosterFloor = -1;
   let latestFloorHasSidecar = false;
   for (const [position, { index: i, msg, swipeId }] of inputs.entries()) {
     const detailed = details[position];
@@ -2781,6 +2800,14 @@ export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 
       parsed = cacheableSidecar(msg.extra.nyp_mystic_eye[String(swipeId)]);
     }
 
+    // A report-only response does not declare a departure. Use only the
+    // last explicit roster in the HUD's bounded, active-swipe window.
+    // A cached copy from an earlier edit must never resurrect a name.
+    if (detailed.rosterDeclared && !msg.is_system) {
+      scanFloorNames = Object.keys(detailed.parsed?.在场 || {}).filter(k =>
+        !isReservedNonCharSidecarKey(k) && isPlainObject(detailed.parsed.在场[k]));
+      scanRosterFloor = i;
+    }
     if (!parsed) continue;
     const namesHere = Object.keys(parsed.在场 || {}).filter((k) => !isReservedNonCharSidecarKey(k));
     if (i === latestNonUserIdx) currentFloorNames = namesHere;
@@ -2818,7 +2845,7 @@ export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 
     userSystems: mergedUserSystems,
     latestFloorL2Widgets,
     latestFloorUserSystems,
-    latestFloorNames, currentFloorNames,
+    latestFloorNames, currentFloorNames, scanFloorNames, scanRosterFloor,
     latestFloorHasSidecar,
   };
 }

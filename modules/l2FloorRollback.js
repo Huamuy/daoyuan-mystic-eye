@@ -14,6 +14,8 @@
  *   and does so idempotently (no double undo or duplicate refund).
  */
 
+import { rollbackStatePatch } from './l2ScopedState.js';
+
 export const ROLLBACK_WINDOW_FLOORS = 16;
 const L2_WIDGET_METADATA_KEY = 'daoyuan_l2_widgets_v1';
 const frozenRollbackWidgets = new Set();
@@ -435,6 +437,36 @@ export function applyHostFloorRollback(
   };
 }
 
+// W03 keeps a single before-image per floor in its original save format.
+// Apply it even before lazy loading. Reuse the subject ownership restoration
+// used by the mounted widget, without nesting another copy in floorJournal.
+function rollbackScanSnapshots(raw, chatId, targetFloor, latestHostFloor) {
+  const prefix = chatId + '::';
+  const floors = Object.keys(raw.floorSnapshots || {})
+    .filter(key => key.startsWith(prefix) && /^(0|[1-9]\d*)$/.test(key.slice(prefix.length)) &&
+      !raw.floorSnapshots[key]?.rolledBack)
+    .map(key => Number(key.slice(prefix.length))).sort((a,b) => a-b);
+  const affected = floors.filter(n => n >= targetFloor);
+  if (!affected.length) return {ok:true, rolledBack:false};
+  const check = evaluateFloorRollbackWindow({latestFloor:floors.at(-1)},targetFloor,latestHostFloor);
+  if (!check.ok) return check;
+  const first = raw.floorSnapshots[prefix + affected[0]];
+  if ((raw.v2?.version != null && raw.v2.version !== 2) || raw.v2?.rollbackReadonly ||
+      !first?.reports || typeof first.reports !== 'object' || Array.isArray(first.reports)) return {ok:false};
+  const state = rollbackStatePatch('L2-03', next => {
+    for (const floor of affected) delete next.floorSnapshots[prefix + floor];
+    next.reports = clonePlain(first.reports);
+    next.scanning = false;
+    next.lastScanStatus = `已随楼层 #${targetFloor} 回滚 ${affected.length} 层道躯玉牒快照`;
+    return next;
+  })(raw);
+  if (state.v2) {
+    state.v2.rev = (Number(raw.v2.rev) || 0) + 1;
+    state.v2.lastOpId = 'rollback::floor-' + targetFloor;
+  }
+  return {ok:true, rolledBack:true, state};
+}
+
 /**
  * Host-first rollback over ALL persisted widgets in a chat (including disabled,
  * unmounted, revoked, or unregistered widgets) before live callbacks run.
@@ -465,6 +497,19 @@ export function rollbackPersistedWidgetsInChat(
       ? hostStoreOrCtx.getWidgetState(wid)
       : hostStoreOrCtx?.chatMetadata?.[L2_WIDGET_METADATA_KEY]?.[wid];
     if (!raw || typeof raw !== 'object') continue;
+    if (wid === 'daoqu-yudie' && raw.floorSnapshots && !raw.v2?.floorJournal &&
+        !['browse-history','view-history'].includes(reason)) {
+      const result = rollbackScanSnapshots(raw,chatId,targetFloor,latestHostFloor);
+      if (!result.ok) {
+        readonlyIds.push(wid);
+        if (result.outOfWindow) outOfWindowIds.push(wid);
+        continue;
+      }
+      if (result.rolledBack) {
+        staged.push({wid,state:result.state});
+        continue;
+      }
+    }
     if (!raw.v2?.floorJournal) {
       // Even without floorJournal, prune receipts/active actions from deleted floors >= targetFloor
       if (raw.v2?.actionLedger && cleanStr(reason, 'delete') !== 'browse-history' && cleanStr(reason, 'delete') !== 'view-history') {

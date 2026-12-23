@@ -64,6 +64,10 @@ import {
   accessToken, liveWidgetAccess, matchesChat, restrictedWidget, sameAccess, targetOptions,
 } from './l2WidgetAccess.js';
 import { listOnly, matchesActionTargets, rollbackStatePatch, scopedStatePatch, scopeWidgetState } from './l2ScopedState.js';
+import {
+  affectedScanTargets, authorizedRoster, isDaoqu, matchedReports, mergeReports, prepareScanPlan, reportsMatch,
+  scanCandidate, scanMembers, scanPromptView, scanSubject, stageReports,
+} from './daoquScan.js';
 import { bindBridgeAccess, compatibleTakeover, coveredBy, releaseCoverage, trackWidgetCoverage } from './l2Coverage.js';
 export { ACTION_STATUSES } from './l2ActionLedger.js';
 import {
@@ -110,6 +114,7 @@ import {
   resolveHostRecord,
   runWithHostSaveCapture,
   runWithoutDebouncedSave,
+  adoptVerifiedWidgetBucket,
   sessionKeyOf,
 } from './l2HostStoreCoordinator.js';
 import {
@@ -1045,8 +1050,15 @@ function extractReplyContentSpec(beforeObj, stagedObj) {
   };
 }
 
+const sameReport = (left, right) => stableJsonStr(left) === stableJsonStr(right);
+
 function matchesReplyContentOnBucket(bucket, contentSpec, consumedIds = []) {
   if (!bucket || typeof bucket !== 'object') return false;
+  if (contentSpec?.scan) {
+    const { scan } = contentSpec;
+    return bucket.v2?.lastOpId === scan.opId && bucket.v2?.rev === scan.rev &&
+      reportsMatch(bucket, scan, sameReport);
+  }
   if (contentSpec?.lingxiEcho && !bucket.echoLogs?.some(e =>
     e?.actionId === contentSpec.lingxiEcho.actionId && e.reply === contentSpec.lingxiEcho.reply)) return false;
   if (contentSpec?.clearedAwaitingReply && bucket.awaitingReply !== false) {
@@ -1152,7 +1164,8 @@ async function executeAtomicReplyCommit({
     hostPartition: resolvedHostPartition,
     widgetId: cleanWid,
   });
-  const effConsumedRec = normalizeConsumedSidecarRecord(
+  const scan = isDaoqu(widget) && contentSpec?.scan;
+  const effConsumedRec = scan ? null : normalizeConsumedSidecarRecord(
     consumedSidecarRecord ||
       (payloadFingerprint
         ? {
@@ -1189,6 +1202,14 @@ async function executeAtomicReplyCommit({
       }
     }
     if (actionId) clearUnconfirmedReplySnapshot(actionId);
+    if (scan) {
+      try {
+        continueDaoquQueue(widget,access,store,actionId,scan);
+      } catch (err) {
+        console.warn('[MysticEye] scan continuation failed:', err);
+        emitDirectHostNotify(store,'warning','本批已保存，下批未能入队，请重新确认目标。');
+      }
+    }
     notifyActionLedgerChanged('cleared', cleanWid, cleanChat);
     try {
       store?.onWidgetStateChanged?.(cleanWid);
@@ -1198,7 +1219,8 @@ async function executeAtomicReplyCommit({
     for (const note of Array.isArray(deferredNotifications) ? deferredNotifications : []) {
       emitDirectHostNotify(store, note?.level || 'success', note?.msg || '');
     }
-    return { ok: true, confirmed: true, opId, rev, syncedFromDisk };
+    return { ok: true, confirmed: true, opId, rev, syncedFromDisk,
+      ...(scan ? {updatedCount:scan.changes.length} : {}) };
   };
 
   const failToNeedsReview = ({ reason = '已发出，回复未保存，请核对', cacheSnapshot = false, staleContext = false } = {}) => {
@@ -1242,7 +1264,7 @@ async function executeAtomicReplyCommit({
         fallbackPartitionKey,
       });
     }
-    emitDirectHostNotify(store, 'warning', reason);
+    if (!scan || !staleContext) emitDirectHostNotify(store, 'warning', reason);
     notifyActionLedgerChanged('needs_review', cleanWid, cleanChat);
     try {
       store?.onWidgetStateChanged?.(cleanWid);
@@ -1298,6 +1320,16 @@ async function executeAtomicReplyCommit({
       } else if (liveAct.status !== ACTION_STATUSES.NEEDS_REVIEW) {
         return { ok: false, staleContext: true, reason: '动作当前不处于待核对状态' };
       }
+      if (scan) {
+        const scope = actionScopesById.get(actionId);
+        const current = resolveWidgetAccess(widget, liveStat, {side:scope?.side, targetCharName:scope?.target});
+        if (!sameAccess(scope,current.context) || !current.panel || !current.context.inScene ||
+            current.context.floor !== originFloor || current.context.swipe !== originSwipe ||
+            !scan.changes.every(change => scanMembers(widget,current,scope.scanHead).some(member =>
+              member.context.targetRef === change.access.context.targetRef && member.context.side === change.side))) {
+          return { ok:false, staleContext:true, reason:'扫描对象或楼层已变化，已停止保存。' };
+        }
+      }
     }
     return { ok: true, liveStat, liveHostRec };
   };
@@ -1330,7 +1362,7 @@ async function executeAtomicReplyCommit({
     'reply-persisted'
   );
   candidateLedger = nextLedgerRes.state;
-  const projectedLedger = projectSessionPersistedLedger(candidateLedger, cleanChat, cleanWid, sessionId);
+  const projectedLedger = scan ? undefined : projectSessionPersistedLedger(candidateLedger, cleanChat, cleanWid, sessionId);
 
   const isRealHttpBrowser =
     typeof globalThis.location?.origin === 'string' && /^https?:\/\//i.test(globalThis.location.origin);
@@ -1338,28 +1370,6 @@ async function executeAtomicReplyCommit({
     preCheck.liveHostRec &&
       (store?.setWidgetState === preCheck.liveHostRec.setL2WidgetState || isRealHttpBrowser)
   );
-
-  // Pre-resave disk check: if server already persisted the reply (e.g. lost HTTP ack), adopt cleanly without duplicate write!
-  if (isManualResave) {
-    const diskProbe = await readRealStWidgetBucketFromDisk(store, {
-      widgetId: cleanWid,
-      statData: preCheck.liveStat,
-      sessionId,
-    });
-    if (diskProbe.supported && diskProbe.ok && diskProbe.bucket && matchesReplyContentOnBucket(diskProbe.bucket, contentSpec, targetIds)) {
-      try {
-        runWithoutDebouncedSave(() => store.setWidgetState(cleanWid, () => clonePlain(diskProbe.bucket)));
-      } catch (err) {
-        console.warn('[MysticEye] sync disk bucket to memory warning:', err);
-      }
-      return finalizeConfirmed(
-        candidateLedger,
-        String(diskProbe.bucket.v2?.lastOpId || ''),
-        Number(diskProbe.bucket.v2?.rev || 0),
-        true
-      );
-    }
-  }
 
   let lastReason = '已发出，回复未保存，请核对';
   const attemptsLimit = Math.max(1, Math.min(2, Number(maxAttempts) || 1));
@@ -1371,17 +1381,39 @@ async function executeAtomicReplyCommit({
     }
 
     // Before a bounded retry after a transient first failure, check disk once so a lost ack never double-writes
-    if (attemptIdx > 0) {
+    if (attemptIdx > 0 || isManualResave) {
       const diskProbe = await readRealStWidgetBucketFromDisk(store, {
         widgetId: cleanWid,
         statData: own.liveStat,
         sessionId,
       });
+      if (scan && !validateOwnership().ok) return failToNeedsReview({ staleContext:true });
+      if (scan && diskProbe.supported) {
+        if (!diskProbe.ok) return failToNeedsReview({cacheSnapshot:true, reason:'无法回读聊天存档，请稍后重存原结果。'});
+        const current = store.getWidgetState(cleanWid) || {};
+        const disk = diskProbe.bucket || {};
+        if (!sameReport(current,disk)) {
+          const candidate = scanCandidate(current,scan,sameReport);
+          if (!candidate || !sameReport(clonePlain(candidate),disk)) {
+            return failToNeedsReview({reason:'本地档案与存档已有其他差异，未覆盖新内容，请核对。'});
+          }
+        }
+      }
       if (diskProbe.supported && diskProbe.ok && diskProbe.bucket && matchesReplyContentOnBucket(diskProbe.bucket, contentSpec, targetIds)) {
         try {
-          runWithoutDebouncedSave(() => store.setWidgetState(cleanWid, () => clonePlain(diskProbe.bucket)));
+          if (scan) {
+            if (!adoptVerifiedWidgetBucket(own.liveHostRec,cleanChat,cleanWid,diskProbe.bucket)) {
+              return failToNeedsReview({staleContext:true});
+            }
+          } else {
+            runWithoutDebouncedSave(() => store.setWidgetState(cleanWid, () => clonePlain(diskProbe.bucket)));
+          }
         } catch (err) {
           console.warn('[MysticEye] sync disk bucket after lost ack warning:', err);
+          if (scan) return failToNeedsReview({cacheSnapshot:true, reason:'已读到存档，但页面未能同步，请核对。'});
+        }
+        if (scan && !sameReport(store.getWidgetState(cleanWid),diskProbe.bucket)) {
+          return failToNeedsReview({cacheSnapshot:true, reason:'已读到存档，但页面与存档不一致，请核对。'});
         }
         return finalizeConfirmed(
           candidateLedger,
@@ -1409,16 +1441,18 @@ async function executeAtomicReplyCommit({
       return finalizeConfirmed(candidateLedger, 'memory-only', 0, false);
     }
 
-    const { beforeObj, existingCheck } = writable;
+    const { beforeObj } = writable;
     opSeq += 1;
     const opId = `reply-commit::${cleanWid}::${Date.now()}::${opSeq}`;
     const prevRev = Number.isFinite(Number(beforeObj.v2?.rev)) ? Number(beforeObj.v2.rev) : 0;
     const prevLastOpId = String(beforeObj.v2?.lastOpId || '').trim();
     const beforeStable = stableJsonStr(beforeObj);
     const nextRev = prevRev + 1;
-    const baseState = clonePlain(stagedState);
+    if (scan) Object.assign(scan,{rev:nextRev, opId, chatId:cleanChat, swipe:originSwipe});
+    const baseState = scan ? scanCandidate(beforeObj,scan,sameReport) : clonePlain(stagedState);
+    if (!baseState) return failToNeedsReview({ reason:'档案已有其他更新，未覆盖新内容，请核对。' });
     const prevV2 = beforeObj.v2 && typeof beforeObj.v2 === 'object' ? beforeObj.v2 : {};
-    const mergedCandidate = {
+    const mergedCandidate = scan ? baseState : {
       ...baseState,
       awaitingReply: false,
       awaitingSince: 0,
@@ -1432,7 +1466,7 @@ async function executeAtomicReplyCommit({
         ...(effConsumedRec
           ? { consumedSidecars: appendConsumedSidecarRecord(prevV2, effConsumedRec) }
           : {}),
-        ...(existingCheck?.hasV2
+        ...(prevV2.preMigrationBackup || Number(prevV2.version) >= SUPPORTED_V2_VERSION
           ? {}
           : {
               preMigrationBackup: {
@@ -1461,7 +1495,7 @@ async function executeAtomicReplyCommit({
     }
 
     const verifyDiskBucket = (bucket) =>
-      matchesReplyContentOnBucket(bucket, contentSpec, targetIds) &&
+      (!scan || sameReport(bucket,checked.safe)) && matchesReplyContentOnBucket(bucket, contentSpec, targetIds) &&
       (!effConsumedRec || hasPersistedConsumedSidecar(bucket, effConsumedRec));
     let boundaryConflict = false;
     const captureInfo = runWithHostSaveCapture(store, {
@@ -1492,7 +1526,7 @@ async function executeAtomicReplyCommit({
     const saveAck = await awaitCapturedHostSave(captureInfo, {
       expectedChatId: cleanChat,
       requireStrongConfirmation: true,
-      requireSaveCapability: isDirectHostStore,
+      requireSaveCapability: isDirectHostStore || Boolean(scan && own.liveHostRec),
       forceDiskReadback: true,
       expectedRev: nextRev,
       verifyDiskBucket,
@@ -1511,11 +1545,10 @@ async function executeAtomicReplyCommit({
     }
 
     // Memory readback check (guards offline harnesses and race mutations)
-    const rb = verifyLedgerReadback(store, cleanWid, nextRev, opId, projectedLedger, null);
+    const rb = verifyLedgerReadback(store, cleanWid, nextRev, opId, scan ? prevV2.actionLedger : projectedLedger, null);
     if (
       !rb.ok ||
-      !matchesReplyContentOnBucket(rb.readback, contentSpec, targetIds) ||
-      (effConsumedRec && !hasPersistedConsumedSidecar(rb.readback, effConsumedRec))
+      !verifyDiskBucket(rb.readback)
     ) {
       captureInfo.rollbackIfOwned();
       lastReason = '已发出，回复未保存，请核对';
@@ -2297,6 +2330,7 @@ export function validateL2Widget(raw) {
   const normalizedSidecarSpec =
     raw.sidecarSpec && typeof raw.sidecarSpec === 'object'
       ? {
+          scopedReports: id === 'daoqu-yudie' && raw.sidecarSpec.scopedReports === true,
           buildPromptHint:
             typeof raw.sidecarSpec.buildPromptHint === 'function'
               ? raw.sidecarSpec.buildPromptHint
@@ -2748,7 +2782,13 @@ export function mutateStatDataSafe(rawStatData, mutatorFn) {
 const widgetLifetimes = new WeakMap();
 const rollbackKey = Symbol('rollback');
 
-export function widgetRequestVersion(widget, chatId = null, sessionId = '') {
+function currentScanScope(scope, stat) {
+  if (!scope || scope.permission === false) return false;
+  const live = fortuneContext(sourceStat(stat), {group:scope.group,side:scope.side,targetCharName:scope.target});
+  return sameAccess(scope,live) && (scope.floor === live.floor || scope.mainFloor === live.floor);
+}
+
+export function widgetRequestVersion(widget, chatId = null, sessionId = '', stat = null) {
   const cleanSid = sessionKeyOf(sessionId);
   return {
     lifetime: widgetLifetimes.get(widget),
@@ -2756,6 +2796,7 @@ export function widgetRequestVersion(widget, chatId = null, sessionId = '') {
       .filter((item) => {
         if (!cleanSid) return true;
         const sc = actionScopesById.get(item.actionId);
+        if (stat && isDaoqu(widget) && !currentScanScope(sc,stat)) return false;
         return !sc?.sessionId || sessionKeyOf(sc.sessionId) === cleanSid;
       })
       .map((item) => `${item.actionId}:${item.status}:${item.activeRequestId || ''}:${item.revision || 0}`)
@@ -2767,6 +2808,92 @@ export function widgetRequestVersion(widget, chatId = null, sessionId = '') {
 // preview is not a send, and a saved or reparsed object is not a live reply.
 const preparedPrompts = new WeakMap();
 const extraReplies = new WeakMap();
+const observedChanges = new WeakMap();
+const preparedChanges = new WeakMap();
+const recentNarratives = new WeakMap();
+
+export function receivedDaoquDelta(stat, host) {
+  const info = snapshotAccess(sourceStat(stat));
+  if (!info?.valid()) return false;
+  const msg = resolveHostRecord(host,stat,info.sessionId)?.getStContext?.()?.chat?.at(-1);
+  return observedChanges.get(msg) === ['extra-api',info.floor,info.swipe].join('/');
+}
+
+// A preview, a historic payload, and the model's list of names are never
+// authority to update a report. Only a current outgoing turn gets a binding.
+export function findDaoquDelta(stat, host, channel, cleanNarrative) {
+  const widget = getL2Widget('daoqu-yudie');
+  const info = snapshotAccess(sourceStat(stat));
+  if (!isDaoqu(widget) || !widget.enabled || !info?.valid() || !info.permission) return null;
+  const ctx = resolveHostRecord(host,stat,info.sessionId)?.getStContext?.();
+  const message = ctx?.chat?.at(-1);
+  if (!message || message.is_system || Boolean(message.is_user) !== (channel === 'main-chat')) return null;
+  if (channel === 'extra-api' && String(ctx.chat.length-1) !== info.floor) return null;
+  const mark = [channel,info.floor,info.swipe].join('/');
+  if (observedChanges.get(message) === mark || widgetRequestVersion(widget,info.chatId,info.sessionId,stat).actions) return null;
+  const state = host?.getWidgetState?.(widget.id) || {};
+  if (channel === 'extra-api' && state.floorSnapshots?.[info.chatId + '::' + info.floor]) return null;
+  let members = affectedScanTargets(widget,stat,cleanNarrative(message.mes));
+  let prior;
+  if (!members.length && channel === 'main-chat' && Number(info.floor) === ctx.chat.length - 2) {
+    // A new development written by the assistant can only be requested on
+    // the next send. Never infer pending work from a cold-opened chat.
+    const last = ctx.chat.at(-2);
+    const recent = recentNarratives.get(ctx.chat);
+    if (recent?.message === last && last && recent.info.valid() && recent.text === last.mes && recent.revision === info.targetRevision &&
+        recent.info.sessionId === info.sessionId && !observedChanges.has(last) &&
+        !state.floorSnapshots?.[info.chatId + '::' + info.floor]) {
+      prior = last;
+      members = affectedScanTargets(widget,stat,cleanNarrative(last.mes));
+    }
+  }
+  if (!members.length) return null;
+  const limit = Number(host?.getUiSettings?.(widget.id)?.mainChatBatchSize);
+  const size = channel === 'extra-api' ? 2 : [1,3,6].includes(limit) ? limit : 3;
+  const head = members.slice(0,size).map(a => Object.freeze({
+    ...scanSubject(a), token:Object.freeze(accessToken(a.context)),
+  }));
+  const first = members[0].context;
+  const options = {actualSide:first.side,side:first.side,targetCharName:first.target};
+  const delta = Object.freeze({widget, options:Object.freeze(options), head:Object.freeze(head)});
+  preparedChanges.set(delta, {message, mark, text:message.mes, floor:info.floor, swipe:info.swipe, prior});
+  return delta;
+}
+
+export function claimDaoquDelta(delta, stat, host) {
+  const prepared = preparedChanges.get(delta);
+  if (!prepared) return null;
+  preparedChanges.delete(delta);
+  const {message, mark, text, floor, swipe} = prepared;
+  const {widget, options, head} = delta;
+  const access = resolveWidgetAccess(widget,stat,options);
+  const c = access.context;
+  const chat = resolveHostRecord(host,stat,c.sessionId)?.getStContext?.()?.chat;
+  if (!access.panel || !sameAccess(head[0].token,c) || !c.inScene ||
+      c.floor !== floor || c.swipe !== swipe || message.mes !== text ||
+      chat?.at(-1) !== message || (prepared.prior && (chat.at(-2) !== prepared.prior ||
+        recentNarratives.get(chat)?.text !== prepared.prior.mes)) ||
+      observedChanges.get(message) === mark || widgetRequestVersion(widget,c.chatId,c.sessionId,stat).actions ||
+      scanMembers(widget,access,head).length !== head.length ||
+      !checkWidgetStateWritable(host,c.chatId,widget.id,c.sessionId,stat).ok) return null;
+  const record = {kind:'scan_delta', text:'仅回传本轮实际变化的字段，不重建全卷',
+    targets:head.map(({key,name,side}) => ({key,name,side}))};
+  const scope = {...accessToken(c), floor:c.floor, presence:!!c.target, permission:c.permission,
+    ids:[...access.main], scanHead:head, scanTail:[], delta:true};
+  const enqueued = enqueueLedgerAction(actionLedger, {
+    actionId:nextUniqueActionId(), chatId:c.chatId, widgetId:widget.id,
+    scopeKey:getHostPartitionId(host,stat,c.sessionId), messageId:c.floor, swipeId:c.swipe,
+    side:c.side, targetRef:c.targetRef, targetName:c.target, sourceIds:scope.ids, kind:record.kind, record,
+  });
+  if (!enqueued.ok) return null;
+  const actionId = enqueued.action.actionId;
+  actionLedger = enqueued.state;
+  actionScopesById.set(actionId,scope);
+  actionStoreById.set(actionId,host);
+  observedChanges.set(message,mark);
+  if (prepared.prior) recentNarratives.delete(chat);
+  return {actionId,scope};
+}
 
 export function prepareMainChatActions(stat, entries, compiled, opts = {}) {
   if (opts?.isPreview || opts?.dryRun) return;
@@ -2775,9 +2902,14 @@ export function prepareMainChatActions(stat, entries, compiled, opts = {}) {
   const matches = [];
   for (const item of Array.isArray(compiled) ? compiled : []) {
     const { widgetId, active, pendingCount, compiledText, includedActionIds } = item || {};
-    if (!active || !pendingCount || !compiledText) continue;
+    const delta = widgetId === 'daoqu-yudie' && !pendingCount && opts.daoquDelta;
+    if (!active || (!pendingCount && !delta) || !compiledText) continue;
     const entry = entries.find((e) => e.content.includes(compiledText));
     if (!entry) continue;
+    if (delta) {
+      matches.push({entry, compiledText, widgetId, delta});
+      continue;
+    }
     const idList = Array.isArray(includedActionIds) && includedActionIds.length > 0
       ? includedActionIds
       : resolveDispatchAccess(getL2Widget(widgetId), stat, { channel: 'main-chat', hostDeps: opts?.hostDeps })
@@ -2840,6 +2972,7 @@ function isMainChatSendContextStillValid(send, items = []) {
     if (send.originChatId && liveChat !== send.originChatId) return false;
     // A previous floor can change while the current floor and chat length stay fixed.
     for (const item of items) {
+      if (item.delta && !item.actionId) continue;
       const action = actionLedger.actionsById[item.actionId];
       if (!action || !matchesActionOrigin(action, send.info, liveCtx.chat)) return false;
     }
@@ -2883,6 +3016,11 @@ export function confirmMainChatActions(entries) {
   }
   const byWidget = new Map();
   for (const item of send.matches) {
+    if (item.delta && entries.includes(item.entry) && item.entry.content?.includes(item.compiledText)) {
+      const claimed = claimDaoquDelta(item.delta,send.hostDeps?.getStatData?.() || send.statData,send.hostDeps);
+      if (!claimed) return collectAllPreparedFailurePayload(send.matches);
+      Object.assign(item,claimed);
+    }
     const { entry, compiledText, scope, actionId, widgetId } = item;
     if (entries.includes(entry) && entry.content?.includes(compiledText)) {
       if (widgetId && actionId) {
@@ -3231,6 +3369,49 @@ export function bindExtraReply(parsed, pending) {
   extraReplies.set(parsed, ids);
 }
 
+// Use the same target filter before publishing a transport reply and before
+// ingesting one. The request's live action scope, never a reply, owns the list.
+export function filterDaoquReply(widget, access, pending, payload) {
+  if (!isDaoqu(widget)) return null;
+  for (const item of pending) {
+    const scope = actionScopesById.get(item.actionId || item.id);
+    if (!scope || !sameAccess(scope,access.context)) continue;
+    const members = scanMembers(widget,access,scope.scanHead);
+    const filtered = matchedReports(payload, members, !scope.scanHead || scope.scanHead.length === 1);
+    if (filtered) return {item, members, payload:filtered};
+  }
+  return null;
+}
+
+const savingScans = new Set();
+const scanCommits = new WeakMap();
+export const getDaoquCommit = parsed => scanCommits.get(parsed);
+const scanPlanKey = Symbol('host scan plan');
+const scanViewKey = Symbol('host scan prompt');
+
+function continueDaoquQueue(widget, access, store, actionId, scan) {
+  const scope = actionScopesById.get(actionId);
+  if (!scope?.scanHead || scope.delta) return;
+  const done = new Set(scan.changes.map(change => change.key));
+  const missed = scope.scanHead.filter(row => !done.has(row.key));
+  if (missed.length) {
+    emitDirectHostNotify(store,'warning', '本批有 ' + missed.length + ' 人未收到有效报告，原档案已保留。');
+  }
+  // Never repeat an external call. Only a confirmed main-chat batch can
+  // schedule a previously unsent tail for the user's next turn.
+  if (!scope.mainFloor || !scope.scanTail?.length) return;
+  const live = resolveWidgetAccess(widget,store.getStatData(),{side:scope.side,targetCharName:scope.target});
+  if (!live.panel || !sameAccess(scope,live.context) || !live.context.inScene) return;
+  const rows = scope.scanTail.filter(row => scanMembers(widget,live,[row]).length);
+  if (!rows.length) return;
+  const bridge = createL2WidgetBridge(widget,{...store,side:scope.side,targetCharName:scope.target});
+  void bridge.enqueueAction({focusNote:scope.scanFocus},{
+    [scanPlanKey]:rows, batchSize:scope.scanSize,
+  }).then(result => {
+    if (!result?.ok) emitDirectHostNotify(store,'warning','下批未能入队，请重新确认目标。');
+  }).catch(err => emitDirectHostNotify(store,'error','下批入队失败：' + err.message));
+}
+
 function findMatchingAttemptForWidget(widgetId, requestId, chatId = '') {
   const cleanReq = String(requestId || '').trim();
   if (!cleanReq) return null;
@@ -3286,7 +3467,9 @@ function matchingReplyIds(widget, pending, parsed, requestId, messageId, reproce
           return String(mainAtt.expectedReplyFloor) === cleanMsg;
         }
       }
-      return String(scope.mainFloor) === cleanMsg && String(scope.floor) !== cleanMsg;
+      // W03 only accepts an injected, still-sending main attempt. A later
+      // edit of the same message must not reanimate a failed or staged retry.
+      return !isDaoqu(widget) && String(scope.mainFloor) === cleanMsg && String(scope.floor) !== cleanMsg;
     })
     .map((item) => item.actionId);
 }
@@ -3324,7 +3507,7 @@ export function invalidateFortuneActions(sessionId, { onlyTargets = false, group
         const scope = actionScopesById.get(item.draftId);
         if (!scope || scope.sessionId !== sessionId) return false;
         if (activeFloor !== undefined) {
-          if (scope.presence && !present(scope.target)) return true;
+          if (scope.presence && !present(scope.target, scope.group)) return true;
           return restrictedWidget(item.widgetId) && scope.floor !== activeFloor;
         }
         if (onlyTargets && !scope.target) return false;
@@ -3336,7 +3519,7 @@ export function invalidateFortuneActions(sessionId, { onlyTargets = false, group
       if (swipeRevision !== undefined && scope.revision === swipeRevision &&
           item.status === ACTION_STATUSES.NEEDS_REVIEW) return false;
       if (activeFloor !== undefined) {
-        if (scope.presence && !present(scope.target)) return true;
+        if (scope.presence && !present(scope.target, scope.group)) return true;
         return restrictedWidget(item.widgetId) && scope.floor !== activeFloor && scope.mainFloor !== activeFloor;
       }
       if (onlyTargets && !scope.target) return false;
@@ -3371,7 +3554,7 @@ function pendingFor(widget, access) {
       toInvalidate.add(item.actionId);
       continue;
     }
-    if (!access.panel || !scope.ids.every((id) => activeIds.has(id)) || !canQueue(widget, access, item.record || item)) {
+    if (!access.panel || !scope.ids.every((id) => activeIds.has(id)) || !canQueue(widget, access, item.record || item, scope, item.status)) {
       toInvalidate.add(item.actionId);
       continue;
     }
@@ -3466,6 +3649,7 @@ export function resolveDispatchAccess(widget, statData, params = {}) {
   const buffer = listRawWidgetActions(widget.id, activeChatKey);
   const bound = buffer
     .filter((r) => {
+      if (token && isDaoqu(widget) && !currentScanScope(actionScopesById.get(r.actionId),snapshot)) return false;
       if (attemptForReq) return attemptForReq.actionIds.includes(r.actionId);
       return !currentAction || r.actionId === request;
     })
@@ -3527,6 +3711,19 @@ export function resolveDispatchAccess(widget, statData, params = {}) {
     if (params.allowRetry === true && st === ACTION_STATUSES.RETRYABLE) return true;
     return false;
   });
+  if (isDaoqu(widget) && sendablePending.length) {
+    const active = sendablePending[0];
+    const scope = actionScopesById.get(active.actionId);
+    if (scope?.scanHead) {
+      const view = scanPromptView(widget,access,scope.scanHead,host.getWidgetState?.(widget.id));
+      if (!view) return denied;
+      deps[scanViewKey] = {...view,pending:[active]};
+    }
+  } else if (isDaoqu(widget) && params.daoquDelta?.widget === widget && !pending.length) {
+    const view = scanPromptView(widget,access,params.daoquDelta.head,host.getWidgetState?.(widget.id));
+    if (!view) return denied;
+    deps[scanViewKey] = {...view,pending:[]};
+  }
   return {
     allowed: true,
     access,
@@ -3573,12 +3770,18 @@ function requiresScene(access, record) {
     (access.context.target && ['L2-03','L2-04'].includes(access.context.group));
 }
 
-function canQueue(widget, access, record) {
+function canQueue(widget, access, record, scope, status) {
   if (!access?.panel || listOnly(access)) return false;
   if ((record?.feature || record?.sourceIds || record?.settle) && !checkFortuneAction(access, record)) return false;
   if (requiresScene(access, record) && access.context.inScene !== true) return false;
   if (!restrictedWidget(widget.id)) return true;
   if (access.context.target && access.context.selected && access.context.target !== access.context.selected) return false;
+  if (isDaoqu(widget) && scope?.scanHead) {
+    const members = scanMembers(widget,access,scope.scanHead);
+    return status === ACTION_STATUSES.SENDING || status === ACTION_STATUSES.NEEDS_REVIEW
+      ? members.length > 0 : members.length === scope.scanHead.length;
+  }
+  if (isDaoqu(widget) && ['scan_batch','scan_delta'].includes(record?.kind)) return false;
   return matchesActionTargets(access, record);
 }
 
@@ -3819,6 +4022,14 @@ export function failWidgetAttempt(requestId, opts) {
   if (res.ok) {
     actionLedger = res.state;
     if (att) {
+      // An automatic delta is optional. Absence of a change is not a
+      // failed manual scan and must not leave a retry button or idle prompt.
+      if (att.actionIds?.every(id => actionScopesById.get(id)?.delta)) {
+        actionLedger = invalidateLedgerActions(actionLedger,
+          item => att.actionIds.includes(item.actionId),'no-scan-change').state;
+        notifyActionLedgerChanged('cleared',att.widgetId,att.chatId);
+        return {...res,state:actionLedger};
+      }
       const sid = att.actionIds?.length ? getActionScopeSession(att.actionIds[0]) : '';
       syncDurableActionLedger(null, att.chatId, att.widgetId, sid, att.actionIds);
       notifyActionLedgerChanged('retryable', att.widgetId, att.chatId);
@@ -3949,6 +4160,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
   }
   const widgetId = widget?.id || 'unknown-widget';
   const getAccess = bridgeReader(widget, hostDeps);
+  const issuedScanRows = isDaoqu(widget) ? new WeakMap() : null;
   const rollback = hostDeps[rollbackKey];
   const cleaning = () => rollback?.active === true;
   const denied = () => ({ ok: false, blocked: true, reason: '当前条件不允许此操作' });
@@ -4340,6 +4552,16 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
         const projected = clonePlain(
           cleaning() ? state : scopeWidgetState(state, access, pendingFor(widget, access))
         );
+        if (issuedScanRows && !cleaning()) {
+          const active = pendingFor(widget, access).at(-1);
+          const scope = actionScopesById.get(active?.actionId);
+          if (scope?.scanHead) {
+            projected.queuedMainTargets = [...scope.scanHead,...scope.scanTail]
+              .filter(row => scanMembers(widget,access,[row]).length)
+              .map(({key,side,name}) => ({key,side,name,focusNote:scope.scanFocus}));
+            projected.lastRequestedTarget = projected.queuedMainTargets[0] || null;
+          }
+        }
         if (!cleaning() && widgetId === 'xiuzhen-chat-group' && projected?.awaitingReply === true) {
           const cid = access?.context?.chatId || hostDeps.chatId || 'default';
           const sid = sessionKeyOf(access?.context?.sessionId);
@@ -5113,6 +5335,10 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
         widgetId,
         actionIds: [cleanId],
       });
+      // A HUD refresh between injection and reply still sees the floor where
+      // this retry was staged. Keep the original action's messageId/swipeId
+      // for source validation, but track the live floor of the new attempt.
+      if (isMainChatRetry && isDaoqu(widget)) scope.floor = originFloor;
       notifyActionLedgerChanged('retry', widgetId, chatId);
       try {
         hostDeps.onWidgetStateChanged?.(widgetId);
@@ -5467,7 +5693,17 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
     },
     enqueueAction: async (record, opts = {}) => {
       const access = getAccess();
-      if (rollback || !canQueue(widget, access, record)) return denied();
+      let batch = null;
+      if (issuedScanRows && (opts.scanTargets || opts[scanPlanKey])) {
+        if (!opts[scanPlanKey] && !Array.isArray(opts.scanTargets)) return denied();
+        const rows = opts[scanPlanKey] || opts.scanTargets.map(item => issuedScanRows.get(item));
+        const size = opts.immediate ? 2 : [1,3,6].includes(opts.batchSize) ? opts.batchSize : 3;
+        if (opts.immediate && rows.length > size) return denied();
+        batch = prepareScanPlan(widget,access,rows,size,record?.focusNote);
+        if (!batch) return denied();
+        record = batch.record;
+      }
+      if (rollback || !canQueue(widget, access, record, batch?.scope)) return denied();
       const chatId = access.context.chatId || 'default';
       const sessionId = sessionKeyOf(access.context.sessionId);
       const rawRecord = record && typeof record === 'object' ? clonePlain(record) : { text: String(record || '') };
@@ -5643,6 +5879,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       const actionId = enq.action.actionId;
       const newScope = {
         ...accessToken(access.context),
+        ...batch?.scope,
         floor: access.context.floor,
         presence: !!access.context.target && requiresScene(access, rawRecord),
         permission: access.context.permission,
@@ -6082,6 +6319,17 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       mutate: bridge.mutateStatData, notify: hostDeps.onWidgetStateChanged,
     }));
   }
+  if (issuedScanRows && !rollback) {
+    bridge.getScanTargets = () => {
+      const access = getAccess();
+      if (!access?.panel) return [];
+      return authorizedRoster(widget,access,hostDeps.getWidgetState?.(widgetId)).map(row => {
+        const item = {key:row.key,side:row.side,name:row.name};
+        issuedScanRows.set(item,row);
+        return item;
+      });
+    };
+  }
   return bindBridgeAccess(bridge, getAccess);
 }
 
@@ -6095,6 +6343,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
  * @param {any} [hostDeps]
  */
 export function createHeadlessL2WidgetBridge(widget, hostDeps = {}) {
+  const scanView = hostDeps[scanViewKey];
   const base = createL2WidgetBridge(widget, {
     ...(hostDeps || {}),
     notify: () => {}, // suppress toast spam during silent compilation/preview
@@ -6110,12 +6359,12 @@ export function createHeadlessL2WidgetBridge(widget, hostDeps = {}) {
     ...(base.getLingxiScope ? { getLingxiScope: base.getLingxiScope } : {}),
     getActiveSubFortunes: base.getActiveSubFortunes,
     getOutputMode: base.getOutputMode,
-    getStatData: base.getStatData,
-    getWidgetState: base.getWidgetState,
+    getStatData: scanView ? () => clonePlain(scanView.stat) : base.getStatData,
+    getWidgetState: scanView ? () => clonePlain(scanView.state) : base.getWidgetState,
     getUiSettings: base.getUiSettings,
     getDraft: base.getDraft,
     getActionLedger: base.getActionLedger,
-    getPendingActions: base.getPendingActions,
+    getPendingActions: scanView ? () => clonePlain(scanView.pending) : base.getPendingActions,
     resolvePortrait: base.resolvePortrait,
     evictDeadPortrait: () => null,
     openPortraitLightbox: () => {},
@@ -6343,6 +6592,20 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
     return { dispatchedIds, skippedDuplicateIds, pendingAsyncIds, rejectedIds };
   }
 
+  if (!isReprocess && meta.source === 'message-received' && !reqId && hostDeps.getOutputMode?.() === 'main-chat') {
+    const info = snapshotAccess(sourceStat(statData));
+    const widget = getL2Widget('daoqu-yudie');
+    if (isDaoqu(widget) && widget.enabled && info?.valid() && info.permission &&
+        info.chatId === chatId && info.floor === messageId && info.swipe === swipeId &&
+        !widgetRequestVersion(widget,chatId,info.sessionId,statData).actions) {
+      const chat = resolveHostRecord(hostDeps,statData,info.sessionId)?.getStContext?.()?.chat;
+      const reply = chat?.[messageId];
+      if (reply && reply === chat.at(-1) && !reply.is_user && !reply.is_system) {
+        recentNarratives.set(chat,{message:reply, info, text:reply.mes, revision:info.targetRevision});
+      }
+    }
+  }
+
   for (const w of listL2Widgets({ side: 'all' })) {
     if (w.enabled === false) continue;
     if (typeof w.sidecarSpec?.onIngestSidecar !== 'function') continue;
@@ -6372,8 +6635,25 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
     let replyIds = null;
     let v2Accepted = null;
     let v2AttemptId = '';
+    let scanReply;
 
-    if (picked.isV2) {
+    if (isDaoqu(w)) {
+      if (picked.isV2) { rejectedIds.push(w.id); continue; }
+      const sent = matchingReplyIds(w, pending, parsedSidecar, reqId, messageId, isReprocess, chatId);
+      if (reqId && resolveHostRecord(deps,access.stat,access.context.sessionId) &&
+          !sent.some(id => extraReplies.get(parsedSidecar)?.has(id))) continue;
+      scanReply = filterDaoquReply(w,access,pending.filter(item => sent.includes(item.actionId)),effectivePayload);
+      if (!scanReply) {
+        if (sent.length) rejectedIds.push(w.id);
+        continue;
+      }
+      effectivePayload = scanReply.payload;
+      replyIds = [scanReply.item.actionId];
+      if (savingScans.has(replyIds[0])) {
+        skippedDuplicateIds.push(w.id);
+        continue;
+      }
+    } else if (picked.isV2) {
       // F02: Require a live in-flight sending attempt matching reqId before invoking callback or settling!
       // NEVER accept unsent queued actions, missing requestId, unknown requestId, or act_ business ID!
       const activeRaw = listRawWidgetActions(w.id, chatId);
@@ -6525,6 +6805,67 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
         (prevFingerprint !== undefined && prevFingerprint === payloadFingerprint))
     ) {
       skippedDuplicateIds.push(w.id);
+      continue;
+    }
+
+    if (scanReply) {
+      const actionId = replyIds[0];
+      const currentSlot = reqId && getReplyCommitSlot(reqId,w.id);
+      const sessionId = sessionKeyOf(access.context.sessionId);
+      const host = resolveHostRecord(deps,access.stat,sessionId);
+      const ctx = host?.getStContext?.();
+      const liveAct = getActionById(actionLedger,actionId);
+      try {
+        const scan = stageReports(w,scanReply.members,effectivePayload,livePersistedBucket || {},
+          { ...meta,chatId,messageId,swipeId });
+        if (!scan.changes.length) { rejectedIds.push(w.id); continue; }
+        const msg = '道躯玉牒已拓印更新：' + scan.changes.map(row => row.name).join('、');
+        // Only legacy, session-only stores can finish synchronously. A
+        // registered persistence capability always requires confirmation.
+        const sessionOnly = !host || (!ctx?.saveMetadata && !ctx?.saveMetadataDebounced &&
+          !ctx?.getRequestHeaders && !host.getNativeChat?.() && !globalThis.location?.origin);
+        if (!currentSlot && sessionOnly) {
+          const merged = mergeReports(livePersistedBucket || {},scan,sameReport);
+          const checked = merged && assertValidWidgetState(merged);
+          if (!checked?.ok || !reportsMatch(deps.setWidgetState(w.id,() => checked.safe),scan,sameReport)) {
+            rejectedIds.push(w.id);
+            continue;
+          }
+          removeScopedPending(w,access,replyIds);
+          continueDaoquQueue(w,access,deps,actionId,scan);
+          notifyActionLedgerChanged('cleared',w.id,chatId);
+          emitDirectHostNotify(deps,'info','玉牒仅在当前会话中更新，宿主未提供持久化保存。');
+        } else {
+          let requestId = liveAct?.activeRequestId;
+          if (!requestId && liveAct?.status === ACTION_STATUSES.QUEUED &&
+              reqId === actionId && extraReplies.get(parsedSidecar)?.has(actionId)) {
+            // Older hosts call the immediate transport using the action ID.
+            // Bind its verified return once, without issuing a second call.
+            const legacy = beginWidgetAttempt({
+              chatId, widgetId:w.id, actionIds:[actionId], channel:'immediate', hostStore:deps,
+              originFloor:messageId, originSwipe:swipeId, expectedReplyFloor:messageId,
+            });
+            if (legacy.ok) requestId = legacy.attempt.requestId;
+          }
+          if (!requestId) { rejectedIds.push(w.id); continue; }
+          const slot = currentSlot || {
+            requestId, actionId, widgetId:w.id, chatId, sessionId,
+            originFloor:messageId, originSwipe:swipeId, store:deps, statData:access.stat,
+          };
+          savingScans.add(actionId);
+          const promise = executeAtomicReplyCommit({
+            slot, widget:w, access, stagedState:{}, contentSpec:{scan}, consumedIds:replyIds,
+            deferredNotifications:[{level:'success',msg}], idemKey, floorKey,
+          }).finally(() => savingScans.delete(actionId));
+          scanCommits.set(parsedSidecar,promise);
+          if (currentSlot) attachReplyCommitPromise(reqId,w.id,promise);
+          else promise.catch(err => emitDirectHostNotify(deps,'error','玉牒保存异常：' + err.message));
+        }
+        dispatchedIds.push(w.id);
+      } catch (err) {
+        rejectedIds.push(w.id);
+        emitDirectHostNotify(deps,'error','玉牒报告处理失败：' + err.message);
+      }
       continue;
     }
 
@@ -6809,9 +7150,13 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
     for (const att of Object.values(actionLedger.attemptsById || {})) {
       if (!att || att.status !== 'sending') continue;
       if (att.chatId !== chatId || att.channel !== 'main-chat') continue;
-      if (dispatchedSet.has(att.widgetId)) continue;
+      if (dispatchedSet.has(att.widgetId) || att.actionIds?.some(id => savingScans.has(id))) continue;
       const expFloor = Number(att.expectedReplyFloor);
       if (Number.isInteger(expFloor) && arrivedFloorNum >= expFloor) {
+        if (att.actionIds?.every(id => actionScopesById.get(id)?.delta)) {
+          failWidgetAttempt(att.requestId,{ reason:'本轮无玉牒增量' });
+          continue;
+        }
         const failed = failAttempt(actionLedger, att.requestId, {
           reason: '预期楼层未收到对应组件回包，已转为可重试',
         });
@@ -6839,6 +7184,7 @@ export function dispatchL2WidgetsRollbackFloor(params = {}) {
     hostDeps = {},
     debugForceUnlock = false,
   } = params || {};
+  if (['browse-history','view-history'].includes(meta.reason)) return { notifiedIds: [] };
   const chatId = String(meta.chatId ?? 'default');
   const liveStat = hostDeps.getStatData?.() ?? statData;
   if (!matchesChat(statData, { chatId: meta.chatId }) || !matchesChat(liveStat, { chatId: meta.chatId })) {
@@ -6885,6 +7231,7 @@ export function dispatchL2WidgetsRollbackFloor(params = {}) {
       if (item.chatId !== chatId) return false;
       const itemFloor = Number(item.messageId);
       if (!hasNum) return true;
+      if (item.widgetId === 'daoqu-yudie' && Number(actionScopesById.get(item.actionId)?.mainFloor) >= targetMsgNum) return true;
       return !Number.isFinite(itemFloor) || itemFloor >= targetMsgNum;
     },
     String(meta.reason || 'floor-rollback')

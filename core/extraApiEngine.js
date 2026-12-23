@@ -28,9 +28,12 @@
 import { captureL2Request } from '../modules/l2Requests.js';
 import {
   beginWidgetAttemptAsync,
+  claimDaoquDelta,
   failWidgetAttempt,
+  getDaoquCommit,
   isWidgetAttemptLive,
   listL2Widgets,
+  receivedDaoquDelta,
   resolveDispatchAccess,
   validateImmediateAttemptForHost,
 } from '../modules/l2WidgetRegistry.js';
@@ -43,6 +46,7 @@ import {
   buildMode3NativeGeneratePayload,
   normalizeMessagesForGeminiOrVertex,
   normalizePromptManagerConfig,
+  prepareDaoquDelta,
 } from './promptManager.js';
 import {
   normalizeParsedSidecarPayload,
@@ -1813,6 +1817,16 @@ export function createExtraApiEngine(opts) {
     if (isRunning) {
       return { ok: false, skipped: true, reason: '正在推演中，请勿重复提交' };
     }
+    // Reserve before the first asynchronous attempt, including its preflight.
+    isRunning = true;
+    try {
+      return await analyzeFloor(runOpts);
+    } finally {
+      isRunning = false;
+    }
+  }
+
+  async function analyzeFloor(runOpts) {
     const cfg = resolveConfig(runOpts.overrideConfig);
     const promptCfg = resolvePromptConfig(runOpts.overridePromptConfig);
     const snap = getSnapshot?.() || {};
@@ -1821,15 +1835,21 @@ export function createExtraApiEngine(opts) {
     }
 
     const force = Boolean(runOpts.force);
+    const hostDepsPre = typeof getWidgetHostDeps === 'function' ? getWidgetHostDeps() : {};
+    const delta = (force || (cfg.enabled && cfg.autoParseOnMissing)) &&
+      prepareDaoquDelta(promptCfg,snap.statData,hostDepsPre,'extra-api');
     if (!force) {
       if (!cfg.enabled || !cfg.autoParseOnMissing) {
         return { ok: false, skipped: true, reason: '未开启自动独立解析' };
+      }
+      if (receivedDaoquDelta(snap.statData,hostDepsPre)) {
+        return { ok:false, skipped:true, reason:'本楼已请求过玉牒增量' };
       }
       const hasCurrentFloorSidecar =
         typeof snap.hasCurrentFloorSidecar === 'boolean'
           ? snap.hasCurrentFloorSidecar
           : Object.keys(snap.sidecarData?.在场 || {}).length > 0;
-      if (hasCurrentFloorSidecar) {
+      if (hasCurrentFloorSidecar && !delta) {
         return { ok: false, skipped: true, reason: '当前楼层已存在天机洞察' };
       }
     }
@@ -1837,13 +1857,15 @@ export function createExtraApiEngine(opts) {
     const analysisRequestId =
       String(runOpts.requestId || '').trim() ||
       `extra_${force ? 'force' : 'auto'}_${Date.now()}_${++extraAnalysisReqSeq}`;
-    const hostDepsPre = typeof getWidgetHostDeps === 'function' ? getWidgetHostDeps() : {};
     const accessInfo = snapshotAccess(sourceStat(snap.statData));
     const activeChatId = String(accessInfo?.chatId || 'default');
     const activeFloor = String(accessInfo?.floor ?? snap.floorId ?? 'latest');
     const activeSwipe = String(accessInfo?.swipe ?? '0');
     const widgetAttemptMap = new Map();
     const failedSaveWidgetIds = new Set();
+    if (delta && !claimDaoquDelta(delta,snap.statData,hostDepsPre) && !force) {
+      return {ok:false, skipped:true, reason:'本轮玉牒目标或聊天已变化'};
+    }
 
     // Claim & durably persist a dedicated per-widget attempt BEFORE transmission (02b2, E01-E06)
     for (const w of listL2Widgets({ side: 'all' })) {
@@ -1892,7 +1914,6 @@ export function createExtraApiEngine(opts) {
     };
 
     const accept = captureL2Request(snap, '', analysisRequestId, { widgetAttemptMap });
-    isRunning = true;
     const controller = beginAbortableScope('analyze');
     const providerLabel =
       cfg.provider === 'st-native'
@@ -2040,8 +2061,21 @@ export function createExtraApiEngine(opts) {
         provider: cfg.provider,
         requestId: analysisRequestId,
       });
+      const scanCommit = getDaoquCommit(parsed);
+      const result = scanCommit && await scanCommit;
+      const missedScan = !delta && widgetAttemptMap.has('daoqu-yudie') &&
+        isWidgetAttemptLive('daoqu-yudie',widgetAttemptMap.get('daoqu-yudie'),activeChatId,accessInfo?.sessionId || '');
       // Any widget whose attempt is still sending (e.g. omitted by model in partial reply E02) becomes retryable
       failUnfinishedWidgetAttempts('模型回包未包含该组件结果');
+      if (missedScan) {
+        const error = '本轮未收到所选人物的有效玉牒报告，原档案已保留，可在待办栏重试。';
+        emitStatus({state:'error',phase:'',message:error});
+        return {ok:false, error, retryable:true};
+      }
+      if (result && !result.ok) {
+        emitStatus({ state:'error', phase:'', message:result.reason });
+        return { ok:false, error:result.reason, needsReview:true };
+      }
 
       const count = Object.keys(parsed.在场 || {}).length;
       const l2Count = Object.keys(parsed.l2Widgets || {}).length;
@@ -2071,7 +2105,6 @@ export function createExtraApiEngine(opts) {
       return { ok: false, error: msg };
     } finally {
       endAbortableScope(controller);
-      isRunning = false;
     }
   }
 

@@ -287,6 +287,20 @@ function restorePreWriteSnapshotIfOwned(snap, opId, hostRecord = null) {
   return true;
 }
 
+// Restore a bucket that the server already confirmed. A normal setter here
+// would issue a second save on hosts exposing only saveMetadata().
+export function adoptVerifiedWidgetBucket(hostRecord, chatId, widgetId, bucket) {
+  const ctx = hostRecord?.getStContext?.();
+  if (!ctx || hostRecord.destroyed || cleanStr(hostRecord.getActiveChatId?.(ctx) ?? ctx.chatId) !== chatId) return false;
+  const meta = ctx.chatMetadata;
+  if (!meta || typeof meta !== 'object') return false;
+  const copy = cloneSafe(bucket);
+  if (!copy || !copy.v2?.lastOpId) return false;
+  if (!meta[L2_WIDGET_META_KEY]) meta[L2_WIDGET_META_KEY] = {};
+  meta[L2_WIDGET_META_KEY][widgetId] = copy;
+  return true;
+}
+
 function installTempSaveHooks(ctx) {
   if (!ctx || typeof ctx !== 'object') return null;
   const origSaveDesc = Object.getOwnPropertyDescriptor(ctx, 'saveMetadata');

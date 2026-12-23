@@ -50,7 +50,7 @@ export const L2_WIDGET_LAZY_MANIFEST = [
   },
   {
     "id": "daoqu-yudie",
-    "version": "1.0.6",
+    "version": "1.0.7",
     "title": "道躯玉牒",
     "icon": "玉",
     "side": "both",
@@ -64,8 +64,8 @@ export const L2_WIDGET_LAZY_MANIFEST = [
     "bundledLocal": true,
     "localChunkPath": "modules/l2Widgets/daoqu-yudie.js",
     "remoteFile": "daoqu-yudie.js",
-    "sha256": "c11c5929fa6d06db5f37059857c3a6b2b749ac49b4264a360fd88c9fc733dbb0",
-    "byteLength": 214760
+    "sha256": "ff09f6bc7d0a11324c030c6e7225e637298b193feb7f7f8b36f50d927822f9da",
+    "byteLength": 217902
   },
   {
     "id": "feiyin-lingqi",

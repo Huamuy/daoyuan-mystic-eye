@@ -16,7 +16,7 @@
  */
 export default {
   id: 'daoqu-yudie',
-  version: '1.0.6',
+  version: '1.0.7',
   title: '道躯玉牒',
   icon: '玉',
   side: 'both',
@@ -1254,16 +1254,20 @@ export default {
       const inSceneNames = new Set(Object.keys(sidecarData?.在场 || {}));
 
       const explicitTargetNames = new Set();
+      const explicitKeys = new Set();
       for (const act of pendingActions) {
+        if (act?.targetKey) explicitKeys.add(act.targetKey);
         if (act?.targetName) explicitTargetNames.add(String(act.targetName).trim());
         if (Array.isArray(act?.targets)) {
           for (const t of act.targets) {
+            if (t?.key) explicitKeys.add(t.key);
             if (t?.name) explicitTargetNames.add(String(t.name).trim());
           }
         }
       }
       if (outputMode !== 'extra-api' && queuedList.length > 0) {
         for (const q of queuedList.slice(0, mainBatchSize)) {
+          if (q?.key) explicitKeys.add(q.key);
           if (q?.name) explicitTargetNames.add(String(q.name).trim());
         }
       }
@@ -1289,7 +1293,7 @@ export default {
           }`
         );
         candidateEntries.push({
-          name: heroName,
+          name: heroName, key: tKey,
           priority: explicitTargetNames.has(heroName) ? 4 : 2,
           line: `[女修主角 ${tKey}] ${heroParts.join(' | ')}`,
         });
@@ -1329,7 +1333,7 @@ export default {
                   ? 1
                   : 0;
           candidateEntries.push({
-            name,
+            name, key: tKey,
             priority,
             line: `[${bucketKey} ${tKey}] ${fields.join(' | ')}`,
           });
@@ -1337,7 +1341,9 @@ export default {
       }
 
       let selectedEntries = candidateEntries;
-      if (explicitTargetNames.size > 0) {
+      if (explicitKeys.size > 0) {
+        selectedEntries = candidateEntries.filter(c => explicitKeys.has(c.key)).slice(0, 6);
+      } else if (explicitTargetNames.size > 0) {
         const matchedExplicit = candidateEntries.filter((c) => explicitTargetNames.has(c.name));
         selectedEntries = (matchedExplicit.length > 0 ? matchedExplicit : candidateEntries).slice(0, 6);
       } else {
@@ -1366,6 +1372,7 @@ export default {
   },
 
   sidecarSpec: {
+    scopedReports: true,
     buildPromptHint(bridge) {
       const pending = bridge?.getPendingActions?.() || [];
       if (!pending.length) return '';
@@ -1477,7 +1484,15 @@ export default {
               v.experienceCounters !== undefined ||
               v.experienceCounts !== undefined ||
               v.unlockedPlays !== undefined ||
-              v.trainingLogs !== undefined)
+              v.trainingLogs !== undefined ||
+              v.erosionScore !== undefined ||
+              v.arousalMax !== undefined ||
+              v.tierTitle !== undefined ||
+              v.equippedSummary !== undefined ||
+              v.cravings !== undefined ||
+              v.servicePrefs !== undefined ||
+              v.pregnancyCount !== undefined ||
+              v.pregnancyStatus !== undefined)
         );
 
       const isJsonPatchItem = (v) =>
@@ -1673,7 +1688,7 @@ export default {
       extractIncomingRecords(payload, '', 0);
 
       const entries = Object.entries(incomingMap);
-      if (entries.length === 0) return;
+      if (entries.length === 0) return { ok: false, reason: '未收到可用的玉牒档案' };
 
       const GENERIC_PLACEHOLDER_NAMES = new Set([
         '',
@@ -1869,8 +1884,8 @@ export default {
                 tupleObj.level = Number(pv[3]);
               }
               rawPartsByKey.set(cleanPk, tupleObj);
-            } else if (typeof pv === 'number' && Number.isFinite(pv)) {
-              rawPartsByKey.set(cleanPk, { key: cleanPk, devPercent: pv });
+            } else if ((typeof pv === 'number' || (typeof pv === 'string' && pv.trim())) && Number.isFinite(Number(pv))) {
+              rawPartsByKey.set(cleanPk, { key: cleanPk, devPercent: Number(pv) });
             } else if (pv && typeof pv === 'object') {
               rawPartsByKey.set(cleanPk, { key: cleanPk, ...pv });
             }
@@ -1883,17 +1898,18 @@ export default {
           }
         }
         const parts = defaultPartsOrder.map((metaPart) => {
-          const src = rawPartsByKey.get(metaPart.key) || prevPartsByKey.get(metaPart.key) || {};
+          const old = prevPartsByKey.get(metaPart.key) || {};
+          const src = rawPartsByKey.get(metaPart.key) || old;
           const devPercent = clampPct(src.devPercent ?? src.percent ?? 0);
           const level = clampLv(src.level, devPercent);
           return {
             key: metaPart.key,
-            label: String(src.label || metaPart.label),
+            label: String(src.label || old.label || metaPart.label),
             group: metaPart.group,
             devPercent,
             level,
-            stateTag: String(src.stateTag || stateTagFromPct(devPercent)),
-            comment: String(src.comment || src.evaluation || '灵脉澄明，尚待进一步细察。').trim(),
+            stateTag: String(src.stateTag || (devPercent === old.devPercent && old.stateTag) || stateTagFromPct(devPercent)),
+            comment: String(src.comment || src.evaluation || old.comment || '灵脉澄明，尚待进一步细察。').trim(),
           };
         });
         const avgPct = Math.round(parts.reduce((acc, p) => acc + p.devPercent, 0) / parts.length);
@@ -1938,14 +1954,14 @@ export default {
         };
         const pregCountNum = Number(
           raw?.pregnancyCount ??
-            experienceCounters?.pregnancy?.怀孕次数 ??
-            prev?.pregnancyCount ??
+            rawExp?.pregnancy?.怀孕次数 ??
+            prev?.pregnancyCount ?? experienceCounters.pregnancy.怀孕次数 ??
             0
         );
         const pregnancyCount = Number.isFinite(pregCountNum) ? Math.max(0, Math.round(pregCountNum)) : 0;
         const pregnancyStatus = String(
           raw?.pregnancyStatus ||
-            (experienceCounters?.pregnancy?.孕育历时 && experienceCounters.pregnancy.孕育历时 !== '0日'
+            (rawExp?.pregnancy?.孕育历时 && experienceCounters.pregnancy.孕育历时 !== '0日'
               ? experienceCounters.pregnancy.孕育历时
               : '') ||
             prev?.pregnancyStatus ||
@@ -1978,6 +1994,7 @@ export default {
           bodyFigure: String(raw?.bodyFigure || prev?.bodyFigure || '亭亭玉立 · 冰肌玉骨'),
           equippedSummary: String(
             raw?.equippedSummary ||
+              (!raw?.toys?.equipped && prev?.equippedSummary) ||
               (equipped.length > 0 ? equipped.map((t) => t.name).filter(Boolean).join('、') : '未穿戴秘戏法器')
           ),
           cravings: Array.isArray(raw?.cravings) ? raw.cravings.slice(0, 6) : prev?.cravings || [],
@@ -2086,13 +2103,12 @@ export default {
         };
       });
 
-      if (updatedNames.length === 0) return;
+      if (updatedNames.length === 0) return { ok: false, reason: '报告目标不匹配' };
       bridge.notify('success', `道躯玉牒已拓印更新：${updatedNames.join('、')}`);
 
       // 若随正文队列仍有剩余角色，按当前每轮人数档位 (1/3/6) 自动递补下一批进待办缓冲区
       if (nextBatchQueuedTargets.length > 0) {
         try {
-          bridge.clearPendingActions?.();
           const first = nextBatchQueuedTargets[0];
           const focusNote = first?.focusNote || '';
           const focusSuffix = focusNote ? ` · 侧重：${focusNote}` : '';
@@ -2120,16 +2136,23 @@ export default {
                   maxTargets: mainBatchSize,
                   focusNote,
                 };
-          void bridge.enqueueAction?.(nextPayload, { immediate: false });
-          return { keepPending: true };
+          void bridge.enqueueAction?.(nextPayload, { immediate: false })?.then(result => {
+            if (!result?.ok) bridge.notify?.('warning','本批已更新，下批未能入队。');
+          }).catch(err => bridge.notify?.('warning','下批入队失败：' + err.message));
+          return { ok:true, updatedKeys:[...updatedKeys] };
         } catch (err) {
           console.warn('[daoqu-yudie] Failed to stage next main-chat queue batch:', err);
         }
       }
-      return undefined;
+      return { ok: true, updatedKeys: [...updatedKeys] };
     },
 
     onRollbackFloor(meta, bridge) {
+      // A host-first rollback may already have restored this floor before
+      // the widget was loaded. Never write over it or a newer save format.
+      const existing = bridge.getWidgetState?.();
+      if (existing && (!Object.keys(existing.floorSnapshots || {}).length ||
+          (existing.v2?.version != null && existing.v2.version !== 2) || existing.v2?.rollbackReadonly)) return;
       const targetChatId = String(meta?.chatId || 'default');
       const rawMsgId = meta?.messageId;
       const targetFloorNum =
@@ -3161,24 +3184,41 @@ export default {
       };
     };
 
+    const submitScan = async (payload, options) => {
+      const current = bridge.getPendingActions?.() || [];
+      if (current.some(item => ['sending', 'settling', 'needs_review'].includes(item.status))) {
+        bridge.notify?.('warning', '上一份扫描还在处理或待核对，请先处理原结果。');
+        return null;
+      }
+      const result = await bridge.enqueueAction(payload, options);
+      if (!result?.ok) {
+        if (!result?.triggerRes && !result?.needsReview) {
+          bridge.notify?.('warning', result?.blocked
+            ? '扫描未受理，请确认目标仍在场且有访问权限。'
+            : result?.reason || result?.error || '扫描未受理，请检查目标和当前聊天。');
+        }
+        return null;
+      }
+      // Replace only previously queued scans, and only after acceptance.
+      const replaced = current.filter(item => ['queued','retryable'].includes(item.status))
+        .map(item => item.actionId || item.id).filter(id => id && id !== result.queued?.id);
+      if (replaced.length && !options.immediate) bridge.clearPendingActions?.(replaced);
+      return result;
+    };
+
     const setMainChatBatchSize = async (rawSize) => {
       const nextSize = normalizeMainBatchSize(rawSize);
       try {
         bridge.setUiSettings?.({ mainChatBatchSize: nextSize });
-        bridge.setWidgetState?.((prev) => ({
-          ...(prev && typeof prev === 'object' ? prev : {}),
-          mainChatBatchSize: nextSize,
-        }));
 
         const state = bridge.getWidgetState?.() || {};
         const queuedList = Array.isArray(state?.queuedMainTargets) ? state.queuedMainTargets : [];
         if (getOutputMode() !== 'extra-api' && queuedList.length > 0) {
           const nextSlice = queuedList.slice(0, nextSize);
           const nextPayload = buildMainChatQueuePayload(nextSlice, queuedList.length, nextSize);
-          bridge.clearPendingActions?.();
-          if (nextPayload) {
-            await bridge.enqueueAction(nextPayload, { immediate: false });
-          }
+          const roster = bridge.getScanTargets?.();
+          const scanTargets = roster && queuedList.map(t => roster.find(row => row.key === t.key));
+          if (!nextPayload || !await submitScan(nextPayload, { immediate:false, scanTargets, batchSize:nextSize })) return;
           bridge.notify?.(
             'info',
             `每轮档位已切换为 ${nextSize} 人，本轮待办已同步刷新为：${nextSlice
@@ -3202,8 +3242,9 @@ export default {
       const batchSize = getMainChatBatchSize(state);
       let orderedQueue = [];
 
+      const roster = mode === 'batch' ? bridge.getScanTargets?.() : null;
       if (mode === 'batch') {
-        orderedQueue = orderTargetsUnscannedFirst(allTargets, state).map((t) => ({
+        orderedQueue = (roster || orderTargetsUnscannedFirst(allTargets, state)).map((t) => ({
           key: t.key,
           name: t.name,
           side: t.side,
@@ -3216,26 +3257,22 @@ export default {
           ...prevQueue.filter((item) => item && item.key && item.key !== target.key),
         ];
       }
-      if (orderedQueue.length === 0) return;
+      if (orderedQueue.length === 0) {
+        bridge.notify?.('warning','当前没有在场且有权限的扫描目标。');
+        return;
+      }
 
       const slice =
         mode === 'batch'
           ? orderedQueue.slice(0, batchSize)
           : orderedQueue.slice(0, Math.min(batchSize, orderedQueue.length));
-      const head = slice[0];
       const headPayload = buildMainChatQueuePayload(slice, orderedQueue.length, batchSize);
       if (!headPayload) return;
 
       try {
-        bridge.setWidgetState?.((prev) => ({
-          ...(prev && typeof prev === 'object' ? prev : {}),
-          queuedMainTargets: orderedQueue,
-          mainChatBatchSize: batchSize,
-          lastRequestedTarget: { key: head.key, name: head.name, side: head.side },
-          activeTargetKey: head.key,
-        }));
-        bridge.clearPendingActions?.();
-        await bridge.enqueueAction(headPayload, { immediate: false });
+        const available = roster || (orderedQueue.length > 1 && bridge.getScanTargets?.());
+        const scanTargets = available && orderedQueue.map(t => available.find(row => row.key === t.key));
+        if (!await submitScan(headPayload, { immediate:false, scanTargets, batchSize })) return;
         const sliceNames = slice.map((t) => t.name).join('、');
         bridge.notify?.(
           'success',
@@ -3253,11 +3290,10 @@ export default {
 
     const cancelPendingScans = () => {
       try {
-        bridge.clearPendingActions?.();
-        bridge.setWidgetState?.((prev) => ({
-          ...(prev && typeof prev === 'object' ? prev : {}),
-          queuedMainTargets: [],
-        }));
+        const ids = (bridge.getPendingActions?.() || []).filter(a => ['queued','retryable'].includes(a.status))
+          .map(a => a.actionId || a.id);
+        if (!ids.length) return;
+        bridge.clearPendingActions?.(ids);
         bridge.notify?.('info', '已取消挂入下轮的道躯玉牒待办队列');
       } catch (err) {
         bridge.notify?.('error', `取消待办失败：${err?.message || '未知错误'}`);
@@ -3288,18 +3324,12 @@ export default {
       if (mode !== 'batch') {
         if (!target) return;
         localUi.scanning = true;
-        bridge.setWidgetState?.((prev) => ({
-          ...(prev && typeof prev === 'object' ? prev : {}),
-          lastRequestedTarget: { key: target.key, name: target.name, side: target.side },
-          activeTargetKey: target.key,
-        }));
         renderNarrow();
         renderWideModal();
 
         const actionPayload = buildSingleTargetPayload(target);
         try {
-          bridge.clearPendingActions?.();
-          await bridge.enqueueAction(actionPayload, { immediate: true });
+          await submitScan(actionPayload, { immediate: true });
         } catch (err) {
           bridge.notify?.('error', `道躯玉牒扫描触发异常：${err?.message || '未知错误'}`);
         } finally {
@@ -3312,8 +3342,12 @@ export default {
 
       // 严禁单次打包超过 2 人！全员解析自动切分为每批最多 2 人的顺序微队列
       const state = bridge.getWidgetState?.() || {};
-      const ordered = orderTargetsUnscannedFirst(allTargets || [], state);
-      if (ordered.length === 0) return;
+      const roster = bridge.getScanTargets?.();
+      const ordered = roster || orderTargetsUnscannedFirst(allTargets || [], state);
+      if (ordered.length === 0) {
+        bridge.notify?.('warning','当前没有在场且有权限的扫描目标。');
+        return;
+      }
 
       const MAX_BATCH_SIZE = 2;
       const chunks = [];
@@ -3346,34 +3380,29 @@ export default {
           const chunk = chunks[bIdx];
           localUi.batch.batchIndex = bIdx + 1;
           localUi.batch.currentNames = chunk.map((t) => t.name);
-          bridge.setWidgetState?.((prev) => ({
-            ...(prev && typeof prev === 'object' ? prev : {}),
-            lastRequestedTarget: { key: chunk[0].key, name: chunk[0].name, side: chunk[0].side },
-          }));
           renderNarrow();
           renderWideModal();
 
           const chunkPayload = buildChunkBatchPayload(chunk, bIdx + 1, chunks.length);
-          bridge.clearPendingActions?.();
-          const res = await bridge.enqueueAction(chunkPayload, { immediate: true });
+          const res = await submitScan(chunkPayload, { immediate:true, scanTargets:roster && chunk });
           const triggerRes = res?.triggerRes;
 
           if (localUi.batch.stopRequested || triggerRes?.aborted || res?.aborted) {
             stoppedEarly = true;
             break;
           }
-          if (res?.ok === false || (triggerRes && triggerRes.ok === false)) {
+          if (!res?.ok || (triggerRes && triggerRes.ok === false)) {
             failedBatches += 1;
             bridge.notify?.(
               'warning',
               `第 ${bIdx + 1}/${chunks.length} 批（${chunk.map((t) => t.name).join('、')}）解析未完成，已保留前序 ${localUi.batch.completed} 人档案`
             );
-            if (failedBatches >= 2) {
+            if (!res || res.needsReview || failedBatches >= 2) {
               stoppedEarly = true;
               break;
             }
           } else {
-            localUi.batch.completed = Math.min(ordered.length, localUi.batch.completed + chunk.length);
+            localUi.batch.completed += res.commitOutcome?.updatedCount ?? chunk.length;
           }
           renderNarrow();
           renderWideModal();
@@ -3398,7 +3427,7 @@ export default {
         };
         if (stoppedEarly) {
           bridge.notify?.('info', `批量拓印已停止，已安全保留 ${doneCount}/${totalCount} 人道躯玉牒`);
-        } else if (doneCount > 0 && chunks.length > 1) {
+        } else if (doneCount > 0 && doneCount === totalCount && chunks.length > 1) {
           bridge.notify?.('success', `全员分批拓印完成（共 ${doneCount}/${totalCount} 人，分 ${chunks.length} 批）`);
         }
         renderNarrow();
@@ -3436,7 +3465,10 @@ export default {
           </div>`
         : '';
 
-      const hasMainPending = !isExtra && (pendingList.length > 0 || queuedList.length > 0);
+      const review = pendingList.some(item => item.status === 'needs_review');
+      const sending = pendingList.some(item => ['sending', 'settling'].includes(item.status));
+      const retry = pendingList.some(item => item.status === 'retryable');
+      const showPending = review || sending || retry || (!isExtra && (pendingList.length > 0 || queuedList.length > 0));
       const activeSlice = queuedList.slice(0, batchSize);
       const sliceNames = activeSlice.map((t) => t?.name).filter(Boolean).join('、');
       const pendingBannerText =
@@ -3446,10 +3478,14 @@ export default {
             ? `✦ 已挂入下轮待办（本轮 ${activeSlice.length} 人：${esc(sliceNames)} · 档位 ${batchSize} 人/轮）· 发消息随正文破限直出`
             : `✦ 已挂入下轮待办（${sliceNames ? `目标：${esc(sliceNames)}` : `${pendingList.length} 项`}）· 发消息随正文破限直出`;
 
-      const pendingHtml = hasMainPending
+      const statusText = review ? '扫描结果待核对。请展开「核对状态」，如有「重存原结果」可直接重存，无需再扫描。'
+        : sending ? '扫描已发出，正在等待回复或保存确认。'
+        : retry ? '扫描未完成，档案未更新。请在待办栏查看原因并重试。'
+        : pendingBannerText;
+      const pendingHtml = showPending
         ? `<div class="dyw-dqyd-pending-bar" data-dqyd-pending-banner="1">
-            <span class="dyw-dqyd-pending-text">${pendingBannerText}</span>
-            <button type="button" class="dyw-dqyd-btn" data-dqyd-act="${cancelAct}">取消待办</button>
+            <span class="dyw-dqyd-pending-text" role="status">${statusText}</span>
+            ${review || sending ? '' : `<button type="button" class="dyw-dqyd-btn" data-dqyd-act="${cancelAct}">取消待办</button>`}
           </div>`
         : '';
 
@@ -3501,10 +3537,10 @@ export default {
 
       const modalHeadOpsHtml = isExtraMode
         ? `<button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="scan-single-modal"${busy ? ' disabled' : ''}>${busy ? '灵枢扫描中…' : '⚡ 分神即时推演'}</button>
-           <button type="button" class="dyw-dqyd-btn is-jade" data-dqyd-act="scan-batch-modal"${busy ? ' disabled' : ''}>${localUi.batch.running ? `分批中 (${localUi.batch.completed}/${localUi.batch.total})` : `⚡ 全员分神推演 (${targets.length})`}</button>`
+           <button type="button" class="dyw-dqyd-btn is-jade" data-dqyd-act="scan-batch-modal"${busy ? ' disabled' : ''}>${localUi.batch.running ? `分批中 (${localUi.batch.completed}/${localUi.batch.total})` : '⚡ 全员分神推演'}</button>`
         : `<button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="queue-single-modal">✦ 纳入下轮随正文</button>
            <button type="button" class="dyw-dqyd-btn is-jade" data-dqyd-act="scan-single-modal"${busy ? ' disabled' : ''}>${busy ? '静默扫描中…' : '⚡ 当场静默扫'}</button>
-           <button type="button" class="dyw-dqyd-btn" data-dqyd-act="queue-batch-modal">✦ 众女纳入下轮 (${targets.length})</button>
+           <button type="button" class="dyw-dqyd-btn" data-dqyd-act="queue-batch-modal">✦ 众女纳入下轮</button>
            <button type="button" class="dyw-dqyd-btn" data-dqyd-act="scan-batch-modal"${busy ? ' disabled' : ''}>${localUi.batch.running ? `分批中 (${localUi.batch.completed}/${localUi.batch.total})` : '⚡ 众女静默扫'}</button>`;
 
       const modalEmptyOpsHtml = isExtraMode
@@ -3520,7 +3556,7 @@ export default {
         <div class="dyw-dqyd-head">
           <div class="dyw-dqyd-title-wrap">
             <span class="dyw-dqyd-title">道躯玉牒 · 玄牝灵枢详尽全览</span>
-            <span class="dyw-dqyd-subtitle">实时监测 · ${targets.length} 位可析道躯${report?.updatedAt ? ` · ${report.updatedAt}` : ''}</span>
+            <span class="dyw-dqyd-subtitle">当前查看 ${targets.length} 人${report?.updatedAt ? ` · ${esc(report.updatedAt)}` : ''}</span>
           </div>
           <div class="dyw-dqyd-head-ops">
             ${modalHeadOpsHtml}
@@ -3750,7 +3786,7 @@ export default {
         <div class="dyw-dqyd-head">
           <div class="dyw-dqyd-title-wrap">
             <span class="dyw-dqyd-title">道躯玉牒 · 玄牝灵枢鉴</span>
-            <span class="dyw-dqyd-subtitle">在场可析 ${targets.length} 人 · 私有玉牒隔离存储</span>
+            <span class="dyw-dqyd-subtitle">当前查看 ${targets.length} 人 · 私有玉牒隔离存储</span>
           </div>
           <div class="dyw-dqyd-head-ops">
             <button type="button" class="dyw-dqyd-btn" data-dqyd-act="open-wide" title="在大屏双栏玉牒中纵览全部指标">⤢ 展开详尽玉牒</button>

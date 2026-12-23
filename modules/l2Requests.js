@@ -6,6 +6,7 @@ import { createFortuneSession, snapshotAccess } from './fortuneSession.js';
 import { cacheableSidecar, sourceStat, visibleFateSummary, visibleSidecar } from './fortuneView.js';
 import {
   bindExtraReply,
+  filterDaoquReply,
   getL2Widget,
   invalidateFortuneActions,
   invalidateHostAdapterActions,
@@ -16,6 +17,7 @@ import {
   widgetRequestVersion,
 } from './l2WidgetRegistry.js';
 import { restrictedWidget } from './l2WidgetAccess.js';
+import { isDaoqu } from './daoquScan.js';
 import { listOnly, matchesActionTargets } from './l2ScopedState.js';
 import { resolveHostFloorPosition, rollbackPersistedWidgetsInChat } from './l2FloorRollback.js';
 import {
@@ -104,6 +106,7 @@ export function captureL2Request(start, widgetId = '', requestId = '', opts = {}
     if (!parsed || !binding) return true;
 
     const idleWidgets = new Set();
+    const scanBag = replyBags.find(bag => Object.hasOwn(parsed[bag] || {},'daoqu-yudie'));
     let keptAnyWidgetPayload = false;
 
     // Do not fan out a targeted response into a different widget or expose
@@ -133,6 +136,17 @@ export function captureL2Request(start, widgetId = '', requestId = '', opts = {}
             meta: { requestId: perWidgetReq || cleanReqId },
           });
           if (!liveWidget(id) || !allowed || listOnly(access)) continue;
+          const widget = getL2Widget(id);
+          if (isDaoqu(widget)) {
+            if (key !== scanBag || !perWidgetReq) continue;
+            const matched = filterDaoquReply(widget,access,pending,value);
+            if (!matched) continue;
+            if (perWidgetReq) suppressDebouncedMetadataSaveForCurrentTick();
+            bindExtraReply(parsed,[matched.item]);
+            authorized.push([id,matched.payload]);
+            keptAnyWidgetPayload = true;
+            continue;
+          }
           const applicable = pending.filter((item) => matchesActionTargets(access, value, item));
           if (!applicable.length) continue;
           bindExtraReply(parsed, applicable);
@@ -225,7 +239,7 @@ export function createHostFortuneAccess(hostCaps = {}) {
       invalidateHostAdapterActions(hostRecord.hostId);
     },
     prepareRollback(ctx, cleanMeta, activeChatId) {
-      if (hostRecord.destroyed) return false;
+      if (hostRecord.destroyed || ['browse-history','view-history'].includes(cleanMeta.reason)) return false;
       const pos = resolveHostFloorPosition(ctx, cleanMeta, activeChatId);
       if (!pos.ok) return false;
       cleanMeta.messageId = pos.floorIndex;
@@ -253,6 +267,21 @@ export function createHostFortuneAccess(hostCaps = {}) {
       const { activeOnDaoyuan, settings, hostStreaming, sidecarFloorIdx, sidecarData } = opts;
       const floor = sidecarFloorIdx >= 0 ? sidecarFloorIdx : 'latest';
       const swipe = chat?.[floor]?.swipe_id ?? 0;
+      // The generic extra-API merge unions historical names and omits
+      // per-floor provenance. Never interpret that union as a scan grant.
+      const needsRoster = activeOnDaoyuan && sidecarFloorIdx >= 0 && getL2Widget('daoqu-yudie')?.enabled;
+      const base = needsRoster && !sidecarData?.currentFloorNames
+        ? hostCaps.readAggregatedSidecarFromChat?.(ctx, sidecarFloorIdx) : sidecarData;
+      let roster = base?.scanFloorNames;
+      if (needsRoster && hostCaps.readCachedExtraSidecar) {
+        const oldest = Math.max(0, sidecarFloorIdx - 60, (base?.scanRosterFloor ?? -1) + 1);
+        for (let i = sidecarFloorIdx; i >= oldest; i--) {
+          if (!chat?.[i] || chat[i].is_user || chat[i].is_system) continue;
+          const cached = hostCaps.readCachedExtraSidecar(ctx,i)?.在场;
+          const extra = Object.keys(cached || {}).filter(name => cached[name] && typeof cached[name] === 'object');
+          if (extra.length) { roster = extra; break; }
+        }
+      }
       session.attach(stat, {
         isDaoyuan: activeOnDaoyuan && settings?.enabled !== false,
         chatId,
@@ -260,6 +289,10 @@ export function createHostFortuneAccess(hostCaps = {}) {
         nextFloor: chat?.length,
         swipe,
         awaitingScene: hostStreaming === true && !sidecarData?.latestFloorHasSidecar,
+        scanInScene: roster ? new Set(roster) : undefined,
+        // A parser cache from an edited message can still feed the HUD,
+        // but does not grant W03 access without live presence evidence.
+        scanRosterChecked: !!hostCaps.readAggregatedSidecarFromChat,
         inScene: Object.fromEntries(
           (sidecarData?.currentFloorNames ?? sidecarData?.latestFloorNames ?? []).map((name) => [name, true])
         ),

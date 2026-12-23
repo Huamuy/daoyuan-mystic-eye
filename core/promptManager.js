@@ -44,6 +44,7 @@ import {
   buildDefaultWidgetPromptConfig,
   collectL2MainChatContexts,
   createHeadlessL2WidgetBridge,
+  findDaoquDelta,
   formatWidgetPendingActions,
   getL2Widget,
   resolveDispatchAccess,
@@ -1118,6 +1119,15 @@ export function denoiseNarrativeForMacro(rawNarrative, maxLen = 2400) {
   return cleaned.length > maxLen ? cleaned.slice(-maxLen) : cleaned;
 }
 
+export function prepareDaoquDelta(cfg, stat, host, channel) {
+  const w = getL2Widget('daoqu-yudie');
+  if (!w || !host) return null;
+  const eff = resolveEffectiveWidgetPromptConfig(w,cfg);
+  if (!eff.enabled || eff.triggerMode !== 'when_unlocked' ||
+      (eff.injectMode === 'standalone_depth' && !['both',channel === 'main-chat' ? 'chat' : 'extra'].includes(eff.scope))) return null;
+  return findDaoquDelta(stat,host,channel,denoiseNarrativeForMacro);
+}
+
 /**
  * Builds the 6 live macro values from current 《道渊 5.5》 state.
  */
@@ -1315,8 +1325,10 @@ export function compileWidgetPromptsForChannel(rawPromptCfg, opts = {}) {
       continue;
     }
     const eff = resolveEffectiveWidgetPromptConfig(w, cfg);
+    const delta = opts.daoquDelta?.widget === w ? opts.daoquDelta : null;
     const { pending: rawPending, sendablePending, allowed: unlocked, deps, access } = resolveDispatchAccess(w, statData, {
       ...opts,
+      ...delta?.options,
       channel,
     });
     const pending = Array.isArray(sendablePending) ? sendablePending : rawPending;
@@ -1381,7 +1393,7 @@ export function compileWidgetPromptsForChannel(rawPromptCfg, opts = {}) {
 
     const hasExplicitTriggerOverride = eff.isUserModified === true;
     const hasRelevantChange =
-      pending.length > 0 ||
+      pending.length > 0 || Boolean(delta) ||
       (Array.isArray(opts.changedWidgetIds) && opts.changedWidgetIds.includes(w.id));
     const isDefaultIdleFiltered = w.id === 'daoqu-yudie' || w.id === 'feiyin-lingqi';
 
@@ -1463,7 +1475,9 @@ export function compileWidgetPromptsForChannel(rawPromptCfg, opts = {}) {
     }
 
     const includedPending = pending.slice(0, 5);
-    const formattedPending = formatWidgetPendingActions(includedPending);
+    const deltaKeys = delta?.head || (w.id === 'daoqu-yudie' && includedPending[0]?.kind === 'scan_delta'
+      ? includedPending[0].targets : null);
+    const formattedPending = deltaKeys ? '' : formatWidgetPendingActions(includedPending);
     const includedActionIds = includedPending.map((item) => item.actionId || item.id).filter(Boolean);
     const widgetMacroMap = {
       '{{widget_id}}': w.id,
@@ -1497,6 +1511,8 @@ export function compileWidgetPromptsForChannel(rawPromptCfg, opts = {}) {
 
     const bodyLines = [];
     if (expandedBody) bodyLines.push(expandedBody);
+    if (deltaKeys) bodyLines.push('本轮仅核对 ' + deltaKeys.map(t=>t.key).join('、') +
+      ' 的剧情增量，仅回传实际发生变化的字段。没有变化时省略该组件。');
     if (formattedPending && !hasPendingMacroInTpl && !expandedBody.includes(formattedPending)) {
       bodyLines.push(`待结算动作缓冲：${formattedPending}`);
     }
@@ -2288,9 +2304,12 @@ export function buildMainChatTransientInjections(rawPromptCfg, extraApiEnabled =
   const cfg = normalizePromptManagerConfig(effectivePromptCfg);
   const suppressCore =
     Boolean(effectiveExtraEnabled) && cfg.autoSuppressMainProtocolWhenExtraEnabled !== false;
+  const daoquDelta = !effectiveExtraEnabled && !effectiveCtx.isPreview && !effectiveCtx.dryRun
+    ? prepareDaoquDelta(cfg,effectiveCtx.statData,effectiveCtx.hostDeps,'main-chat') : null;
 
   const compiledWidgets = compileWidgetPromptsForChannel(cfg, {
     channel: 'main-chat',
+    daoquDelta,
     statData: effectiveCtx.statData,
     sidecarData: effectiveCtx.sidecarData,
     latestNarrativeText: effectiveCtx.latestNarrativeText || effectiveCtx.latestNarrative || '',
@@ -2397,6 +2416,7 @@ export function buildMainChatTransientInjections(rawPromptCfg, extraApiEnabled =
   }
 
   prepareMainChatActions(effectiveCtx.statData, out, compiledWidgets.compiledWidgets, {
+    daoquDelta,
     hostDeps: effectiveCtx.hostDeps,
     isPreview: Boolean(effectiveCtx.isPreview),
     dryRun: Boolean(effectiveCtx.dryRun),

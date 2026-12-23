@@ -43,8 +43,14 @@ export function eligibleTargets(stat) {
     t && !t.isPet && t.gender);
 }
 
-function inScene(stat, meta, name) {
+function inScene(stat, meta, name, group) {
   const target = resolveTarget(stat, name);
+  if (target && group === 'L2-03') {
+    const flag = safeVal(target.record.在场);
+    if (flag === false) return false;
+    if (meta.scanInScene) return meta.scanInScene.has(name);
+    if (meta.scanRosterChecked) return flag === true;
+  }
   return !!target && (Object.hasOwn(meta.inScene || {}, name) || safeVal(target.record.在场) === true);
 }
 
@@ -66,6 +72,8 @@ export function createFortuneSession(onInvalidate = () => {}) {
   let selected = '';
   let targetRevision = 0;
   let presentNames = new Set();
+  let scanNames = new Set();
+  let scanEpochs = new Map();
   let presenceEpochs = new Map();
   let legacyRefs = new Map();
   let sequence = 0;
@@ -131,6 +139,8 @@ export function createFortuneSession(onInvalidate = () => {}) {
       selected = '';
       targetRevision = 0;
       presentNames = new Set();
+      scanNames = new Set();
+      scanEpochs = new Map();
       presenceEpochs = new Map();
       legacyRefs = new Map();
       held = new Map();
@@ -170,10 +180,18 @@ export function createFortuneSession(onInvalidate = () => {}) {
         presenceEpochs = new Map(presenceEpochs).set(name, ++sequence);
       }
       presentNames = names;
+      // Only W03 can use the last declared roster when this reply omitted it.
+      // Other restricted actions retain their original current-floor gate.
+      const nextScan = new Set([...(meta.scanInScene || names), ...names].filter(name =>
+        inScene(stat, meta, name, 'L2-03')));
+      for (const name of scanNames) {
+        if (!nextScan.has(name)) scanEpochs = new Map(scanEpochs).set(name, ++sequence);
+      }
+      scanNames = nextScan;
     }
     onInvalidate(sessionId, {
       activeFloor: String(meta.floor ?? ''),
-      present: name => meta.awaitingScene || inScene(stat, meta, name),
+      present: (name, group) => meta.awaitingScene || inScene(stat, meta, name, group),
     });
     const epoch = revision;
     const observed = sequence;
@@ -185,6 +203,7 @@ export function createFortuneSession(onInvalidate = () => {}) {
         attach(current.stat, { ...current });
       },
       nextFloor: meta.nextFloor, awaitingScene: meta.awaitingScene === true, presenceEpochs,
+      scanInScene: meta.scanInScene, scanRosterChecked: meta.scanRosterChecked, scanEpochs,
       floor: String(meta.floor ?? ''), swipe: String(meta.swipe ?? ''),
       inScene: meta.inScene || {}, permission: grants === undefined ? (isDaoyuan && !!genderOf(hero)) : Boolean(grants),
       vaultAllowed: grants === undefined ? (isDaoyuan && !!genderOf(hero)) : grants?.vaultAllowed === true,
@@ -224,13 +243,14 @@ export function fortuneContext(stat, opts = {}) {
     chatId: String(a.chatId ?? ''), sessionId: a.sessionId, revision: a.revision,
     floor: a.floor, swipe: a.swipe, condensed: opts.condensed === true,
     targetRevision: external ? a.targetRevision : undefined, selected: a.selected,
-    presenceEpoch: external ? a.presenceEpochs?.get(name) : undefined, awaitingScene: a.awaitingScene,
+    presenceEpoch: external ? (opts.group === 'L2-03' ? a.scanEpochs : a.presenceEpochs)?.get(name) : undefined,
+    awaitingScene: a.awaitingScene,
     permission: a.permission === true,
     vaultAllowed: a.vaultAllowed === true, hasExternalTarget: side === 'user' && external,
     target: external ? name : '', targetRef: target?.ref || '', targetGender: target?.gender || '',
     legacyRef: target ? a.legacyRefs?.get(target.name) : undefined,
     targetRecord: target?.record, targetPresent: !!target || virtual,
-    inScene: !external || inScene(stat, a, name) || (!!target && !binding && opts.inScene === true),
+    inScene: !external || inScene(stat, a, name, opts.group) || (!!target && !binding && opts.inScene === true),
     isPet: !target || target.isPet || opts.isSpiritPet === true || opts.charItem?.isSpiritPet === true,
     targetEligible: binding ? !!targetGrant : a.targetEligible === true,
     orientationOK: binding ? targetGrant?.orientationOK === true : a.orientationOK === true,
