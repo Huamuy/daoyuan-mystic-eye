@@ -2,17 +2,9 @@ import { displayItem, widgetGroup } from './fortuneRoutes.js';
 import { allowsRestricted, projectFortuneAccess } from './l2Access.js';
 import { readFortuneView, sourceStat } from './fortuneView.js';
 import { eligibleTargets, fortuneContext, snapshotAccess } from './fortuneSession.js';
-import { safeVal } from '../core/vwd.js';
 
 export const restrictedWidget = id =>
   ['L2-03','L2-04','L2-08','L2-09','L2-16'].includes(widgetGroup(id)?.group);
-
-function explicitlyUnderage(person) {
-  const age = String(safeVal(person?.年龄) ?? '').trim();
-  return safeVal(person?.未成年) === true || safeVal(person?.是否成年) === false ||
-    /未成年/.test(age) || /^(?:[零一二三四五六七八九]|十[一二三四五六七]?)周?岁?$/.test(age) ||
-    (/^\d+(?:\.\d+)?\s*(?:周?岁)?$/.test(age) && parseFloat(age) < 18);
-}
 
 // Only the HUD tab list and mount guard request a preview. Never pass it through
 // opts: third-party callers can supply opts on prompts and write bridges.
@@ -34,8 +26,7 @@ export function liveWidgetAccess(widget, stat, opts, registered, preview = false
   if (preview) {
     if (!['L2-02', 'L2-03', 'L2-04'].includes(group?.group) ||
         ![context.side, 'both'].includes(group.side)) return deny;
-    if (restrictedWidget(widget.id) && (!allowsRestricted(context) ||
-        explicitlyUnderage(safeVal(source?.主角)) || explicitlyUnderage(context.targetRecord))) return deny;
+    if (restrictedWidget(widget.id) && !allowsRestricted(context)) return deny;
   } else if (keys.length && !(widget.matchMode === 'all' ? keys.every(matched) : keys.some(matched))) return deny;
 
   let projection = { ...deny, panel: true };

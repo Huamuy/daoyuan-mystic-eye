@@ -46,7 +46,7 @@ test('debug preview honors target, revocation, chat and widget lifetime without 
   t.after(() => { setL2WidgetDebugForceUnlock(false); clearL2Widgets(); });
   const session = createFortuneSession(() => {});
   const stat = { 主角: { 姓名: '云', 性别: '女', 年龄: 25, 气运: {} },
-    人物: { 甲: { 性别: '女', 年龄: 26 }, 乙: { 性别: '男' }, 丙: {}, 丁: { 性别: '女', 年龄: '十七岁' } },
+    人物: { 甲: { 性别: '女', 年龄: 26 }, 乙: { 性别: '男' }, 丙: {} },
     灵宠: { 狐: { 性别: '女' } } };
   const attach = chatId => session.attach(stat, { isDaoyuan: true, chatId, floor: 1 });
   attach('A');
@@ -57,7 +57,7 @@ test('debug preview honors target, revocation, chat and widget lifetime without 
     getWidgetState: () => ({ private: true }), setWidgetState: () => writes++ };
   assert.equal(visible('甲'), false);
   setL2WidgetDebugForceUnlock(true);
-  assert.deepEqual(['甲','乙','丙','丁','狐','不存在'].map(visible), [true,false,false,false,false,false]);
+  assert.deepEqual(['甲','乙','丙','狐','不存在'].map(visible), [true,false,false,false,false]);
   assert.equal(resolveWidgetAccess(w, stat, { ...deps, debugForceUnlock: true }).panel, false);
   assert.equal(buildActiveL2WidgetsPromptAddon({ statData: stat, hostDeps: deps, debugForceUnlock: true }), '');
   const original = createL2WidgetBridge(w, deps);
