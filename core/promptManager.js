@@ -1274,6 +1274,26 @@ export function expandWidgetPromptMacros(template, globalMacroMap = {}, widgetMa
   );
 }
 
+// Match the built-in single-person example to the authorized request. Do
+// not rewrite a user's template or guess identities while parsing a reply.
+function widgetReplyExample(widget, config, pending) {
+  const hint = config.schemaHint || widget.promptSpec?.schemaHint || '';
+  const item = pending[0];
+  if (widget.id !== 'daoqu-yudie' || config.isUserModified || pending.length !== 1 ||
+      item.kind !== 'scan_single' || !item.targetName || !['char','user'].includes(item.targetSide) ||
+      item.targetKey !== item.targetSide + '::' + item.targetName) return hint;
+  try {
+    const schema = JSON.parse(hint);
+    const example = schema.reports?.['char::女修名或user::女修主角名'];
+    if (!example) return hint;
+    return JSON.stringify({ reports: {
+      [item.targetKey]: { ...example, targetName:item.targetName, side:item.targetSide },
+    } });
+  } catch {
+    return hint;
+  }
+}
+
 /**
  * Compiles all active registered L2 widget standalone prompts for a target channel:
  *  - `'main-chat'` (`CHAT_COMPLETION_PROMPT_READY`)
@@ -1484,7 +1504,7 @@ export function compileWidgetPromptsForChannel(rawPromptCfg, opts = {}) {
       '{{widget_title}}': w.title,
       '{{widget_pending}}': formattedPending || '（当前无待结算动作）',
       '{{widget_context}}': widgetContext,
-      '{{widget_schema}}': eff.schemaHint || w.promptSpec?.schemaHint || '',
+      '{{widget_schema}}': widgetReplyExample(w, eff, includedPending),
       '{{widget_legacy_hint}}': legacyHint,
     };
 
@@ -2304,11 +2324,12 @@ export function buildMainChatTransientInjections(rawPromptCfg, extraApiEnabled =
   const cfg = normalizePromptManagerConfig(effectivePromptCfg);
   const suppressCore =
     Boolean(effectiveExtraEnabled) && cfg.autoSuppressMainProtocolWhenExtraEnabled !== false;
-  const daoquDelta = !effectiveExtraEnabled && !effectiveCtx.isPreview && !effectiveCtx.dryRun
+  const daoquDelta = !effectiveCtx.omitDaoqu && !effectiveExtraEnabled && !effectiveCtx.isPreview && !effectiveCtx.dryRun
     ? prepareDaoquDelta(cfg,effectiveCtx.statData,effectiveCtx.hostDeps,'main-chat') : null;
 
   const compiledWidgets = compileWidgetPromptsForChannel(cfg, {
     channel: 'main-chat',
+    excludeWidgetIds: effectiveCtx.omitDaoqu ? ['daoqu-yudie'] : null,
     daoquDelta,
     statData: effectiveCtx.statData,
     sidecarData: effectiveCtx.sidecarData,
@@ -2417,6 +2438,7 @@ export function buildMainChatTransientInjections(rawPromptCfg, extraApiEnabled =
 
   prepareMainChatActions(effectiveCtx.statData, out, compiledWidgets.compiledWidgets, {
     daoquDelta,
+    withoutDaoqu: () => buildMainChatTransientInjections(cfg, effectiveExtraEnabled, { ...effectiveCtx, omitDaoqu:true }),
     hostDeps: effectiveCtx.hostDeps,
     isPreview: Boolean(effectiveCtx.isPreview),
     dryRun: Boolean(effectiveCtx.dryRun),

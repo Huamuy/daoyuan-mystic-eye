@@ -57,7 +57,7 @@ import { NON_VWD_ARRAY_KEYS, safeVal } from '../core/vwd.js';
 import { activeSubFortunes, checkFortuneAction } from './l2Access.js';
 import { lingxiLocalBridge, lingxiOutbox, restoreLingxiMessage, recordLingxiEcho } from './lingxiLocal.js';
 import { namedRoutes, readHeldFortunes, widgetGroup } from './fortuneRoutes.js';
-import { fortuneContext, snapshotAccess } from './fortuneSession.js';
+import { eligibleTargets, fortuneContext, snapshotAccess } from './fortuneSession.js';
 import { sourceStat } from './fortuneView.js';
 import { hudBadgeSource, hudReadDeps } from './hudReadView.js';
 import {
@@ -65,7 +65,7 @@ import {
 } from './l2WidgetAccess.js';
 import { listOnly, matchesActionTargets, rollbackStatePatch, scopedStatePatch, scopeWidgetState } from './l2ScopedState.js';
 import {
-  affectedScanTargets, authorizedRoster, isDaoqu, matchedReports, mergeReports, prepareScanPlan, reportsMatch,
+  affectedScanTargets, authorizedRoster, isDaoqu, isEmptyAssistantReply, matchedReports, mergeReports, prepareScanPlan, reportsMatch,
   scanCandidate, scanMembers, scanPromptView, scanSubject, stageReports,
 } from './daoquScan.js';
 import { bindBridgeAccess, compatibleTakeover, coveredBy, releaseCoverage, trackWidgetCoverage } from './l2Coverage.js';
@@ -94,6 +94,7 @@ import {
   hydratePersistedLedger,
   invalidateLedgerActions,
   listReceipts,
+  markMainChatSkipped,
   markNeedsReview,
   markSettling,
   pruneReceiptsFromFloor,
@@ -2030,8 +2031,13 @@ export function isWidgetAttemptLive(widgetId, requestId, chatId = '', sessionId 
 function projectPendingRecord(action) {
   if (!action || typeof action !== 'object') return null;
   const base = action.record && typeof action.record === 'object' ? clonePlain(action.record) : {};
+  const attempt = actionLedger.attemptsById[action.activeRequestId];
   return {
     ...base,
+    ...(action.widgetId === 'daoqu-yudie' && action.status === ACTION_STATUSES.SENDING &&
+        attempt?.channel === 'main-chat' && attempt.injected === false ? { awaitingMainSend:true } : {}),
+    ...(action.widgetId === 'daoqu-yudie' && action.status === ACTION_STATUSES.RETRYABLE &&
+        action.allowedChannel === 'main-chat' ? { lastError:action.lastError } : {}),
     id: action.actionId,
     actionId: action.actionId,
     widgetId: action.widgetId,
@@ -2788,6 +2794,53 @@ function currentScanScope(scope, stat) {
   return sameAccess(scope,live) && (scope.floor === live.floor || scope.mainFloor === live.floor);
 }
 
+// Used only to route this turn. All access and target checks run again when
+// compiling the prompt. Never expose the contents of other sessions' queues.
+export function hasUnsentMainScan(stat) {
+  const info = snapshotAccess(sourceStat(stat));
+  if (!info?.valid() || !info.permission) return false;
+  const ids = actionLedger.queues[ledgerQueueKey(info.chatId, 'daoqu-yudie')] || [];
+  return ids.some(id => {
+    const item = actionLedger.actionsById[id];
+    const scope = actionScopesById.get(id);
+    if (item?.allowedChannel !== 'main-chat' || scope?.delta || !currentScanScope(scope, stat)) return false;
+    return item.status === ACTION_STATUSES.QUEUED || (item.status === ACTION_STATUSES.SENDING &&
+      actionLedger.attemptsById[item.activeRequestId]?.injected === false);
+  });
+}
+
+// Stopping can leave no reply, or a single empty streaming placeholder.
+// Retire only the published attempt paired with this exact user message.
+export function interruptMainScan(stat, userMessage) {
+  const info = snapshotAccess(sourceStat(stat));
+  if (!info?.valid() || !userMessage?.is_user || userMessage.is_system) return;
+  const ids = actionLedger.queues[ledgerQueueKey(info.chatId,'daoqu-yudie')] || [];
+  for (const id of ids) {
+    const item = actionLedger.actionsById[id];
+    const scope = actionScopesById.get(id);
+    const att = actionLedger.attemptsById[item?.activeRequestId];
+    if (item?.status !== ACTION_STATUSES.SENDING || scope?.sessionId !== info.sessionId ||
+        att?.channel !== 'main-chat' || !att.injected || att.status !== 'sending' ||
+        att.requestId !== scope.requestId ||
+        savingScans.has(id) || !currentScanScope(scope,stat)) continue;
+    const store = actionStoreById.get(id);
+    const { ctx, liveChatId } = getHostContextForStore(store,stat,info.sessionId);
+    const chat = ctx?.chat;
+    const expected = Number(att.expectedReplyFloor);
+    if (info.chatId !== liveChatId || !Array.isArray(chat) || chat.length !== info.nextFloor ||
+        chat[expected - 1] !== userMessage || !matchesActionOrigin(item,info,chat)) continue;
+    if (expected !== chat.length && !(expected === chat.length - 1 && String(expected) === info.floor &&
+        isEmptyAssistantReply(chat[expected]))) continue;
+    const reason = '本次生成中断或未产生回复，原档案已保留。请在待办栏重试。';
+    const failed = failWidgetAttempt(att.requestId,{aborted:true,reason});
+    if (!failed.ok || scope.delta) continue;
+    scope.floor = info.floor;
+    delete scope.mainFloor;
+    delete scope.requestId;
+    emitDirectHostNotify(store,'warning',reason);
+  }
+}
+
 export function widgetRequestVersion(widget, chatId = null, sessionId = '', stat = null) {
   const cleanSid = sessionKeyOf(sessionId);
   return {
@@ -2811,6 +2864,32 @@ const extraReplies = new WeakMap();
 const observedChanges = new WeakMap();
 const preparedChanges = new WeakMap();
 const recentNarratives = new WeakMap();
+
+// During streaming the generic HUD roster can change after MESSAGE_RECEIVED.
+// Capture W03's own identities and presence epochs while the reply is live.
+// Changing the selected tab alone does not change the story's participants.
+function rememberDaoquNarrative(chat, reply, info) {
+  const targets = new Map();
+  for (const t of eligibleTargets(info.stat)) {
+    if (t.gender !== 'female' || !info.targets.has(t.ref)) continue;
+    const c = fortuneContext(info.stat,{group:'L2-03',side:'char',targetCharName:t.name});
+    if (c.inScene) targets.set(t.ref,c.presenceEpoch);
+  }
+  recentNarratives.set(chat,{
+    message:reply, text:reply.mes, targets, sessionId:info.sessionId, revision:info.revision,
+    floor:info.floor, swipe:info.swipe, groupEpoch:info.epochs.get('L2-03'),
+  });
+}
+
+function sameDaoquNarrative(recent, message) {
+  if (!message || recent?.message !== message || typeof message.mes !== 'string') return false;
+  if (message.mes === recent.text) return true;
+  // MVU can append its result after the host fired MESSAGE_RECEIVED. Never
+  // treat edited prose, extra payloads, or incomplete tags as equivalent.
+  if (!recent.text || !message.mes.startsWith(recent.text)) return false;
+  const suffix = message.mes.slice(recent.text.length).trim();
+  return /^<UpdateVariable>(?:(?!<\/?UpdateVariable\b)[\s\S])*<\/UpdateVariable>$/i.test(suffix);
+}
 
 export function receivedDaoquDelta(stat, host) {
   const info = snapshotAccess(sourceStat(stat));
@@ -2840,11 +2919,13 @@ export function findDaoquDelta(stat, host, channel, cleanNarrative) {
     // the next send. Never infer pending work from a cold-opened chat.
     const last = ctx.chat.at(-2);
     const recent = recentNarratives.get(ctx.chat);
-    if (recent?.message === last && last && recent.info.valid() && recent.text === last.mes && recent.revision === info.targetRevision &&
-        recent.info.sessionId === info.sessionId && !observedChanges.has(last) &&
+    if (sameDaoquNarrative(recent,last) && !observedChanges.has(last) &&
+        recent.sessionId === info.sessionId && recent.revision === info.revision &&
+        recent.floor === info.floor && recent.swipe === info.swipe && recent.groupEpoch === info.epochs.get('L2-03') &&
         !state.floorSnapshots?.[info.chatId + '::' + info.floor]) {
       prior = last;
-      members = affectedScanTargets(widget,stat,cleanNarrative(last.mes));
+      members = affectedScanTargets(widget,stat,cleanNarrative(recent.text)).filter(({context:c}) =>
+        !c.target || (recent.targets.has(c.targetRef) && recent.targets.get(c.targetRef) === c.presenceEpoch));
     }
   }
   if (!members.length) return null;
@@ -2872,7 +2953,7 @@ export function claimDaoquDelta(delta, stat, host) {
   if (!access.panel || !sameAccess(head[0].token,c) || !c.inScene ||
       c.floor !== floor || c.swipe !== swipe || message.mes !== text ||
       chat?.at(-1) !== message || (prepared.prior && (chat.at(-2) !== prepared.prior ||
-        recentNarratives.get(chat)?.text !== prepared.prior.mes)) ||
+        !sameDaoquNarrative(recentNarratives.get(chat),prepared.prior))) ||
       observedChanges.get(message) === mark || widgetRequestVersion(widget,c.chatId,c.sessionId,stat).actions ||
       scanMembers(widget,access,head).length !== head.length ||
       !checkWidgetStateWritable(host,c.chatId,widget.id,c.sessionId,stat).ok) return null;
@@ -2932,6 +3013,7 @@ export function prepareMainChatActions(stat, entries, compiled, opts = {}) {
     preparedPrompts.set(entries, {
       info,
       matches,
+      withoutDaoqu: matches.some(m => m.widgetId === 'daoqu-yudie') ? opts.withoutDaoqu : null,
       hostDeps: opts?.hostDeps || null,
       statData: stat,
       originChatId: String(info.chatId || 'default'),
@@ -3005,6 +3087,13 @@ function isMainChatSendContextStillValid(send, items = []) {
     }
   }
   return true;
+}
+
+// Continue, swipe and regenerate still need the user's custom prompts. Rebuild
+// without W03 so neither a standalone prompt nor an empty protocol wrapper leaks.
+export function withoutDaoquScan(entries) {
+  const rebuild = preparedPrompts.get(entries)?.withoutDaoqu;
+  return rebuild ? rebuild() : entries;
 }
 
 export function confirmMainChatActions(entries) {
@@ -3406,7 +3495,7 @@ function continueDaoquQueue(widget, access, store, actionId, scan) {
   if (!rows.length) return;
   const bridge = createL2WidgetBridge(widget,{...store,side:scope.side,targetCharName:scope.target});
   void bridge.enqueueAction({focusNote:scope.scanFocus},{
-    [scanPlanKey]:rows, batchSize:scope.scanSize,
+    [scanPlanKey]:rows, batchSize:scope.scanSize, immediate:false,
   }).then(result => {
     if (!result?.ok) emitDirectHostNotify(store,'warning','下批未能入队，请重新确认目标。');
   }).catch(err => emitDirectHostNotify(store,'error','下批入队失败：' + err.message));
@@ -3498,8 +3587,42 @@ function retainMainChatReviewsOnSwipe(sessionId, revision) {
   }
 }
 
-export function invalidateFortuneActions(sessionId, { onlyTargets = false, group, activeFloor, present, swipeRevision } = {}) {
+// A user turn can finish without a prompt-ready callback (or while another
+// model has the prompt lock). Only retain an unsent, manually queued scan on
+// this host's immediately following user/assistant pair. Never accept the
+// unrequested reply or carry an authorization across branches.
+function retainSkippedScans(sessionId, chatId, activeFloor, present) {
+  const ids = actionLedger.queues[ledgerQueueKey(chatId, 'daoqu-yudie')];
+  if (!ids?.length) return;
+  const reason = '玉牒点名未随正文发送。请在待办栏点重试，再发一条消息。';
+  for (const id of ids) {
+    const item = actionLedger.actionsById[id];
+    const scope = actionScopesById.get(id);
+    if (scope?.sessionId !== sessionId || scope.delta || item.allowedChannel !== 'main-chat' ||
+        !['scan_single', 'scan_batch'].includes(item.kind) || Number(activeFloor) !== scope.queuedChatLength + 1 ||
+        scope.mainFloor === activeFloor || (scope.presence && !present(scope.target, scope.group))) continue;
+    const store = actionStoreById.get(item.actionId);
+    const { ctx, liveChatId } = getHostContextForStore(store, null, sessionId);
+    const chat = ctx?.chat;
+    const reply = chat?.[activeFloor];
+    const user = chat?.[Number(activeFloor) - 1];
+    if (!Array.isArray(chat) || liveChatId !== item.chatId || !reply || reply !== chat.at(-1) ||
+        reply.is_user || reply.is_system || !user?.is_user || user.is_system ||
+        !matchesActionOrigin(item, { floor:activeFloor }, chat)) continue;
+    const next = markMainChatSkipped(actionLedger, item.actionId, reason);
+    if (next === actionLedger) continue;
+    actionLedger = next;
+    scope.floor = activeFloor;
+    delete scope.mainFloor;
+    delete scope.requestId;
+    emitDirectHostNotify(store, 'warning', reason);
+    notifyActionLedgerChanged('retryable', item.widgetId, item.chatId);
+  }
+}
+
+export function invalidateFortuneActions(sessionId, { onlyTargets = false, group, chatId, activeFloor, present, swipeRevision } = {}) {
   if (swipeRevision !== undefined) retainMainChatReviewsOnSwipe(sessionId, swipeRevision);
+  if (activeFloor !== undefined) retainSkippedScans(sessionId, chatId, activeFloor, present);
   const res = invalidateLedgerActions(
     actionLedger,
     (item) => {
@@ -3698,6 +3821,8 @@ export function resolveDispatchAccess(widget, statData, params = {}) {
   }
   const sendablePending = requested.filter((item) => {
     const st = item.status || ACTION_STATUSES.QUEUED;
+    if (isDaoqu(widget) && params.channel === 'extra-api' &&
+        actionLedger.actionsById[item.actionId]?.allowedChannel === 'main-chat') return false;
     if (attemptForReq) {
       return st === ACTION_STATUSES.SENDING;
     }
@@ -3775,7 +3900,7 @@ function canQueue(widget, access, record, scope, status) {
   if ((record?.feature || record?.sourceIds || record?.settle) && !checkFortuneAction(access, record)) return false;
   if (requiresScene(access, record) && access.context.inScene !== true) return false;
   if (!restrictedWidget(widget.id)) return true;
-  if (access.context.target && access.context.selected && access.context.target !== access.context.selected) return false;
+  if (!scope?.delta && access.context.target && access.context.selected && access.context.target !== access.context.selected) return false;
   if (isDaoqu(widget) && scope?.scanHead) {
     const members = scanMembers(widget,access,scope.scanHead);
     return status === ACTION_STATUSES.SENDING || status === ACTION_STATUSES.NEEDS_REVIEW
@@ -5185,7 +5310,10 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       if (!visible.some((a) => (a.actionId || a.id) === cleanId)) {
         return { ok: false, reason: '未找到当前上下文对应的待办动作' };
       }
-      const res = cancelLedgerAction(actionLedger, {
+      const staged = visible.find(a => a.actionId === cleanId)?.awaitingMainSend;
+      const beforeCancel = isDaoqu(widget) && staged
+        ? markMainChatSkipped(actionLedger,cleanId,reason) : actionLedger;
+      const res = cancelLedgerAction(beforeCancel, {
         chatId,
         widgetId,
         actionId: cleanId,
@@ -5338,7 +5466,10 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       // A HUD refresh between injection and reply still sees the floor where
       // this retry was staged. Keep the original action's messageId/swipeId
       // for source validation, but track the live floor of the new attempt.
-      if (isMainChatRetry && isDaoqu(widget)) scope.floor = originFloor;
+      if (isMainChatRetry && isDaoqu(widget)) {
+        scope.floor = originFloor;
+        scope.queuedChatLength = snapshotAccess(sourceStat(postAccess.stat))?.nextFloor;
+      }
       notifyActionLedgerChanged('retry', widgetId, chatId);
       try {
         hostDeps.onWidgetStateChanged?.(widgetId);
@@ -5685,6 +5816,9 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
         actionLedger = prevLedger;
         return;
       }
+      // The top ledger subscribes separately from the widget's own banner.
+      // Publish only a committed change, never a staging or failed clear.
+      if (prevLedger !== actionLedger) notifyActionLedgerChanged('cleared', widgetId, chatId);
       try {
         hostDeps.onWidgetStateChanged?.(widgetId);
       } catch (err) {
@@ -5816,6 +5950,10 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
         chatId,
         widgetId,
         scopeKey,
+        // Legacy callers omitting immediate can still claim their action
+        // through a separate transport. Only explicit main-chat intents carry.
+        allowedChannel: isDaoqu(widget) && opts?.immediate === false && resolveBridgeOutputMode(hostDeps) === 'main-chat'
+          ? 'main-chat' : '',
         messageId: access.context.floor || 'latest',
         swipeId: access.context.swipe || '0',
         side: access.context.side || 'user',
@@ -5880,6 +6018,8 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       const newScope = {
         ...accessToken(access.context),
         ...batch?.scope,
+        ...(enq.action.allowedChannel === 'main-chat'
+          ? { queuedChatLength:snapshotAccess(sourceStat(access.stat))?.nextFloor } : {}),
         floor: access.context.floor,
         presence: !!access.context.target && requiresScene(access, rawRecord),
         permission: access.context.permission,
@@ -6601,7 +6741,7 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
       const chat = resolveHostRecord(hostDeps,statData,info.sessionId)?.getStContext?.()?.chat;
       const reply = chat?.[messageId];
       if (reply && reply === chat.at(-1) && !reply.is_user && !reply.is_system) {
-        recentNarratives.set(chat,{message:reply, info, text:reply.mes, revision:info.targetRevision});
+        rememberDaoquNarrative(chat,reply,info);
       }
     }
   }
@@ -7147,9 +7287,18 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
     (meta.source === 'message-received' || meta.source === 'extra-api-reply')
   ) {
     const dispatchedSet = new Set(dispatchedIds);
+    const live = snapshotAccess(sourceStat(statData));
     for (const att of Object.values(actionLedger.attemptsById || {})) {
       if (!att || att.status !== 'sending') continue;
       if (att.chatId !== chatId || att.channel !== 'main-chat') continue;
+      const scan = att.widgetId === 'daoqu-yudie';
+      if (scan && (att.injected === false || meta.source !== 'message-received' || reqId ||
+          !live?.valid() || live.chatId !== chatId || live.floor !== messageId || live.swipe !== swipeId ||
+          !isWidgetAttemptLive(att.widgetId,att.requestId,chatId,live.sessionId))) continue;
+      if (scan && live.awaitingScene) {
+        const chat = resolveHostRecord(hostDeps,statData,live.sessionId)?.getStContext?.()?.chat;
+        if (isEmptyAssistantReply(chat?.[messageId])) continue;
+      }
       if (dispatchedSet.has(att.widgetId) || att.actionIds?.some(id => savingScans.has(id))) continue;
       const expFloor = Number(att.expectedReplyFloor);
       if (Number.isInteger(expFloor) && arrivedFloorNum >= expFloor) {
@@ -7157,13 +7306,16 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
           failWidgetAttempt(att.requestId,{ reason:'本轮无玉牒增量' });
           continue;
         }
-        const failed = failAttempt(actionLedger, att.requestId, {
-          reason: '预期楼层未收到对应组件回包，已转为可重试',
-        });
+        const reason = !scan ? '预期楼层未收到对应组件回包，已转为可重试'
+          : rejectedIds.includes(att.widgetId)
+            ? '玉牒报告的对象或格式不符，原档案已保留。请在待办栏重试。'
+            : '已把点名加入正文请求，但回复中没有可用的玉牒报告。请在待办栏重试。';
+        const failed = failAttempt(actionLedger, att.requestId, { reason });
         if (failed.ok) {
           actionLedger = failed.state;
           syncDurableActionLedger(null, chatId, att.widgetId);
           notifyActionLedgerChanged('retryable', att.widgetId, chatId);
+          if (scan) emitDirectHostNotify(hostDeps, 'warning', reason);
         }
       }
     }

@@ -29,8 +29,53 @@ import {
   suppressDebouncedMetadataSaveForCurrentTick,
 } from './l2HostStoreCoordinator.js';
 import { getReplyCommitSlot } from './l2ReplyCommitCoordinator.js';
+import { safeVal } from '../core/vwd.js';
 
 const replyBags = ['l2Widgets', 'userSystems', 'ext_panels', 'latestFloorL2Widgets', 'latestFloorUserSystems'];
+
+function emptyMap(value) {
+  const map = safeVal(value);
+  return !!map && typeof map === 'object' && !Array.isArray(map) &&
+    Object.keys(map).every(key => key.startsWith('$'));
+}
+
+function initialStamp(msg) {
+  if (!msg || msg.is_system) return null;
+  const swipe = msg.swipe_id ?? 0;
+  const initialized = msg.variables_initialized;
+  if ((Array.isArray(initialized) ? initialized[swipe] : initialized) !== true) return null;
+  const vars = msg.variables?.[swipe];
+  return vars?.schema && vars.stat_data && emptyMap(vars.delta_data) &&
+    Object.keys(vars.initialized_lorebooks || {}).some(name => name.includes('道渊')) ? vars : null;
+}
+
+// MVU can stamp [initvar] on the user turn, then copy it verbatim to the
+// reply. A real roster clear, reset, alternate swipe or update is authoritative.
+export function isMvuInitialPlaceholder(chat, index, raw) {
+  const hero = safeVal(raw?.主角);
+  if (safeVal(hero?.姓名) !== '未知' || safeVal(hero.性别) !== '未知') return false;
+  const world = safeVal(raw?.世界);
+  if (safeVal(world?.当前时间) !== '未知' || safeVal(world?.当前地点) !== '未知' ||
+      safeVal(hero.灵根) !== '未知' || safeVal(hero.境界) !== '凡人（DC:0）' ||
+      safeVal(hero.生命) !== 100 || safeVal(hero.修为) !== 0 ||
+      ![hero.气运, raw.人物, raw.道侣, raw.灵宠].every(emptyMap)) return false;
+  const msg = chat[index];
+  const stamp = initialStamp(msg);
+  if (!stamp) return false;
+  if (msg.is_user === true) return true;
+  const previous = chat[index - 1];
+  if (index < 2 || !previous?.is_user || (msg.swipe_id ?? 0) !== 0 || msg.swipes?.length > 1 ||
+      /<(?:UpdateVariable|json_?patch|initvar)\b/i.test(String(msg.mes || ''))) return false;
+  const source = initialStamp(previous);
+  if (!source) return false;
+  try {
+    const seed = JSON.stringify(source.stat_data);
+    return JSON.stringify(stamp.stat_data) === seed && JSON.stringify(raw) === seed &&
+      JSON.stringify(source.initialized_lorebooks) === JSON.stringify(stamp.initialized_lorebooks);
+  } catch {
+    return false;
+  }
+}
 
 /** @type {WeakMap<object, { sessionId: string, chatId: string, floor: string, swipe: string, idleWidgets: Set<string> }>} */
 const verifiedHostIdlePayloads = new WeakMap();
@@ -208,6 +253,25 @@ export function createHostFortuneAccess(hostCaps = {}) {
     hostId: hostRecord.hostId,
     capture: captureL2Request,
     cache: cacheableSidecar,
+    restoreCache(copy, source) {
+      // The host's JSON clone returns the original on failure. Never edit it
+      // or let a private report re-enter the generic cache through that path.
+      if (copy === source) return false;
+      const safe = cacheableSidecar(copy);
+      for (const key of ['在场', ...replyBags]) {
+        if (Object.hasOwn(safe, key)) copy[key] = safe[key];
+      }
+      return true;
+    },
+    hasInitialPlaceholder(chat, floor) {
+      // A read-only display fallback must not redirect an MVU write.
+      for (let i = chat.length - 1; i > Math.max(0, floor); i--) {
+        const msg = chat[i];
+        const raw = msg?.variables?.[msg.swipe_id ?? 0]?.stat_data;
+        if (raw && isMvuInitialPlaceholder(chat, i, raw)) return true;
+      }
+      return false;
+    },
     requireAttempt(snap, cleanWidgetId, record) {
       setPendingImmediateRequest(hostRecord.hostId, cleanWidgetId, '');
       prunePendingAcceptors(cleanWidgetId);

@@ -67,7 +67,7 @@ import {
   purifyMysticEyeDomNodes,
   syncExtensionPromptWithHost,
 } from './s012Protocol.js';
-import { createHostFortuneAccess } from '../modules/l2Requests.js';
+import { createHostFortuneAccess, isMvuInitialPlaceholder } from '../modules/l2Requests.js';
 import {
   L2_WIDGET_METADATA_KEY,
   dispatchL2WidgetsReconcileStatData,
@@ -1052,6 +1052,7 @@ export function resolveLatestValidFloorSnapshot(stContext, rootWin = null) {
   for (let i = chat.length - 1; i >= 0; i -= 1) {
     const raw = readFloorStatRawAt(stContext, mvu, i, win);
     if (!raw) continue;
+    if (i > 0 && isMvuInitialPlaceholder(chat, i, raw)) continue;
     if (latestValidIdx < 0) {
       latestValidIdx = i;
       latestRawStat = raw;
@@ -1444,8 +1445,9 @@ export function createStHostAdapter(opts = {}) {
     const persisted = ctx?.chatMetadata?.[EXTRA_SIDECAR_CHAT_META_KEY]?.[cacheKey];
     const payload = persisted && typeof persisted === 'object' ? persisted.payload || persisted : null;
     if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
-      const cloned = clonePlainObjectSafe(fortuneAccess.cache(payload));
+      const cloned = clonePlainObjectSafe(payload);
       if (cloned) {
+        if (!fortuneAccess.restoreCache(cloned, payload)) return null;
         extraSidecarCache.set(cacheKey, cloned);
         return cloned;
       }
@@ -1456,7 +1458,8 @@ export function createStHostAdapter(opts = {}) {
   function writeCachedExtraSidecar(ctx, floorIdx, parsed) {
     const cacheKey = getChatFloorCacheKey(ctx, floorIdx);
     const prevCached = readCachedExtraSidecar(ctx, floorIdx);
-    const merged = fortuneAccess.cache(prevCached ? mergeSidecarWithExtraOverride(prevCached, parsed) : parsed);
+    parsed = fortuneAccess.cache(parsed);
+    const merged = prevCached ? mergeSidecarWithExtraOverride(prevCached, parsed) : parsed;
     extraSidecarCache.set(cacheKey, merged);
     if (extraSidecarCache.size > MAX_PERSISTED_EXTRA_SIDECARS) {
       const firstKey = extraSidecarCache.keys().next().value;
@@ -2609,6 +2612,7 @@ export function createStHostAdapter(opts = {}) {
     const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
     const resolved = resolveLatestValidFloorSnapshot(ctx, win);
 
+    if (fortuneAccess.hasInitialPlaceholder(chat, resolved.latestValidIdx)) return { ok: false, blocked: true, reason: '当前楼层只有初始变量，已暂停写入旧楼层。请等待原卡变量更新。' };
     if (
       mutateOpts?.allowDuringCreation !== true &&
       isOpeningCreationHeartbeatActive(ctx, resolved, win)

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createStHostAdapter } from '../core/stHostAdapter.js';
 import { snapshotAccess, eligibleTargets } from '../modules/fortuneSession.js';
 import { FORTUNE_ROUTES as routes } from '../modules/fortuneRoutes.js';
-import { clearL2Widgets, registerL2Widget, unregisterL2Widget, setL2WidgetEnabled, createL2WidgetBridge, getWidgetPendingBuffer,
+import { clearL2Widgets, registerL2Widget, unregisterL2Widget, setL2WidgetEnabled, createL2WidgetBridge, getWidgetPendingBuffer, getActionLedgerSnapshot,
   L2_WIDGET_METADATA_KEY as key } from '../modules/l2WidgetRegistry.js';
 import scan from '../modules/l2Widgets/daoqu-yudie.js';
 
@@ -75,6 +75,64 @@ function fixture(t, { initial = scene, extra = false, save, gender = '男', allo
   const pending=()=>getWidgetPendingBuffer(id);
   return {a,b,ctx,snap,binding,calls,notices,click,bridge,inject,receive,read,score,pending,floor,el};
 }
+
+test('W03 酒馆预览和重试预览不能抢走下轮点名或提前绑定回复楼层',async t=>{
+  const h=fixture(t);
+  await h.click('queue-single');
+  const actionId=h.pending()[0].actionId;
+  for(const retry of [false,true]){
+    if(retry)assert.ok((await h.bridge().retryAction(actionId,{channel:'main-chat'})).ok);
+    const before=getActionLedgerSnapshot();
+    for(const flag of ['dryRun','isPreview']){
+      const preview={chat:[{role:'user',content:'预览'}],[flag]:true};
+      await h.a.injectMainChatPromptsOnReady(preview,false);
+      assert.deepEqual(getActionLedgerSnapshot(),before,flag);
+    }
+    const sent=await h.inject();
+    assert.match(sent,/char::甲/);
+    const ledger=getActionLedgerSnapshot();
+    const attempt=ledger.attemptsById[ledger.actionsById[actionId].activeRequestId];
+    assert.equal(attempt.expectedReplyFloor,String(h.ctx.chat.length));
+    assert.equal(attempt.injected,true);
+    h.receive(retry?envelope():scene);
+    await flush();
+  }
+  assert.equal(h.score(),74);
+  assert.deepEqual(h.pending(),[]);
+});
+
+test('W03 主聊跳过点名后不接受未请求的报告，保留原动作供手动重试',async t=>{
+  const h=fixture(t);
+  await h.click('queue-single');
+  const actionId=h.pending()[0].actionId;
+  for(const staged of [false,true]){
+    if(staged)assert.ok((await h.bridge().retryAction(actionId,{channel:'main-chat'})).ok);
+    h.a.setExtraAnalysisLock(true);
+    assert.doesNotMatch(await h.inject(),/daoqu-yudie/);
+    h.a.setExtraAnalysisLock(false);
+    const msg=h.floor(null);
+    h.ctx.chat.push(msg);
+    h.snap();
+    msg.mes=tag(envelope(report('甲',92)));
+    h.a.setHostStreaming(false);
+    h.a.ingestLatestL2WidgetSidecars(null,{source:'message-received'});
+    await flush();
+    assert.equal(h.score(),26);
+    assert.equal(h.pending()[0]?.actionId,actionId);
+    assert.equal(h.pending()[0]?.status,'retryable');
+    const skipped=getActionLedgerSnapshot().actionsById[actionId];
+    assert.match(skipped.lastError,/未随正文发送/);
+    assert.equal(skipped.allowedChannel,'main-chat');
+    assert.equal(skipped.attemptIds.length,Number(staged));
+  }
+  assert.ok((await h.bridge().retryAction(actionId,{channel:'main-chat'})).ok);
+  assert.match(await h.inject(),/char::甲/);
+  h.receive(envelope());
+  await flush();
+  assert.equal(h.score(),74);
+  assert.deepEqual(h.pending(),[]);
+  assert.equal(h.calls.length,0);
+});
 
 for (const missing of ['omitted','late','bare','prior']) {
   test('W03 单人随正文保留已核验目标 · '+missing,async t=>{
@@ -197,6 +255,352 @@ test('W03 即时保存失败不重复发模型，不假报成功',async t=>{
 
 const all={在场:{甲:{},乙:{},丙:{}}};
 const allReports={...report(),...report('乙',64),...report('丙',55)};
+for (const gender of ['女修','女子','女性（人族）','female']) {
+  test('W03 明确性别的道侣能点名并写回 · '+gender,async t=>{
+    const h=fixture(t,{edit:s=>{s.道侣.甲.性别=gender;}});
+    await h.click('queue-single');
+    const prompt=JSON.parse(await h.inject()).map(m=>m.content).join('\n');
+    assert.ok(prompt.includes('"reports":{"char::甲"'));
+    assert.ok(!prompt.includes('女修名或user::女修主角名'));
+    h.receive(envelope());
+    await flush();
+    assert.equal(h.score(),74);
+    assert.equal(h.binding().stat.道侣.甲.性别,gender);
+  });
+}
+
+test('W03 道侣人族血脉描述不视为灵宠，明确灵宠、未知与混写仍拒绝',async t=>{
+  const h=fixture(t,{initial:all,edit:s=>{
+    s.道侣.甲.种族='人族（神兽血脉）';
+    s.道侣.乙={性别:'女',种族:'人族（神兽血脉）',是灵宠:true};
+    s.道侣.丁={性别:'未知',外观:'女修'};
+    s.道侣.戊={性别:'女（男）'};
+    s.道侣.己={性别:'女',种族:'神兽'};
+    s.道侣.庚={性别:'女',种族:'灵宠'};
+    s.玉简={丁:{性别:'女'}};
+    s.绝色榜={丁:{排名:1}};
+  }});
+  assert.deepEqual(eligibleTargets(h.binding().stat).map(x=>x.name).sort(),['丙','甲']);
+  await h.click('queue-single');
+  assert.match(await h.inject(),/char::甲/);
+  h.receive(envelope());
+  await flush();
+  assert.equal(h.score(),74);
+});
+
+test('W03 已有未回复的用户留言时，未发送的点名仍能手动重试',async t=>{
+  const h=fixture(t);
+  h.ctx.chat.push({is_user:true,mes:'未回复的上一条'});
+  await h.click('queue-single');
+  const action=h.pending()[0];
+  assert.ok(action);
+  h.a.setExtraAnalysisLock(true);
+  await h.inject();
+  h.a.setExtraAnalysisLock(false);
+  h.receive(null);
+  await flush();
+  assert.equal(h.pending()[0]?.status,'retryable');
+  assert.equal(h.score(),26);
+  assert.ok((await h.bridge().retryAction(action.actionId,{channel:'main-chat'})).ok);
+  assert.equal(h.pending()[0].awaitingMainSend,true);
+  assert.match(await h.inject(),/char::甲/);
+  assert.equal(h.pending()[0].awaitingMainSend,undefined);
+  h.receive(envelope());
+  await flush();
+  assert.equal(h.score(),74);
+});
+
+for (const source of ['user','assistant','extra']) {
+  test('W03 浏览乙时按明确剧情仅补查甲 · '+source,async t=>{
+    const h=fixture(t,{initial:all,extra:source==='extra'});
+    if(source==='assistant') {
+      await h.inject();
+      h.a.setHostStreaming(false);
+      h.ctx.chat.push({...h.floor(null),mes:'甲已完成双修。'+tag(all)});
+      for(const event of ['message-received','character-rendered','mvu-ended']) {
+        h.a.ingestLatestL2WidgetSidecars(null,{source:event});
+      }
+    }
+    h.binding().selectTarget('乙');
+    if(source==='extra') {
+      h.ctx.chat.push({...h.floor(null),mes:'甲已完成双修。'+tag(all)});
+      const pending=h.a.runExtraSidecarAnalysis({force:false});
+      await flush();
+      assert.equal(h.calls.length,1);
+      assert.match(JSON.stringify(h.calls[0].args),/char::甲/);
+      h.calls[0].resolve(tag(envelope(allReports)));
+      assert.ok((await pending).ok);
+    }else{
+      const prompt=await h.inject(source==='assistant'?'继续':'与甲双修。');
+      assert.match(prompt,/char::甲/);
+      assert.doesNotMatch(prompt,/char::乙|char::丙/);
+      h.receive(envelope(allReports));
+    }
+    await flush();
+    assert.equal(h.score(),74);
+    assert.deepEqual(h.read().reports['char::乙'],inactive['char::乙']);
+    assert.deepEqual(h.pending(),[]);
+  });
+}
+
+test('W03 上一楼流式正文省略名单，渲染后仍可按最后有效名单补查', async t=>{
+  const h=fixture(t,{initial:all});
+  await h.inject();
+  h.ctx.chat.push({...h.floor(null),mes:'甲已完成双修。'});
+  h.a.ingestLatestL2WidgetSidecars(null,{source:'message-received'});
+  h.a.setHostStreaming(false);
+  h.a.ingestLatestL2WidgetSidecars(null,{source:'character-rendered'});
+  h.binding().selectTarget('乙');
+  const prompt=await h.inject('继续');
+  assert.match(prompt,/char::甲/);
+  assert.doesNotMatch(prompt,/char::乙|char::丙/);
+  h.receive(envelope());
+  await flush();
+  assert.equal(h.score(),74);
+  assert.deepEqual(h.pending(),[]);
+});
+
+test('W03 同名聊天的另一个宿主收到消息不得让本宿主点名变成漏报', async t=>{
+  const h=fixture(t);
+  await h.click('queue-single');
+  assert.match(await h.inject(),/char::甲/);
+  const other={...h.ctx,chatMetadata:{},extensionSettings:{},chat:[h.floor(scene),h.floor(scene),
+    {is_user:true,mes:'继续'},h.floor(scene)]};
+  const win={SillyTavern:{getContext:()=>other},Mvu:{getMvuData:s=>other.chat[s.message_id]?.variables?.[0]}};
+  const adapter=createStHostAdapter({win,lazyManifestOverride:[]});
+  t.after(()=>adapter.destroy());
+  adapter.ingestLatestL2WidgetSidecars(null,{source:'message-received'});
+  assert.equal(h.pending()[0]?.status,'sending');
+  h.receive(envelope());
+  await flush();
+  assert.equal(h.score(),74);
+  assert.deepEqual(h.pending(),[]);
+});
+
+test('W03 已安排但尚未发送的重试不能被缺少报告的回调消耗', async t=>{
+  const h=fixture(t);
+  await h.click('queue-single');
+  await h.inject();
+  h.receive(scene);
+  const actionId=h.pending()[0].actionId;
+  assert.ok((await h.bridge().retryAction(actionId,{channel:'main-chat'})).ok);
+  h.a.ingestLatestL2WidgetSidecars(null,{source:'extra-api-reply',messageId:h.ctx.chat.length});
+  assert.equal(h.pending()[0]?.awaitingMainSend,true);
+  assert.match(await h.inject(),/char::甲/);
+  h.receive(envelope());
+  await flush();
+  assert.equal(h.score(),74);
+  assert.deepEqual(h.pending(),[]);
+});
+
+function initialMvuSeed() {
+  return {
+    is_user:true, mes:'继续', swipe_id:0, variables_initialized:true,
+    variables:[{initialized_lorebooks:{'《道渊》v5.7.1':true},schema:{},delta_data:{},stat_data:{
+      世界:{当前时间:'未知',当前地点:'未知'},
+      主角:{姓名:'未知',性别:'未知',境界:'凡人（DC:0）',生命:100,修为:0,灵根:'未知',气运:{}},
+      道侣:{},人物:{},灵宠:{},
+    }}],
+  };
+}
+
+for (const initialized of [true, [true], [false,true]]) {
+  test('W03 用户楼只有 MVU 原卡空白初值时，保留上一有效人物和待办 · '+JSON.stringify(initialized),async t=>{
+    const h=fixture(t);
+    await h.click('queue-single');
+    const msg=initialMvuSeed();
+    msg.variables_initialized=initialized;
+    if(initialized.length===2){msg.swipe_id=1;msg.variables.unshift({});}
+    const before=structuredClone(msg);
+    h.ctx.chat.push(msg);
+    h.a.setHostStreaming(true);
+    assert.equal(h.snap().statData.主角.姓名,'云');
+    const event={chat:[{role:'user',content:'继续'}]};
+    await h.a.injectMainChatPromptsOnReady(event,false);
+    assert.match(JSON.stringify(event.chat),/char::甲/);
+    assert.deepEqual(msg,before);
+    h.a.setHostStreaming(false);
+    h.ctx.chat.push({mes:tag(envelope()),swipe_id:0});
+    h.a.ingestLatestL2WidgetSidecars(null,{source:'message-received'});
+    await flush();
+    assert.equal(h.score(),74);
+    assert.deepEqual(h.pending(),[]);
+    assert.deepEqual(msg,before);
+  });
+}
+
+for (const kind of ['real-user','assistant','changed','new-chat','delta','uninitialized','inactive-swipe','other-card','reset','changed-fortune','new-person']) {
+  test('W03 不从旧楼接管真实清空或新开局 · '+kind,async t=>{
+    const h=fixture(t);
+    await h.click('queue-single');
+    const msg=initialMvuSeed();
+    if(kind==='real-user')Object.assign(msg.variables[0].stat_data.主角,{姓名:'云',性别:'男'});
+    if(kind==='assistant')msg.is_user=false;
+    if(kind==='changed')msg.variables[0].stat_data.世界.当前地点='另一座城';
+    if(kind==='new-chat'){h.ctx.chatId='B';h.ctx.chat=[];h.ctx.chatMetadata={};}
+    if(kind==='delta')msg.variables[0].delta_data.人物={};
+    if(kind==='uninitialized')msg.variables_initialized=false;
+    if(kind==='inactive-swipe')msg.variables_initialized=[false,true];
+    if(kind==='other-card')msg.variables[0].initialized_lorebooks={'另一本书':true};
+    if(kind==='reset')msg.variables[0].stat_data.主角.生命=0;
+    if(kind==='changed-fortune')msg.variables[0].stat_data.主角.气运.新气运={};
+    if(kind==='new-person')msg.variables[0].stat_data.人物.丁={性别:'女'};
+    h.ctx.chat.push(msg);
+    assert.ok(!h.snap().statData.道侣?.甲);
+    assert.doesNotMatch(await h.inject(),/char::甲/);
+  });
+}
+
+test('W03 显示沿用上一有效楼层时，原卡写操作不得回写旧楼层', async t=>{
+  const h=fixture(t);
+  const user=initialMvuSeed();
+  h.ctx.chat.push(user, {...structuredClone(user), is_user:false, mes:'本轮正文'});
+  const before=structuredClone(h.ctx.chat.map(m=>m.variables));
+  assert.equal(h.snap().statFloorId,1);
+  const result=await h.a.mutateStatDataSafeViaMvu(()=>assert.fail('不能对旧档执行写操作'));
+  assert.equal(result.blocked,true);
+  assert.match(result.reason,/初始/);
+  assert.deepEqual(h.ctx.chat.map(m=>m.variables),before);
+});
+
+for (const kind of ['inherited','real-reset','changed','other-swipe','has-delta','other-source']) {
+  test('W03 仅忽略紧跟用户楼原样继承的 MVU 空白初值 · '+kind,async t=>{
+    const h=fixture(t);
+    await h.click('queue-single');
+    const user=initialMvuSeed();
+    user.variables_initialized=[true];
+    h.ctx.chat.push(user);
+    h.a.setHostStreaming(true);
+    const e={chat:[{role:'user',content:'继续'}]};
+    await h.a.injectMainChatPromptsOnReady(e,false);
+    assert.match(JSON.stringify(e.chat),/char::甲/);
+    const reply={...structuredClone(user),is_user:false,mes:'正文'+tag(envelope())};
+    if(kind==='real-reset')reply.mes+='<UpdateVariable><JSONPatch>[{"op":"remove","path":"/道侣/甲"}]</JSONPatch></UpdateVariable>';
+    if(kind==='changed')reply.variables[0].stat_data.主角.神识=73;
+    if(kind==='other-swipe'){reply.swipe_id=1;reply.variables_initialized=[true,true];reply.variables.unshift({});}
+    if(kind==='has-delta')reply.variables[0].delta_data.道侣={};
+    if(kind==='other-source')user.variables[0].initialized_lorebooks={'另一本书':true};
+    h.ctx.chat.push(reply);
+    const original=structuredClone(h.ctx.chat.map(m=>m.variables));
+    h.a.setHostStreaming(false);
+    h.a.ingestLatestL2WidgetSidecars(null,{source:'message-received'});
+    await flush();
+    assert.equal(h.snap().floorId,3);
+    if(kind==='inherited') {
+      assert.equal(h.snap().statFloorId,1);
+      assert.equal(h.score(),74);
+      assert.deepEqual(h.pending(),[]);
+    }else{
+      assert.equal(h.snap().statFloorId,3);
+      assert.ok(!h.snap().statData.道侣?.甲);
+      assert.equal(h.score(),26);
+    }
+    assert.deepEqual(h.ctx.chat.map(m=>m.variables),original);
+  });
+}
+
+test('W03 流式占位消息不算漏报，接受该楼最终报告', async t=>{
+  const h=fixture(t);
+  await h.click('queue-single');
+  await h.inject();
+  const reply={mes:'...',swipe_id:0,swipes:['...']};
+  h.ctx.chat.push(reply);
+  h.a.ingestLatestL2WidgetSidecars(null,{source:'message-received'});
+  assert.equal(h.pending()[0]?.status,'sending');
+  reply.mes='正文'+tag(envelope());
+  reply.swipes=[reply.mes];
+  h.a.setHostStreaming(false);
+  h.a.ingestLatestL2WidgetSidecars(null,{source:'message-received'});
+  await flush();
+  assert.equal(h.score(),74);
+  assert.deepEqual(h.pending(),[]);
+});
+
+test('W03 仅追加完整 MVU 变量块不使上一楼真实剧情失效', async t=>{
+  const h=fixture(t);
+  await h.inject();
+  h.a.setHostStreaming(false);
+  const reply={...h.floor(null),mes:'甲已完成双修。'+tag(scene)};
+  h.ctx.chat.push(reply);
+  h.a.ingestLatestL2WidgetSidecars(null,{source:'message-received'});
+  reply.mes+='\n\n<UpdateVariable><JSONPatch>[]</JSONPatch></UpdateVariable>';
+  h.a.ingestLatestL2WidgetSidecars(null,{source:'mvu-ended'});
+  assert.match(await h.inject('继续'),/char::甲/);
+  h.receive(envelope());
+  await flush();
+  assert.equal(h.score(),74);
+});
+
+test('W03 切换到额外 API 补旧楼时不带走明确安排的正文点名', async t=>{
+  const h=fixture(t,{prior:scene,initial:null});
+  await h.click('queue-single');
+  const mod=h.a.setOutputMode('extra-api',{draftExtraApi:{provider:'st-native',stNativeConfirmed:true},
+    confirmStNative:true,silent:true});
+  assert.ok(mod.triggeredAnalysis);
+  await flush();
+  assert.equal(h.calls.length,1);
+  h.calls[0].resolve(tag({...scene,...envelope()}));
+  await flush();
+  assert.equal(h.a.getExtraApiStatus().running,false);
+  assert.doesNotMatch(JSON.stringify(h.calls[0].args),/char::甲/);
+  assert.equal(h.score(),26);
+  assert.equal(h.pending()[0]?.status,'queued');
+  await h.a.setOutputMode('main-chat',{silent:true});
+  assert.match(await h.inject(),/char::甲/);
+  h.receive(envelope());
+  await flush();
+  assert.equal(h.score(),74);
+});
+
+test('W03 固定角色编号、分支、姓名与明确性别不变时允许等价写法',async t=>{
+  const h=fixture(t,{edit:stat=>{stat.道侣.甲.id='stable-A';}});
+  await h.click('queue-single');
+  await h.inject();
+  const msg=h.floor(envelope());
+  msg.variables[0].stat_data.道侣.甲.性别='女修';
+  h.ctx.chat.push(msg);
+  h.a.setHostStreaming(false);
+  h.a.ingestLatestL2WidgetSidecars(null,{source:'message-received'});
+  await flush();
+  assert.equal(h.score(),74);
+  assert.equal(h.bridge().getWidgetState().reports['char::甲']?.sensitivityScore,74);
+  assert.deepEqual(h.pending(),[]);
+});
+
+for (const kind of ['replaced','edited','after-patch','away-back','lost-restored','revoke','swipe']) {
+  test('W03 作废的上一楼剧情不能重新取得补查资格 · '+kind, async t=>{
+    const h=fixture(t,{initial:all});
+    await h.inject();
+    h.a.setHostStreaming(false);
+    const last={...h.floor(null),mes:'甲已完成双修。'+tag(all)};
+    h.ctx.chat.push(last);
+    h.a.ingestLatestL2WidgetSidecars(null,{source:'message-received'});
+    const st=last.variables[0].stat_data;
+    if(kind==='replaced')st.道侣.甲.id='另一个人';
+    if(kind==='edited')last.mes+='修改';
+    if(kind==='after-patch')last.mes+='<UpdateVariable>1</UpdateVariable>修改<UpdateVariable>2</UpdateVariable>';
+    if(kind==='away-back'){
+      st.道侣.甲.在场=false;
+      h.snap();
+      delete st.道侣.甲.在场;
+    }
+    if(kind==='lost-restored'){
+      const q=st.主角.气运;
+      st.主角.气运={};
+      h.snap();
+      st.主角.气运=q;
+    }
+    if(kind==='swipe')last.swipe_id=1;
+    if(kind==='revoke'){
+      h.binding().apply(null);
+      h.binding().apply({permission:true,targets:eligibleTargets(st).map(x=>x.ref)});
+    }
+    h.a.ingestLatestL2WidgetSidecars(null,{source:'mvu-ended'});
+    assert.doesNotMatch(await h.inject(),/daoqu-yudie/);
+    assert.equal(h.score(),26);
+  });
+}
+
 test('W03 全员按权限与在场过滤，不接受伪造目标或泄露其他档案',async t=>{
   const h=fixture(t,{initial:all,allow:['甲','丙']});
   const roster=h.b.getScanTargets();

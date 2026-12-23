@@ -22,7 +22,7 @@ import {
   resolveUserSystemSpec,
 } from '../modules/fortuneUiRegistry.js';
 import { cacheableSidecar, readFortuneView } from '../modules/fortuneView.js';
-import { confirmMainChatActions, listL2Widgets, resolveSupersededFortuneSets, subscribeActionLedger } from '../modules/l2WidgetRegistry.js';
+import { confirmMainChatActions, listL2Widgets, resolveSupersededFortuneSets, subscribeActionLedger, withoutDaoquScan } from '../modules/l2WidgetRegistry.js';
 import { legacyFortuneName } from '../modules/canonicalFortuneCatalog.js';
 import {
   getCombatRuleSpec,
@@ -3243,6 +3243,10 @@ export function injectTransientMainChatPrompts(evData, entries, opts = {}) {
   if (!evData || !Array.isArray(evData.chat) || !Array.isArray(entries)) return 0;
   const isDaoyuan = Boolean(opts?.isDaoyuanActive ?? opts?.activeOnDaoyuan);
   if (!isDaoyuan || opts?.isExtraAnalysis || opts?.enabled === false) return 0;
+  // ST and TauriTavern also fire PROMPT_READY to count tokens. Show the
+  // preview, but do not claim actions, bind a reply floor or advance S2.
+  const preview = evData.dryRun === true || evData.isPreview === true;
+  if (evData.omitDaoqu === true) entries = withoutDaoquScan(entries);
 
   // Remove any previously injected transient entries from this extension to keep idempotency
   for (let i = evData.chat.length - 1; i >= 0; i -= 1) {
@@ -3314,7 +3318,7 @@ export function injectTransientMainChatPrompts(evData, entries, opts = {}) {
       injectedCount += 1;
     }
 
-    if (injectedCount) {
+    if (injectedCount && !preview) {
       const pendingDeferral = pendingS2DeferralByEntries.get(entries);
       if (pendingDeferral) {
         pendingS2DeferralByEntries.delete(entries);
@@ -3328,7 +3332,7 @@ export function injectTransientMainChatPrompts(evData, entries, opts = {}) {
     return injectedCount;
   };
 
-  const confirmRes = confirmMainChatActions(entries);
+  const confirmRes = preview ? null : confirmMainChatActions(entries);
   if (confirmRes && typeof confirmRes.then === 'function') {
     return confirmRes.then(finalizeInjection);
   }

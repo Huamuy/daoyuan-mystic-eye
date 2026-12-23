@@ -579,6 +579,25 @@ export function failAttempt(state, requestId, { reason = 'request-failed', abort
   };
 }
 
+// An assistant turn arrived without this action ever entering its prompt.
+// Do not fabricate a network attempt for a queued action. A retry staged
+// for the next send already has an attempt, which must be retired first.
+export function markMainChatSkipped(state, actionId, reason) {
+  const action = state.actionsById[actionId];
+  if (!action || action.allowedChannel !== 'main-chat' || action.externalWriteRisk) return state;
+  if (action.status === ACTION_STATUSES.QUEUED && !action.hasExternalAttempt) {
+    return withActionUpdated(state, action, {
+      status: ACTION_STATUSES.RETRYABLE, lastError: reason,
+    }).state;
+  }
+  const attempt = state.attemptsById[action.activeRequestId];
+  if (action.status === ACTION_STATUSES.SENDING && attempt?.channel === 'main-chat' &&
+      attempt.status === 'sending' && attempt.injected === false && attempt.actionIds.length === 1) {
+    return failAttempt(state, attempt.requestId, { reason }).state;
+  }
+  return state;
+}
+
 export function retryLedgerAction(state, params = {}) {
   const cleanId = cleanStr(params.actionId);
   const action = state?.actionsById?.[cleanId];

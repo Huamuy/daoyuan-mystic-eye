@@ -1234,7 +1234,7 @@ function composeShadowCss(palette, isLatestFloor) {
   .nyp-ins-tag { border-color: rgba(90,210,186,0.24); }
   .nyp-ins-tag:hover { border-color: rgba(90,210,186,0.58); }
   .nyp-tag-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
-  .nyp-tag-k, .nyp-ins-k { font-family: "Noto Serif SC", serif; font-size: 13px; font-weight: 700; color: #EEF2EC; line-height: 1.3; min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nyp-tag-k, .nyp-ins-k { font-family: "Noto Serif SC", serif; font-size: 13px; font-weight: 700; color: #EEF2EC; line-height: 1.3; min-width: 0; flex: 1; white-space: normal; overflow-wrap: anywhere; }
   .nyp-ins-k { color: #E2C285; }
   .nyp-card-lower { display: flex; align-items: center; gap: 9px; min-width: 0; max-width: 100%; }
   .nyp-card-lower-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
@@ -1244,7 +1244,7 @@ function composeShadowCss(palette, isLatestFloor) {
   .nyp-dc-ring-pct { font-size: 12px; font-weight: 700; }
   .nyp-dc-ring-sub { font-size: 11.5px; color: #9EB5B0; transform: scale(0.92); transform-origin: center; }
   .nyp-metric-pills { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
-  .nyp-mpill { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .nyp-mpill { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.35; white-space: normal; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
   .nyp-mpill.is-violet { background: rgba(178,157,242,0.16); border: 1px solid rgba(178,157,242,0.42); color: #B29DF2; }
   .nyp-mpill.is-gold { background: rgba(226,194,133,0.16); border: 1px solid rgba(226,194,133,0.42); color: #E2C285; }
   .nyp-mpill.is-jade { background: rgba(90,210,186,0.15); border: 1px solid rgba(90,210,186,0.42); color: #5AD2BA; }

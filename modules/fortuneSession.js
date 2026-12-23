@@ -5,17 +5,28 @@
  */
 import { safeVal } from '../core/vwd.js';
 import { readHeldFortunes } from './fortuneRoutes.js';
+import { isSpiritPetTarget } from './fortuneUiRegistry.js';
 
 const snapshots = new WeakMap();
 const rosterKeys = ['人物', '道侣', '灵宠'];
 const value = field => String(safeVal(field) ?? '').trim();
-const keyOf = (branch, name, record) =>
-  JSON.stringify([branch, name, value(record?.id || record?.编号), value(record?.性别)]);
+const explicitGender = raw => raw.replace(/\s*[（(](?:人族|人类|修士)[）)]$/, '');
+function keyOf(branch, name, record) {
+  const id = value(record?.id || record?.编号);
+  const raw = value(record?.性别);
+  // Only the newly supported spellings are mapped to pre-existing keys.
+  // Without a stable ID, keep the strict original identity and ownership.
+  const gender = id && branch !== '主角'
+    ? explicitGender(raw).replace(/^([男女])(?:修士?|子)$/, '$1') : raw;
+  return JSON.stringify([branch, name, id, gender]);
+}
 
 export function genderOf(record) {
-  const raw = value(record?.性别);
-  if (/^(?:女|女性|坤泽?|雌性?|female)$/i.test(raw)) return 'female';
-  if (/^(?:男|男性|乾元?|雄性?|male)$/i.test(raw)) return 'male';
+  // Only the explicit field is evidence. A name, relationship or appearance
+  // cannot fill in missing information or resolve contradictory descriptions.
+  const raw = explicitGender(value(record?.性别));
+  if (/^(?:女(?:性|修士?|子)?|坤泽?|雌性?|female)$/i.test(raw)) return 'female';
+  if (/^(?:男(?:性|修士?|子)?|乾元?|雄性?|male)$/i.test(raw)) return 'male';
   return '';
 }
 
@@ -32,8 +43,9 @@ export function resolveTarget(stat, rawName) {
   }
   if (matches.length !== 1) return null;
   const { branch, record } = matches[0];
-  const isPet = branch === '灵宠' || safeVal(record.是灵宠) === true
-    || /灵宠|灵兽|妖兽|异兽|神兽|凶兽|仙禽|灵禽|兽族|妖宠/.test(value(record.种族));
+  const isPet = isSpiritPetTarget({
+    isSpiritPet: branch === '灵宠', isDaolv: branch === '道侣', targetRawObj: record,
+  });
   return { name, branch, record, isPet, gender: genderOf(record), ref: keyOf(branch, name, record) };
 }
 
@@ -190,6 +202,7 @@ export function createFortuneSession(onInvalidate = () => {}) {
       scanNames = nextScan;
     }
     onInvalidate(sessionId, {
+      chatId,
       activeFloor: String(meta.floor ?? ''),
       present: (name, group) => meta.awaitingScene || inScene(stat, meta, name, group),
     });

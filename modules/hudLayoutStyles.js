@@ -98,6 +98,15 @@ export const HUD_LAYOUT_CSS = `
   .nyp-wrap.is-mobile-mode .nyp-rail-card-foot { padding-inline: 1px; }
   .nyp-wrap.is-mobile-mode .nyp-rail-card-foot .nyp-rail-name { max-width: 100%; }
   .nyp-wrap.is-mobile-mode .nyp-user-l1-summary { container: nyp-summary / inline-size; }
+  /* Keep the tap-to-return strip opaque while the left drawer is open. */
+  .nyp-wrap.is-mobile-mode .nyp-stage.has-left-open .nyp-drawer-backdrop {
+    background-color: var(--nyp-bg2, #081412);
+  }
+  .nyp-wrap.is-mobile-mode .nyp-user-sum-metrics .nyp-metric-item:nth-child(3),
+  .nyp-wrap.is-desktop-mode .nyp-user-sum-metrics .nyp-metric-item:nth-child(3) {
+    white-space: normal; word-break: keep-all; overflow-wrap: anywhere;
+  }
+  .nyp-wrap.is-desktop-mode .nyp-user-l1-summary .nyp-user-sum-lower { column-gap: 9px; }
   @container nyp-summary (max-width: 145px) {
     .nyp-wrap.is-mobile-mode .nyp-user-sum-metrics .nyp-metric-item::before { display: none; }
     .nyp-wrap.is-mobile-mode .nyp-user-sum-metrics { grid-template-columns: minmax(0, .88fr) minmax(0, 1.12fr); }
@@ -320,6 +329,13 @@ export const HUD_LAYOUT_CSS = `
   .nyp-user-l2-qiyun-wrap .nyp-qy-filter-bar:has(.nyp-l2-combat) {
     flex-wrap: wrap; gap: 6px; overflow: visible;
   }
+  .nyp-wrap.is-mobile-mode .nyp-qy-filter-bar {
+    flex-wrap: wrap; flex-shrink: 0; gap: 5px; overflow: visible;
+  }
+  .nyp-wrap.is-mobile-mode .nyp-qy-filter-bar :is(.nyp-qy-filter-group, .nyp-qy-filter-right) {
+    flex-wrap: wrap; flex-shrink: 1; min-width: 0; max-width: 100%;
+  }
+  .nyp-wrap.is-mobile-mode .nyp-qy-filter-right { margin-inline-start: auto; }
   .nyp-l2-kind, .nyp-l2-duel {
     font: 500 12px/1.45 "Noto Serif SC",serif;
     flex: none; color: var(--nyp-jade); white-space: nowrap;

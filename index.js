@@ -15,6 +15,8 @@ import { normalizeExtraApiConfig } from './core/extraApiEngine.js';
 import { isLazyWidgetLoaded } from './core/l2WidgetLazyLoader.js';
 import { activateNativeTakeoverAndSweepLegacy } from './core/legacyMigration.js';
 import { createPluginApiBridge } from './core/pluginApiBridge.js';
+import { prepareDaoquDelta } from './core/promptManager.js';
+import { isEmptyAssistantReply } from './modules/daoquScan.js';
 import {
   isDaoyuanCardActive,
   isExtraModelAnalysisCall,
@@ -28,7 +30,7 @@ import {
 import { createDaoyuanExtensionHud } from './modules/hudRenderer.js';
 import { createHudHost, isGeometryPatch } from './core/hudHost.js';
 import { warmSidecars } from './core/sidecarWarmup.js';
-import { clearWidgetPendingBuffer, subscribeL2Widgets } from './modules/l2WidgetRegistry.js';
+import { clearWidgetPendingBuffer, hasUnsentMainScan, interruptMainScan, subscribeL2Widgets } from './modules/l2WidgetRegistry.js';
 
 let activeBootCleanup = null;
 
@@ -416,6 +418,7 @@ export async function bootDaoyuanMysticEyeExtension() {
   }, 80);
 
   const maybeTriggerAutoExtraAnalysis = debounce(() => {
+    if (isEmptyAssistantReply(adapter.getStContext()?.chat?.at(-1))) return;
     const snap = adapter.getSnapshot();
     const extraCfg = normalizeExtraApiConfig(snap.settings?.extraApi);
     if (!snap.activeOnDaoyuan || !extraCfg.enabled || !extraCfg.autoParseOnMissing) return;
@@ -484,7 +487,7 @@ export async function bootDaoyuanMysticEyeExtension() {
   );
 
   const evSource = stContext.eventSource;
-  const evTypes = stContext.event_types || {};
+  const evTypes = { ...stContext.event_types, ...stContext.eventTypes };
   const boundStEventPairs = new Set();
 
   const onStEvent = (evName, handler) => {
@@ -637,6 +640,37 @@ export async function bootDaoyuanMysticEyeExtension() {
     void adapter.triggerPortraitRescan?.(allowRemote);
   }, 320);
 
+  // PROMPT_READY is also emitted by raw requests and token counters. Only
+  // the next normal user turn can claim a scan at GENERATE_AFTER_DATA.
+  let mainTurn = null;
+  onStEvent(evTypes.GENERATION_STARTED || 'generation_started', (type, options, dryRun) => {
+    if (dryRun === true || options?.dryRun === true) return;
+    const ctx = adapter.getStContext();
+    const kind = type || 'normal';
+    mainTurn = ['normal','continue','regenerate','swipe','impersonate'].includes(kind) && !options?.quiet_prompt
+      ? { chatId:ctx?.chatId, chat:ctx?.chat, start:ctx?.chat?.length, kind,
+          acceptsScan:kind === 'normal' && !options?.automatic_trigger, handled:false } : null;
+  });
+  onStEvent(evTypes.MESSAGE_SENT || 'message_sent', id => {
+    const ctx = adapter.getStContext();
+    const msg = ctx?.chat?.[id];
+    if (mainTurn?.acceptsScan && mainTurn.chatId === ctx?.chatId && Number(id) === mainTurn.start &&
+        msg?.is_user && !msg.is_system && msg === ctx.chat.at(-1) && !mainTurn.message) {
+      // Before MESSAGE_SENT, a helper's raw prompt can already have fired.
+      mainTurn.message = msg;
+      mainTurn.handled = false;
+      mainTurn.deferred = false;
+    }
+  });
+  const isCurrentTurn = (turn, allowEmptyReply = false) => {
+    const ctx = adapter.getStContext();
+    if (!turn || turn !== mainTurn || ctx?.chatId !== turn.chatId || ctx?.chat !== turn.chat) return false;
+    if (!turn.message) return true;
+    if (ctx.chat[turn.start] !== turn.message) return false;
+    return ctx.chat.length === turn.start + 1 ||
+      (allowEmptyReply && ctx.chat.length === turn.start + 2 && isEmptyAssistantReply(ctx.chat.at(-1)));
+  };
+
   // Streaming gate: zero JS DOM purification while tokens are streaming (pure CSS hides custom sidecar tags at 0ms)
   const onHostStreamingStart = (_type, options, dryRun) => {
     // Prompt previews have no matching GENERATION_ENDED event.
@@ -644,7 +678,13 @@ export async function bootDaoyuanMysticEyeExtension() {
     setStreamingState(true);
   };
   const onHostStreamingEnd = () => {
+    const interrupted = mainTurn?.message && isCurrentTurn(mainTurn, true) ? mainTurn.message : null;
+    mainTurn = null;
     setStreamingState(false);
+    if (interrupted) {
+      interruptMainScan(adapter.getSnapshot().statData, interrupted);
+      refreshAll();
+    }
     adapter.runDomPurifierIfEnabled();
   };
   onStEventUnique([evTypes.GENERATION_STARTED, 'generation_started'], onHostStreamingStart);
@@ -654,6 +694,7 @@ export async function bootDaoyuanMysticEyeExtension() {
 
   let lastActiveChatId = String(adapter.getStContext?.()?.chatId || '');
   onStEvent(evTypes.CHAT_CHANGED || 'chatLoaded', () => {
+    mainTurn = null;
     setStreamingState(false);
     ensureMvuEventsBound();
     const nextChatId = String(adapter.getStContext?.()?.chatId || '');
@@ -726,26 +767,62 @@ export async function bootDaoyuanMysticEyeExtension() {
   // Guard secondary MVU extra-model calls & safely strip transient `<MysticEyeData>` from `evData.chat`
   const beforeGenEvent =
     evTypes.CHAT_COMPLETION_PROMPT_READY || 'chat_completion_prompt_ready';
-  onStEvent(beforeGenEvent, async (evData) => {
+  const scanPending = snap => snap.activeOnDaoyuan && snap.settings?.enabled !== false &&
+    snap.settings?.enableProtocolInjection !== false && !snap.settings?.extraApi?.enabled &&
+    (hasUnsentMainScan(snap.statData) || Boolean(prepareDaoquDelta(adapter.getPromptConfig(), snap.statData, {
+      getWidgetState: adapter.getL2WidgetState, getUiSettings: adapter.getL2WidgetUiSettings,
+    }, 'main-chat')));
+  const injectPrompt = async (evData, finalTurn = null) => {
     const primaryMvu = resolveCrossFrameMvuAndTavernHelper(win).primaryMvu || win.Mvu;
     const extraStatus = adapter.getExtraApiStatus?.();
     const isInternalExtra = Boolean(extraStatus && (extraStatus.running || extraStatus.state === 'running'));
-    const isExtra =
-      isExtraModelAnalysisCall(evData, primaryMvu, adapter.getExtraAnalysisLock()) || isInternalExtra;
+    // The fully assembled normal turn has unambiguous host provenance.
+    // Short normal chats may contain the same MVU keywords as background
+    // jobs. Keep the explicit extra-model and update locks in either case.
+    const isExtra = isInternalExtra || isExtraModelAnalysisCall(
+      finalTurn ? { type: 'normal' } : evData, primaryMvu, adapter.getExtraAnalysisLock()
+    );
     if (!isExtra && (adapter.getInFlightLazyWidgetIds?.().length || 0) > 0) {
       await adapter.waitForInFlightLazyWidgets?.(1800);
     }
     const snap = adapter.getSnapshot();
+    const preview = evData?.dryRun || evData?.isPreview;
+    if (finalTurn && (!isCurrentTurn(finalTurn) || (!finalTurn.deferred && !scanPending(snap)))) return;
+    // A raw request can arrive even *between* MESSAGE_SENT and the real
+    // prompt. Sanitize it, but leave the action untouched until final assembly.
+    const defer = !finalTurn && !preview && evTypes.GENERATE_AFTER_DATA && scanPending(snap);
     const activeDaoyuan = isDaoyuanCardActive(adapter.getStContext(), snap.statData);
     sanitizeTransientPromptChat(
       evData,
       activeDaoyuan,
-      isExtra,
+      isExtra || defer,
       snap.settings?.enabled !== false,
       { isInternalExtraRequest: isInternalExtra }
     );
+    if (defer) {
+      if (isCurrentTurn(mainTurn)) mainTurn.deferred = true;
+      return;
+    }
+    if (!preview && !isExtra && isCurrentTurn(mainTurn)) mainTurn.handled = true;
     adapter.syncPrompt(isExtra);
     await adapter.injectMainChatPromptsOnReady?.(evData, isExtra);
+  };
+  onStEvent(beforeGenEvent, evData => injectPrompt(evData));
+  onStEvent(evTypes.GENERATE_AFTER_DATA, async (data, dryRun) => {
+    const turn = mainTurn;
+    if (dryRun || data?.dryRun || data?.isPreview || turn?.handled || !isCurrentTurn(turn)) return;
+    if (data?.isQuiet || data?.quiet_prompt || (data?.type && data.type !== turn.kind)) return;
+    const omitDaoqu = !turn.message;
+    if (Array.isArray(data?.prompt) && data.prompt.length) {
+      await injectPrompt({ chat:data.prompt, omitDaoqu }, turn);
+    } else if (typeof data?.prompt === 'string' && data.prompt.trim()) {
+      // Text completions have a single prompt and no chat-ready event.
+      // Keep the original ending (including any assistant prefix) intact.
+      const chat = [{ role:'user', content:data.prompt }];
+      await injectPrompt({ chat, omitDaoqu }, turn);
+      const prefix = chat.filter(m => m.__dyqTransientInject).map(m => m.content).join('\n\n');
+      if (prefix) data.prompt = prefix + '\n\n' + data.prompt;
+    }
   });
 
   const onUnload = () => {

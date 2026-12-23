@@ -96,13 +96,16 @@ export function collectVisibleActionItems(statData, { side = 'user', targetCharN
         (lastAttemptId && ledger.attemptsById?.[lastAttemptId]?.channel) ||
         action.allowedChannel ||
         (action.record?.immediate ? 'immediate' : '');
+      const awaitingMainSend = qWid === 'daoqu-yudie' && action.status === ACTION_STATUSES.SENDING &&
+        lastChannel === 'main-chat' && ledger.attemptsById?.[lastAttemptId]?.injected === false;
       visible.push({
         kind: 'action',
         actionId: action.actionId,
         widgetId: qWid,
         widgetTitle: widget.title || qWid,
         status: action.status,
-        statusLabel: STATUS_LABELS[action.status] || action.status,
+        awaitingMainSend,
+        statusLabel: awaitingMainSend ? '待下轮发送' : STATUS_LABELS[action.status] || action.status,
         allowedChannel: action.allowedChannel || lastChannel || '',
         lastChannel,
         immediate: Boolean(action.record?.immediate),
@@ -208,7 +211,7 @@ export function renderL2ActionBar(doc, items = [], handlers = {}) {
       btnDiscard.dataset.op = 'discard-draft';
       btnDiscard.addEventListener('click', () => handlers.onDiscardDraft?.(item));
       ops.appendChild(btnDiscard);
-    } else if (item.status === ACTION_STATUSES.QUEUED) {
+    } else if (item.status === ACTION_STATUSES.QUEUED || item.awaitingMainSend) {
       const btnCancel = el(doc, 'button', 'nyp-l2-action-btn', '撤销');
       btnCancel.type = 'button';
       btnCancel.dataset.op = 'cancel';

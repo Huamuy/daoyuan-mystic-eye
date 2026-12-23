@@ -683,6 +683,16 @@ export function isGenderBenderFemaleTarget(charObj) {
   return /(?:女体化|性转女|化作.{0,6}女|雌堕|变为女子|女儿身)/.test(blob);
 }
 
+// A documented human bloodline is distinct from the creature itself. Never
+// use a relationship to override a pet flag, pet branch or an ambiguous race.
+export function isSpiritPetTarget(ctx = {}) {
+  if (ctx.isSpiritPet || /^(?:true|是|1)$/i.test(String(safeVal(ctx.targetRawObj?.是灵宠) ?? '').trim())) return true;
+  const race = String(safeVal(ctx.targetRace) || safeVal(ctx.targetRawObj?.种族) || '').trim();
+  const species = ctx.isDaolv && /^(?:人族|人类)/.test(race)
+    ? race.replace(/(?:神兽|妖兽|异兽)(?:血脉|血统)/g, '') : race;
+  return /灵宠|灵兽|妖兽|异兽|神兽|凶兽|仙禽|灵禽|兽族|妖宠/.test(species);
+}
+
 /**
  * Determines whether a Char vision fortune is compatible with the current target character.
  * Enforces:
@@ -693,9 +703,7 @@ export function isCharFortuneCompatibleWithTargetExt(fortuneName, fortuneDesc, c
   const name = String(fortuneName || '').trim();
   const desc = String(fortuneDesc || '').trim();
   const reg = lookupFortuneUiEntry(name);
-  const isPet =
-    Boolean(ctx.isSpiritPet) ||
-    /(?:灵宠|灵兽|妖兽|异兽|神兽|凶兽|仙禽|灵禽|兽族|妖宠)/.test(String(ctx.targetRace || ''));
+  const isPet = isSpiritPetTarget(ctx);
 
   const eroticKeywordRe =
     /(?:淫纹|精液|炉鼎|名器|媚骨|双修|采补|高潮|调教|贞洁|鉴女|肉体遥控|催眠|摄魂魔歌|欲望|排泄|失语|春药|寄生控制|灵魂寄生|强制配对|绝对服从)/;
@@ -873,12 +881,7 @@ export function resolveUserSystemSpec(fortuneName, fortuneDesc = '') {
  * Resolves 2x2 Yin-Yang + Spirit-Pet Neutral copy specification.
  */
 export function resolveQuadrantCopy(heroGenderRaw, targetGenderRaw, opts = {}) {
-  const raceStr = String(opts.targetRace || '').trim();
-  const isPet =
-    Boolean(opts.isSpiritPet) ||
-    /(?:灵宠|灵兽|妖兽|异兽|神兽|凶兽|仙禽|灵禽|兽族|妖宠)/.test(raceStr);
-
-  if (isPet) {
+  if (isSpiritPetTarget(opts)) {
     return {
       quadrant: 'pet_neutral',
       seethroughTitle: '灵犀心声·本源破绽',

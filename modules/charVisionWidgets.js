@@ -17,6 +17,7 @@ import {
   CHAR_VISION_DOMAIN_LABELS,
   CHAR_VISION_DOMAIN_ORDER,
   isCharFortuneCompatibleWithTargetExt,
+  isSpiritPetTarget,
   isGenderBenderFemaleTarget,
   isQiyunItemSuppressed,
   lookupFortuneUiEntry,
@@ -64,16 +65,22 @@ function highlightMetricsSafe(text, esc) {
   );
 }
 
+// Fallback sentences already provide their own brackets. Only flatten the
+// rank's trailing DC annotation, leaving names and other details intact.
+function inlineRealm(realm) {
+  return String(realm || '未知境界').trim()
+    .replace(/\s*[（(]\s*[·｜|]?\s*(DC\s*[:：]\s*(?:\d+|∞))\s*[·｜|]?\s*[）)]$/i, ' · $1');
+}
+
 /**
  * Checks whether erotic/taming/seal sub-slots are allowed on the current target.
  * Strictly returns `false` on ALL Spirit Pets and on Straight Male NPCs when hero is Male (`male_to_male`).
  */
 export function isEroticSubSlotAllowed(heroGender, charItem) {
-  const raceStr = String(charItem?.race || charItem?.rawObj?.种族 || '').trim();
-  const isPet =
-    Boolean(charItem?.isSpiritPet) ||
-    /(?:灵宠|灵兽|妖兽|异兽|神兽|凶兽|仙禽|灵禽|兽族|妖宠)/.test(raceStr);
-  if (isPet) return false;
+  if (isSpiritPetTarget({
+    isSpiritPet: charItem?.isSpiritPet, isDaolv: charItem?.isDaolv,
+    targetRace: charItem?.race, targetRawObj: charItem?.rawObj,
+  })) return false;
 
   const hg = String(heroGender || '').trim();
   const heroIsFemale = /女|坤|雌|female/i.test(hg) && !/男/.test(hg);
@@ -118,6 +125,7 @@ export function resolveTargetActiveCharFortunes(qiyunMap, heroGender, charItem, 
     targetGender: charItem?.gender || charItem?.rawObj?.性别 || '',
     targetRace: charItem?.race || charItem?.rawObj?.种族 || '',
     isSpiritPet: Boolean(charItem?.isSpiritPet),
+    isDaolv: Boolean(charItem?.isDaolv),
     targetRawObj: charItem?.rawObj || {},
   };
 
@@ -175,11 +183,7 @@ export function resolveTargetActiveCharFortunes(qiyunMap, heroGender, charItem, 
     }
   }
 
-  const quadCopy = resolveQuadrantCopy(heroGender, targetCtx.targetGender, {
-    targetRace: targetCtx.targetRace,
-    isSpiritPet: targetCtx.isSpiritPet,
-    targetRawObj: targetCtx.targetRawObj,
-  });
+  const quadCopy = resolveQuadrantCopy(heroGender, targetCtx.targetGender, targetCtx);
 
   const activeDomains = CHAR_VISION_DOMAIN_ORDER.filter(
     (dom) => Array.isArray(domainBuckets[dom]) && domainBuckets[dom].length > 0
@@ -225,11 +229,7 @@ function renderDriverLine(drivers, esc) {
   return `<div class="nyp-vision-driver">由${shown}${more}驱动</div>`;
 }
 
-function renderDcWinRateRing(effectiveDc, targetDc, modern = false) {
-  if (modern) {
-    const { delta, label } = compareDc571(effectiveDc, targetDc);
-    return `<div class="nyp-metric-pills"><span class="nyp-mpill is-gold">${delta === null ? label : `Δ${delta} · ${label}（同境或破壁）`}</span></div>`;
-  }
+function renderDcWinRateRing(effectiveDc, targetDc) {
   if (!Number.isFinite(targetDc) || targetDc <= 0 || !Number.isFinite(effectiveDc)) return '';
   const safePlayerDc = Math.max(0, effectiveDc);
   const ratio = Math.min(100, Math.max(0, Math.round((safePlayerDc / (safePlayerDc + targetDc)) * 100)));
@@ -248,11 +248,19 @@ function renderDcWinRateRing(effectiveDc, targetDc, modern = false) {
   </div>`;
 }
 
-function extractMetricPills(text, skipDcPill, esc) {
+// Only the fixed-size legacy ring belongs beside the text. The 5.7.1
+// verdict shares the wrapping row with the other metrics above the body.
+function renderCardMetrics(text, effectiveDc, fallbackRealmDc, modern, esc) {
   const raw = String(text || '');
   const pills = [];
   const dcMatch = raw.match(/DC\s*[:：]?\s*(\d+)/i);
-  if (dcMatch && !skipDcPill) {
+  const targetDc = dcMatch ? Number(dcMatch[1]) : fallbackRealmDc || 0;
+  const ringHtml = modern ? '' : renderDcWinRateRing(effectiveDc, targetDc);
+  if (modern && targetDc > 0 && Number.isFinite(effectiveDc)) {
+    const { delta, label } = compareDc571(effectiveDc, targetDc);
+    const verdict = delta === null ? label : `Δ${delta} · ${label}（同境或破壁）`;
+    pills.push(`<span class="nyp-mpill is-gold">${esc(verdict)}</span>`);
+  } else if (dcMatch && !ringHtml) {
     pills.push(`<span class="nyp-mpill is-gold">DC:${esc(dcMatch[1])}</span>`);
   }
   const multMatch = raw.match(/([×x]\d+(?:\.\d+)?)/i);
@@ -264,25 +272,21 @@ function extractMetricPills(text, skipDcPill, esc) {
     const tone = pm.startsWith('-') || pm.startsWith('−') ? 'is-coral' : 'is-violet';
     pills.push(`<span class="nyp-mpill ${tone}">${esc(pm)}</span>`);
   }
-  return pills.length > 0 ? `<div class="nyp-metric-pills">${pills.join('')}</div>` : '';
+  const pillsHtml = pills.length ? `<div class="nyp-metric-pills">${pills.join('')}</div>` : '';
+  return { ringHtml, pillsHtml };
 }
 
 /**
  * Formats a structured tag row (`部位｜描述（DC:xx）`) into verbatim v0.28 `.nyp-tag` / `.nyp-ins-tag`.
  */
 function renderNypStructuredTag(rawLine, cardCls, titleCls, effectiveDc, fallbackRealmDc, esc, modern = false) {
-  const line = String(rawLine || '').trim();
+  const line = String(rawLine || '').trim()
+    .replace(/([（(])\s*[·｜|]?\s*(DC\s*[:：]\s*(?:\d+|∞))\s*[·｜|]?\s*([）)])/gi, '$1$2$3');
   const segs = line.split(/[｜|]/).map((s) => s.trim()).filter(Boolean);
   const head = segs[0] || '天机节点';
   const restRaw = segs.slice(1).join(' · ') || '';
 
-  const dcMatch = line.match(/DC\s*[:：]?\s*(\d+)/i);
-  const parsedDc = dcMatch ? Number(dcMatch[1]) : fallbackRealmDc || 0;
-  const ringHtml =
-    parsedDc > 0 && Number.isFinite(effectiveDc)
-      ? renderDcWinRateRing(effectiveDc, parsedDc, modern)
-      : '';
-  const pillsHtml = extractMetricPills(line, Boolean(ringHtml), esc);
+  const { ringHtml, pillsHtml } = renderCardMetrics(line, effectiveDc, fallbackRealmDc, modern, esc);
 
   return `<div class="${cardCls}">
     <div class="nyp-tag-top">
@@ -382,8 +386,8 @@ function renderDomainAcupoint(drivers, charItem, sidecar, heroBonuses, allowErot
     });
 
   const defaultPoint = allowErotic
-    ? `护体气机罩门｜周身灵力流转节点（${charItem?.realm || '未知境界'}），近身试探或交锋时可寻隙破防`
-    : `周身经络罩门｜护体灵力运转枢纽（${charItem?.realm || '未知境界'}），正面交锋时可锁定招式破绽`;
+    ? `护体气机罩门｜周身灵力流转节点（${inlineRealm(charItem?.realm)}），近身试探或交锋时可寻隙破防`
+    : `周身经络罩门｜护体灵力运转枢纽（${inlineRealm(charItem?.realm)}），正面交锋时可锁定招式破绽`;
 
   const displayPoints = rawPoints.length > 0 ? rawPoints.slice(0, 4) : [defaultPoint];
 
@@ -427,15 +431,11 @@ function renderDomainSeethrough(drivers, charItem, sidecar, heroBonuses, quadCop
       : '';
 
   const seeFallback = `表象仪态之下，性情脉络呈「${naturePlain}」之象，言辞试探可进一步洞穿心防破绽。`;
-  const adviceFallback = `结合「${charItem?.name || '目标'}」当前境界（${charItem?.realm || '未知'}）与性情顺势切入，逐步瓦解心防定力。`;
+  const adviceFallback = `结合「${charItem?.name || '目标'}」当前境界（${inlineRealm(charItem?.realm)}）与性情顺势切入，逐步瓦解心防定力。`;
   const finalAdvice = safeAdvice || adviceFallback;
-  const adviceDcMatch = finalAdvice.match(/DC\s*[:：]?\s*(\d+)/i);
-  const adviceDc = adviceDcMatch ? Number(adviceDcMatch[1]) : parseRealDcNumber(charItem?.realm) || 0;
-  const ringHtml =
-    adviceDc > 0 && Number.isFinite(heroBonuses?.effectiveDc)
-      ? renderDcWinRateRing(heroBonuses.effectiveDc, adviceDc, heroBonuses.heavenlyDao?.isV571)
-      : '';
-  const pillsHtml = extractMetricPills(finalAdvice, Boolean(ringHtml), esc);
+  const { ringHtml, pillsHtml } = renderCardMetrics(
+    finalAdvice, heroBonuses?.effectiveDc, parseRealDcNumber(charItem?.realm), heroBonuses?.heavenlyDao?.isV571, esc
+  );
 
   return `<div class="nyp-mod-box nyp-mod-gold" data-template="c2_mind_canopy">
     <div class="nyp-mod-kicker"><span>◈ ${esc(quadCopy.seethroughTitle)}</span></div>
@@ -546,7 +546,7 @@ function renderDomainAppraisal(drivers, charItem, sidecar, heroBonuses, quadCopy
 
   const fallbackRoot = shentong
     ? `${quadCopy.appraisalHead}｜本命神通禀赋：${shentong}`
-    : `${quadCopy.appraisalHead}｜气海华盖凝实（${charItem?.realm || '未知'}），深探可析出根骨与随身秘宝`;
+    : `${quadCopy.appraisalHead}｜气海华盖凝实（${inlineRealm(charItem?.realm)}），深探可析出根骨与随身秘宝`;
 
   const normalized = (rawRoots.length > 0 ? rawRoots.slice(0, 4) : [fallbackRoot]).map((rt) =>
     /[｜|]/.test(rt) ? rt : `${quadCopy.appraisalHead}｜${rt}`
@@ -911,6 +911,7 @@ export function renderCharDynamicVisionSection(params, escapeFn = defaultEsc) {
   const quadCopy = resolveQuadrantCopy(heroGender, charItem?.gender, {
     targetRace: charItem?.race,
     isSpiritPet: charItem?.isSpiritPet,
+    isDaolv: charItem?.isDaolv,
     targetRawObj: charItem?.rawObj,
   });
 

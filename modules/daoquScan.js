@@ -10,6 +10,12 @@ const clone = v => v == null ? v : JSON.parse(JSON.stringify(v));
 const object = v => !!v && typeof v === 'object' && !Array.isArray(v);
 export const isDaoqu = widget => widget?.id === 'daoqu-yudie' && widget.sidecarSpec?.scopedReports === true;
 
+export function isEmptyAssistantReply(msg) {
+  if (!msg || msg.is_user || msg.is_system) return false;
+  const empty = text => /^(?:\.{3}|…+)?$/.test(String(text ?? '').trim());
+  return empty(msg.mes) && empty(msg.swipes?.[msg.swipe_id ?? 0]);
+}
+
 export function scanSubject(access) {
   const c = access.context;
   const name = c.target || String(safeVal(access.stat?.主角?.姓名) || '主角').trim();
@@ -74,7 +80,8 @@ export function affectedScanTargets(widget, stat, narrative) {
   for (const name of names) {
     if (name === heroName || !sentences.some(line => mentioned(line,name))) continue;
     const candidate = resolveMember(widget,source,'char',name);
-    if (candidate && (!candidate.context.selected || name === candidate.context.selected)) members.push(candidate);
+    // Browsing a HUD tab is not evidence about this sentence's participants.
+    if (candidate) members.push(candidate);
   }
   if (heroName && !names.includes(heroName) && sentences.some(line => mentioned(line,heroName) || /我|本尊/.test(line))) {
     const candidate = resolveMember(widget,source,'user','');

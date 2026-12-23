@@ -14,9 +14,23 @@
  *  - 窄栏采用「总览铭牌 + 4 子标签（部位开发 / 秘戏法器 / 调教经历 / 解锁玩法）」，大屏通过 bridge.openSubModal 双栏全览
  *  - 仅对工坊沙盒预设角色展示示例档案，真实酒馆（含同源 iframe）自动短路留空待扫；私有隔离存储零污染 stat_data，支持幂等楼层回滚
  */
+// The standalone widget must agree with the host at all four entry points
+// (visibility, prompt, ingest and rendering), including when loaded as a Blob.
+function isFemale(rawGender, rawObj, isDaoLv = false) {
+  const unwrap = v => Array.isArray(v) && v.length === 2 && typeof v[1] === 'string' ? v[0] : v;
+  const gender = String(unwrap(rawGender) || unwrap(rawObj?.性别) || '').trim()
+    .replace(/\s*[（(](?:人族|人类|修士)[）)]$/, '');
+  if (!/^(?:女(?:性|修士?|子)?|坤泽?|雌性?|female)$/i.test(gender)) return false;
+  if (/^(?:true|是|1)$/i.test(String(unwrap(rawObj?.是灵宠) ?? '').trim())) return false;
+  const race = String(unwrap(rawObj?.种族) || '').trim();
+  const species = isDaoLv && /^(?:人族|人类)/.test(race)
+    ? race.replace(/(?:神兽|妖兽|异兽)(?:血脉|血统)/g, '') : race;
+  return !/灵宠|灵兽|妖兽|异兽|神兽|凶兽|仙禽|灵禽|兽族|妖宠/.test(species);
+}
+
 export default {
   id: 'daoqu-yudie',
-  version: '1.0.7',
+  version: '1.0.8',
   title: '道躯玉牒',
   icon: '玉',
   side: 'both',
@@ -28,17 +42,6 @@ export default {
   canShow(ctx) {
     const unwrap = (v) =>
       Array.isArray(v) && v.length === 2 && typeof v[1] === 'string' ? v[0] : v;
-    const isFemale = (rawGender, rawObj, isDaoLv = false) => {
-      const g = String(unwrap(rawGender) || unwrap(rawObj?.性别) || '').trim();
-      if (g) {
-        if (g.includes('女') || g.includes('雌') || g.includes('坤')) return true;
-        if (g.includes('男') || g.includes('雄') || g.includes('乾')) return false;
-      }
-      const desc = `${String(unwrap(rawObj?.状态) || '')} ${String(unwrap(rawObj?.外观) || '')} ${String(unwrap(rawObj?.描述) || '')}`;
-      if (/性转女|女体|化女/.test(desc)) return true;
-      if (isDaoLv && (!g || g === '未知')) return true;
-      return false;
-    };
     const hasAnyEligibleFemale = (stat) => {
       if (isFemale(stat?.主角?.性别, stat?.主角, false)) return true;
       for (const bucketKey of ['道侣', '人物']) {
@@ -1186,6 +1189,7 @@ export default {
       '4. 【伦理与对象红线】严禁对任何「灵宠」或男性角色输出道躯玉牒档案；尚无亲密经历者直接省略全为 0 或空的 `toys / experienceCounters / trainingLogs / unlockedPlays / cravings / servicePrefs`，绝不编造虚假经历；当目标为女修主角本人（`side: "user"`）时如实填报 `pregnancyCount` 与 `pregnancyStatus`。',
       '5. 当前宿主输出通道与精简 MVU 快照：{{widget_context}}',
       '6. 本轮待结算扫描指令：{{widget_pending}}',
+      '若有点名，即使是日常剧情也必须在本轮 MysticEyeData 的 l2Widgets 下返回 daoqu-yudie.reports，键名逐字使用本批 targetKey 或 targets 中的 key。仅报告档案时可省略在场名单，切勿用空名单占位。',
       '7. 回传紧凑 JSON 规范：{{widget_schema}}',
     ].join('\n'),
     schemaHint:
@@ -1207,22 +1211,6 @@ export default {
         const s = String(unwrap(v) ?? '').trim();
         if (!s || s === '未知' || s === '无') return '';
         return s.length > maxLen ? `${s.slice(0, maxLen)}…` : s;
-      };
-      const isFemale = (g, obj, isDaoLv = false) => {
-        const s = String(unwrap(g) || unwrap(obj?.性别) || '').trim();
-        if (s) {
-          if (s.includes('女') || s.includes('雌') || s.includes('坤')) return true;
-          if (s.includes('男') || s.includes('雄') || s.includes('乾')) return false;
-        }
-        if (
-          /性转女|女体|化女/.test(
-            `${String(unwrap(obj?.状态) || '')} ${String(unwrap(obj?.外观) || '')} ${String(unwrap(obj?.描述) || '')}`
-          )
-        ) {
-          return true;
-        }
-        if (isDaoLv && (!s || s === '未知')) return true;
-        return false;
       };
       const summarizeRecordKeys = (rawMap, limit = 6, withQty = false) => {
         const obj = unwrap(rawMap);
@@ -1394,18 +1382,6 @@ export default {
       const heroObj = unwrap(stat?.主角) || {};
       const heroName = String(unwrap(heroObj?.姓名) || '主角').trim();
 
-      const isFemaleTarget = (rawGender, rawObj, isDaoLv = false) => {
-        const g = String(unwrap(rawGender) || unwrap(rawObj?.性别) || '').trim();
-        if (g) {
-          if (g.includes('女') || g.includes('雌') || g.includes('坤')) return true;
-          if (g.includes('男') || g.includes('雄') || g.includes('乾')) return false;
-        }
-        const desc = `${String(unwrap(rawObj?.状态) || '')} ${String(unwrap(rawObj?.外观) || '')} ${String(unwrap(rawObj?.描述) || '')}`;
-        if (/性转女|女体|化女/.test(desc)) return true;
-        if (isDaoLv && (!g || g === '未知')) return true;
-        return false;
-      };
-
       const CJK_VARIANT_MAP = {
         绾: '婠',
         瑤: '瑶',
@@ -1446,7 +1422,7 @@ export default {
         for (const [name, raw] of Object.entries(bucket)) {
           if (!name || name.startsWith('$') || !raw || typeof raw !== 'object') continue;
           const obj = unwrap(raw);
-          if (!isFemaleTarget(obj?.性别, obj, bucketKey === '道侣')) continue;
+          if (!isFemale(obj?.性别, obj, bucketKey === '道侣')) continue;
           const stripped = stripNameDecorations(name);
           eligibleRoster.push({
             key: `char::${name}`,
@@ -1457,7 +1433,7 @@ export default {
           });
         }
       }
-      if (isFemaleTarget(heroObj?.性别, heroObj, false)) {
+      if (isFemale(heroObj?.性别, heroObj, false)) {
         const stripped = stripNameDecorations(heroName);
         eligibleRoster.push({
           key: `user::${heroName}`,
@@ -2028,14 +2004,12 @@ export default {
         for (const [k, raw] of Object.entries(bObj)) {
           if (!k || k.startsWith('$') || !raw || typeof raw !== 'object') continue;
           const o = unwrap(raw);
-          const raceStr = String(unwrap(o?.种族) || '').trim();
-          const isPetRace = /(?:灵宠|灵兽|妖兽|异兽|神兽|凶兽|仙禽|灵禽|兽族|妖宠)/.test(raceStr);
-          if (isPetRace || !isFemaleTarget(o?.性别, o, bKey === '道侣')) {
+          if (!isFemale(o?.性别, o, bKey === '道侣')) {
             disallowedTargetNames.add(k.trim());
           }
         }
       }
-      const isHeroFemale = isFemaleTarget(heroObj?.性别, heroObj, false);
+      const isHeroFemale = isFemale(heroObj?.性别, heroObj, false);
 
       const updatedNames = [];
       const updatedKeys = new Set();
@@ -2281,18 +2255,6 @@ export default {
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
-    const isFemale = (rawGender, rawObj, isDaoLv = false) => {
-      const g = String(unwrap(rawGender) || unwrap(rawObj?.性别) || '').trim();
-      if (g) {
-        if (g.includes('女') || g.includes('雌') || g.includes('坤')) return true;
-        if (g.includes('男') || g.includes('雄') || g.includes('乾')) return false;
-      }
-      const desc = `${String(unwrap(rawObj?.状态) || '')} ${String(unwrap(rawObj?.外观) || '')} ${String(unwrap(rawObj?.描述) || '')}`;
-      if (/性转女|女体|化女/.test(desc)) return true;
-      if (isDaoLv && (!g || g === '未知')) return true;
-      return false;
-    };
-
     let cachedParentHostProbe = { checked: false, host: null };
     const getSillyTavernHostSafe = () => {
       if (typeof globalThis === 'undefined') return null;
@@ -3290,7 +3252,7 @@ export default {
 
     const cancelPendingScans = () => {
       try {
-        const ids = (bridge.getPendingActions?.() || []).filter(a => ['queued','retryable'].includes(a.status))
+        const ids = (bridge.getPendingActions?.() || []).filter(a => ['queued','retryable'].includes(a.status) || a.awaitingMainSend)
           .map(a => a.actionId || a.id);
         if (!ids.length) return;
         bridge.clearPendingActions?.(ids);
@@ -3466,9 +3428,10 @@ export default {
         : '';
 
       const review = pendingList.some(item => item.status === 'needs_review');
-      const sending = pendingList.some(item => ['sending', 'settling'].includes(item.status));
-      const retry = pendingList.some(item => item.status === 'retryable');
-      const showPending = review || sending || retry || (!isExtra && (pendingList.length > 0 || queuedList.length > 0));
+      const staged = pendingList.some(item => item.awaitingMainSend);
+      const sending = pendingList.some(item => !item.awaitingMainSend && ['sending', 'settling'].includes(item.status));
+      const retry = pendingList.find(item => item.status === 'retryable');
+      const showPending = review || sending || staged || retry || (!isExtra && (pendingList.length > 0 || queuedList.length > 0));
       const activeSlice = queuedList.slice(0, batchSize);
       const sliceNames = activeSlice.map((t) => t?.name).filter(Boolean).join('、');
       const pendingBannerText =
@@ -3479,8 +3442,9 @@ export default {
             : `✦ 已挂入下轮待办（${sliceNames ? `目标：${esc(sliceNames)}` : `${pendingList.length} 项`}）· 发消息随正文破限直出`;
 
       const statusText = review ? '扫描结果待核对。请展开「核对状态」，如有「重存原结果」可直接重存，无需再扫描。'
+        : staged ? '已安排重试，发送下一条消息时会带上本次点名。'
         : sending ? '扫描已发出，正在等待回复或保存确认。'
-        : retry ? '扫描未完成，档案未更新。请在待办栏查看原因并重试。'
+        : retry ? esc(retry.lastError || '扫描未完成，档案未更新。请在待办栏查看原因并重试。')
         : pendingBannerText;
       const pendingHtml = showPending
         ? `<div class="dyw-dqyd-pending-bar" data-dqyd-pending-banner="1">
