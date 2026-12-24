@@ -14,7 +14,7 @@
  */
 
 const WIDGET_ID = 'tianming-zaohua-tai';
-const WIDGET_VERSION = '1.0.4';
+const WIDGET_VERSION = '1.0.5';
 const LINGXI_NAME = '灵汐';
 const SECONDED_STATUS = '造化台借调';
 
@@ -1676,7 +1676,12 @@ function rememberScroll(root, panel) {
 function safetyMessage(bridge, scope = bridge.getLingxiScope?.()) {
   if (bridge.getLingxiScope && !scope) return '此页已失效，请重新打开当前聊天。';
   if (scope?.readonly) return '存档异常、版本较新或超出回档窗口，只可查看。请核对同一聊天的备份。';
-  if (scope?.review) return `待核对 · 原有 ${scope.review.beforeEssence} 灵韵，预计余 ${scope.review.afterEssence}。请核对原卡与同层备份，勿重复操作。`;
+  if (scope?.review) {
+    const base = `待核对 · 原有 ${scope.review.beforeEssence ?? 0} 灵韵，预计余 ${scope.review.afterEssence ?? scope.review.beforeEssence ?? 0}。`;
+    const info = scope.reviewInfo;
+    if (info?.reason) return `${base}${info.reason}`;
+    return `${base}请核对原卡与同层备份，勿重复操作。`;
+  }
   return '';
 }
 
@@ -1766,19 +1771,109 @@ function bindWhisper(rootEl, bridge, rerender) {
   send.onclick=submit;
 }
 
-function guardView(rootEl, bridge) {
+function guardView(rootEl, bridge, rerender = null) {
   const scope = bridge.getLingxiScope?.();
   const msg = safetyMessage(bridge, scope);
   if (msg) {
     const el = document.createElement('div');
-    el.className='dyw-tmzh-empty';
-    el.setAttribute('role','status');
-    el.textContent=msg;
+    el.className = 'dyw-tmzh-empty dyw-tmzh-review-box';
+    el.setAttribute('role', 'status');
+    const info = scope?.reviewInfo || null;
+    if (info && scope?.review && !scope.readonly) {
+      el.dataset.tmzhReviewState = info.classification;
+      const targetLine = info.summary?.targetSummary
+        ? `<div class="dyw-tmzh-review-detail">待核对目标：${escapeHtml(info.summary.targetSummary)}</div>`
+        : '';
+      const cardLine = info.summary?.cardSummary
+        ? `<div class="dyw-tmzh-review-detail">原卡核查：${escapeHtml(info.summary.cardSummary)}</div>`
+        : '';
+      const guideLine = info.guidance
+        ? `<div class="dyw-tmzh-review-detail">${escapeHtml(info.guidance)}</div>`
+        : '';
+      const actionLabel = info.action === 'finalize'
+        ? '补全组件保存（不重写原卡）'
+        : info.action === 'clear_not_written'
+          ? '原卡未变动 · 解除锁定'
+          : info.action === 'confirm_disk'
+            ? '重新核对磁盘存档'
+            : '';
+      const actionBtn = info.canReconcile && actionLabel && typeof bridge.reconcileLingxiReview === 'function'
+        ? `<div class="dyw-tmzh-action-row dyw-tmzh-review-actions"><button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-primary" data-tmzh-reconcile="${escapeHtml(info.action)}">${escapeHtml(actionLabel)}</button></div>`
+        : `<div class="dyw-tmzh-action-row dyw-tmzh-review-actions"><button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-ghost" data-tmzh-recheck="1">只读复查当前状态</button></div>`;
+      el.innerHTML = `<div class="dyw-tmzh-review-main">${escapeHtml(msg)}</div>${targetLine}${cardLine}${guideLine}${actionBtn}`;
+      const btn = el.querySelector('[data-tmzh-reconcile]');
+      if (btn) {
+        const pinned = {
+          key: scope.key,
+          rev: scope.rev,
+          action: info.action,
+          actionId: info.actionId || '',
+          evidence: info.evidenceDigest || '',
+        };
+        btn.addEventListener('click', async () => {
+          if (btn.disabled) return;
+          const liveScope = bridge.getLingxiScope?.();
+          const liveInfo = liveScope?.reviewInfo;
+          if (!liveScope || liveScope.key !== pinned.key || liveScope.readonly ||
+              liveScope.rev !== pinned.rev || !liveInfo || !liveInfo.canReconcile ||
+              liveInfo.action !== pinned.action || (liveInfo.actionId || '') !== pinned.actionId ||
+              (liveInfo.evidenceDigest || '') !== pinned.evidence) {
+            bridge.notify?.('warning', '核对证据或原卡状态已变化，已刷新提示，未执行写入。');
+            rerender?.();
+            return;
+          }
+          btn.disabled = true;
+          try {
+            const res = await bridge.reconcileLingxiReview({
+              token: liveScope,
+              expectedAction: pinned.action,
+              expectedActionId: pinned.actionId,
+              expectedRev: pinned.rev,
+              expectedEvidence: pinned.evidence,
+            });
+            if (bridge.getLingxiScope?.()?.key !== pinned.key) return;
+            if (res?.ok) {
+              const okMsg = res.outcome === 'finalized'
+                ? '已核对原卡并补全组件保存，未重复写原卡。'
+                : res.outcome === 'confirmed_on_disk'
+                  ? '已核对磁盘落盘一致，锁定已解除。'
+                  : '已核对原卡未变动，待核对锁定已解除（未发灵韵）。';
+              bridge.notify?.('success', okMsg);
+            } else {
+              bridge.notify?.('warning', res?.reason || '核对未完成，已保留锁定保护。');
+            }
+          } catch (err) {
+            bridge.notify?.('warning', err?.message || '核对异常，已保留锁定保护。');
+          } finally {
+            if (el.isConnected) rerender?.();
+          }
+        });
+      }
+      const recheck = el.querySelector('[data-tmzh-recheck]');
+      if (recheck) {
+        recheck.addEventListener('click', () => {
+          const liveScope = bridge.getLingxiScope?.();
+          const liveInfo = liveScope?.reviewInfo;
+          if (!liveScope?.review) {
+            bridge.notify?.('info', '当前已无待核对记录，已刷新界面。');
+          } else if (liveInfo?.canReconcile) {
+            bridge.notify?.('info', '原卡状态已更新，请查看最新核对提示。');
+          } else {
+            bridge.notify?.('info', liveInfo?.reason || '当前仍需核对原卡，已保留只读锁定。');
+          }
+          rerender?.();
+        });
+      }
+    } else {
+      el.textContent = msg;
+    }
     rootEl.prepend(el);
-    // A pending W01 write blocks Lingxi actions, but the host workbench has its own checks.
-    const lock = scope?.review && !scope.readonly ? 'button:not([data-fate-open]),input' : 'button,input';
-    rootEl.querySelectorAll(lock).forEach(btn=>{btn.disabled=true;});
-    rootEl.querySelectorAll('[data-tmzh-bind-form]').forEach(el=>{el.inert=true;});
+    // A pending W01 write blocks Lingxi actions, but the host workbench, verified reconcile, and read-only recheck remain usable.
+    const lock = scope?.review && !scope.readonly
+      ? 'button:not([data-fate-open]):not([data-tmzh-reconcile]):not([data-tmzh-recheck]),input'
+      : 'button,input';
+    rootEl.querySelectorAll(lock).forEach(btn => { btn.disabled = true; });
+    rootEl.querySelectorAll('[data-tmzh-bind-form]').forEach(node => { node.inert = true; });
   }
 }
 
@@ -2094,7 +2189,7 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender) {
   });
 
   bindWhisper(rootEl,bridge,rerender);
-  guardView(rootEl,bridge);
+  guardView(rootEl,bridge,rerender);
 }
 
 
@@ -2184,11 +2279,12 @@ function renderCharSideView(rootEl, bridge, state, derived) {
     ${renderWhisper(state,bridge,true)}
   </div>`;
   rememberScroll(rootEl,viewMemory(bridge));
-  bindWhisper(rootEl,bridge,()=>{
+  const rerenderChar = () => {
     const next=normalizeState(bridge.getWidgetState());
     renderCharSideView(rootEl,bridge,next,computeZaohuaDerived(next,bridge.getStatData(),bridge));
-  });
-  guardView(rootEl,bridge);
+  };
+  bindWhisper(rootEl,bridge,rerenderChar);
+  guardView(rootEl,bridge,rerenderChar);
 
   rootEl.querySelector('[data-tmzh-back-user]')?.addEventListener('click', () => {
     bridge.navigateToPeer({ side: 'user', widgetId: WIDGET_ID });
@@ -2941,6 +3037,36 @@ export default {
   text-align: center;
   border-radius: 7px;
   border: 1px dashed color-mix(in srgb, var(--nyp-accent, #E2C285) 26%, transparent);
+}
+.dyw-tmzh-review-box {
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  min-width: 0;
+}
+.dyw-tmzh-review-main {
+  color: var(--nyp-text, #F2E4C5);
+  line-height: 1.45;
+}
+.dyw-tmzh-review-detail {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--nyp-muted, #9EB5B0);
+}
+.dyw-tmzh-review-actions {
+  margin-top: 2px;
+}
+.dyw-tmzh-review-actions .dyw-tmzh-btn {
+  width: 100%;
+  white-space: normal;
+  height: auto;
+  min-height: 30px;
+  padding: 5px 8px;
+  line-height: 1.35;
 }
 
 /* 桌面端显式双端布局规则（含子弹窗 .nyp-widget-submodal-mask.is-desktop-mode） */
