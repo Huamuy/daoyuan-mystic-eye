@@ -14,7 +14,7 @@
  */
 
 const WIDGET_ID = 'tianming-zaohua-tai';
-const WIDGET_VERSION = '1.0.3';
+const WIDGET_VERSION = '1.0.4';
 const LINGXI_NAME = '灵汐';
 const SECONDED_STATUS = '造化台借调';
 
@@ -1639,10 +1639,16 @@ function renderFateCabinHtml(bridge) {
       console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] getFateState failed:', err);
     }
   }
-  const seals = fateState?.pendingSeals?.length || 0;
+  const seals = Array.isArray(fateState?.pendingSeals) ? fateState.pendingSeals.length : 0;
   const draws = Number(fateState?.availableBreakthroughDraws || 0);
-  const label = seals ? `红鸾心印 · ${seals}` : draws ? `破境待抽 · ${draws}` : '枢机';
-  return `<button type="button" class="dyw-tmzh-chip-btn" data-fate-open="${seals ? 'heart-seal' : 'draw'}">${escapeHtml(label)} ↗</button>`;
+  const disabled = typeof bridge?.openFateWorkbench === 'function' ? '' : 'disabled';
+  return `<div class="nyp-fate-strip-ops" data-tmzh-fate-cabin>
+    <button type="button" class="nyp-fate-open-btn" data-fate-open="draw" ${disabled}>
+      <span class="nyp-fate-btn-main">✦ 天命造化台</span>
+      <span class="nyp-fate-btn-sub">${draws > 0 ? `破境待抽 · ${draws} 次` : '破境问道 · 乾坤淬命'}</span>
+    </button>
+    ${seals ? `<button type="button" class="nyp-fate-open-btn is-seal" data-fate-open="heart-seal" ${disabled}>♡ 红鸾心印 · ${seals}</button>` : ''}
+  </div>`;
 }
 
 // Keep navigation state only for the active chat and revision, never in the save.
@@ -1667,8 +1673,7 @@ function rememberScroll(root, panel) {
   scrollBindings.set(root,()=>{ el.removeEventListener('scroll',save); scrollBindings.delete(root); });
 }
 
-function safetyMessage(bridge) {
-  const scope = bridge.getLingxiScope?.();
+function safetyMessage(bridge, scope = bridge.getLingxiScope?.()) {
   if (bridge.getLingxiScope && !scope) return '此页已失效，请重新打开当前聊天。';
   if (scope?.readonly) return '存档异常、版本较新或超出回档窗口，只可查看。请核对同一聊天的备份。';
   if (scope?.review) return `待核对 · 原有 ${scope.review.beforeEssence} 灵韵，预计余 ${scope.review.afterEssence}。请核对原卡与同层备份，勿重复操作。`;
@@ -1762,14 +1767,17 @@ function bindWhisper(rootEl, bridge, rerender) {
 }
 
 function guardView(rootEl, bridge) {
-  const msg = safetyMessage(bridge);
+  const scope = bridge.getLingxiScope?.();
+  const msg = safetyMessage(bridge, scope);
   if (msg) {
     const el = document.createElement('div');
     el.className='dyw-tmzh-empty';
     el.setAttribute('role','status');
     el.textContent=msg;
     rootEl.prepend(el);
-    rootEl.querySelectorAll('button,input').forEach(btn=>{btn.disabled=true;});
+    // A pending W01 write blocks Lingxi actions, but the host workbench has its own checks.
+    const lock = scope?.review && !scope.readonly ? 'button:not([data-fate-open]),input' : 'button,input';
+    rootEl.querySelectorAll(lock).forEach(btn=>{btn.disabled=true;});
     rootEl.querySelectorAll('[data-tmzh-bind-form]').forEach(el=>{el.inert=true;});
   }
 }
@@ -1873,7 +1881,7 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender) {
     ? `<div class="dyw-tmzh-mood-bar"><span class="dyw-tmzh-mood-tag">灵汐心语</span><span class="dyw-tmzh-mood-text">${escapeHtml(liveMoodText)}</span></div>`
     : '';
   rootEl.innerHTML = `<div class="dyw-tmzh" style="${accentVars}" data-tmzh-side="user" data-tmzh-act="${derived.derivedAct}" data-tmzh-form="${formToneKey}">
-
+    ${renderFateCabinHtml(bridge)}
 
     <div class="dyw-tmzh-card dyw-tmzh-hero">
       <div class="dyw-tmzh-hero-top">
@@ -1891,7 +1899,6 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender) {
       <div class="dyw-tmzh-action-row">
         <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-primary" data-tmzh-quick-equip="1">${derived.isCondensed ? '继续择运' : '择运凝躯'}</button>
         ${viewCharBtnHtml}
-        ${renderFateCabinHtml(bridge)}
       </div>
     </div>
     <div class="dyw-tmzh-card">

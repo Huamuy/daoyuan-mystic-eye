@@ -17,7 +17,7 @@ export const L2_WIDGET_CLOUD_DEFAULTS = {
 export const L2_WIDGET_LAZY_MANIFEST = [
   {
     "id": "tianming-zaohua-tai",
-    "version": "1.0.3",
+    "version": "1.0.4",
     "title": "寸阴灵阙",
     "icon": "灵",
     "side": "both",
@@ -27,8 +27,8 @@ export const L2_WIDGET_LAZY_MANIFEST = [
     "bundledLocal": true,
     "localChunkPath": "modules/l2Widgets/tianming-zaohua-tai.js",
     "remoteFile": "tianming-zaohua-tai.js",
-    "sha256": "453c6bdf320847a6dc721428bea41353120f26e92a16c791cd2eb94422e7fcfe",
-    "byteLength": 138384
+    "sha256": "85a5879b399fcea8cfbcad722b2abcdd53d29b1627a05962d6031ef87247f739",
+    "byteLength": 139011
   },
   {
     "id": "xiuzhen-chat-group",
