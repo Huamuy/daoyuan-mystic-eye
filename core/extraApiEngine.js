@@ -703,7 +703,8 @@ function hasValidSidecarPayload(parsed) {
     Object.keys(parsed.气运补全 || {}).length > 0 ||
     Object.keys(parsed.ext_panels || {}).length > 0 ||
     Object.keys(parsed.l2Widgets || {}).length > 0 ||
-    Object.keys(parsed.userSystems || {}).length > 0
+    Object.keys(parsed.userSystems || {}).length > 0 ||
+    Boolean(parsed.dyScene?.found || parsed.dyPatch?.found)
   );
 }
 
@@ -753,10 +754,12 @@ export function parseExtraModelSidecarOutput(rawText, opts = {}) {
   const targetWidgetId = String(opts?.targetWidgetId || '').trim();
   const parseOpts = targetWidgetId ? { targetWidgetId } : {};
 
+  const hasPlaybookXml = /<dy_(?:scene|patch)\b/i.test(cleaned);
   const wrapped =
     cleaned.includes('<MysticEyeData') ||
     cleaned.includes('<UpdateVariable') ||
-    cleaned.includes('<json_patch')
+    cleaned.includes('<json_patch') ||
+    hasPlaybookXml
       ? cleaned
       : `<MysticEyeData>${cleaned}</MysticEyeData>`;
   const parsed = parseMysticEyeSidecarFromText(wrapped, parseOpts);
@@ -764,15 +767,20 @@ export function parseExtraModelSidecarOutput(rawText, opts = {}) {
     return parsed;
   }
 
-  const startBrace = cleaned.indexOf('{');
-  const endBrace = cleaned.lastIndexOf('}');
-  const startBracket = cleaned.indexOf('[');
-  const endBracket = cleaned.lastIndexOf(']');
+  const sliceSource = hasPlaybookXml
+    ? cleaned
+        .replace(/<dy_scene\b[^>]*>[\s\S]*?(?:<\/dy_scene>|$)/gi, '')
+        .replace(/<dy_patch\b[^>]*>[\s\S]*?(?:<\/dy_patch>|$)/gi, '')
+    : cleaned;
+  const startBrace = sliceSource.indexOf('{');
+  const endBrace = sliceSource.lastIndexOf('}');
+  const startBracket = sliceSource.indexOf('[');
+  const endBracket = sliceSource.lastIndexOf(']');
   let slice = '';
   if (startBracket >= 0 && endBracket > startBracket && (startBrace < 0 || startBracket < startBrace)) {
-    slice = cleaned.slice(startBracket, endBracket + 1);
+    slice = sliceSource.slice(startBracket, endBracket + 1);
   } else if (startBrace >= 0 && endBrace > startBrace) {
-    slice = cleaned.slice(startBrace, endBrace + 1);
+    slice = sliceSource.slice(startBrace, endBrace + 1);
   }
   if (slice) {
     const secondTry = parseMysticEyeSidecarFromText(`<MysticEyeData>${slice}</MysticEyeData>`, parseOpts);

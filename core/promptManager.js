@@ -26,9 +26,25 @@
 import {
   buildS012MysticEyePrompt,
   getDeferredS2Names,
+  isDaoyuanCardActive,
+  isExtraModelAnalysisCall,
   preparePendingS2Deferral,
+  registerTransientPostInjectHook,
   safeVal,
 } from './s012Protocol.js';
+import {
+  DEFAULT_PLAYBOOK_CAPS,
+  buildPlaybookProtocolBlock,
+  parseDyPatchFromText,
+  parseDySceneFromText,
+  selectActivePlaybooks,
+} from './xmlPlaybookProtocol.js';
+import { getParallelFloorStateForStat, readParallelFloorState } from './parallelFloorStore.js';
+import {
+  DEFAULT_PLAYBOOKS,
+  PLAYBOOK_BUNDLE_SCHEMA,
+  normalizePlaybookBundle,
+} from '../modules/defaultPlaybooks.js';
 import { readFortuneView } from '../modules/fortuneView.js';
 import { STONES, hasWallet, stoneBalance } from './cardRules.js';
 import { snapshotAccess } from '../modules/fortuneSession.js';
@@ -147,6 +163,12 @@ export const DEFAULT_PROMPT_MANAGER_CONFIG = {
   uploadedPreset: null, // { name: string, raw: object } | null
   entries: DEFAULT_CORE_PROMPT_ENTRIES.map((e) => ({ ...e })),
   widgetPrompts: {}, // Record<widgetId, WidgetPromptEntry>
+  playbookEnabled: true,
+  playbookCaps: { ...DEFAULT_PLAYBOOK_CAPS },
+  playbooks: DEFAULT_PLAYBOOKS.map((e) => ({
+    ...e,
+    tags: Array.isArray(e.tags) ? [...e.tags] : [],
+  })),
 };
 
 const CORE_ENTRY_ID_SET = new Set(DEFAULT_CORE_PROMPT_ENTRIES.map((e) => e.id));
@@ -472,6 +494,29 @@ export function normalizePromptManagerConfig(raw) {
     widgetPrompts[cleanWid] = normalizeWidgetPromptEntry(cleanWid, wEntry, fallbackDef);
   }
 
+  const playbookEnabled = src.playbookEnabled !== false;
+  const rawPlaybookCaps =
+    src.playbookCaps && typeof src.playbookCaps === 'object' && !Array.isArray(src.playbookCaps)
+      ? src.playbookCaps
+      : src.playbooks && typeof src.playbooks === 'object' && !Array.isArray(src.playbooks) && src.playbooks.caps
+        ? src.playbooks.caps
+        : {};
+  const hasExplicitPlaybooks = src.playbooks !== undefined && src.playbooks !== null;
+  const normalizedPlaybookBundle = normalizePlaybookBundle(
+    hasExplicitPlaybooks
+      ? Array.isArray(src.playbooks)
+        ? { entries: src.playbooks, caps: rawPlaybookCaps }
+        : {
+            ...src.playbooks,
+            caps: {
+              ...(src.playbooks?.caps && typeof src.playbooks.caps === 'object' ? src.playbooks.caps : {}),
+              ...rawPlaybookCaps,
+            },
+          }
+      : { entries: DEFAULT_PLAYBOOKS, caps: rawPlaybookCaps },
+    { fallbackToDefaults: !hasExplicitPlaybooks }
+  );
+
   return {
     schemaVersion: PROMPT_MANAGER_SCHEMA_VERSION,
     mode,
@@ -492,6 +537,9 @@ export function normalizePromptManagerConfig(raw) {
     uploadedPresetJson: uploadedPreset?.raw || null,
     entries,
     widgetPrompts,
+    playbookEnabled,
+    playbookCaps: { ...normalizedPlaybookBundle.caps },
+    playbooks: normalizedPlaybookBundle.entries,
   };
 }
 
@@ -575,6 +623,12 @@ export function sanitizePromptManagerForExport(rawCfg) {
       isCore: e.isCore,
     })),
     widgetPrompts: cleanWidgetPrompts,
+    playbookEnabled: norm.playbookEnabled !== false,
+    playbookCaps: { ...norm.playbookCaps },
+    playbooks: norm.playbooks.map((p) => ({
+      ...p,
+      tags: Array.isArray(p.tags) ? [...p.tags] : [],
+    })),
   };
 }
 
@@ -623,6 +677,24 @@ export function importPromptManagerConfigJson(jsonStr, currentCfg = null, fallba
       config: next,
     };
   }
+  // Recognize standalone `daoyuan-playbooks/v1` playbook bundles cleanly
+  if (parsed.schema === PLAYBOOK_BUNDLE_SCHEMA && (Array.isArray(parsed.entries) || Array.isArray(parsed.playbooks))) {
+    const base = normalizePromptManagerConfig(currentCfg);
+    const warnings = [];
+    const bundle = normalizePlaybookBundle(parsed, { fallbackToDefaults: false, warnings });
+    const next = normalizePromptManagerConfig({
+      ...base,
+      playbookCaps: bundle.caps,
+      playbooks: bundle.entries,
+    });
+    return {
+      ok: true,
+      kind: 'playbooks',
+      importedAsTavernPreset: false,
+      warnings,
+      config: next,
+    };
+  }
   if (!Array.isArray(parsed.entries)) {
     return { ok: false, error: '未在 JSON 中找到 entries 数组或 SillyTavern prompts 预设数组' };
   }
@@ -647,6 +719,10 @@ export function importPromptManagerConfigJson(jsonStr, currentCfg = null, fallba
     ...safeObj,
     widgetPrompts: mergedWidgetPrompts,
     uploadedPreset: base.uploadedPreset,
+    playbookEnabled:
+      safeObj.playbookEnabled !== undefined ? safeObj.playbookEnabled : base.playbookEnabled,
+    playbookCaps: safeObj.playbookCaps !== undefined ? safeObj.playbookCaps : base.playbookCaps,
+    playbooks: safeObj.playbooks !== undefined ? safeObj.playbooks : base.playbooks,
   });
   return { ok: true, kind: 'prompt-manager', importedAsTavernPreset: false, config: next };
 }
@@ -1732,6 +1808,380 @@ function insertStandaloneWidgetMessagesSafely(messages, standaloneEntries = []) 
   return next;
 }
 
+// ---------------------------------------------------------------------------
+// Stage 2: Lingxi Transient Whisper Queue (`随轮带出`, pure in-memory per chatId)
+// & Immediate Lingxi Whisper Guard (`即刻回应`, extra API or ST generateRaw)
+// ---------------------------------------------------------------------------
+
+/** @type {Map<string, Array<{ text: string, queuedAt: number, meta: Record<string, any> }>>} */
+const transientLingxiWhisperByChat = new Map();
+/** @type {Map<string, { text: string, handedOffAt: number, meta: Record<string, any> }>} */
+const inFlightLingxiWhisperByChat = new Map();
+/** @type {Map<string, { token: string, floorIdx: number, swipeId: number, chatLen: number, createdAt: number }>} */
+const latestImmediateLingxiTokenByChat = new Map();
+let immediateLingxiTokenSeq = 0;
+const IN_FLIGHT_WHISPER_TTL_MS = 30 * 60 * 1000;
+
+function findLatestAssistantFloorIdx(chatArr) {
+  if (!Array.isArray(chatArr) || chatArr.length === 0) return -1;
+  for (let i = chatArr.length - 1; i >= 0; i -= 1) {
+    const msg = chatArr[i];
+    if (msg && typeof msg === 'object' && !msg.is_user && !msg.is_system) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function normalizeWhisperChatId(chatId) {
+  return String(chatId || 'default').trim() || 'default';
+}
+
+/**
+ * Queues a transient `随轮带出` whisper to Lingxi in memory for `chatId`.
+ * Strictly NEVER writes to SillyTavern's chat input DOM (`#send_textarea`).
+ */
+export function queueLingxiWhisper(chatId, text, meta = {}) {
+  const cleanChatId = normalizeWhisperChatId(chatId);
+  const cleanText = String(text ?? '').trim();
+  if (!cleanText) {
+    return { ok: false, chatId: cleanChatId, text: '', count: 0 };
+  }
+  const list = transientLingxiWhisperByChat.get(cleanChatId) || [];
+  list.push({
+    text: cleanText,
+    queuedAt: Date.now(),
+    meta: meta && typeof meta === 'object' ? { ...meta } : {},
+  });
+  if (list.length > 3) {
+    list.splice(0, list.length - 3);
+  }
+  transientLingxiWhisperByChat.set(cleanChatId, list);
+  return {
+    ok: true,
+    chatId: cleanChatId,
+    text: list.map((item) => item.text).join('\n'),
+    count: list.length,
+  };
+}
+
+/**
+ * Reads the currently queued `随轮带出` whisper text for `chatId` without clearing it.
+ */
+export function peekLingxiWhisper(chatId) {
+  const cleanChatId = normalizeWhisperChatId(chatId);
+  const list = transientLingxiWhisperByChat.get(cleanChatId);
+  if (!Array.isArray(list) || list.length === 0) return '';
+  return list.map((item) => item.text).join('\n');
+}
+
+/**
+ * Returns structured queue inspection for UI badges / tests without clearing.
+ */
+export function getLingxiWhisperQueueState(chatId) {
+  const cleanChatId = normalizeWhisperChatId(chatId);
+  const list = transientLingxiWhisperByChat.get(cleanChatId) || [];
+  return {
+    chatId: cleanChatId,
+    count: list.length,
+    text: list.map((item) => item.text).join('\n'),
+    items: list.map((item) => ({ ...item, meta: { ...item.meta } })),
+  };
+}
+
+/**
+ * Consumes and clears the queued `随轮带出` whisper text for `chatId`.
+ */
+export function consumeLingxiWhisper(chatId) {
+  const cleanChatId = normalizeWhisperChatId(chatId);
+  const text = peekLingxiWhisper(cleanChatId);
+  transientLingxiWhisperByChat.delete(cleanChatId);
+  return text;
+}
+
+/**
+ * Moves queued `随轮带出` whispers for `chatId` into an in-flight pending-persistence slot so the
+ * upcoming main-chat reply can persist `userText` accurately and aborted turns can restore it.
+ */
+export function handoffLingxiWhisperToInFlight(chatId, meta = {}) {
+  const cleanChatId = normalizeWhisperChatId(chatId);
+  const text = peekLingxiWhisper(cleanChatId);
+  transientLingxiWhisperByChat.delete(cleanChatId);
+  if (!text) return '';
+  inFlightLingxiWhisperByChat.set(cleanChatId, {
+    text,
+    handedOffAt: Date.now(),
+    meta: meta && typeof meta === 'object' ? { ...meta } : {},
+  });
+  return text;
+}
+
+/**
+ * Peeks the in-flight `随轮带出` whisper awaiting reply persistence for `chatId`.
+ */
+export function peekInFlightLingxiWhisper(chatId) {
+  const cleanChatId = normalizeWhisperChatId(chatId);
+  const rec = inFlightLingxiWhisperByChat.get(cleanChatId);
+  if (!rec || !rec.text) return '';
+  if (Date.now() - rec.handedOffAt > IN_FLIGHT_WHISPER_TTL_MS) {
+    inFlightLingxiWhisperByChat.delete(cleanChatId);
+    return '';
+  }
+  return rec.text;
+}
+
+/**
+ * Consumes and clears the in-flight `随轮带出` whisper after reply persistence succeeds.
+ */
+export function consumeInFlightLingxiWhisper(chatId) {
+  const cleanChatId = normalizeWhisperChatId(chatId);
+  const text = peekInFlightLingxiWhisper(cleanChatId);
+  inFlightLingxiWhisperByChat.delete(cleanChatId);
+  return text;
+}
+
+/**
+ * Restores an unpersisted in-flight `随轮带出` whisper back to the pending queue (e.g., on request abort/error).
+ */
+export function restoreInFlightLingxiWhisper(chatId) {
+  const cleanChatId = normalizeWhisperChatId(chatId);
+  const rec = inFlightLingxiWhisperByChat.get(cleanChatId);
+  inFlightLingxiWhisperByChat.delete(cleanChatId);
+  if (!rec || !rec.text) {
+    return { ok: false, restored: false, chatId: cleanChatId, text: '' };
+  }
+  const existing = transientLingxiWhisperByChat.get(cleanChatId) || [];
+  existing.unshift({
+    text: rec.text,
+    queuedAt: rec.handedOffAt || Date.now(),
+    meta: rec.meta && typeof rec.meta === 'object' ? { ...rec.meta, restored: true } : { restored: true },
+  });
+  if (existing.length > 3) {
+    existing.splice(3);
+  }
+  transientLingxiWhisperByChat.set(cleanChatId, existing);
+  return {
+    ok: true,
+    restored: true,
+    chatId: cleanChatId,
+    text: existing.map((item) => item.text).join('\n'),
+  };
+}
+
+/**
+ * Clears in-flight `随轮带出` whispers for one `chatId` or all chats when omitted.
+ */
+export function clearInFlightLingxiWhisper(chatId = null) {
+  if (chatId === null || chatId === undefined) {
+    inFlightLingxiWhisperByChat.clear();
+    return;
+  }
+  inFlightLingxiWhisperByChat.delete(normalizeWhisperChatId(chatId));
+}
+
+/**
+ * Clears queued AND in-flight `随轮带出` whispers for one `chatId` or all chats when omitted.
+ */
+export function clearLingxiWhisper(chatId = null) {
+  if (chatId === null || chatId === undefined) {
+    transientLingxiWhisperByChat.clear();
+    inFlightLingxiWhisperByChat.clear();
+    return;
+  }
+  const cleanChatId = normalizeWhisperChatId(chatId);
+  transientLingxiWhisperByChat.delete(cleanChatId);
+  inFlightLingxiWhisperByChat.delete(cleanChatId);
+}
+
+/**
+ * Explicitly invalidates active `即刻回应` request tokens (e.g., on chat switch or floor rollback).
+ */
+export function invalidateImmediateLingxiTokens(chatId = null) {
+  if (chatId === null || chatId === undefined) {
+    latestImmediateLingxiTokenByChat.clear();
+    return;
+  }
+  latestImmediateLingxiTokenByChat.delete(normalizeWhisperChatId(chatId));
+}
+
+function resolveCtxChatId(ctx = {}) {
+  const access = snapshotAccess(ctx.statData);
+  const boundParallel = getParallelFloorStateForStat(ctx.statData);
+  return normalizeWhisperChatId(
+    ctx.chatId ??
+      access?.chatId ??
+      ctx.parallelFloorState?.chatId ??
+      boundParallel?.chatId ??
+      ctx.stContext?.chatId ??
+      ctx.stContext?.characterId ??
+      'default'
+  );
+}
+
+function resolveCtxLingxiState(ctx = {}) {
+  if (ctx.lingxiState && typeof ctx.lingxiState === 'object') {
+    return ctx.lingxiState;
+  }
+  if (ctx.parallelFloorState?.lingxi && typeof ctx.parallelFloorState.lingxi === 'object') {
+    return ctx.parallelFloorState.lingxi;
+  }
+  if (ctx.fateState?.parallelFloorState?.lingxi && typeof ctx.fateState.parallelFloorState.lingxi === 'object') {
+    return ctx.fateState.parallelFloorState.lingxi;
+  }
+  const boundParallel = getParallelFloorStateForStat(ctx.statData);
+  if (boundParallel?.lingxi && typeof boundParallel.lingxi === 'object') {
+    return boundParallel.lingxi;
+  }
+  const chat = Array.isArray(ctx.chat)
+    ? ctx.chat
+    : Array.isArray(ctx.stContext?.chat)
+      ? ctx.stContext.chat
+      : null;
+  if (chat && chat.length > 0) {
+    const read = readParallelFloorState({
+      chat,
+      floorIdx: Number.isInteger(ctx.floorIdx) ? ctx.floorIdx : chat.length - 1,
+      swipeId: ctx.swipeId,
+      chatMetadata: ctx.stContext?.chatMetadata,
+      statData: ctx.statData,
+    });
+    return read.lingxi;
+  }
+  return { actStage: 0, activeForm: 'qingling', floorScene: { whispers: [] } };
+}
+
+function shouldInjectPlaybookForCtx(cfg, ctx = {}) {
+  if (!cfg || cfg.playbookEnabled === false) return false;
+  if (
+    ctx.isExtraAnalysis === true ||
+    ctx.mvuExtraAnalysisLock === true ||
+    isExtraModelAnalysisCall(
+      ctx.evData,
+      ctx.mvuGlobal,
+      Boolean(ctx.mvuExtraAnalysisLock || ctx.isExtraAnalysis)
+    )
+  ) {
+    return false;
+  }
+  const access = snapshotAccess(ctx.statData);
+  if (ctx.isDaoyuan === false || ctx.activeOnDaoyuan === false || access?.isDaoyuan === false) {
+    return false;
+  }
+  if (ctx.stContext && !isDaoyuanCardActive(ctx.stContext, ctx.statData)) {
+    return false;
+  }
+  const hasCardEvidence = Boolean(
+    ctx.statData?.主角 ||
+      ctx.stContext ||
+      ctx.lingxiState ||
+      ctx.parallelFloorState ||
+      ctx.heldRecords
+  );
+  return hasCardEvidence;
+}
+
+function hasPersistedParallelLingxiInCtx(ctx = {}) {
+  const boundParallel = getParallelFloorStateForStat(ctx.statData);
+  if (boundParallel && Number.isInteger(boundParallel.lingxiSourceFloorIdx) && boundParallel.lingxiSourceFloorIdx >= 0) {
+    return true;
+  }
+  const chat = Array.isArray(ctx.chat)
+    ? ctx.chat
+    : Array.isArray(ctx.stContext?.chat)
+      ? ctx.stContext.chat
+      : null;
+  if (!chat || chat.length === 0) return false;
+  for (let i = chat.length - 1; i >= 0; i -= 1) {
+    const msg = chat[i];
+    const sw = msg?.swipe_id ?? 0;
+    const bucket = msg?.variables?.[sw];
+    if (bucket && typeof bucket === 'object' && Object.hasOwn(bucket, 'dy_lingxi')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Compiles active Lingxi (0..5 act + form) & capped fortune playbooks for the target channel,
+ * respecting Daoyuan card scope, `l2Access` visibility (`readFortuneView`), and MVU extra-analysis silence.
+ */
+export function compileActivePlaybookBlock(rawPromptCfg, ctx = {}, { channel = 'main', pendingWhisper = '' } = {}) {
+  const cfg = normalizePromptManagerConfig(rawPromptCfg);
+  if (!shouldInjectPlaybookForCtx(cfg, ctx)) return '';
+
+  const lingxiState = resolveCtxLingxiState(ctx);
+  const heldRecords = Array.isArray(ctx.heldRecords)
+    ? ctx.heldRecords
+    : ctx.statData
+      ? readFortuneView(ctx.statData, { side: 'user', activeOnly: true }).records
+      : [];
+  const inSceneNames = Array.isArray(ctx.inSceneNames)
+    ? ctx.inSceneNames
+    : Array.isArray(ctx.sidecarData?.currentFloorNames) && ctx.sidecarData.currentFloorNames.length > 0
+      ? ctx.sidecarData.currentFloorNames
+      : Object.keys(ctx.sidecarData?.在场 || {}).filter((k) => k && !k.startsWith('$'));
+
+  const selection = selectActivePlaybooks(cfg.playbooks, {
+    actStage: lingxiState?.actStage ?? 0,
+    activeForm: lingxiState?.activeForm ?? 'qingling',
+    heldRecords,
+    pinnedIds: Array.isArray(ctx.pinnedPlaybookIds) ? ctx.pinnedPlaybookIds : [],
+    inSceneNames,
+    maxFortuneEntries: cfg.playbookCaps?.maxFortuneEntries ?? DEFAULT_PLAYBOOK_CAPS.maxFortuneEntries,
+    maxFortuneChars: cfg.playbookCaps?.maxFortuneChars ?? DEFAULT_PLAYBOOK_CAPS.maxFortuneChars,
+  });
+
+  const cleanWhisper = String(pendingWhisper || '').trim();
+  const legacyLingxiWidgetRegistered = Boolean(getL2Widget('tianming-zaohua-tai'));
+  const hasExplicitParallelSignal = Boolean(
+    ctx.forcePlaybooks === true ||
+      ctx.lingxiState ||
+      ctx.parallelFloorState ||
+      ctx.fateState?.parallelFloorState ||
+      cleanWhisper ||
+      selection.fortuneEntries.length > 0 ||
+      hasPersistedParallelLingxiInCtx(ctx)
+  );
+  // Stage 2 coexistence: if the legacy Stage 1C `tianming-zaohua-tai` widget is still registered
+  // and no parallel-floor state / whisper / fortune playbook is active yet, avoid double-prompting
+  // Lingxi and preserve Stage 1C W01 idle-zero-token guarantees until Stage 3 retires the legacy widget.
+  if (legacyLingxiWidgetRegistered && !hasExplicitParallelSignal) {
+    return '';
+  }
+
+  if (
+    selection.lingxiEntries.length === 0 &&
+    selection.fortuneEntries.length === 0 &&
+    !cleanWhisper
+  ) {
+    return '';
+  }
+
+  return buildPlaybookProtocolBlock(selection, {
+    pendingWhisper: cleanWhisper,
+    channel,
+  });
+}
+
+function ensurePlaybookBlockInMessages(messages, playbookBlock) {
+  const block = String(playbookBlock || '').trim();
+  if (!block || !Array.isArray(messages) || messages.length === 0) return messages;
+  const alreadyIncluded = messages.some(
+    (m) => typeof m?.content === 'string' && m.content.includes('【浮生命晷·演剧与器灵协议】')
+  );
+  if (alreadyIncluded) return messages;
+  const next = messages.map((m) => ({ ...m }));
+  for (let i = next.length - 1; i >= 0; i -= 1) {
+    if (next[i].role === 'system') {
+      next[i].content = `${next[i].content}\n\n${block}`;
+      return next;
+    }
+  }
+  next.unshift({ role: 'system', content: block });
+  return next;
+}
+
 /**
  * Assembles the exact `{ role, content }[]` prompt array for Extra-Model sidecar inference
  * across Mode 1 (`builtin-stack`) and Mode 2 (`st-preset-inherit`), guaranteeing a `user`-ending
@@ -1752,6 +2202,13 @@ export function assembleExtraModelMessages(rawPromptCfg, ctx = {}) {
   });
   const explicitAddon = !snapshotAccess(ctx.statData) && typeof ctx.l2WidgetsPromptAddon === 'string' ? ctx.l2WidgetsPromptAddon.trim() : '';
   const l2Addon = compiledWidgets.protocolMergeAddon || explicitAddon;
+  const extraChatId = resolveCtxChatId(ctx);
+  const extraPendingWhisper =
+    ctx.pendingWhisper !== undefined ? String(ctx.pendingWhisper || '').trim() : peekLingxiWhisper(extraChatId);
+  const playbookBlock = compileActivePlaybookBlock(cfg, ctx, {
+    channel: 'extra',
+    pendingWhisper: extraPendingWhisper,
+  });
   const macroMap = buildPromptMacroMap({
     ...ctx,
     channel: 'extra-api',
@@ -1775,12 +2232,15 @@ export function assembleExtraModelMessages(rawPromptCfg, ctx = {}) {
     if (rawMessages.length === 0) {
       // Safe fallback to default core extra entries
       const fallbackMsgs = insertStandaloneWidgetMessagesSafely(
-        ensureL2WidgetsAddonInMessages(
-          DEFAULT_CORE_PROMPT_ENTRIES.filter((e) => e.scope === 'extra').map((e) => ({
-            role: e.role,
-            content: expandPromptMacros(e.content, expandCtx).trim(),
-          })),
-          l2Addon
+        ensurePlaybookBlockInMessages(
+          ensureL2WidgetsAddonInMessages(
+            DEFAULT_CORE_PROMPT_ENTRIES.filter((e) => e.scope === 'extra').map((e) => ({
+              role: e.role,
+              content: expandPromptMacros(e.content, expandCtx).trim(),
+            })),
+            l2Addon
+          ),
+          playbookBlock
         ),
         compiledWidgets.standaloneEntries
       );
@@ -1803,7 +2263,10 @@ export function assembleExtraModelMessages(rawPromptCfg, ctx = {}) {
       temperature: 0.35,
       topP: null,
       messages: insertStandaloneWidgetMessagesSafely(
-        ensureL2WidgetsAddonInMessages(rawMessages, l2Addon),
+        ensurePlaybookBlockInMessages(
+          ensureL2WidgetsAddonInMessages(rawMessages, l2Addon),
+          playbookBlock
+        ),
         compiledWidgets.standaloneEntries
       ),
     };
@@ -1871,9 +2334,12 @@ export function assembleExtraModelMessages(rawPromptCfg, ctx = {}) {
     .filter((m) => m.content.length > 0);
 
   const messages = insertStandaloneWidgetMessagesSafely(
-    ensureL2WidgetsAddonInMessages(
-      [...inheritedPrefix, ...part2System, ...part3User, ...manualTrailingPrefills],
-      l2Addon
+    ensurePlaybookBlockInMessages(
+      ensureL2WidgetsAddonInMessages(
+        [...inheritedPrefix, ...part2System, ...part3User, ...manualTrailingPrefills],
+        l2Addon
+      ),
+      playbookBlock
     ),
     compiledWidgets.standaloneEntries
   );
@@ -1947,6 +2413,16 @@ export function buildMode3NativeGeneratePayload(rawPromptCfg, ctx = {}) {
     !userInput.includes(l2Addon)
   ) {
     sysText = `${sysText}\n\n${l2Addon}`;
+  }
+  const m3ChatId = resolveCtxChatId(ctx);
+  const m3PendingWhisper =
+    ctx.pendingWhisper !== undefined ? String(ctx.pendingWhisper || '').trim() : peekLingxiWhisper(m3ChatId);
+  const m3PlaybookBlock = compileActivePlaybookBlock(cfg, ctx, {
+    channel: 'extra',
+    pendingWhisper: m3PendingWhisper,
+  });
+  if (m3PlaybookBlock && !sysText.includes('【浮生命晷·演剧与器灵协议】')) {
+    sysText = `${sysText}\n\n${m3PlaybookBlock}`;
   }
 
   const customExtraInjects = cfg.entries
@@ -2301,6 +2777,293 @@ export function buildImmediateL2ActionMessages(ctx = {}) {
 }
 
 /**
+ * Builds messages & stale-reply guard for Lingxi `即刻回应` (immediate whisper channel).
+ * Works cleanly with BOTH:
+ *  - Extra API (`result.messages`, guaranteed user-ending & Gemini/Vertex anti-400 safe), AND
+ *  - Fallback ST main connection (`result.orderedPrompts` for `TavernHelper.generateRaw({ ordered_prompts, should_stream: false })`).
+ *
+ * Enforces a monotonic per-`chatId` request token + `(chatId, floorIdx, swipeId)` origin guard so
+ * late replies arriving after a chat/floor/swipe switch or newer whisper are cleanly dropped.
+ */
+export function buildImmediateLingxiWhisperMessages(ctx = {}) {
+  const cfg = normalizePromptManagerConfig(ctx.promptManager || ctx.promptConfig || null);
+  const chatId = resolveCtxChatId(ctx);
+  const chatArr = Array.isArray(ctx.chat)
+    ? ctx.chat
+    : Array.isArray(ctx.stContext?.chat)
+      ? ctx.stContext.chat
+      : [];
+  const hasChatArr = chatArr.length > 0;
+  const latestAiFloorIdx = hasChatArr ? findLatestAssistantFloorIdx(chatArr) : -1;
+  const floorIdx = Number.isInteger(ctx.floorIdx)
+    ? ctx.floorIdx
+    : hasChatArr
+      ? latestAiFloorIdx
+      : 0;
+  const swipeId = Number.isInteger(ctx.swipeId)
+    ? ctx.swipeId
+    : Number.isInteger(chatArr?.[floorIdx]?.swipe_id)
+      ? chatArr[floorIdx].swipe_id
+      : 0;
+  const origin = { chatId, floorIdx, swipeId, chatLen: chatArr.length };
+
+  const buildBlocked = (reason) => ({
+    ok: false,
+    blocked: true,
+    reason,
+    requestToken: '',
+    origin,
+    messages: [],
+    orderedPrompts: [],
+    isReplyFresh: () => false,
+    acceptReply: () => ({
+      ok: false,
+      stale: true,
+      dropped: true,
+      reason,
+      dyScene: null,
+      dyPatch: null,
+      lingxiReply: null,
+    }),
+  });
+
+  if (hasChatArr) {
+    if (floorIdx < 0 || floorIdx >= chatArr.length) {
+      return buildBlocked('当前尚无有效的 AI 回复楼层，暂不可进行即刻传音');
+    }
+    const targetFloorMsg = chatArr[floorIdx];
+    if (!targetFloorMsg || typeof targetFloorMsg !== 'object' || targetFloorMsg.is_user || targetFloorMsg.is_system) {
+      return buildBlocked('目标楼层为用户或系统消息，仅可在 AI 回复楼层进行即刻传音');
+    }
+  }
+
+  if (
+    ctx.isExtraAnalysis === true ||
+    ctx.mvuExtraAnalysisLock === true ||
+    isExtraModelAnalysisCall(
+      ctx.evData,
+      ctx.mvuGlobal,
+      Boolean(ctx.mvuExtraAnalysisLock || ctx.isExtraAnalysis)
+    )
+  ) {
+    return buildBlocked('原卡额外变量推演进行中，已静默暂停灵汐即刻回应');
+  }
+  const access = snapshotAccess(ctx.statData);
+  if (
+    ctx.isDaoyuan === false ||
+    ctx.activeOnDaoyuan === false ||
+    access?.isDaoyuan === false ||
+    (ctx.stContext && !isDaoyuanCardActive(ctx.stContext, ctx.statData))
+  ) {
+    return buildBlocked('当前非《道渊》角色卡会话');
+  }
+
+  const whisperText = String(ctx.whisperText ?? ctx.text ?? ctx.userWhisper ?? '').trim();
+  if (!whisperText) {
+    return buildBlocked('传音内容为空');
+  }
+
+  const lingxiState = resolveCtxLingxiState(ctx);
+  const selection = selectActivePlaybooks(cfg.playbooks, {
+    actStage: lingxiState?.actStage ?? 0,
+    activeForm: lingxiState?.activeForm ?? 'qingling',
+    heldRecords: [],
+    maxFortuneEntries: 0,
+    maxFortuneChars: 0,
+  });
+
+  const macroMap = buildPromptMacroMap({
+    ...ctx,
+    channel: 'immediate',
+    l2WidgetsPromptAddon: '',
+  });
+  const expandCtx = {
+    ...ctx,
+    l2WidgetsPromptAddon: '',
+    _macroMap: macroMap,
+  };
+  const prefixMessages = collectImmediateJailbreakPrefixMessages(cfg, ctx, expandCtx);
+  const recentText = buildImmediateRecentNarrativeContext(ctx, macroMap['{{latest_mes}}'] || '');
+  const statSnap = String(macroMap['{{stat_snapshot}}'] || '');
+
+  const lingxiRules = selection.lingxiEntries
+    .map((e) => `- ${e.title || e.id}：${e.content}`)
+    .join('\n');
+  const recentWhispers = Array.isArray(lingxiState?.floorScene?.whispers)
+    ? lingxiState.floorScene.whispers.slice(-5)
+    : [];
+  const whisperHistoryText = recentWhispers
+    .map((w) => {
+      if (typeof w === 'string') return `灵汐：${w}`;
+      const u = String(w?.userText || w?.text || '').trim();
+      const r = String(w?.reply || w?.line || '').trim();
+      if (u && r) return `宿主传音：${u}\n灵汐回应：${r}`;
+      return r ? `灵汐：${r}` : u ? `宿主：${u}` : '';
+    })
+    .filter(Boolean)
+    .join('\n');
+
+  const systemContent = [
+    '你是《道渊》宿主识海本命器灵「灵汐」（灵玥之姐，绝不可与灵玥串戏），当前正在识海中对宿主的即时传音作出「即刻回应」。',
+    lingxiRules ? `【灵汐当幕与形态设定】\n${lingxiRules}` : '',
+    [
+      '【严格输出要求】',
+      '1. 仅回应宿主此次识海私语，绝不续写主线小说正文，绝不让外界旁人听见，绝不输出 `<UpdateVariable>` 或 `<MysticEyeData>`。',
+      '2. 必须输出 `<dy_scene><lingxi mood="情绪词" form="qingling|feiyan|taichu">灵汐回应台词</lingxi></dy_scene>`；若羁绊或状态需微调，可在其后追加 `<dy_patch>[...]</dy_patch>`，无变更则省略或输出 `<dy_patch>[]</dy_patch>`。',
+    ].join('\n'),
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const userContent = [
+    statSnap ? `【当前局势简况】\n${statSnap}` : '',
+    recentText ? `【最近剧情语境（近2条）】\n${recentText}` : '',
+    whisperHistoryText ? `【识海近期私语记录】\n${whisperHistoryText}` : '',
+    `【宿主此刻识海传音】\n${whisperText}`,
+    '请以灵汐本人鲜活自然的口吻立即回应，仅输出 `<dy_scene>...</dy_scene>` 与可选 `<dy_patch>...</dy_patch>`：',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const messages = [
+    ...prefixMessages,
+    { role: 'system', content: systemContent },
+    { role: 'user', content: userContent },
+  ];
+
+  immediateLingxiTokenSeq += 1;
+  const requestToken = `lx_imm_${Date.now()}_${immediateLingxiTokenSeq}`;
+  latestImmediateLingxiTokenByChat.set(chatId, {
+    token: requestToken,
+    floorIdx,
+    swipeId,
+    chatLen: origin.chatLen,
+    createdAt: Date.now(),
+  });
+
+  const resolveCurrentOrigin = (current = {}) => {
+    const curCtx = current?.stContext || null;
+    const curChatArr = Array.isArray(current?.chat)
+      ? current.chat
+      : Array.isArray(curCtx?.chat)
+        ? curCtx.chat
+        : null;
+    const curChatId = normalizeWhisperChatId(
+      current?.chatId ?? curCtx?.chatId ?? curCtx?.characterId ?? origin.chatId
+    );
+    const curFloorIdx = Number.isInteger(current?.floorIdx)
+      ? current.floorIdx
+      : curChatArr && curChatArr.length > 0
+        ? findLatestAssistantFloorIdx(curChatArr)
+        : origin.floorIdx;
+    const curSwipeId = Number.isInteger(current?.swipeId)
+      ? current.swipeId
+      : Number.isInteger(curChatArr?.[curFloorIdx]?.swipe_id)
+        ? curChatArr[curFloorIdx].swipe_id
+        : origin.swipeId;
+    const curChatLen = curChatArr ? curChatArr.length : 0;
+    const tailMsg = curChatArr && curChatArr.length > 0 ? curChatArr[curChatArr.length - 1] : null;
+    const targetMsg = curChatArr && curFloorIdx >= 0 ? curChatArr[curFloorIdx] : null;
+    return {
+      chatId: curChatId,
+      floorIdx: curFloorIdx,
+      swipeId: curSwipeId,
+      chatLen: curChatLen,
+      tailIsUserOrSystem: Boolean(tailMsg && (tailMsg.is_user || tailMsg.is_system)),
+      targetIsInvalid: Boolean(
+        curChatArr &&
+          curChatArr.length > 0 &&
+          (!targetMsg || typeof targetMsg !== 'object' || targetMsg.is_user || targetMsg.is_system)
+      ),
+    };
+  };
+
+  const isReplyFresh = (current = {}) => {
+    const active = latestImmediateLingxiTokenByChat.get(origin.chatId);
+    if (!active || active.token !== requestToken) return false;
+    const now = resolveCurrentOrigin(current);
+    if (now.targetIsInvalid) return false;
+    if (origin.chatLen > 0 && now.chatLen > 0 && now.chatLen !== origin.chatLen) {
+      return false;
+    }
+    if (now.chatLen > 0 && now.tailIsUserOrSystem && now.chatLen - 1 > origin.floorIdx) {
+      return false;
+    }
+    return (
+      now.chatId === origin.chatId &&
+      now.floorIdx === origin.floorIdx &&
+      now.swipeId === origin.swipeId
+    );
+  };
+
+  const acceptReply = (rawText, current = {}) => {
+    if (!isReplyFresh(current)) {
+      return {
+        ok: false,
+        stale: true,
+        dropped: true,
+        reason: '会话、楼层或分支已切换，已安全丢弃迟到的灵汐即刻回应',
+        requestToken,
+        origin,
+        dyScene: null,
+        dyPatch: null,
+        lingxiReply: null,
+      };
+    }
+    const stripped = String(rawText ?? '')
+      .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '')
+      .replace(/<thought\b[^>]*>[\s\S]*?<\/thought>/gi, '')
+      .trim();
+    const dyScene = parseDySceneFromText(stripped);
+    const dyPatch = parseDyPatchFromText(stripped);
+    if (!dyScene.found && stripped) {
+      dyScene.found = true;
+      dyScene.lingxi = {
+        mood: '',
+        form: lingxiState?.activeForm || 'qingling',
+        line: stripped.replace(/<[^>]+>/g, '').trim(),
+      };
+    }
+    if (!dyScene.lingxi?.line) {
+      return {
+        ok: false,
+        stale: false,
+        dropped: false,
+        reason: '未从灵汐即刻回应中解析到有效台词',
+        requestToken,
+        origin,
+        dyScene,
+        dyPatch,
+        lingxiReply: null,
+      };
+    }
+    return {
+      ok: true,
+      stale: false,
+      dropped: false,
+      requestToken,
+      origin,
+      userWhisper: whisperText,
+      dyScene,
+      dyPatch,
+      lingxiReply: dyScene.lingxi,
+    };
+  };
+
+  return {
+    ok: true,
+    blocked: false,
+    requestToken,
+    origin,
+    userWhisper: whisperText,
+    messages,
+    orderedPrompts: messages.map((m) => ({ role: m.role, content: m.content })),
+    isReplyFresh,
+    acceptReply,
+  };
+}
+
+/**
  * Builds the list of transient main-chat prompt injections for `CHAT_COMPLETION_PROMPT_READY`.
  * Automatically suppresses the core `<MysticEyeData>` main-chat protocol entry (and `protocol_merge`
  * widget blocks) when `extraApi.enabled === true`, while still injecting user-added custom main-chat
@@ -2434,6 +3197,38 @@ export function buildMainChatTransientInjections(rawPromptCfg, extraApiEnabled =
       depth: 1,
       content: ctxItem.content,
     });
+  }
+
+  // Stage 2: Active Lingxi (0..5 act + form) & capped fortune playbooks + transient `随轮带出` whisper
+  const playbookChatId = resolveCtxChatId({ ...effectiveCtx, chatId: s2ChatId });
+  const queuedWhisperText =
+    effectiveCtx.pendingWhisper !== undefined
+      ? String(effectiveCtx.pendingWhisper || '').trim()
+      : peekLingxiWhisper(playbookChatId);
+  if (!suppressCore) {
+    const playbookBlock = compileActivePlaybookBlock(cfg, effectiveCtx, {
+      channel: 'main',
+      pendingWhisper: queuedWhisperText,
+    });
+    if (playbookBlock) {
+      out.push({
+        id: 'dyq-playbook-protocol',
+        name: '浮生命晷 · 灵汐与气运演剧剧本',
+        role: 'system',
+        position: 'in_chat',
+        depth: 1,
+        content: playbookBlock,
+      });
+      if (queuedWhisperText && effectiveCtx.pendingWhisper === undefined && !effectiveCtx.isPreview && !effectiveCtx.dryRun) {
+        if (effectiveCtx.consumeWhisper === true) {
+          handoffLingxiWhisperToInFlight(playbookChatId);
+        } else {
+          registerTransientPostInjectHook(out, () => {
+            handoffLingxiWhisperToInFlight(playbookChatId);
+          });
+        }
+      }
+    }
   }
 
   prepareMainChatActions(effectiveCtx.statData, out, compiledWidgets.compiledWidgets, {

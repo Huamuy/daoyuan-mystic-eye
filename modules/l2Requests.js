@@ -30,6 +30,39 @@ import {
 } from './l2HostStoreCoordinator.js';
 import { getReplyCommitSlot } from './l2ReplyCommitCoordinator.js';
 import { safeVal } from '../core/vwd.js';
+import {
+  MAX_WHISPER_HISTORY,
+  applyGentlePatch,
+  bindParallelFloorStateToStat,
+  conformLingxiState,
+  conformQiyunState,
+  readParallelFloorState,
+  writeParallelFloorStateSerialized,
+} from '../core/parallelFloorStore.js';
+import { isDaoyuanCardActive, parsePlaybookSidecarFromText } from '../core/s012Protocol.js';
+import {
+  clearInFlightLingxiWhisper,
+  clearLingxiWhisper,
+  consumeInFlightLingxiWhisper,
+  consumeLingxiWhisper,
+  invalidateImmediateLingxiTokens,
+  peekInFlightLingxiWhisper,
+  peekLingxiWhisper,
+  queueLingxiWhisper,
+  restoreInFlightLingxiWhisper,
+} from '../core/promptManager.js';
+
+const LINGXI_PARALLEL_WIDGET_IDS = new Set(['tianming-zaohua-tai', 'lingxi', 'dy_lingxi']);
+
+/**
+ * Clean bypass predicate for blocking `needs_review` modal on Lingxi parallel-floor operations,
+ * leaving all non-Lingxi widgets and existing Stage 1C review/recovery flows untouched.
+ */
+export function isLingxiNeedsReviewBypassed(widgetId, opts = {}) {
+  if (opts?.parallelFloor === false) return false;
+  const cleanId = String(widgetId || '').trim().toLowerCase();
+  return LINGXI_PARALLEL_WIDGET_IDS.has(cleanId);
+}
 
 const replyBags = ['l2Widgets', 'userSystems', 'ext_panels', 'latestFloorL2Widgets', 'latestFloorUserSystems'];
 
@@ -234,6 +267,493 @@ export function createHostFortuneAccess(hostCaps = {}) {
   const hostRecord = registerHostAdapterCapabilities(hostCaps);
   /** @type {Map<string, { fn: (snap: any, parsed: any) => boolean, widgetId: string, ts: number }>} */
   const pendingAcceptors = new Map();
+  /** @type {Map<string, Promise<any>>} */
+  const ingestedReplyPromises = new Map();
+  /** @type {{ ctx: any, chat: any, chatId: string, floorIdx: number, swipeId: number, statData: any, activeOnDaoyuan: boolean, lastParallelFloorState: any }} */
+  const parallelCtx = {
+    ctx: null,
+    chat: null,
+    chatId: 'default',
+    floorIdx: -1,
+    swipeId: 0,
+    statData: null,
+    activeOnDaoyuan: false,
+    lastParallelFloorState: null,
+  };
+
+  const hashStringFnv1a = (input) => {
+    const str = String(input || '');
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < str.length; i += 1) {
+      hash ^= str.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    return (hash >>> 0).toString(16).padStart(8, '0');
+  };
+
+  const isValidAssistantFloor = (chatArr, idx) =>
+    Boolean(
+      Array.isArray(chatArr) &&
+        Number.isInteger(idx) &&
+        idx >= 0 &&
+        idx < chatArr.length &&
+        chatArr[idx] &&
+        typeof chatArr[idx] === 'object' &&
+        !chatArr[idx].is_user &&
+        !chatArr[idx].is_system
+    );
+
+  const findLatestAssistantFloorIdx = (chatArr) => {
+    if (!Array.isArray(chatArr) || chatArr.length === 0) return -1;
+    for (let i = chatArr.length - 1; i >= 0; i -= 1) {
+      if (isValidAssistantFloor(chatArr, i)) return i;
+    }
+    return -1;
+  };
+
+  const buildIngestId = ({ channel, floorIdx, swipeId, dyScene, dyPatch, userWhisper }) => {
+    try {
+      const payloadJson = JSON.stringify({
+        s: dyScene || null,
+        p: dyPatch?.ops || null,
+        ...(channel === 'immediate' ? { u: userWhisper || '' } : {}),
+      });
+      return `${channel}:${floorIdx}:${swipeId}:${hashStringFnv1a(payloadJson)}`;
+    } catch (err) {
+      console.warn('[l2Requests] playbook ingestId warning:', err);
+      return '';
+    }
+  };
+
+  const buildIngestFingerprint = ({ channel, chatId, floorIdx, swipeId, dyScene, dyPatch, userWhisper }) => {
+    try {
+      const whisperPart = channel === 'immediate' ? userWhisper || '' : '';
+      return `${channel}::${chatId}::${floorIdx}::${swipeId}::${whisperPart}::${JSON.stringify({
+        s: dyScene || null,
+        p: dyPatch?.ops || null,
+      })}`;
+    } catch (err) {
+      console.warn('[l2Requests] playbook fingerprint warning:', err);
+      return '';
+    }
+  };
+
+  const rememberIngestPromise = (fp, promise) => {
+    if (!fp) return;
+    ingestedReplyPromises.set(fp, promise);
+    if (ingestedReplyPromises.size > 128) {
+      const oldest = ingestedReplyPromises.keys().next().value;
+      if (oldest !== undefined) ingestedReplyPromises.delete(oldest);
+    }
+  };
+
+  const resolveFloorText = (chat, floorIdx, swipeId) => {
+    const msg = Array.isArray(chat) && floorIdx >= 0 ? chat[floorIdx] : null;
+    if (!msg || typeof msg !== 'object' || msg.is_user || msg.is_system) return '';
+    if (Array.isArray(msg.swipes) && Number.isInteger(swipeId) && typeof msg.swipes[swipeId] === 'string') {
+      return msg.swipes[swipeId];
+    }
+    return typeof msg.mes === 'string' ? msg.mes : '';
+  };
+
+  const buildParallelIo = (ctx, chat, targetFloorIdx, targetSwipeId) => {
+    const getTh = () => {
+      try {
+        return typeof hostCaps.getTavernHelper === 'function' ? hostCaps.getTavernHelper() : null;
+      } catch (err) {
+        console.warn('[l2Requests] getTavernHelper warning:', err);
+        return null;
+      }
+    };
+
+    const getFloorVars = (i, sw) => {
+      if (typeof hostCaps.getFloorVars === 'function') {
+        try {
+          const direct = hostCaps.getFloorVars(i, sw);
+          if (direct && typeof direct === 'object') return direct;
+        } catch (err) {
+          console.warn('[l2Requests] hostCaps.getFloorVars warning:', err);
+        }
+      }
+      const msg = Array.isArray(chat) ? chat[i] : null;
+      const resolvedSw = sw !== undefined && sw !== null ? sw : (msg?.swipe_id ?? 0);
+      if (i === targetFloorIdx) {
+        const th = getTh();
+        if (th && typeof th.getVariables === 'function') {
+          try {
+            const v = th.getVariables({ type: 'message', message_id: i });
+            if (v && typeof v === 'object' && !Array.isArray(v)) return v;
+          } catch (err) {
+            console.warn('[l2Requests] TavernHelper.getVariables warning:', err);
+          }
+        }
+      }
+      const fromChat = msg?.variables?.[resolvedSw];
+      return fromChat && typeof fromChat === 'object' && !Array.isArray(fromChat) ? fromChat : null;
+    };
+
+    const updateVariablesWith = async (updaterFn, targetOpt) => {
+      if (typeof hostCaps.updateVariablesWith === 'function') {
+        return hostCaps.updateVariablesWith(updaterFn, targetOpt);
+      }
+      const th = getTh();
+      if (th && typeof th.updateVariablesWith === 'function') {
+        return th.updateVariablesWith(updaterFn, targetOpt);
+      }
+      const msgIdx = Number.isInteger(targetOpt?.message_id) ? targetOpt.message_id : targetFloorIdx;
+      const msg = Array.isArray(chat) && msgIdx >= 0 ? chat[msgIdx] : null;
+      if (!msg || typeof msg !== 'object') return null;
+      const sw = Number.isInteger(targetSwipeId) ? targetSwipeId : (msg.swipe_id ?? 0);
+      if (!Array.isArray(msg.variables)) msg.variables = [];
+      if (!msg.variables[sw] || typeof msg.variables[sw] !== 'object' || Array.isArray(msg.variables[sw])) {
+        msg.variables[sw] = {};
+      }
+      updaterFn(msg.variables[sw]);
+      return msg.variables[sw];
+    };
+
+    const getVariables = async (targetOpt) => {
+      if (typeof hostCaps.getVariables === 'function') {
+        return hostCaps.getVariables(targetOpt);
+      }
+      const th = getTh();
+      if (th && typeof th.getVariables === 'function') {
+        return th.getVariables(targetOpt);
+      }
+      const msgIdx = Number.isInteger(targetOpt?.message_id) ? targetOpt.message_id : targetFloorIdx;
+      const msg = Array.isArray(chat) && msgIdx >= 0 ? chat[msgIdx] : null;
+      const sw = Number.isInteger(targetSwipeId) ? targetSwipeId : (msg?.swipe_id ?? 0);
+      return msg?.variables?.[sw] || {};
+    };
+
+    const waitForMvuIdle = async () => {
+      if (typeof hostCaps.waitForMvuIdle === 'function') {
+        await hostCaps.waitForMvuIdle();
+        return;
+      }
+      if (typeof hostCaps.isMvuBusy === 'function') {
+        for (let attempt = 0; attempt < 40; attempt += 1) {
+          let busy = false;
+          try {
+            busy = Boolean(hostCaps.isMvuBusy());
+          } catch (err) {
+            console.warn('[l2Requests] isMvuBusy check warning:', err);
+            busy = false;
+          }
+          if (!busy) return;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+      }
+    };
+
+    return { getFloorVars, updateVariablesWith, getVariables, waitForMvuIdle };
+  };
+
+  const ingestReplyXmlAndPatchForFloor = async (rawOrParsed, ingestOpts = {}) => {
+    if (hostRecord.destroyed) {
+      return { ok: false, skipped: true, reason: 'host-destroyed', bypassedNeedsReview: true };
+    }
+    const ctx = ingestOpts.ctx ?? parallelCtx.ctx ?? hostCaps.getStContext?.() ?? null;
+    const chat = ingestOpts.chat ?? parallelCtx.chat ?? ctx?.chat ?? null;
+    const chatId = String(ingestOpts.chatId ?? parallelCtx.chatId ?? 'default').trim() || 'default';
+    const floorIdx = Number.isInteger(ingestOpts.floorIdx)
+      ? ingestOpts.floorIdx
+      : Array.isArray(chat) && chat.length > 0
+        ? findLatestAssistantFloorIdx(chat)
+        : parallelCtx.floorIdx;
+    const swipeId = Number.isInteger(ingestOpts.swipeId)
+      ? ingestOpts.swipeId
+      : chat?.[floorIdx]?.swipe_id ?? parallelCtx.swipeId ?? 0;
+    const statData = ingestOpts.statData ?? parallelCtx.statData ?? null;
+    const channel = String(ingestOpts.channel || 'main-chat').trim() || 'main-chat';
+
+    if (floorIdx < 0) {
+      return { ok: false, skipped: true, reason: 'invalid-floor-idx', bypassedNeedsReview: true };
+    }
+    if (Array.isArray(chat) && chat.length > 0) {
+      if (!isValidAssistantFloor(chat, floorIdx)) {
+        return { ok: false, skipped: true, reason: 'non-assistant-target-floor', bypassedNeedsReview: true };
+      }
+      if (channel === 'main-chat' && ingestOpts.autoScan === true && floorIdx !== chat.length - 1) {
+        return { ok: false, skipped: true, reason: 'not-latest-assistant-tail', bypassedNeedsReview: true };
+      }
+    }
+
+    let dyScene = null;
+    let dyPatch = null;
+    if (typeof rawOrParsed === 'string') {
+      const parsed = parsePlaybookSidecarFromText(rawOrParsed);
+      dyScene = parsed.dyScene;
+      dyPatch = parsed.dyPatch;
+    } else if (rawOrParsed && typeof rawOrParsed === 'object') {
+      dyScene = rawOrParsed.dyScene || rawOrParsed.latestFloorDyScene || null;
+      dyPatch = rawOrParsed.dyPatch || rawOrParsed.latestFloorDyPatch || null;
+      if (!dyScene?.found && !dyPatch?.found && typeof rawOrParsed.rawText === 'string') {
+        const parsed = parsePlaybookSidecarFromText(rawOrParsed.rawText);
+        dyScene = parsed.dyScene;
+        dyPatch = parsed.dyPatch;
+      }
+    }
+
+    if (!dyScene?.found && !dyPatch?.found) {
+      return { ok: false, skipped: true, reason: 'no-playbook-payload', bypassedNeedsReview: true };
+    }
+
+    const explicitWhisper = String(ingestOpts.userWhisper ?? '').trim();
+    const forceIngest = ingestOpts.force === true;
+    const ingestId = buildIngestId({
+      channel,
+      floorIdx,
+      swipeId,
+      dyScene,
+      dyPatch,
+      userWhisper: explicitWhisper,
+    });
+    const fp = forceIngest
+      ? ''
+      : buildIngestFingerprint({
+          channel,
+          chatId,
+          floorIdx,
+          swipeId,
+          dyScene,
+          dyPatch,
+          userWhisper: explicitWhisper,
+        });
+    if (fp && ingestedReplyPromises.has(fp)) {
+      return ingestedReplyPromises.get(fp);
+    }
+
+    const runPromise = (async () => {
+      const io = buildParallelIo(ctx, chat, floorIdx, swipeId);
+      const baseline = readParallelFloorState({
+        chat,
+        floorIdx,
+        swipeId,
+        getFloorVars: io.getFloorVars,
+        chatMetadata: ctx?.chatMetadata,
+        statData,
+      });
+
+      // Persisted cross-reload idempotency: if this exact floor+swipe already applied this ingestId,
+      // skip re-applying (especially critical for `delta` ops on F5 reload) without issuing another write.
+      if (
+        !forceIngest &&
+        ingestId &&
+        baseline.lingxiSourceFloorIdx === floorIdx &&
+        Array.isArray(baseline.lingxi?.floorScene?.appliedIngestIds) &&
+        baseline.lingxi.floorScene.appliedIngestIds.includes(ingestId)
+      ) {
+        return {
+          ok: true,
+          alreadyApplied: true,
+          skipped: true,
+          channel,
+          chatId,
+          floorIdx,
+          swipeId,
+          lingxi: baseline.lingxi,
+          qiyun: baseline.qiyun,
+          sceneApplied: false,
+          patchAppliedCount: 0,
+          skippedOps: [],
+          warnings: [],
+          bypassedNeedsReview: true,
+        };
+      }
+
+      let pendingWhisperSource = '';
+      let pendingWhisperText = '';
+      if (!explicitWhisper && dyScene?.lingxi?.line) {
+        if (channel === 'main-chat') {
+          const inFlight = peekInFlightLingxiWhisper(chatId);
+          if (inFlight) {
+            pendingWhisperText = inFlight;
+            pendingWhisperSource = 'in-flight';
+          }
+        } else if (channel === 'extra-api') {
+          const inFlight = peekInFlightLingxiWhisper(chatId);
+          if (inFlight) {
+            pendingWhisperText = inFlight;
+            pendingWhisperSource = 'in-flight';
+          } else {
+            const queued = peekLingxiWhisper(chatId);
+            if (queued) {
+              pendingWhisperText = queued;
+              pendingWhisperSource = 'queued';
+            }
+          }
+        }
+      }
+      const cleanUserWhisper = explicitWhisper || pendingWhisperText;
+
+      let patchAppliedCount = 0;
+      let skippedOps = [];
+      let warnings = [];
+      let sceneApplied = false;
+      let skippedInUpdater = false;
+
+      const writeRes = await writeParallelFloorStateSerialized({
+        chatId,
+        floorIdx,
+        swipeId,
+        updateVariablesWith: io.updateVariablesWith,
+        getVariables: io.getVariables,
+        waitForMvuIdle: io.waitForMvuIdle,
+        updater: ({ lingxi: curL, qiyun: curQ, hasExistingLingxi, hasExistingQiyun }) => {
+          let nextLingxi = conformLingxiState(hasExistingLingxi ? curL : baseline.lingxi);
+          let nextQiyun = conformQiyunState(hasExistingQiyun ? curQ : baseline.qiyun);
+
+          if (
+            !forceIngest &&
+            ingestId &&
+            hasExistingLingxi &&
+            Array.isArray(nextLingxi.floorScene?.appliedIngestIds) &&
+            nextLingxi.floorScene.appliedIngestIds.includes(ingestId)
+          ) {
+            skippedInUpdater = true;
+            return { lingxi: nextLingxi, qiyun: nextQiyun };
+          }
+
+          if (dyScene?.found) {
+            sceneApplied = true;
+            if (dyScene.lingxi && typeof dyScene.lingxi === 'object') {
+              const lx = dyScene.lingxi;
+              const mood = String(lx.mood || '').trim();
+              const form = String(lx.form || '').trim();
+              const line = String(lx.line || '').trim();
+              nextLingxi.floorScene = {
+                ...nextLingxi.floorScene,
+                mood: mood || nextLingxi.floorScene.mood,
+                form: form || nextLingxi.floorScene.form || nextLingxi.activeForm,
+                line: line || nextLingxi.floorScene.line,
+                whispers: Array.isArray(nextLingxi.floorScene.whispers)
+                  ? [...nextLingxi.floorScene.whispers]
+                  : [],
+              };
+              if (line) {
+                const prevLast = nextLingxi.floorScene.whispers[nextLingxi.floorScene.whispers.length - 1];
+                const isDup =
+                  prevLast &&
+                  typeof prevLast === 'object' &&
+                  prevLast.floorIdx === floorIdx &&
+                  prevLast.swipeId === swipeId &&
+                  prevLast.reply === line &&
+                  String(prevLast.userText || '') === cleanUserWhisper;
+                if (!isDup) {
+                  nextLingxi.floorScene.whispers.push({
+                    at: Date.now(),
+                    floorIdx,
+                    swipeId,
+                    channel,
+                    ...(cleanUserWhisper ? { userText: cleanUserWhisper } : {}),
+                    speaker: '灵汐',
+                    reply: line,
+                    mood: mood || nextLingxi.floorScene.mood || '',
+                    form: form || nextLingxi.activeForm || 'qingling',
+                  });
+                  if (nextLingxi.floorScene.whispers.length > MAX_WHISPER_HISTORY) {
+                    nextLingxi.floorScene.whispers = nextLingxi.floorScene.whispers.slice(-MAX_WHISPER_HISTORY);
+                  }
+                }
+              }
+            }
+            if (Array.isArray(dyScene.qiyunFx) && dyScene.qiyunFx.length > 0) {
+              nextQiyun.floorScene = {
+                ...nextQiyun.floorScene,
+                qiyunFx: dyScene.qiyunFx.map((fx) => ({ ...fx })),
+              };
+            }
+            if (Array.isArray(dyScene.charStates) && dyScene.charStates.length > 0) {
+              nextQiyun.floorScene = {
+                ...nextQiyun.floorScene,
+                charStates: dyScene.charStates.map((cs) => ({ ...cs })),
+              };
+            }
+          }
+
+          if (dyPatch?.found && Array.isArray(dyPatch.ops) && dyPatch.ops.length > 0) {
+            const patched = applyGentlePatch(
+              { lingxi: nextLingxi, qiyun: nextQiyun },
+              dyPatch.ops,
+              { root: 'both' }
+            );
+            nextLingxi = patched.lingxi;
+            nextQiyun = patched.qiyun;
+            patchAppliedCount = patched.appliedCount;
+            skippedOps = patched.skippedOps;
+            warnings = patched.warnings;
+          }
+
+          if (ingestId) {
+            const existingIds = Array.isArray(nextLingxi.floorScene?.appliedIngestIds)
+              ? nextLingxi.floorScene.appliedIngestIds
+              : [];
+            if (!existingIds.includes(ingestId)) {
+              nextLingxi.floorScene = {
+                ...nextLingxi.floorScene,
+                appliedIngestIds: [...existingIds, ingestId],
+              };
+            }
+          }
+
+          return { lingxi: nextLingxi, qiyun: nextQiyun };
+        },
+      });
+
+      if (writeRes?.ok && !skippedInUpdater) {
+        if (pendingWhisperSource === 'in-flight') {
+          consumeInFlightLingxiWhisper(chatId);
+        } else if (pendingWhisperSource === 'queued') {
+          consumeLingxiWhisper(chatId);
+        }
+        if (parallelCtx.lastParallelFloorState && parallelCtx.chatId === chatId && parallelCtx.floorIdx === floorIdx) {
+          parallelCtx.lastParallelFloorState.lingxi = writeRes.lingxi;
+          parallelCtx.lastParallelFloorState.qiyun = writeRes.qiyun;
+        }
+        if (!hostRecord.destroyed && typeof hostCaps.onParallelStatePersisted === 'function') {
+          try {
+            hostCaps.onParallelStatePersisted({
+              channel,
+              chatId,
+              floorIdx,
+              swipeId,
+              sceneApplied,
+              patchAppliedCount,
+            });
+          } catch (err) {
+            console.warn('[l2Requests] onParallelStatePersisted callback failed:', err);
+          }
+        }
+      }
+
+      return {
+        ok: Boolean(writeRes?.ok),
+        ...(skippedInUpdater ? { alreadyApplied: true, skipped: true } : {}),
+        channel,
+        chatId,
+        floorIdx,
+        swipeId,
+        lingxi: writeRes?.lingxi || null,
+        qiyun: writeRes?.qiyun || null,
+        sceneApplied,
+        patchAppliedCount,
+        skippedOps,
+        warnings,
+        bypassedNeedsReview: true,
+      };
+    })();
+
+    if (fp) {
+      rememberIngestPromise(fp, runPromise);
+      runPromise.catch(() => {
+        if (ingestedReplyPromises.get(fp) === runPromise) {
+          ingestedReplyPromises.delete(fp);
+        }
+      });
+    }
+    return runPromise;
+  };
 
   const prunePendingAcceptors = (replaceWidgetId = '') => {
     const now = Date.now();
@@ -252,7 +772,55 @@ export function createHostFortuneAccess(hostCaps = {}) {
   return {
     hostId: hostRecord.hostId,
     capture: captureL2Request,
-    cache: cacheableSidecar,
+    cache(parsed, cacheOpts = {}) {
+      if (
+        !hostRecord.destroyed &&
+        parsed &&
+        typeof parsed === 'object' &&
+        (parsed.dyScene?.found || parsed.dyPatch?.found)
+      ) {
+        const targetCtx = cacheOpts?.ctx ?? parallelCtx.ctx ?? hostCaps.getStContext?.() ?? null;
+        const targetChat = cacheOpts?.chat ?? targetCtx?.chat ?? parallelCtx.chat ?? null;
+        const targetChatId =
+          cacheOpts?.chatId !== undefined
+            ? String(cacheOpts.chatId || 'default').trim() || 'default'
+            : hostCaps.getActiveChatId && targetCtx
+              ? hostCaps.getActiveChatId(targetCtx)
+              : parallelCtx.chatId;
+        const targetFloorIdx =
+          Number.isInteger(cacheOpts?.floorIdx) && cacheOpts.floorIdx >= 0
+            ? cacheOpts.floorIdx
+            : parallelCtx.floorIdx;
+        const targetSwipeId = Number.isInteger(cacheOpts?.swipeId)
+          ? cacheOpts.swipeId
+          : targetChat?.[targetFloorIdx]?.swipe_id ?? parallelCtx.swipeId ?? 0;
+        const isDaoyuan = Boolean(
+          parallelCtx.activeOnDaoyuan || (targetCtx && isDaoyuanCardActive(targetCtx, parallelCtx.statData))
+        );
+        const floorOk =
+          targetFloorIdx >= 0 &&
+          (!Array.isArray(targetChat) || targetChat.length === 0 || isValidAssistantFloor(targetChat, targetFloorIdx));
+        if (isDaoyuan && floorOk) {
+          void ingestReplyXmlAndPatchForFloor(parsed, {
+            ctx: targetCtx,
+            chat: targetChat,
+            chatId: targetChatId,
+            floorIdx: targetFloorIdx,
+            swipeId: targetSwipeId,
+            channel: 'extra-api',
+          }).catch((err) => {
+            console.warn('[l2Requests] extra-api parallel floor persist failed:', err);
+          });
+        }
+      }
+      return cacheableSidecar(parsed);
+    },
+    getParallelFloorState() {
+      return parallelCtx.lastParallelFloorState;
+    },
+    isNeedsReviewBypassed(widgetId, opts = {}) {
+      return isLingxiNeedsReviewBypassed(widgetId, opts);
+    },
     restoreCache(copy, source) {
       // The host's JSON clone returns the original on failure. Never edit it
       // or let a private report re-enter the generic cache through that path.
@@ -299,11 +867,16 @@ export function createHostFortuneAccess(hostCaps = {}) {
     },
     destroy() {
       pendingAcceptors.clear();
+      ingestedReplyPromises.clear();
+      if (parallelCtx.chatId) clearInFlightLingxiWhisper(parallelCtx.chatId);
+      parallelCtx.lastParallelFloorState = null;
       destroyHostAdapterCapabilities(hostRecord);
       invalidateHostAdapterActions(hostRecord.hostId);
     },
     prepareRollback(ctx, cleanMeta, activeChatId) {
       if (hostRecord.destroyed || ['browse-history','view-history'].includes(cleanMeta.reason)) return false;
+      invalidateImmediateLingxiTokens(activeChatId);
+      clearInFlightLingxiWhisper(activeChatId);
       const pos = resolveHostFloorPosition(ctx, cleanMeta, activeChatId);
       if (!pos.ok) return false;
       cleanMeta.messageId = pos.floorIndex;
@@ -323,14 +896,27 @@ export function createHostFortuneAccess(hostCaps = {}) {
       const ctx = opts.ctx ?? hostCaps.getStContext?.() ?? null;
       const chatId =
         opts.chatId !== undefined
-          ? opts.chatId
+          ? String(opts.chatId || 'default').trim() || 'default'
           : hostCaps.getActiveChatId && ctx
             ? hostCaps.getActiveChatId(ctx)
             : String(ctx?.chatId || ctx?.characterId || 'default');
       const chat = opts.chat ?? ctx?.chat;
       const { activeOnDaoyuan, settings, hostStreaming, sidecarFloorIdx, sidecarData } = opts;
       const floor = sidecarFloorIdx >= 0 ? sidecarFloorIdx : 'latest';
-      const swipe = chat?.[floor]?.swipe_id ?? 0;
+      const latestChatIdx = Array.isArray(chat) && chat.length > 0 ? chat.length - 1 : -1;
+      const latestAssistantFloorIdx = findLatestAssistantFloorIdx(chat);
+      const tailIsAssistantReply = latestChatIdx >= 0 && isValidAssistantFloor(chat, latestChatIdx);
+      const resolvedFloorIdx =
+        Number.isInteger(sidecarFloorIdx) &&
+        sidecarFloorIdx >= 0 &&
+        (!Array.isArray(chat) || chat.length === 0 || isValidAssistantFloor(chat, sidecarFloorIdx))
+          ? sidecarFloorIdx
+          : latestAssistantFloorIdx;
+      const swipe =
+        Number.isInteger(opts.swipeId)
+          ? opts.swipeId
+          : chat?.[resolvedFloorIdx >= 0 ? resolvedFloorIdx : floor]?.swipe_id ?? 0;
+
       // The generic extra-API merge unions historical names and omits
       // per-floor provenance. Never interpret that union as a scan grant.
       const needsRoster = activeOnDaoyuan && sidecarFloorIdx >= 0 && getL2Widget('daoqu-yudie')?.enabled;
@@ -369,7 +955,158 @@ export function createHostFortuneAccess(hostCaps = {}) {
         swipe,
         sessionId: info?.sessionId || '',
       });
-      return visibleFateSummary(stat, fate);
+
+      const isDaoyuanEnabled = Boolean(activeOnDaoyuan && settings?.enabled !== false);
+      parallelCtx.ctx = ctx;
+      parallelCtx.chat = chat;
+      parallelCtx.chatId = chatId;
+      parallelCtx.floorIdx = resolvedFloorIdx;
+      parallelCtx.swipeId = swipe;
+      parallelCtx.statData = stat;
+      parallelCtx.activeOnDaoyuan = isDaoyuanEnabled;
+
+      const visibleFate = visibleFateSummary(stat, fate);
+      if (!isDaoyuanEnabled) {
+        parallelCtx.lastParallelFloorState = null;
+        bindParallelFloorStateToStat(stat, null);
+        const origStat = sourceStat(stat);
+        if (origStat && origStat !== stat) bindParallelFloorStateToStat(origStat, null);
+        return visibleFate;
+      }
+
+      const io = buildParallelIo(ctx, chat, resolvedFloorIdx, swipe);
+      const parallelRead = readParallelFloorState({
+        chat,
+        floorIdx: resolvedFloorIdx,
+        swipeId: swipe,
+        getFloorVars: io.getFloorVars,
+        chatMetadata: ctx?.chatMetadata,
+        statData: stat,
+      });
+
+      const alignSwipeBag = async () => {
+        if (resolvedFloorIdx < 0) {
+          return { ok: false, reason: 'invalid-floor-idx', lingxi: parallelRead.lingxi };
+        }
+        const res = await writeParallelFloorStateSerialized({
+          chatId,
+          floorIdx: resolvedFloorIdx,
+          swipeId: swipe,
+          updateVariablesWith: io.updateVariablesWith,
+          getVariables: io.getVariables,
+          waitForMvuIdle: io.waitForMvuIdle,
+          updater: ({ lingxi: curL, hasExistingLingxi }) => {
+            const baseL = hasExistingLingxi ? curL : parallelRead.lingxi;
+            return { lingxi: parallelRead.swipeDivergence.alignState(baseL) };
+          },
+        });
+        if (res?.ok && parallelCtx.lastParallelFloorState) {
+          parallelCtx.lastParallelFloorState.lingxi = res.lingxi;
+          parallelCtx.lastParallelFloorState.swipeDivergence = {
+            diverged: false,
+            mismatchedSlots: [],
+            alignState: (lx) => conformLingxiState(lx),
+          };
+        }
+        return { ...res, bypassedNeedsReview: true };
+      };
+
+      const parallelFloorState = {
+        chatId,
+        floorIdx: resolvedFloorIdx,
+        swipeId: swipe,
+        lingxi: parallelRead.lingxi,
+        qiyun: parallelRead.qiyun,
+        sourceFloorIdx: parallelRead.sourceFloorIdx,
+        lingxiSourceFloorIdx: parallelRead.lingxiSourceFloorIdx,
+        qiyunSourceFloorIdx: parallelRead.qiyunSourceFloorIdx,
+        inheritedFromLegacy: parallelRead.inheritedFromLegacy,
+        swipeDivergence: parallelRead.swipeDivergence,
+        bypassNeedsReview: true,
+        isNeedsReviewBypassed: (widgetId = 'tianming-zaohua-tai', checkOpts = {}) =>
+          isLingxiNeedsReviewBypassed(widgetId, checkOpts),
+        alignSwipeBag,
+        queueLingxiWhisper: (text, meta = {}) => queueLingxiWhisper(chatId, text, meta),
+        peekLingxiWhisper: () => peekLingxiWhisper(chatId),
+        peekInFlightLingxiWhisper: () => peekInFlightLingxiWhisper(chatId),
+        restoreInFlightLingxiWhisper: () => restoreInFlightLingxiWhisper(chatId),
+        consumeLingxiWhisper: () => consumeLingxiWhisper(chatId),
+        clearLingxiWhisper: () => clearLingxiWhisper(chatId),
+        ingestReplyXmlAndPatch: (rawOrParsed, ingestOpts = {}) =>
+          ingestReplyXmlAndPatchForFloor(rawOrParsed, {
+            ctx,
+            chat,
+            chatId,
+            floorIdx: resolvedFloorIdx,
+            swipeId: swipe,
+            statData: stat,
+            ...ingestOpts,
+          }),
+      };
+
+      parallelCtx.lastParallelFloorState = parallelFloorState;
+      bindParallelFloorStateToStat(stat, parallelFloorState);
+      const origStat = sourceStat(stat);
+      if (origStat && origStat !== stat) {
+        bindParallelFloorStateToStat(origStat, parallelFloorState);
+      }
+
+      // Auto-persist current floor's main-chat `<dy_scene>` / `<dy_patch>` strictly on the latest AI reply tail
+      const canAutoScanMainChatFloor =
+        hostStreaming !== true &&
+        resolvedFloorIdx >= 0 &&
+        (!Array.isArray(chat) || chat.length === 0 || (tailIsAssistantReply && resolvedFloorIdx === latestChatIdx));
+      if (canAutoScanMainChatFloor) {
+        const floorScene = sidecarData?.latestFloorDyScene || null;
+        const floorPatch = sidecarData?.latestFloorDyPatch || null;
+        let payloadToIngest = null;
+        if (floorScene?.found || floorPatch?.found) {
+          payloadToIngest = { dyScene: floorScene, dyPatch: floorPatch };
+        } else {
+          const rawFloorText = resolveFloorText(chat, resolvedFloorIdx, swipe);
+          if (rawFloorText && /<dy_(?:scene|patch)\b/i.test(rawFloorText)) {
+            const parsedFloor = parsePlaybookSidecarFromText(rawFloorText);
+            if (parsedFloor.found) {
+              payloadToIngest = { dyScene: parsedFloor.dyScene, dyPatch: parsedFloor.dyPatch };
+            }
+          }
+        }
+        if (payloadToIngest) {
+          const autoIngestId = buildIngestId({
+            channel: 'main-chat',
+            floorIdx: resolvedFloorIdx,
+            swipeId: swipe,
+            dyScene: payloadToIngest.dyScene,
+            dyPatch: payloadToIngest.dyPatch,
+            userWhisper: '',
+          });
+          const alreadyPersistedOnFloor = Boolean(
+            autoIngestId &&
+              parallelRead.lingxiSourceFloorIdx === resolvedFloorIdx &&
+              Array.isArray(parallelRead.lingxi?.floorScene?.appliedIngestIds) &&
+              parallelRead.lingxi.floorScene.appliedIngestIds.includes(autoIngestId)
+          );
+          if (!alreadyPersistedOnFloor) {
+            void ingestReplyXmlAndPatchForFloor(payloadToIngest, {
+              ctx,
+              chat,
+              chatId,
+              floorIdx: resolvedFloorIdx,
+              swipeId: swipe,
+              statData: stat,
+              channel: 'main-chat',
+              autoScan: true,
+            }).catch((err) => {
+              console.warn('[l2Requests] main-chat parallel floor persist failed:', err);
+            });
+          }
+        }
+      }
+
+      if (visibleFate && typeof visibleFate === 'object') {
+        return { ...visibleFate, parallelFloorState };
+      }
+      return { parallelFloorState };
     },
   };
 }

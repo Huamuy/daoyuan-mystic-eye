@@ -1215,7 +1215,7 @@ function mergeSidecarWithExtraOverride(baseSidecar, extraOverride) {
  * Creates the live SillyTavern host adapter consumed by `createDaoyuanExtensionHud`.
  */
 export function createStHostAdapter(opts = {}) {
-  const fortuneAccess = createHostFortuneAccess({ getStContext, getActiveChatId, getL2WidgetState, setL2WidgetState, readAggregatedSidecarFromChat, readCachedExtraSidecar, displayHeroBranches: DISPLAY_HERO_SYNC_BRANCHES, getNativeChat: () => win?.__TAURITAVERN__?.api?.chat });
+  const fortuneAccess = createHostFortuneAccess({ getStContext, getActiveChatId, getL2WidgetState, setL2WidgetState, readAggregatedSidecarFromChat, readCachedExtraSidecar, displayHeroBranches: DISPLAY_HERO_SYNC_BRANCHES, getNativeChat: () => win?.__TAURITAVERN__?.api?.chat, getTavernHelper: () => resolveCrossFrameMvuAndTavernHelper(win).primaryTavernHelper || win?.TavernHelper || null, isMvuBusy: () => Boolean(mvuExtraAnalysisLock || reprocessingVariables || selfMutatingMvuDepth > 0 || Date.now() < selfMutatingMvuUntilMs || isGlobalExtraAnalysisActive(resolveCrossFrameMvuAndTavernHelper(win), mvuExtraAnalysisLock)), onParallelStatePersisted: (meta) => { emitWidgetStateChanged('tianming-zaohua-tai'); for (const cb of extraSidecarParsedListeners) { try { cb({ parsed: null, meta: { source: 'parallel-floor', ...(meta || {}) } }); } catch (err) { console.warn('[MysticEye] parallelStatePersisted listener error:', err); } } } });
   const win = opts?.win || (typeof window !== 'undefined' ? window : globalThis);
   let focusedSystemFortune = '';
   let mvuExtraAnalysisLock = false;
@@ -1458,7 +1458,7 @@ export function createStHostAdapter(opts = {}) {
   function writeCachedExtraSidecar(ctx, floorIdx, parsed) {
     const cacheKey = getChatFloorCacheKey(ctx, floorIdx);
     const prevCached = readCachedExtraSidecar(ctx, floorIdx);
-    parsed = fortuneAccess.cache(parsed);
+    parsed = fortuneAccess.cache(parsed, { ctx, floorIdx });
     const merged = prevCached ? mergeSidecarWithExtraOverride(prevCached, parsed) : parsed;
     extraSidecarCache.set(cacheKey, merged);
     if (extraSidecarCache.size > MAX_PERSISTED_EXTRA_SIDECARS) {

@@ -33,6 +33,12 @@ import {
 } from './cardRules.js';
 
 import { NON_VWD_ARRAY_KEYS, safeVal } from './vwd.js';
+import {
+  hasPlaybookTags,
+  parseDyPatchFromText,
+  parseDySceneFromText,
+  stripPlaybookTagsFromText,
+} from './xmlPlaybookProtocol.js';
 export { NON_VWD_ARRAY_KEYS, safeVal, isQiyunItemSuppressed };
 
 export const MAX_S2_EXT_PANEL_SLOTS = 3;
@@ -2576,7 +2582,8 @@ export function normalizeParsedSidecarPayload(parsed, opts = {}) {
 }
 
 function extractTrailingBareSidecarJson(strippedThink, opts = {}) {
-  const src = String(strippedThink || '');
+  const rawSrc = String(strippedThink || '');
+  const src = hasPlaybookTags(rawSrc) ? stripPlaybookTagsFromText(rawSrc) : rawSrc;
   const { globalRe } = opts?.bareRegexes || getBareSidecarRegexes();
   const matches = Array.from(src.matchAll(globalRe));
 
@@ -2625,9 +2632,55 @@ function extractTrailingBareSidecarJson(strippedThink, opts = {}) {
   return null;
 }
 
+/**
+ * Companion parser for Stage 2 lightweight XML scene (`<dy_scene>`) & incremental patch (`<dy_patch>`) tags.
+ * Safe for both main-chat and extra-API replies; strips `<think>`/`<thought>` wrappers first.
+ * @param {string} rawText
+ * @returns {{ found: boolean, dyScene: ReturnType<typeof parseDySceneFromText>, dyPatch: ReturnType<typeof parseDyPatchFromText> }}
+ */
+export function parsePlaybookSidecarFromText(rawText) {
+  const stripped = String(rawText || '')
+    .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '')
+    .replace(/<thought\b[^>]*>[\s\S]*?<\/thought>/gi, '');
+  const dyScene = parseDySceneFromText(stripped);
+  const dyPatch = parseDyPatchFromText(stripped);
+  return {
+    found: Boolean(dyScene.found || dyPatch.found),
+    dyScene,
+    dyPatch,
+  };
+}
+
+function attachPlaybookToSidecar(payload, playbook) {
+  if (!playbook || !playbook.found) return payload;
+  const base = payload || {
+    在场: {},
+    气运补全: {},
+    ext_panels: {},
+    l2Widgets: {},
+    userSystems: {},
+  };
+  if (playbook.dyScene?.found) {
+    base.dyScene = playbook.dyScene;
+    for (const cs of playbook.dyScene.charStates || []) {
+      if (cs?.name && cs.present !== false && !Object.hasOwn(base.在场, cs.name)) {
+        const brief = cs.note || cs.mood || '';
+        base.在场[cs.name] = brief ? { 状态简评: brief } : {};
+      }
+    }
+  }
+  if (playbook.dyPatch?.found) {
+    base.dyPatch = playbook.dyPatch;
+  }
+  return base;
+}
+
 function parseMysticEyeSidecarDetailed(rawText, opts = {}) {
   const src = String(rawText || '');
-  const strippedThink = src.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '');
+  const strippedThink = src
+    .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '')
+    .replace(/<thought\b[^>]*>[\s\S]*?<\/thought>/gi, '');
+  const playbook = parsePlaybookSidecarFromText(strippedThink);
 
   // Always run read-only `<UpdateVariable>` / `<json_patch>` out-of-bounds salvage in parallel
   const salvaged = salvageSidecarFromUpdateVarAndJsonPatch(strippedThink, opts);
@@ -2650,7 +2703,10 @@ function parseMysticEyeSidecarDetailed(rawText, opts = {}) {
       if (openMatch) rawInner = openMatch[1];
     }
 
-    const trimmed = String(rawInner || '')
+    const withoutPlaybookInner = hasPlaybookTags(rawInner)
+      ? stripPlaybookTagsFromText(rawInner)
+      : String(rawInner || '');
+    const trimmed = withoutPlaybookInner
       .replace(/^\s*```(?:json)?\s*/i, '')
       .replace(/\s*```\s*$/i, '')
       .trim();
@@ -2659,8 +2715,11 @@ function parseMysticEyeSidecarDetailed(rawText, opts = {}) {
       let parsed = null;
       try {
         parsed = JSON.parse(trimmed);
-      } catch {
+      } catch (parseErr) {
         parsed = rescueMalformedMysticEyeBlock(trimmed);
+        if (!parsed && parseErr) {
+          parsed = null;
+        }
       }
       const normalized = normalizeParsedSidecarPayload(parsed, opts);
       if (normalized) {
@@ -2679,23 +2738,30 @@ function parseMysticEyeSidecarDetailed(rawText, opts = {}) {
   if (primary && salvaged) {
     // Explicit `<MysticEyeData>` / bare sidecar takes precedence over salvaged `<UpdateVariable>` fields
     return {
-      parsed: mergeSidecarPayloads(salvaged, primary),
+      parsed: attachPlaybookToSidecar(mergeSidecarPayloads(salvaged, primary), playbook),
       source: primarySource,
     };
   }
   if (primary) {
-    return { parsed: primary, source: primarySource };
+    return { parsed: attachPlaybookToSidecar(primary, playbook), source: primarySource };
   }
   if (salvaged) {
     const legacy = extractLegacyInsightFromUpdateVar(strippedThink);
+    const merged = legacy ? mergeSidecarPayloads(legacy, salvaged) : salvaged;
     return {
-      parsed: legacy ? mergeSidecarPayloads(legacy, salvaged) : salvaged,
+      parsed: attachPlaybookToSidecar(merged, playbook),
       source: 'update-var-salvage',
     };
   }
 
   const legacy = extractLegacyInsightFromUpdateVar(strippedThink);
-  return legacy ? { parsed: legacy, source: 'legacy-update-var' } : { parsed: null, source: 'none' };
+  if (legacy) {
+    return { parsed: attachPlaybookToSidecar(legacy, playbook), source: 'legacy-update-var' };
+  }
+  if (playbook.found) {
+    return { parsed: attachPlaybookToSidecar(null, playbook), source: 'playbook-xml' };
+  }
+  return { parsed: null, source: 'none' };
 }
 
 /**
@@ -2767,6 +2833,8 @@ export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 
   const mergedUserSystems = {};
   let latestFloorL2Widgets = {};
   let latestFloorUserSystems = {};
+  let latestFloorDyScene = null;
+  let latestFloorDyPatch = null;
   let latestFloorNames = [];
   let currentFloorNames = [];
   let scanFloorNames;
@@ -2777,7 +2845,7 @@ export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 
     let parsed = detailed.parsed;
     if (parsed) {
       if (i === latestNonUserIdx) {
-        if (detailed.source === 'tag' || detailed.source === 'bare-json') {
+        if (detailed.source === 'tag' || detailed.source === 'bare-json' || detailed.source === 'playbook-xml') {
           latestFloorHasSidecar = true;
         } else if (
           detailed.source === 'update-var-salvage' &&
@@ -2785,6 +2853,8 @@ export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 
         ) {
           latestFloorHasSidecar = true;
         }
+        if (parsed.dyScene?.found) latestFloorDyScene = parsed.dyScene;
+        if (parsed.dyPatch?.found) latestFloorDyPatch = parsed.dyPatch;
       }
       // Cache per-swipe inside `msg.extra.nyp_mystic_eye` (non-invasive metadata cache)
       try {
@@ -2845,19 +2915,25 @@ export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 
     userSystems: mergedUserSystems,
     latestFloorL2Widgets,
     latestFloorUserSystems,
+    ...(latestFloorDyScene ? { latestFloorDyScene } : {}),
+    ...(latestFloorDyPatch ? { latestFloorDyPatch } : {}),
     latestFloorNames, currentFloorNames, scanFloorNames, scanRosterFloor,
     latestFloorHasSidecar,
   };
 }
 
 /**
- * Strips `<MysticEyeData>` / `<mystic_eye_data>` / `<daoyuan_qiyun>` blocks AND trailing bare sidecar JSON
- * (`{"在场":...}`, `{"气运补全":...}`, `{"ext_panels":...}`, `{"l2Widgets":...}`, `{"userSystems":...}`,
- * plus any registered top-level L2 widget ID) from transient prompt strings without ever touching story prose.
+ * Strips `<dy_scene>`, `<dy_patch>`, `<MysticEyeData>` / `<mystic_eye_data>` / `<daoyuan_qiyun>` blocks
+ * AND trailing bare sidecar JSON (`{"在场":...}`, `{"气运补全":...}`, `{"ext_panels":...}`, `{"l2Widgets":...}`,
+ * `{"userSystems":...}`, plus any registered top-level L2 widget ID) from transient prompt strings
+ * without ever touching story prose or `<UpdateVariable>...</UpdateVariable>`.
  * @param {string} text
  */
 export function stripMysticEyeBlocksFromText(text) {
   let out = String(text ?? '');
+  if (hasPlaybookTags(out)) {
+    out = stripPlaybookTagsFromText(out);
+  }
   if (SIDE_TAG_OPEN_RE.test(out)) {
     out = out.replace(SIDE_TAG_BLOCK_RE, '').replace(SIDE_TAG_UNCLOSED_RE, '').trim();
   }
@@ -2883,11 +2959,11 @@ export function stripMysticEyeBlocksFromText(text) {
 
 /**
  * Safely sanitizes transient `evData.chat` inside `CHAT_COMPLETION_PROMPT_READY`:
- *  1. Runs ONLY when `isDaoyuanActive === true` for stripping `<MysticEyeData>` blocks & trailing bare sidecar JSON.
+ *  1. Runs ONLY when `isDaoyuanActive === true` for stripping `<dy_scene>`, `<dy_patch>`, `<MysticEyeData>` blocks & trailing bare sidecar JSON.
  *  2. Handles BOTH `typeof msg.content === 'string'` AND multimodal `Array.isArray(msg.content)`
  *     (leaving image/non-text parts untouched).
  *  3. Removes `<Daoyuan_MysticEye_Rule>` messages if non-Daoyuan or during extra-model analysis.
- *  4. NEVER touches `context.chat[i].mes` persistent history!
+ *  4. NEVER touches `context.chat[i].mes` persistent history or `<UpdateVariable>...</UpdateVariable>`!
  * @param {any} evData
  * @param {boolean} isDaoyuanActive
  * @param {boolean} isExtraAnalysis
@@ -2925,7 +3001,7 @@ export function sanitizeTransientPromptChat(
       if (
         isDaoyuanActive &&
         isAssistantRole &&
-        (SIDE_TAG_OPEN_RE.test(msg.content) || inlineRe.test(msg.content))
+        (hasPlaybookTags(msg.content) || SIDE_TAG_OPEN_RE.test(msg.content) || inlineRe.test(msg.content))
       ) {
         const nextText = stripMysticEyeBlocksFromText(msg.content);
         if (nextText !== msg.content) {
@@ -2952,7 +3028,7 @@ export function sanitizeTransientPromptChat(
           if (
             part &&
             typeof part.text === 'string' &&
-            (SIDE_TAG_OPEN_RE.test(part.text) || inlineRe.test(part.text))
+            (hasPlaybookTags(part.text) || SIDE_TAG_OPEN_RE.test(part.text) || inlineRe.test(part.text))
           ) {
             const nextPart = stripMysticEyeBlocksFromText(part.text);
             if (nextPart !== part.text) {
@@ -3044,7 +3120,15 @@ export function selectS2DynamicSlots(qiyunMap, focusedFortuneName = '', opts = {
 
 const s2DeferredByScope = new Map();
 const pendingS2DeferralByEntries = new WeakMap();
+const pendingPostInjectHooksByEntries = new WeakMap();
 let s2ResetSubscribed = false;
+
+export function registerTransientPostInjectHook(entries, fn) {
+  if (!entries || typeof entries !== 'object' || typeof fn !== 'function') return;
+  const list = pendingPostInjectHooksByEntries.get(entries) || [];
+  list.push(fn);
+  pendingPostInjectHooksByEntries.set(entries, list);
+}
 
 function ensureS2ResetSubscription() {
   if (s2ResetSubscribed) return;
@@ -3328,6 +3412,17 @@ export function injectTransientMainChatPrompts(evData, entries, opts = {}) {
           s2DeferredByScope.delete(pendingDeferral.scopeKey);
         }
       }
+      const postHooks = pendingPostInjectHooksByEntries.get(entries);
+      if (Array.isArray(postHooks) && postHooks.length > 0) {
+        pendingPostInjectHooksByEntries.delete(entries);
+        for (const hook of postHooks) {
+          try {
+            hook();
+          } catch (hookErr) {
+            console.warn('[MysticEye] transient post-inject hook warning:', hookErr);
+          }
+        }
+      }
     }
     return injectedCount;
   };
@@ -3579,6 +3674,8 @@ export function purifyMysticEyeDomNodes(rootDoc, opts = {}) {
     'MYSTIC_EYE_DATA',
     'DAOYUAN_QIYUN',
     'DAOYUAN_MYSTICEYE_RULE',
+    'DY_SCENE',
+    'DY_PATCH',
     'HTMLCONTENT',
   ]);
 
@@ -3621,13 +3718,13 @@ export function purifyMysticEyeDomNodes(rootDoc, opts = {}) {
         return;
       }
 
-      // Continuation of unclosed <MysticEyeData> tag
+      // Continuation of unclosed <MysticEyeData> / <dy_scene> / <dy_patch> tag
       if (insideOpenSidecar) {
         if (child.style?.display !== 'none') {
           child.style.display = 'none';
         }
         purifiedCount += 1;
-        if (/<\/(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)>/i.test(txt)) {
+        if (/<\/(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun|dy_scene|dy_patch)>/i.test(txt)) {
           insideOpenSidecar = false;
         }
         return;
@@ -3654,13 +3751,13 @@ export function purifyMysticEyeDomNodes(rootDoc, opts = {}) {
       }
 
       if (tagUpper === 'P' || tagUpper === 'PRE' || tagUpper === 'CODE' || tagUpper === 'DIV') {
-        // State 1A: Explicit <MysticEyeData> tag inside text block
-        if (/^<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)(?:[\s>]|$)/i.test(txt)) {
+        // State 1A: Explicit <MysticEyeData> / <dy_scene> / <dy_patch> tag inside text block
+        if (/^<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun|dy_scene|dy_patch)(?:[\s>]|$)/i.test(txt)) {
           if (child.style?.display !== 'none') {
             child.style.display = 'none';
           }
           purifiedCount += 1;
-          if (!/<\/(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)>/i.test(txt)) {
+          if (!/<\/(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun|dy_scene|dy_patch)>/i.test(txt)) {
             insideOpenSidecar = true;
           }
           return;
