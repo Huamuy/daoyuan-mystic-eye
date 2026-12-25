@@ -227,6 +227,27 @@ const FORM_META = Object.freeze({
 });
 
 const LINGXI_FORM_ORDER = Object.freeze(['qingling', 'feiyan', 'taichu']);
+const FORM_PILL_SHORT = Object.freeze({ qingling: '清灵', feiyan: '绯烟', taichu: '太初' });
+const prewarmedPortraitUrls = new Set();
+
+function prewarmLingxiPortraits(bridge, unlockedForms) {
+  if (typeof Image !== 'function' || !bridge) return;
+  const list = Array.isArray(unlockedForms) && unlockedForms.length > 0 ? unlockedForms : ['qingling'];
+  for (const fId of list) {
+    if (!FORM_META[fId]) continue;
+    const pair = resolveLingxiPortraitPair(bridge, fId);
+    const url = String(pair?.url || '').trim();
+    if (!url || url.startsWith('data:') || prewarmedPortraitUrls.has(url)) continue;
+    prewarmedPortraitUrls.add(url);
+    try {
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = url;
+    } catch (err) {
+      console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] portrait prewarm failed:', err);
+    }
+  }
+}
 
 const ACT_CHRONICLES = Object.freeze([
   {
@@ -391,7 +412,7 @@ function getPfUiMeta(chatKey) {
   let meta = pfUiMetaCache.get(chatKey);
   if (!meta) {
     if (pfUiMetaCache.size >= 16) pfUiMetaCache.delete(pfUiMetaCache.keys().next().value);
-    meta = { syncYujianEnabled: null, realmOrigin: null };
+    meta = { syncYujianEnabled: null, realmOrigin: null, activeForm: null };
     pfUiMetaCache.set(chatKey, meta);
   }
   return meta;
@@ -501,11 +522,15 @@ function hydrateStateFromParallelFloor(rawState, pf, statData, bridge = null) {
     const validForms = lx.unlockedForms.filter((f) => f === 'qingling' || f === 'feiyan' || f === 'taichu');
     state.unlockedForms = Array.from(new Set(validForms));
   }
-  if (lx.activeForm === 'qingling' || lx.activeForm === 'feiyan' || lx.activeForm === 'taichu') {
-    if (state.unlockedForms.includes(lx.activeForm) && (lx.activeForm !== 'qingling' || state.transmogLockedForm === 'qingling')) {
-      state.transmogLockedForm = lx.activeForm;
-    } else if (state.actStage >= 1 && state.unlockedForms.includes(lx.activeForm)) {
-      state.transmogLockedForm = lx.activeForm;
+  const effectiveActiveForm =
+    uiMeta.activeForm === 'qingling' || uiMeta.activeForm === 'feiyan' || uiMeta.activeForm === 'taichu'
+      ? uiMeta.activeForm
+      : lx.activeForm;
+  if (effectiveActiveForm === 'qingling' || effectiveActiveForm === 'feiyan' || effectiveActiveForm === 'taichu') {
+    if (state.unlockedForms.includes(effectiveActiveForm) && (effectiveActiveForm !== 'qingling' || state.transmogLockedForm === 'qingling' || uiMeta.activeForm === 'qingling')) {
+      state.transmogLockedForm = effectiveActiveForm;
+    } else if (state.actStage >= 1 && state.unlockedForms.includes(effectiveActiveForm)) {
+      state.transmogLockedForm = effectiveActiveForm;
     }
   }
   if (lx.slots && typeof lx.slots === 'object') {
@@ -1577,20 +1602,29 @@ async function commitStateAndSyncMvu(bridge, nextStateRaw, opts = {}) {
   let result;
   try {
     if (bypassPf) {
-      if (change) {
-        if (typeof bridge.mutateStatData !== 'function') {
-          result = { ok: false, reason: '当前宿主未提供原卡同步接口。' };
-        } else {
-          result = await bridge.mutateStatData(change);
-        }
+      if (change && typeof bridge.mutateStatData !== 'function') {
+        result = { ok: false, reason: '当前宿主未提供原卡同步接口。' };
       } else {
-        result = { ok: true };
-      }
-      if (result?.ok) {
         const chatKey = getPfChatKey(pf, bridge);
         const uiMeta = getPfUiMeta(chatKey);
+        const prevPfSnapshot = cloneJson(pf.lingxi, null);
+        const prevUiMeta = {
+          syncYujianEnabled: uiMeta.syncYujianEnabled,
+          realmOrigin: uiMeta.realmOrigin ? { ...uiMeta.realmOrigin } : null,
+          activeForm: uiMeta.activeForm,
+        };
+        const prevLedgers = new Map();
+        for (const r of restoreList) {
+          if (r?.name) prevLedgers.set(r.name, getPfLedgerEntry(chatKey, r.name));
+        }
+        for (const fName of secondList) {
+          if (fName) prevLedgers.set(fName, getPfLedgerEntry(chatKey, fName));
+        }
+
+        // Persist synchronously in memory & patch floor dy_lingxi FIRST (0ms — before mutateStatData sets selfMutatingMvuUntilMs!)
         uiMeta.syncYujianEnabled = state.syncYujianEnabled;
         uiMeta.realmOrigin = { ...state.realmOrigin };
+        if (state.transmogLockedForm) uiMeta.activeForm = state.transmogLockedForm;
         for (const r of restoreList) {
           if (r?.name) rememberPfLedgerEntry(chatKey, r.name, null);
         }
@@ -1599,6 +1633,7 @@ async function commitStateAndSyncMvu(bridge, nextStateRaw, opts = {}) {
             rememberPfLedgerEntry(chatKey, fName, state.secondmentLedger[fName]);
           }
         }
+
         const ops = buildParallelLingxiPatchOps(state, derived, pf);
         let patchedFloor = false;
         if (typeof pf.ingestReplyXmlAndPatch === 'function') {
@@ -1617,19 +1652,43 @@ async function commitStateAndSyncMvu(bridge, nextStateRaw, opts = {}) {
         }
         if (!patchedFloor) {
           syncPfLingxiInPlace(pf, state, derived);
-          if (!pf.inheritedFromLegacy && !bridge.getLingxiScope?.()?.review && typeof bridge.setWidgetState === 'function') {
+        }
+
+        // Now run legal MVU stat_data sync (without making waitForMvuIdle wait 1.5s afterward!)
+        result = change ? await bridge.mutateStatData(change) : { ok: true };
+
+        if (!result?.ok) {
+          // Clean rollback of pf & caches if MVU write failed
+          uiMeta.syncYujianEnabled = prevUiMeta.syncYujianEnabled;
+          uiMeta.realmOrigin = prevUiMeta.realmOrigin;
+          uiMeta.activeForm = prevUiMeta.activeForm;
+          for (const [k, v] of prevLedgers.entries()) {
+            rememberPfLedgerEntry(chatKey, k, v);
+          }
+          if (prevPfSnapshot) {
+            pf.lingxi = prevPfSnapshot;
+            if (patchedFloor && typeof pf.ingestReplyXmlAndPatch === 'function') {
+              const rbState = hydrateStateFromParallelFloor(bridge.getWidgetState(), { ...pf, lingxi: prevPfSnapshot }, statBefore, bridge);
+              const rbOps = buildParallelLingxiPatchOps(rbState, computeZaohuaDerived(rbState, statBefore, bridge, [], { ...pf, lingxi: prevPfSnapshot }), { ...pf, lingxi: prevPfSnapshot });
+              void pf.ingestReplyXmlAndPatch({ dyPatch: { found: true, ops: rbOps } }, { channel: 'ui-action', force: true }).catch((rbErr) => {
+                console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] parallel rollback patch failed:', rbErr);
+              });
+            }
+          }
+        } else {
+          if (!patchedFloor && !pf.inheritedFromLegacy && !bridge.getLingxiScope?.()?.review && typeof bridge.setWidgetState === 'function') {
             bridge.setWidgetState(state);
           }
-        }
-        if (pf.swipeDivergence?.diverged && Array.isArray(pf.swipeDivergence.mismatchedSlots) && (secondList.length || restoreList.length)) {
-          const touchedSlots = new Set(
-            SLOT_SPECS
-              .filter((sp) => secondList.includes(state.slots[sp.slotId]?.fortuneName) || restoreList.some((r) => r?.name))
-              .map((sp) => sp.slotId)
-          );
-          pf.swipeDivergence.mismatchedSlots = pf.swipeDivergence.mismatchedSlots.filter((m) => !touchedSlots.has(m?.slotId));
-          if (pf.swipeDivergence.mismatchedSlots.length === 0) {
-            pf.swipeDivergence.diverged = false;
+          if (pf.swipeDivergence?.diverged && Array.isArray(pf.swipeDivergence.mismatchedSlots) && (secondList.length || restoreList.length)) {
+            const touchedSlots = new Set(
+              SLOT_SPECS
+                .filter((sp) => secondList.includes(state.slots[sp.slotId]?.fortuneName) || restoreList.some((r) => r?.name))
+                .map((sp) => sp.slotId)
+            );
+            pf.swipeDivergence.mismatchedSlots = pf.swipeDivergence.mismatchedSlots.filter((m) => !touchedSlots.has(m?.slotId));
+            if (pf.swipeDivergence.mismatchedSlots.length === 0) {
+              pf.swipeDivergence.diverged = false;
+            }
           }
         }
       }
@@ -2108,37 +2167,6 @@ function openFateWorkbenchSafe(rootEl, bridge, ctx, tabKey = 'draw') {
   return false;
 }
 
-function buildLingxiFateSpeechText(fateState, derived, fateSubTab = 'draw') {
-  const draws = Math.max(0, Math.floor(Number(fateState?.availableBreakthroughDraws || 0)));
-  const seals = Array.isArray(fateState?.pendingSeals) ? fateState.pendingSeals.length : 0;
-  const ledger = fateState?.parallelFloorState?.lingxi?.fateLedger || {};
-  const smallPity = Math.max(0, Math.floor(Number(fateState?.smallPity ?? ledger.smallPity ?? 0)));
-  const bigPity = Math.max(0, Math.floor(Number(fateState?.bigPity ?? ledger.bigPity ?? 0)));
-  const secondedNames = (derived?.activeSlots || []).map((s) => s.liveName).filter(Boolean);
-  const sub = String(fateSubTab || 'draw').trim();
-
-  if (sub === 'heart-seal') {
-    if (seals > 0) {
-      return `红鸾心印正亮着呢，还有 ${seals} 枚待启！快挑一位合心意的道侣印下命缘，专池赐命或免祭强化只能二选一哦。`;
-    }
-    return '待你与道侣情深契合，便可在此印下红鸾心印；旧档结缘的道侣也能直接补录心印。';
-  }
-  if (sub === 'strengthen') {
-    const protectHint = secondedNames.length > 0
-      ? `正借予我阵眼的「${secondedNames.slice(0, 2).join('、')}」已锁定防误焚，`
-      : '';
-    return `${protectHint}八卦乾坤炉当前小保底 ${smallPity}/14、大保底 ${bigPity}/28，投凡品 +5% / 真品 +15%，挑闲置气运祭炼最稳妥~`;
-  }
-  if (draws > 0) {
-    const slotHint = secondedNames.length > 0 ? `阵眼里的「${secondedNames[0]}」温养得正顺手，` : '';
-    return `${slotHint}你还攒着 ${draws} 次破境问道赐命没抽呢！要不要现在引动造化台抽一道新命格，或者三选一慢慢挑？`;
-  }
-  if (seals > 0) {
-    return `破境赐命已抽完，不过红鸾心印还留着 ${seals} 枚待启呢，切到心印页就能直接开启~`;
-  }
-  return '天命造化台正与我识海相连。破境升阶即可获新赐命，也能随时切到乾坤淬命炉把闲置气运化真精炼。';
-}
-
 function renderFateCabinHtml(bridge, ctx, rootEl = null) {
   const fateState = resolveFateState(ctx, bridge);
   const seals = Array.isArray(fateState?.pendingSeals) ? fateState.pendingSeals.length : 0;
@@ -2154,19 +2182,14 @@ function renderFateCabinHtml(bridge, ctx, rootEl = null) {
   if (seals > 0) statusBits.push(`待启 ${seals} 枚红鸾心印`);
   const subText =
     statusBits.length > 0
-      ? `${statusBits.join(' · ')} · 破境问道 / 乾坤淬命 / 红鸾心印一站直达`
-      : '破境问道 · 乾坤淬命 · 红鸾心印 · 灵汐全程司命参谋';
+      ? `${statusBits.join(' · ')} · 点击开启完整天命造化台`
+      : '点击开启完整天命造化台 · 灵汐全程司命参谋';
   return `<div class="dyw-tmzh-fate-plaque-wrap" data-tmzh-fate-cabin>
-    <div class="dyw-tmzh-hex-plaque" data-tmzh-plaque-head>
-      <div class="dyw-tmzh-hex-head-row">
-        <span class="dyw-tmzh-hex-title">✦ 灵汐·天命造化台</span>
-        <div class="dyw-tmzh-plaque-ops">
-          ${seals > 0 ? `<button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-primary dyw-tmzh-seal-shortcut" data-fate-open="heart-seal" ${disabled}>♡ 心印·${seals}</button>` : ''}
-          <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-ghost dyw-tmzh-popout-btn" data-fate-open="draw" ${disabled} title="在独立大窗中展开完整天命造化台">独立大窗</button>
-        </div>
-      </div>
+    <button type="button" class="dyw-tmzh-hex-plaque" data-fate-open="draw" ${disabled} title="点击打开原版完整「✦ 天命造化台」（破境问道 / 乾坤淬命 / 红鸾心印）">
+      <span class="dyw-tmzh-hex-title">✦ 天命造化台 · 破境问道 · 乾坤淬命 · 红鸾心印</span>
       <span class="dyw-tmzh-hex-sub">${escapeHtml(subText)}</span>
-    </div>
+    </button>
+    ${seals > 0 ? `<button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-primary dyw-tmzh-seal-shortcut" data-fate-open="heart-seal" ${disabled}>♡ 红鸾心印 · ${seals}</button>` : ''}
   </div>`;
 }
 
@@ -2182,87 +2205,6 @@ function viewMemory(bridge, pf = null) {
 }
 const scrollBindings = new WeakMap();
 const resizeBindings = new WeakMap();
-const embeddedFateCleanups = new WeakMap();
-
-function cleanupEmbeddedFatePane(rootEl) {
-  const fn = embeddedFateCleanups.get(rootEl);
-  if (typeof fn === 'function') {
-    try {
-      fn();
-    } catch (err) {
-      console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] embedded fate pane cleanup failed:', err);
-    }
-  }
-  embeddedFateCleanups.delete(rootEl);
-}
-
-function mountEmbeddedFatePaneInto(rootEl, bridge, ctx, panel, state, derived, pf, updateSpeech) {
-  cleanupEmbeddedFatePane(rootEl);
-  const hostEl = rootEl?.querySelector?.('[data-tmzh-embedded-fate-host]');
-  if (!hostEl) return;
-  const wrap = rootEl.closest?.('.nyp-wrap') || rootEl.getRootNode?.()?.querySelector?.('.nyp-wrap') || null;
-  const mountFn = wrap?.__nypMountEmbeddedFatePane;
-  if (typeof mountFn === 'function') {
-    try {
-      const handle = mountFn(hostEl, {
-        initialTab: panel.fateSubTab || 'draw',
-        showLingxiStrip: false,
-        onTabChange: (subTab, meta) => {
-          panel.fateSubTab = String(subTab || 'draw');
-          const richComment = typeof meta?.comment?.text === 'string' ? meta.comment.text.trim() : '';
-          panel.fateLiveComment = richComment;
-          updateSpeech?.(richComment);
-        },
-      });
-      if (typeof handle === 'function') {
-        embeddedFateCleanups.set(rootEl, handle);
-      } else if (handle && typeof handle.destroy === 'function') {
-        embeddedFateCleanups.set(rootEl, () => handle.destroy());
-      }
-      return;
-    } catch (err) {
-      console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] __nypMountEmbeddedFatePane failed:', err);
-    }
-  }
-
-  // Headless / standalone fallback card when .nyp-wrap embedded workbench mount is absent
-  const fateState = resolveFateState(ctx, bridge);
-  const draws = Math.max(0, Math.floor(Number(fateState?.availableBreakthroughDraws || 0)));
-  const seals = Array.isArray(fateState?.pendingSeals) ? fateState.pendingSeals.length : 0;
-  const ledger = fateState?.parallelFloorState?.lingxi?.fateLedger || {};
-  const smallPity = Math.max(0, Math.floor(Number(fateState?.smallPity ?? ledger.smallPity ?? 0)));
-  const bigPity = Math.max(0, Math.floor(Number(fateState?.bigPity ?? ledger.bigPity ?? 0)));
-  const difficulty = String(fateState?.difficulty || '普通');
-  const canOpen =
-    typeof wrap?.__nypOpenFateWorkbench === 'function' ||
-    typeof ctx?.hostDeps?.openFateWorkbench === 'function' ||
-    typeof bridge?.openFateWorkbench === 'function';
-  const dis = canOpen ? '' : 'disabled';
-  hostEl.innerHTML = `<div class="dyw-tmzh-embedded-fallback">
-    <div class="dyw-tmzh-sec-head">
-      <span class="dyw-tmzh-sec-title">天命造化枢机 · 当前天道概览</span>
-      <span class="dyw-tmzh-sec-sub">难度：${escapeHtml(difficulty)}</span>
-    </div>
-    <div class="dyw-tmzh-kpi-grid">
-      <div class="dyw-tmzh-kpi"><span class="dyw-tmzh-kpi-label">破境赐命</span><strong class="dyw-tmzh-kpi-val">${draws} 次</strong></div>
-      <div class="dyw-tmzh-kpi"><span class="dyw-tmzh-kpi-label">淬命保底</span><strong class="dyw-tmzh-kpi-val">${smallPity}/14 · ${bigPity}/28</strong></div>
-      <div class="dyw-tmzh-kpi"><span class="dyw-tmzh-kpi-label">红鸾心印</span><strong class="dyw-tmzh-kpi-val">${seals} 枚</strong></div>
-    </div>
-    <div class="dyw-tmzh-item-desc">${escapeHtml(buildLingxiFateSpeechText(fateState, derived, panel.fateSubTab || 'draw'))}</div>
-    <div class="dyw-tmzh-action-row">
-      <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-primary" data-fate-open="draw" ${dis}>✦ 破境问道</button>
-      <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-ghost" data-fate-open="strengthen" ${dis}>乾坤淬命炉</button>
-      <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-ghost" data-fate-open="heart-seal" ${dis}>红鸾心印</button>
-    </div>
-  </div>`;
-  hostEl.querySelectorAll('[data-fate-open]').forEach((btn) => {
-    btn.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      const tabKey = btn.getAttribute('data-fate-open') || 'draw';
-      openFateWorkbenchSafe(rootEl, bridge, ctx, tabKey);
-    });
-  });
-}
 
 function rememberScroll(root, panel) {
   scrollBindings.get(root)?.();
@@ -2284,18 +2226,17 @@ function applyContainerWidthClasses(rootEl, ctx, bridge) {
     bridge?.isMobile ||
     rootEl?.closest?.('.is-mobile-mode')
   );
-  const narrow = hostMobile || (width > 0 && width < 430);
-  const midSplit = !narrow && width >= 430 && width <= 680;
+  const narrow = hostMobile || (width > 0 && width <= 520);
   const ultraNarrow = width > 0 ? width <= 300 : hostMobile;
   shell.classList.toggle('is-narrow-container', narrow);
-  shell.classList.toggle('is-mid-split', midSplit);
   shell.classList.toggle('is-ultra-narrow', ultraNarrow);
+  const cardEl = shell.querySelector('.dyw-tmzh-companion-card');
+  const cardWidth = Math.round(cardEl?.getBoundingClientRect?.().width || cardEl?.clientWidth || 0);
+  const compactPills = cardWidth > 0 ? cardWidth < 270 : (narrow || width <= 640);
+  shell.classList.toggle('is-compact-pills', compactPills);
   const mainCol = shell.querySelector('.dyw-tmzh-main-col');
-  const rightColWidth = Math.round(mainCol?.getBoundingClientRect?.().width || mainCol?.clientWidth || 0);
-  const estimatedRight = narrow ? width : midSplit ? Math.round(width * 0.61) : Math.max(0, width - 320);
-  const effectiveRight = rightColWidth > 0 ? rightColWidth : estimatedRight;
-  const compactRight = narrow || midSplit || (effectiveRight > 0 && effectiveRight < 380);
-  shell.classList.toggle('is-compact-right', compactRight);
+  const rightW = Math.round(mainCol?.getBoundingClientRect?.().width || mainCol?.clientWidth || 0);
+  shell.classList.toggle('is-compact-right', rightW > 0 && rightW < 360);
 }
 
 function ensureResizeObserver(rootEl, ctx, bridge) {
@@ -2709,8 +2650,7 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
   const heroTitleText = derived.isCondensed ? `灵汐 · ${activeMeta.short}` : '灵汐 · 识海器灵';
   const panel = viewMemory(bridge, pf);
   const selected = derivedSlotOpen(state, panel.slot) ? panel.slot : 'slot_1';
-  const activeZtab = panel.ztab === 'array' || panel.ztab === 'scroll' || panel.ztab === 'fate' ? panel.ztab : 'fate';
-  const fateState = resolveFateState(ctx, bridge);
+  const activeZtab = panel.ztab === 'scroll' ? 'scroll' : 'array';
 
   const portraitPair = resolveLingxiPortraitPair(bridge, derived.displayForm);
   const formPillsHtml = LINGXI_FORM_ORDER.map((fId) => {
@@ -2718,7 +2658,7 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
     const isUnlocked = fId === 'qingling' || derived.unlockedForms.includes(fId);
     const isCurrent = derived.displayForm === fId && (derived.isCondensed || fId === 'qingling');
     const canSwitch = isUnlocked && (derived.derivedAct >= 2 || (bypassPf && derived.derivedAct >= 1));
-    return `<button type="button" class="dyw-tmzh-form-pill${isCurrent ? ' is-active' : ''}" data-tmzh-switch-form="${fId}" ${canSwitch ? '' : 'disabled'} title="${escapeHtml(fMeta.name)}">${escapeHtml(fMeta.short)}</button>`;
+    return `<button type="button" class="dyw-tmzh-form-pill${isCurrent ? ' is-active' : ''}" data-tmzh-switch-form="${fId}" ${canSwitch ? '' : 'disabled'} title="${escapeHtml(fMeta.name)}"><span class="dyw-tmzh-pill-full">${escapeHtml(fMeta.short)}</span><span class="dyw-tmzh-pill-short">${escapeHtml(FORM_PILL_SHORT[fId] || fMeta.short)}</span></button>`;
   }).join('');
 
   const latestPfLine = typeof pf?.lingxi?.floorScene?.line === 'string' ? pf.lingxi.floorScene.line.trim() : '';
@@ -2726,24 +2666,13 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
     derived.activeSpiritLines.length > 0
       ? derived.activeSpiritLines[derived.activeSpiritLines.length - 1]
       : '';
-  const baseSpeechText =
+  const liveSpeechText =
     latestPfLine ||
     latestSpiritQuote ||
     state.moodLine ||
     (derived.isCondensed
       ? activeMeta.voice
       : '尚未借运凝躯，我正安稳待在你识海里。择一道气运入阵便可凝出形躯，此刻也能随时传音搭话。');
-  const computeSpeechForTab = (tabKey, overrideText = '') => {
-    if (tabKey === 'fate') {
-      const liveText = String(overrideText || panel.fateLiveComment || '').trim();
-      return {
-        tag: '【灵汐参谋】',
-        text: liveText || buildLingxiFateSpeechText(resolveFateState(ctx, bridge) || fateState, derived, panel.fateSubTab || 'draw'),
-      };
-    }
-    return { tag: '【灵汐】', text: baseSpeechText };
-  };
-  const initialSpeech = computeSpeechForTab(activeZtab);
 
   const slotsHtml = derived.slots
     .map((s) => {
@@ -2855,7 +2784,7 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
             </div>
           </div>
           <div class="dyw-tmzh-speech-bubble" data-tmzh-speech-bubble>
-            <span class="dyw-tmzh-speech-tag" data-tmzh-speech-tag>${escapeHtml(initialSpeech.tag)}</span><span data-tmzh-speech-text>${escapeHtml(initialSpeech.text)}</span>
+            <span class="dyw-tmzh-speech-tag">【灵汐】</span>${escapeHtml(liveSpeechText)}
           </div>
           ${renderWhisper(state, bridge, derived.isCondensed, pf, true)}
         </div>
@@ -2864,26 +2793,15 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
       <div class="dyw-tmzh-main-col">
         ${renderFateCabinHtml(bridge, ctx, rootEl)}
 
-        <div class="dyw-tmzh-subtabs" role="tablist" aria-label="灵汐·天命造化台分页">
-          <button type="button" class="dyw-tmzh-ztab-btn${activeZtab === 'fate' ? ' is-active' : ''}" role="tab" aria-selected="${activeZtab === 'fate'}" data-tmzh-ztab="fate" title="壹 · 天命问道（难度 · 抽卡 · 淬命 · 心印）">
-            <span class="dyw-tmzh-ztab-title is-full">壹 · 天命问道</span>
-            <span class="dyw-tmzh-ztab-title is-short">壹·问道</span>
-            <span class="dyw-tmzh-ztab-sub">难度 · 抽卡 · 淬命 · 心印</span>
+        <div class="dyw-tmzh-subtabs" role="tablist" aria-label="寸阴灵阙分页">
+          <button type="button" class="dyw-tmzh-ztab-btn${activeZtab === 'array' ? ' is-active' : ''}" role="tab" aria-selected="${activeZtab === 'array'}" data-tmzh-ztab="array">
+            <span class="dyw-tmzh-ztab-title">壹 · 造化六阵眼</span>
+            <span class="dyw-tmzh-ztab-sub">已借 ${derived.activeSlots.length}/${derived.slots.filter((s) => s.unlocked).length} · 4+2 借运温养</span>
           </button>
-          <button type="button" class="dyw-tmzh-ztab-btn${activeZtab === 'array' ? ' is-active' : ''}" role="tab" aria-selected="${activeZtab === 'array'}" data-tmzh-ztab="array" title="贰 · 造化阵眼（4+2 六阵眼 · 借运温养）">
-            <span class="dyw-tmzh-ztab-title is-full">贰 · 造化阵眼</span>
-            <span class="dyw-tmzh-ztab-title is-short">贰·阵眼</span>
-            <span class="dyw-tmzh-ztab-sub">已借 ${derived.activeSlots.length}/${derived.slots.filter((s) => s.unlocked).length} · 4+2 六阵眼</span>
+          <button type="button" class="dyw-tmzh-ztab-btn${activeZtab === 'scroll' ? ' is-active' : ''}" role="tab" aria-selected="${activeZtab === 'scroll'}" data-tmzh-ztab="scroll">
+            <span class="dyw-tmzh-ztab-title">贰 · 灵汐五幕心卷</span>
+            <span class="dyw-tmzh-ztab-sub">0~5 幕绘卷 · 识海传音录</span>
           </button>
-          <button type="button" class="dyw-tmzh-ztab-btn${activeZtab === 'scroll' ? ' is-active' : ''}" role="tab" aria-selected="${activeZtab === 'scroll'}" data-tmzh-ztab="scroll" title="叁 · 灵汐心卷（0~5 幕支线 · 识海传音 · 三态）">
-            <span class="dyw-tmzh-ztab-title is-full">叁 · 灵汐心卷</span>
-            <span class="dyw-tmzh-ztab-title is-short">叁·心卷</span>
-            <span class="dyw-tmzh-ztab-sub">0~5 幕支线 · 识海传音 · 三态</span>
-          </button>
-        </div>
-
-        <div class="dyw-tmzh-card dyw-tmzh-zpanel dyw-tmzh-zpanel-fate" data-tmzh-zpanel="fate" ${activeZtab === 'fate' ? '' : 'hidden'}>
-          <div class="dyw-tmzh-embedded-fate-host" data-tmzh-embedded-fate-host></div>
         </div>
 
         <div class="dyw-tmzh-card dyw-tmzh-zpanel" data-tmzh-zpanel="array" ${activeZtab === 'array' ? '' : 'hidden'}>
@@ -2954,21 +2872,6 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
 
   applyContainerWidthClasses(rootEl, ctx, bridge);
 
-  const updateSpeechBubble = (tabKey = panel.ztab || activeZtab, overrideText = '') => {
-    const tagEl = rootEl.querySelector('[data-tmzh-speech-tag]');
-    const txtEl = rootEl.querySelector('[data-tmzh-speech-text]');
-    if (!tagEl || !txtEl) return;
-    const sp = computeSpeechForTab(tabKey, overrideText);
-    tagEl.textContent = sp.tag;
-    txtEl.textContent = sp.text;
-  };
-
-  if (activeZtab === 'fate') {
-    mountEmbeddedFatePaneInto(rootEl, bridge, ctx, panel, state, derived, pf, (txt) => updateSpeechBubble('fate', txt));
-  } else {
-    cleanupEmbeddedFatePane(rootEl);
-  }
-
   const select = (id) => {
     panel.slot = id;
     rootEl.querySelectorAll('[data-slot]').forEach((el) => {
@@ -2998,8 +2901,7 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
 
   rootEl.querySelectorAll('[data-tmzh-ztab]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const rawTab = btn.getAttribute('data-tmzh-ztab') || 'fate';
-      const tab = rawTab === 'array' || rawTab === 'scroll' ? rawTab : 'fate';
+      const tab = btn.getAttribute('data-tmzh-ztab') === 'scroll' ? 'scroll' : 'array';
       panel.ztab = tab;
       rootEl.querySelectorAll('[data-tmzh-ztab]').forEach((b) => {
         const on = b.getAttribute('data-tmzh-ztab') === tab;
@@ -3009,11 +2911,6 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
       rootEl.querySelectorAll('[data-tmzh-zpanel]').forEach((p) => {
         p.hidden = p.getAttribute('data-tmzh-zpanel') !== tab;
       });
-      if (tab === 'fate') {
-        mountEmbeddedFatePaneInto(rootEl, bridge, ctx, panel, state, derived, pf, (txt) => updateSpeechBubble('fate', txt));
-      } else {
-        cleanupEmbeddedFatePane(rootEl);
-      }
       if (tab === 'scroll') {
         const pFold = rootEl.querySelector('.dyw-tmzh-portrait-fold');
         if (pFold?.open) {
@@ -3023,22 +2920,114 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
           });
         }
       }
-      updateSpeechBubble(tab);
     });
   });
 
+  prewarmLingxiPortraits(bridge, derived.unlockedForms);
+
+  let formSwitching = false;
   rootEl.querySelectorAll('[data-tmzh-switch-form]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      if (btn.disabled) return;
+      if (btn.disabled || formSwitching) return;
       const formId = btn.getAttribute('data-tmzh-switch-form') || '';
-      if (!FORM_META[formId]) return;
+      const fMeta = FORM_META[formId];
+      if (!fMeta) return;
       const livePf = resolveParallelFloorState(ctx, bridge, rootEl) || pf;
-      const nextState = hydrateStateFromParallelFloor(bridge.getWidgetState(), livePf, bridge.getStatData(), bridge);
-      nextState.transmogLockedForm = formId;
-      const res = await commitStateAndSyncMvu(bridge, nextState, { kind: 'form', pf: livePf });
-      if (!res.ok) return;
-      bridge.notify?.('info', `灵汐已切换为「${FORM_META[formId].name}」`);
-      rerender();
+      const liveBypassPf = isPfNeedsReviewBypassed(livePf);
+
+      if (liveBypassPf) {
+        formSwitching = true;
+        try {
+          // 1. 0ms synchronous optimistic update (state cache + pill + portrait + emblem + accent)
+          const chatKey = getPfChatKey(livePf, bridge);
+          getPfUiMeta(chatKey).activeForm = formId;
+          if (livePf?.lingxi && typeof livePf.lingxi === 'object') {
+            livePf.lingxi.activeForm = formId;
+          }
+          const shellEl = rootEl.querySelector('.dyw-tmzh');
+          if (shellEl) {
+            shellEl.setAttribute('data-tmzh-form', derived.isCondensed ? formId : 'dormant');
+            shellEl.style.setProperty('--tmzh-accent', fMeta.accent);
+            shellEl.style.setProperty('--tmzh-accent-soft', fMeta.softBg);
+            shellEl.style.setProperty('--tmzh-accent-border', fMeta.border);
+          }
+          rootEl.querySelectorAll('[data-tmzh-switch-form]').forEach((el) => {
+            el.classList.toggle('is-active', el.getAttribute('data-tmzh-switch-form') === formId);
+          });
+          const artImg = rootEl.querySelector('.dyw-tmzh-art-img');
+          if (artImg) {
+            const nextPair = resolveLingxiPortraitPair(bridge, formId);
+            artImg.setAttribute('data-tmzh-portrait-form', formId);
+            artImg.setAttribute('data-fallback-src', nextPair.fallbackUrl);
+            if (artImg.getAttribute('src') !== nextPair.url) artImg.src = nextPair.url;
+          }
+          const nameEl = rootEl.querySelector('.dyw-tmzh-name');
+          if (nameEl && derived.isCondensed) nameEl.textContent = `灵汐 · ${fMeta.short}`;
+          const embEl = rootEl.querySelector('.dyw-tmzh-emblem-box');
+          if (embEl) {
+            embEl.className = `dyw-tmzh-emblem-box is-form-${derived.isCondensed ? formId : 'dormant'}`;
+            embEl.setAttribute('data-tmzh-bind-form', formId);
+            embEl.innerHTML = renderFormEmblemSvg(formId, 28);
+          }
+
+          // 2. Patch floor dy_lingxi.activeForm FIRST (0ms — zero MVU lock wait!)
+          if (typeof livePf?.ingestReplyXmlAndPatch === 'function') {
+            try {
+              const pfRes = await livePf.ingestReplyXmlAndPatch(
+                { dyPatch: { found: true, ops: [{ op: 'replace', path: '/lingxi/activeForm', value: formId }] } },
+                { channel: 'ui-action', force: true }
+              );
+              if (pfRes?.ok && pfRes.lingxi) livePf.lingxi = pfRes.lingxi;
+            } catch (pfErr) {
+              console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] activeForm patch failed:', pfErr);
+            }
+          }
+          bridge.notify?.('info', `灵汐已切换为「${fMeta.name}」`);
+
+          // 3. Optional non-blocking background MVU NPC title sync if condensed & Act >= 2
+          const liveStat = bridge.getStatData() || {};
+          const existingNpc = safeVal(liveStat?.人物?.[LINGXI_NAME]);
+          if (
+            derived.isCondensed &&
+            derived.derivedAct >= 2 &&
+            existingNpc &&
+            !liveStat?.道侣?.[LINGXI_NAME] &&
+            safeVal(existingNpc.头衔) !== fMeta.name &&
+            typeof bridge.mutateStatData === 'function'
+          ) {
+            const nextState = hydrateStateFromParallelFloor(bridge.getWidgetState(), livePf, liveStat, bridge);
+            nextState.transmogLockedForm = formId;
+            void bridge.mutateStatData((draft) => {
+              const latest = computeZaohuaDerived(nextState, draft, bridge, [], livePf);
+              const npc = safeVal(draft.人物?.[LINGXI_NAME]);
+              const owned = !npc || (safeVal(npc.关系阶段) === '本命器灵' &&
+                String(safeVal(npc.描述) || '').startsWith('主角识海本命器灵灵汐'));
+              if (!draft.道侣?.[LINGXI_NAME] && owned) {
+                draft.人物 ??= {};
+                draft.人物[LINGXI_NAME] = buildExactV56Npc11(latest, nextState, npc);
+              }
+              return draft;
+            }).catch((mvuErr) => {
+              console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] background form MVU sync failed:', mvuErr);
+            });
+          }
+        } finally {
+          formSwitching = false;
+        }
+        return;
+      }
+
+      formSwitching = true;
+      try {
+        const nextState = hydrateStateFromParallelFloor(bridge.getWidgetState(), livePf, bridge.getStatData(), bridge);
+        nextState.transmogLockedForm = formId;
+        const res = await commitStateAndSyncMvu(bridge, nextState, { kind: 'form', pf: livePf });
+        if (!res.ok) return;
+        bridge.notify?.('info', `灵汐已切换为「${fMeta.name}」`);
+        rerender();
+      } finally {
+        formSwitching = false;
+      }
     });
   });
 
@@ -3416,7 +3405,7 @@ function isInputFocusedInside(rootEl) {
 export default {
   id: WIDGET_ID,
   version: WIDGET_VERSION,
-  title: '灵汐·天命造化台',
+  title: '寸阴灵阙',
   icon: '灵',
   side: 'both',
   matchFortunes: [],
@@ -3798,9 +3787,9 @@ export default {
   font-size: 12.5px;
   font-weight: 700;
   color: var(--nyp-gold, #E9D7B0);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
 .dyw-tmzh-slot-lv {
   display: inline-flex;
@@ -4268,18 +4257,21 @@ export default {
 }
 .dyw-tmzh-form-pills {
   display: inline-flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  align-items: center;
+  width: fit-content;
+  max-width: calc(100% - 8px);
   gap: 3px;
   padding: 2px;
-  border-radius: 999px;
-  background: rgba(7, 14, 13, 0.86);
+  border-radius: 10px;
+  background: rgba(7, 14, 13, 0.88);
   border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.34));
-  max-width: 100%;
+  overflow: hidden;
 }
 .dyw-tmzh-form-pill {
   appearance: none;
-  padding: 3px 9px;
-  border-radius: 999px;
+  padding: 3px 7px;
+  border-radius: 7px;
   border: none;
   background: transparent;
   color: var(--nyp-ink-2, #B7C8C4);
@@ -4287,6 +4279,16 @@ export default {
   line-height: 1.25;
   cursor: pointer;
   white-space: nowrap;
+  flex: 0 0 auto;
+}
+.dyw-tmzh-pill-short {
+  display: none;
+}
+.dyw-tmzh.is-compact-pills .dyw-tmzh-pill-full {
+  display: none;
+}
+.dyw-tmzh.is-compact-pills .dyw-tmzh-pill-short {
+  display: inline;
 }
 .dyw-tmzh-form-pill.is-active {
   background: color-mix(in srgb, var(--tmzh-accent, #E2C285) 32%, transparent);
@@ -4405,29 +4407,25 @@ export default {
 }
 .dyw-tmzh-hex-plaque {
   position: relative;
-  flex: 1 1 180px;
+  appearance: none;
+  flex: 1 1 200px;
   width: 100%;
   min-width: 0;
-  min-height: 44px;
-  padding: 7px 12px;
+  min-height: 54px;
+  padding: 10px 18px;
   border: 1px solid color-mix(in srgb, var(--nyp-gold, #E2C285) 54%, transparent);
   border-radius: 10px;
   background: linear-gradient(160deg, color-mix(in srgb, var(--nyp-bg1, #102420) 94%, transparent), color-mix(in srgb, var(--nyp-bg2, #071210) 96%, transparent));
   display: flex;
   flex-direction: column;
-  align-items: stretch;
-  justify-content: center;
-  gap: 3px;
-  overflow: hidden;
-}
-.dyw-tmzh-hex-head-row {
-  display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  width: 100%;
-  min-width: 0;
+  justify-content: center;
+  text-align: center;
+  gap: 3px;
+  cursor: pointer;
+  overflow: hidden;
+  touch-action: manipulation;
+  transition: filter 150ms ease-out, border-color 150ms ease-out;
 }
 .dyw-tmzh-hex-plaque::before {
   content: "";
@@ -4437,132 +4435,44 @@ export default {
   opacity: 0.92;
   z-index: 0;
 }
+.dyw-tmzh-hex-plaque:hover:not(:disabled) {
+  filter: brightness(1.08);
+  border-color: var(--nyp-gold, #F6E3B4);
+}
+.dyw-tmzh-hex-plaque:disabled {
+  opacity: 0.56;
+  cursor: not-allowed;
+}
 .dyw-tmzh-hex-plaque > * {
   position: relative;
   z-index: 1;
 }
 .dyw-tmzh-hex-title {
   font-family: "Noto Serif SC", "Songti SC", serif;
-  font-size: 14px;
+  font-size: 14.5px;
   font-weight: 700;
   color: #FFF4D4;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.04em;
   text-shadow: 0 2px 5px rgba(0, 0, 0, 0.9);
   word-break: break-word;
-  min-width: 0;
 }
 .dyw-tmzh-hex-sub {
   font-size: 12px;
   color: var(--nyp-ink-2, #C9D8D4);
   line-height: 1.35;
   word-break: break-word;
-  text-align: left;
 }
-.dyw-tmzh-plaque-ops {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 5px;
-  flex: 0 0 auto;
-}
-.dyw-tmzh-popout-btn,
 .dyw-tmzh-seal-shortcut {
   flex: 0 0 auto;
-  height: 28px;
-  min-height: 28px;
-  padding: 0 9px;
-  font-size: 12px;
+  align-self: center;
 }
 
 .dyw-tmzh-subtabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 7px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
   width: 100%;
   min-width: 0;
-}
-.dyw-tmzh-ztab-title.is-short {
-  display: none;
-}
-.dyw-tmzh.is-mid-split .dyw-tmzh-home-grid {
-  grid-template-columns: minmax(156px, 37%) minmax(0, 1fr);
-  gap: 9px;
-}
-.dyw-tmzh.is-mid-split .dyw-tmzh-companion-top,
-.dyw-tmzh.is-mid-split .dyw-tmzh-companion-bottom {
-  padding: 8px;
-}
-.dyw-tmzh.is-mid-split .dyw-tmzh-emblem-box {
-  width: 34px;
-  height: 34px;
-  flex: 0 0 34px;
-}
-.dyw-tmzh.is-mid-split .dyw-tmzh-form-pill {
-  padding: 2px 6px;
-}
-.dyw-tmzh.is-mid-split .dyw-tmzh-act-badge {
-  white-space: normal;
-  word-break: break-word;
-  max-width: 100%;
-}
-.dyw-tmzh.is-mid-split .dyw-tmzh-whisper-btns .dyw-tmzh-btn {
-  flex: 1 1 64px;
-  padding: 4px 6px;
-  height: auto;
-  min-height: 30px;
-  white-space: normal;
-}
-.dyw-tmzh.is-mid-split .dyw-tmzh-main-col {
-  padding: 7px;
-  gap: 7px;
-}
-.dyw-tmzh.is-compact-right .dyw-tmzh-hex-plaque {
-  padding: 6px 9px;
-  min-height: 38px;
-}
-.dyw-tmzh.is-compact-right .dyw-tmzh-hex-title {
-  font-size: 13px;
-}
-.dyw-tmzh.is-compact-right .dyw-tmzh-hex-sub {
-  display: none;
-}
-.dyw-tmzh.is-compact-right .dyw-tmzh-subtabs {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 5px;
-}
-.dyw-tmzh.is-compact-right .dyw-tmzh-ztab-btn {
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  min-height: 34px;
-  height: 34px;
-  padding: 0 4px;
-}
-.dyw-tmzh.is-compact-right .dyw-tmzh-ztab-title.is-full,
-.dyw-tmzh.is-compact-right .dyw-tmzh-ztab-sub {
-  display: none;
-}
-.dyw-tmzh.is-compact-right .dyw-tmzh-ztab-title.is-short {
-  display: inline;
-  font-size: 12px;
-  white-space: nowrap;
-}
-.dyw-tmzh.is-compact-right .dyw-tmzh-slot-grid {
-  grid-template-columns: minmax(0, 1fr);
-  gap: 6px;
-}
-.dyw-tmzh.is-compact-right .dyw-tmzh-weights-bar {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
-}
-.dyw-tmzh.is-compact-right .dyw-tmzh-weight-chip {
-  padding: 4px 5px;
-}
-.dyw-tmzh.is-compact-right .dyw-tmzh-portraits-strip,
-.dyw-tmzh.is-compact-right .dyw-tmzh-acts-strip {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 5px;
 }
 .dyw-tmzh-ztab-btn {
   position: relative;
@@ -4643,25 +4553,81 @@ export default {
   overflow-y: auto;
   overflow-x: hidden;
 }
+.dyw-tmzh,
+.dyw-tmzh *,
+.dyw-tmzh-modal-body,
+.dyw-tmzh-modal-body * {
+  scrollbar-width: auto;
+}
+.dyw-tmzh::-webkit-scrollbar,
+.dyw-tmzh *::-webkit-scrollbar,
+.dyw-tmzh-modal-body::-webkit-scrollbar,
+.dyw-tmzh-modal-body *::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+  background: transparent;
+}
+.dyw-tmzh::-webkit-scrollbar-track,
+.dyw-tmzh *::-webkit-scrollbar-track,
+.dyw-tmzh-modal-body::-webkit-scrollbar-track,
+.dyw-tmzh-modal-body *::-webkit-scrollbar-track {
+  background: rgba(8, 18, 16, 0.72);
+  border: 1px solid rgba(214, 186, 128, 0.28);
+  border-radius: 999px;
+  margin: 2px 0;
+}
+.dyw-tmzh::-webkit-scrollbar-thumb,
+.dyw-tmzh *::-webkit-scrollbar-thumb,
+.dyw-tmzh-modal-body::-webkit-scrollbar-thumb,
+.dyw-tmzh-modal-body *::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, #e8cb8e 0%, #c69f59 100%);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+  min-height: 28px;
+}
+.dyw-tmzh::-webkit-scrollbar-thumb:hover,
+.dyw-tmzh *::-webkit-scrollbar-thumb:hover,
+.dyw-tmzh-modal-body::-webkit-scrollbar-thumb:hover,
+.dyw-tmzh-modal-body *::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, #f5deb0 0%, #d9b26a 100%);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+.dyw-tmzh::-webkit-scrollbar-button:single-button:vertical:decrement,
+.dyw-tmzh *::-webkit-scrollbar-button:single-button:vertical:decrement,
+.dyw-tmzh-modal-body::-webkit-scrollbar-button:single-button:vertical:decrement,
+.dyw-tmzh-modal-body *::-webkit-scrollbar-button:single-button:vertical:decrement {
+  display: block;
+  height: 12px;
+  width: 12px;
+  background-color: transparent;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M6 2.2 L10.6 9.5 H1.4 Z' fill='%23c8ad75'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 9px 7px;
+}
+.dyw-tmzh::-webkit-scrollbar-button:single-button:vertical:increment,
+.dyw-tmzh *::-webkit-scrollbar-button:single-button:vertical:increment,
+.dyw-tmzh-modal-body::-webkit-scrollbar-button:single-button:vertical:increment,
+.dyw-tmzh-modal-body *::-webkit-scrollbar-button:single-button:vertical:increment {
+  display: block;
+  height: 12px;
+  width: 12px;
+  background-color: transparent;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M1.4 2.5 H10.6 L6 9.8 Z' fill='%23c8ad75'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 9px 7px;
+}
+.dyw-tmzh::-webkit-scrollbar-corner,
+.dyw-tmzh *::-webkit-scrollbar-corner,
+.dyw-tmzh-modal-body::-webkit-scrollbar-corner,
+.dyw-tmzh-modal-body *::-webkit-scrollbar-corner {
+  background: transparent;
+}
 .dyw-tmzh-zpanel[hidden] {
   display: none;
-}
-.dyw-tmzh-zpanel-fate {
-  justify-content: flex-start;
-}
-.dyw-tmzh-embedded-fate-host {
-  width: 100%;
-  min-width: 0;
-  overflow-x: hidden;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.dyw-tmzh-embedded-fallback {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
 }
 .dyw-tmzh-yujian-box {
   display: flex;
@@ -4727,6 +4693,14 @@ export default {
   justify-content: flex-start;
 }
 
+.dyw-tmzh.is-compact-right .dyw-tmzh-slot-grid {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.dyw-tmzh.is-compact-right .dyw-tmzh-portraits-strip {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
 .is-desktop-mode .dyw-tmzh {
   gap: 10px;
 }
@@ -4772,17 +4746,11 @@ export default {
 .dyw-tmzh.is-narrow-container .dyw-tmzh-hex-title {
   font-size: 13px;
 }
+.dyw-tmzh.is-ultra-narrow .dyw-tmzh-subtabs,
 .dyw-tmzh.is-ultra-narrow .dyw-tmzh-slot-grid,
 .dyw-tmzh.is-ultra-narrow .dyw-tmzh-weights-bar {
   grid-template-columns: minmax(0, 1fr);
   gap: 6px;
-}
-.dyw-tmzh.is-ultra-narrow .dyw-tmzh-subtabs {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
-}
-.dyw-tmzh.is-ultra-narrow .dyw-tmzh-ztab-btn {
-  padding: 0 2px;
 }
 .dyw-tmzh.is-ultra-narrow .dyw-tmzh-main-col {
   padding: 6px;
@@ -4983,7 +4951,6 @@ export default {
     render();
     ensureResizeObserver(rootEl, ctx, bridge);
     return () => {
-      cleanupEmbeddedFatePane(rootEl);
       scrollBindings.get(rootEl)?.();
       resizeBindings.get(rootEl)?.();
       rootEl.innerHTML = '';

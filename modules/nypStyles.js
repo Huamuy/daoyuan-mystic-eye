@@ -601,9 +601,11 @@ export function buildHostFloatingShellCss(themeKey) {
       max-height: 36dvh;
       overflow-y: auto;
       padding-right: 2px;
-      scrollbar-width: thin;
-      scrollbar-color: rgba(226, 194, 133, 0.34) transparent;
     }
+    #nyp-global-lightbox ::-webkit-scrollbar { width: 12px; height: 10px; background: transparent; }
+    #nyp-global-lightbox ::-webkit-scrollbar-track { background: rgba(8, 18, 16, 0.72); border: 1px solid rgba(226, 194, 133, 0.22); border-radius: 999px; }
+    #nyp-global-lightbox ::-webkit-scrollbar-thumb { background: linear-gradient(180deg, #e8cb8e 0%, #c69f59 100%); border-radius: 999px; border: 3px solid transparent; background-clip: content-box; }
+    #nyp-global-lightbox ::-webkit-scrollbar-corner { background: transparent; }
     #nyp-global-lightbox .nyp-glb-pk-seal {
       width: 100%;
       aspect-ratio: 3 / 4;
@@ -1077,7 +1079,7 @@ function composeShadowCss(palette, isLatestFloor) {
   .nyp-char-detail-view { display: none; flex-direction: column; flex: 1 1 0%; width: 100%; height: 100%; min-height: 0; min-width: 0; }
   .nyp-char-detail-view.is-active { display: flex; }
   .nyp-char-detail-view.is-switching { animation: nypCharSwitch 0.15s cubic-bezier(0.22, 1, 0.36, 1) both; }
-  .nyp-char-l2-body { flex: 1 1 0%; min-height: 0; min-width: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; contain: layout paint style; padding: 9px 10px 18px; scrollbar-width: thin; scrollbar-color: rgba(226,194,133,0.32) transparent; }
+  .nyp-char-l2-body { flex: 1 1 0%; min-height: 0; min-width: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; contain: layout paint style; padding: 9px 10px 18px; }
 
   .nyp-user-l1 { position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; cursor: pointer; outline: none; touch-action: manipulation; transition: box-shadow 0.2s ease; }
   .nyp-user-l1:focus-visible { box-shadow: inset 0 0 0 1.5px #E2C285; }
@@ -2390,8 +2392,7 @@ function composeShadowCss(palette, isLatestFloor) {
   .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-body,
   .nyp-fate-list,
   .nyp-fate-realm-scroll {
-    scrollbar-width: thin;
-    scrollbar-color: rgba(${accentGoldRgb}, 0.35) rgba(6, 13, 12, 0.6);
+    scrollbar-width: auto;
   }
   .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-body::-webkit-scrollbar,
   .nyp-fate-list::-webkit-scrollbar,

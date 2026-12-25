@@ -282,8 +282,6 @@ export const HUD_LAYOUT_CSS = `
     background: linear-gradient(145deg, rgba(222, 198, 132, .09), transparent 65%), rgb(var(--nyp-head-scrim-rgb));
     box-shadow: 0 12px 50px #0009, inset 0 0 0 3px #e2c28512;
     overscroll-behavior: contain;
-    scrollbar-width: thin;
-    scrollbar-color: var(--nyp-accent) transparent;
   }
   .nyp-tab-picker::backdrop { background: rgba(3, 10, 11, .58); }
   .nyp-tab-picker-head {
@@ -376,8 +374,6 @@ export const HUD_LAYOUT_CSS = `
     overflow-x: hidden;
     overscroll-behavior: contain;
     touch-action: pan-y;
-    scrollbar-width: thin;
-    scrollbar-color: var(--nyp-accent, #d6b471) transparent;
     margin: 0 0 8px; padding: 8px 10px; border-radius: 9px;
     border: 1px solid var(--nyp-border, rgba(198, 174, 126, .38));
     background: rgba(var(--nyp-head-scrim-rgb, 14, 28, 26), .86);
@@ -454,8 +450,7 @@ export const HUD_LAYOUT_CSS = `
   .nyp-l2-tpl-body {
     min-height: 0; min-width: 0; overflow-y: auto; overflow-x: hidden;
     padding: 10px; font-size: 14px; line-height: 1.55;
-    overscroll-behavior: contain; scrollbar-width: thin;
-    scrollbar-color: var(--nyp-accent, #d6b471) transparent;
+    overscroll-behavior: contain;
   }
   .nyp-l2-tpl-foot {
     display: flex; flex-wrap: wrap; align-items: center; gap: 8px;

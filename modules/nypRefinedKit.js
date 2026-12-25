@@ -1327,20 +1327,123 @@ export function buildNypRefinedCss(themeKey = 'pine-gold', _opts = {}) {
     padding-top: 2px;
   }
 
-  /* Left-Pane (char) L1 <-> L2 Portrait FLIP Transition Polish (matches silky right-pane curve, zero hard-box flash) */
+  /* === Global Shadow DOM Ornate Gilded Scrollbar (100% bans native white/grey OS scrollbars on Windows Chromium 121+) === */
+  .nyp-char-l2-body,
+  .nyp-widget-submodal-body,
+  .nyp-widget-submodal-mask[data-widget-submodal="fate-progression"] .nyp-widget-submodal-body,
+  .nyp-fate-list,
+  .nyp-fate-realm-scroll,
+  .nyp-whisper-msgs,
+  .nyp-select-list,
+  .nyp-l2-actionbar,
+  .nyp-l2-tpl-body,
+  .nyp-tab-picker,
+  .nyp-api-pop-body {
+    scrollbar-width: auto !important;
+  }
+  *::-webkit-scrollbar {
+    width: 12px;
+    height: 10px;
+    background: transparent;
+  }
+  *::-webkit-scrollbar-track {
+    background: rgba(8, 18, 16, 0.72);
+    border: 1px solid rgba(226, 194, 133, 0.22);
+    border-radius: 999px;
+    margin: 2px 0;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: linear-gradient(180deg, #e8cb8e 0%, #c69f59 100%);
+    border-radius: 999px;
+    border: 3px solid transparent;
+    background-clip: content-box;
+    min-height: 28px;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background: linear-gradient(180deg, #f6e0ac 0%, #d8b46f 100%);
+    border: 3px solid transparent;
+    background-clip: content-box;
+  }
+  *::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
+    background: transparent;
+  }
+  *::-webkit-scrollbar-button:single-button:vertical:decrement {
+    display: block;
+    width: 12px;
+    height: 14px;
+    background: transparent url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 14'%3E%3Cpath d='M6 3L10.5 10H1.5Z' fill='%23d4b574'/%3E%3C/svg%3E") center / 10px 12px no-repeat;
+  }
+  *::-webkit-scrollbar-button:single-button:vertical:increment {
+    display: block;
+    width: 12px;
+    height: 14px;
+    background: transparent url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 14'%3E%3Cpath d='M6 11L10.5 4H1.5Z' fill='%23d4b574'/%3E%3C/svg%3E") center / 10px 12px no-repeat;
+  }
+  *::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  /* Preserve hidden native bars ONLY where dedicated .nyp-vrail DOM rails or horizontal pill strips handle scroll */
+  .nyp-left-l1-wrap::-webkit-scrollbar,
+  .nyp-user-l2-scroll::-webkit-scrollbar,
+  .nyp-char-rail::-webkit-scrollbar,
+  .nyp-l1-filter-bar::-webkit-scrollbar,
+  .nyp-vision-tabs::-webkit-scrollbar,
+  .nyp-sys-tabs::-webkit-scrollbar,
+  .nyp-qy-filter-bar::-webkit-scrollbar,
+  .nyp-user-l2-tabs::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
+  /* Left-Pane (char) L1 <-> L2 Portrait FLIP Transition Fix (Video-verified root cause):
+     1. Keep all L1 card chrome (borders, text, footer, mask, filter bar) cohesive with the portraits so L1 crossfades as ONE whole layer (zero disembodied portraits floating on blank void!).
+     2. Align left FLIP feathered mask with the real desktop card mask (14%..28%) and time unmasked crossfade so the circular avatar stays crisp when small and feathers cleanly only when expanded. */
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-left-l1 {
+    transition: opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1) !important;
+  }
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-left-l1.is-leaving {
+    transition: opacity 0.13s ease-out 0s !important;
+  }
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-left-l1 .nyp-char-row-top,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-left-l1 .nyp-char-row-foot,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-left-l1 .nyp-l1-filter-bar,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-left-l1 .nyp-char-row::after,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-left-l1 .nyp-char-art-mask,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-left-l1.is-entering .nyp-char-row-top,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-left-l1.is-entering .nyp-char-row-foot,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-left-l1.is-entering .nyp-l1-filter-bar,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-left-l1.is-entering .nyp-char-row::after,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-left-l1.is-entering .nyp-char-art-mask,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-left-l1.is-leaving .nyp-char-row-top,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-left-l1.is-leaving .nyp-char-row-foot,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-left-l1.is-leaving .nyp-l1-filter-bar,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-left-l1.is-leaving .nyp-char-row::after,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-left-l1.is-leaving .nyp-char-art-mask,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-left-l1 .nyp-char-row.is-flip-landing .nyp-char-row-top,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-left-l1 .nyp-char-row.is-flip-landing .nyp-char-row-foot,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-left-l1 .nyp-char-row.is-flip-landing::after,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l1.is-left-l1 .nyp-char-row.is-flip-landing .nyp-char-art-mask {
+    opacity: 1 !important;
+    transform: none !important;
+    transition-delay: 0s !important;
+  }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="left"][data-flip-dir="l1-to-l2"] .nyp-flip-morph-unmasked {
-    transition: opacity 0.095s ease-in 0.185s, object-position 0.3s cubic-bezier(0.33, 1, 0.68, 1) !important;
+    transition: opacity 0.11s ease-in 0.14s, object-position 0.3s cubic-bezier(0.33, 1, 0.68, 1) !important;
   }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="left"][data-flip-dir="l2-to-l1"] .nyp-flip-morph-unmasked {
-    transition: opacity 0.03s linear 0s, object-position 0.3s cubic-bezier(0.33, 1, 0.68, 1) !important;
+    transition: opacity 0.085s ease-out 0.01s, object-position 0.3s cubic-bezier(0.33, 1, 0.68, 1) !important;
   }
   .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="left"]:not([data-flip-full="1"]) .nyp-flip-morph-feathered {
-    -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.06) 10%, rgba(0, 0, 0, 0.42) 24%, rgba(0, 0, 0, 0.92) 42%, #000 54%, #000 100%) !important;
-    mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.06) 10%, rgba(0, 0, 0, 0.42) 24%, rgba(0, 0, 0, 0.92) 42%, #000 54%, #000 100%) !important;
+    -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.42) 14%, #000 28%, #000 100%) !important;
+    mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.42) 14%, #000 28%, #000 100%) !important;
   }
   .nyp-wrap.is-desktop-mode .nyp-layer-l2 .nyp-head-art-layer,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2 .nyp-orbit-art-bleed {
-    transition: opacity 0.16s ease-out 0.24s !important;
+    transition: opacity 0.16s ease-out 0.22s !important;
   }
 
   /* Embedded Fate Workbench inside 灵汐·天命造化台 (responsive 239..960px + resting 9-slice textures + high-contrast active text) */

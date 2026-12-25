@@ -864,16 +864,17 @@ test('Penetration Audit: hudRenderer.js zero <select>, zero legacy modal dead co
   const layoutSrc = readRepoFile('modules/hudLayout.js');
   assert.ok(layoutSrc.includes('__nypMountEmbeddedFatePane'), 'hudLayout.js must expose wrap.__nypMountEmbeddedFatePane');
 
-  // 3. L2-01 upgraded title & 3-tab embedded right pane & bond 0..1000 & yujian sync fix
+  // 3. L2-01 keeps title 寸阴灵阙, clean 2-tab right pane + top hexagon ✦ 天命造化台 plaque -> standalone modal, bond 0..1000 & instant yujian sync
   const widgetMod = await import('../modules/l2Widgets/tianming-zaohua-tai.js');
-  assert.equal(widgetMod.default.title, '灵汐·天命造化台', 'L2-01 title must be upgraded to 灵汐·天命造化台');
+  assert.equal(widgetMod.default.title, '寸阴灵阙', 'L2-01 title must be 寸阴灵阙');
   const widgetsTsv = readRepoFile('scripts/data/widgets.tsv');
-  assert.match(widgetsTsv, /L2-01\t[^\n]*灵汐·天命造化台/, 'scripts/data/widgets.tsv L2-01 must be 灵汐·天命造化台');
+  assert.match(widgetsTsv, /L2-01\t[^\n]*寸阴灵阙/, 'scripts/data/widgets.tsv L2-01 must be 寸阴灵阙');
 
   const w01Src = readRepoFile('modules/l2Widgets/tianming-zaohua-tai.js');
-  assert.match(w01Src, /天命问道/, 'L2-01 must include 壹 · 天命问道 embedded tab');
-  assert.match(w01Src, /造化阵眼/, 'L2-01 must include 贰 · 造化阵眼 tab');
-  assert.match(w01Src, /灵汐心卷/, 'L2-01 must include 叁 · 灵汐心卷 tab');
+  assert.match(w01Src, /造化六阵眼|造化阵眼/, 'L2-01 must include 壹 · 造化六阵眼 tab');
+  assert.match(w01Src, /灵汐五幕心卷|灵汐心卷/, 'L2-01 must include 贰 · 灵汐五幕心卷 tab');
+  assert.match(w01Src, /天命造化台/, 'L2-01 must include top hexagon ✦ 天命造化台 plaque');
+  assert.match(w01Src, /__nypOpenFateWorkbench/, 'L2-01 hexagon plaque must open standalone fateWorkbenchModal');
   assert.match(w01Src, /小手机玉简同步/, 'L2-01 must use plain-Chinese 小手机玉简同步 label');
   assert.match(w01Src, /yujian_sync_off/, 'L2-01 must persist yujian sync off flag durably in storyFlags');
   assert.match(w01Src, /倾心/, 'L2-01 must display Chinese bond tier titles for 0..1000 bond');
@@ -883,4 +884,21 @@ test('Penetration Audit: hudRenderer.js zero <select>, zero legacy modal dead co
   assert.match(hubSrc, /prompts/, 'settingsHubPopover.js must route initialTab="prompts" to Workshop tab');
   assert.match(hubSrc, /maint/, 'settingsHubPopover.js must route initialTab="maint" to Maintenance section');
   assert.match(hubSrc, /statusMessage/, 'settingsHubPopover.js must display opts.statusMessage');
+
+  // 5. Chromium 121+ scrollbar-width: thin ban across Stage 3 UI modules (thin disables ::-webkit-scrollbar!)
+  const scrollbarAuditFiles = [
+    'modules/nypRefinedKit.js',
+    'modules/fateWorkbenchModal.js',
+    'modules/settingsHubPopover.js',
+    'modules/l2Widgets/tianming-zaohua-tai.js',
+    'modules/hudLayoutStyles.js',
+  ];
+  for (const rel of scrollbarAuditFiles) {
+    const cleaned = stripCommentsForScan(readRepoFile(rel));
+    assert.doesNotMatch(
+      cleaned,
+      /scrollbar-width\s*:\s*thin\b/i,
+      `${rel} must not use scrollbar-width: thin (disables ::-webkit-scrollbar in Chromium 121+)`,
+    );
+  }
 });

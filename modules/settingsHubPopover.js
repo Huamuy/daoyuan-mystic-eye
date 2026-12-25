@@ -322,6 +322,17 @@ export function buildSettingsHubCss() {
   const bottomCloudUrl = NYP_L1_UI_ASSETS.bottomCloudBar || '';
   const jade9SliceUrl = NYP_L2_UI_ASSETS.astrolabeJade9Slice || '';
 
+  const scrollArrowUpSvg =
+    'data:image/svg+xml;utf8,' +
+    encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="14" viewBox="0 0 12 14"><path d="M6 3L10.5 10.5H1.5Z" fill="#d8b97c"/></svg>'
+    );
+  const scrollArrowDownSvg =
+    'data:image/svg+xml;utf8,' +
+    encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="14" viewBox="0 0 12 14"><path d="M6 11L1.5 3.5H10.5Z" fill="#d8b97c"/></svg>'
+    );
+
   return `
 /* === DaoYuan Settings & 749 Fortune Workshop Popover === */
 .nyp-shub-mask {
@@ -1017,6 +1028,57 @@ export function buildSettingsHubCss() {
 }
 .nyp-shub-hidden {
   display: none !important;
+}
+
+/* Ornate Gilded Custom WebKit Scrollbars (zero native white Windows bars) */
+.nyp-shub-mask,
+.nyp-shub-mask * {
+  scrollbar-width: auto !important;
+}
+.nyp-shub-mask ::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+  background: transparent;
+}
+.nyp-shub-mask ::-webkit-scrollbar-track,
+.nyp-shub-mask ::-webkit-scrollbar-track-piece {
+  background: rgba(8, 18, 16, 0.76);
+  border-radius: 999px;
+  border: 1px solid rgba(212, 184, 132, 0.28);
+  margin: 2px 0;
+}
+.nyp-shub-mask ::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, #e8cb8e 0%, #c69f59 100%);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+  min-height: 36px;
+}
+.nyp-shub-mask ::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, #f4deb0 0%, #d5b06a 100%);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+.nyp-shub-mask ::-webkit-scrollbar-corner {
+  background: transparent;
+}
+.nyp-shub-mask ::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+  background: transparent;
+}
+.nyp-shub-mask ::-webkit-scrollbar-button:single-button:vertical:decrement {
+  display: block;
+  width: 12px;
+  height: 14px;
+  background: transparent url("${scrollArrowUpSvg}") center / 10px 12px no-repeat;
+}
+.nyp-shub-mask ::-webkit-scrollbar-button:single-button:vertical:increment {
+  display: block;
+  width: 12px;
+  height: 14px;
+  background: transparent url("${scrollArrowDownSvg}") center / 10px 12px no-repeat;
 }
 `;
 }

@@ -311,7 +311,7 @@ async function picker(browser) {
       await show('r');
       const items = await openMenu(h, right);
       assert.equal(items[0], '气运录');
-      assert.equal(items.at(-1), '灵汐·天命造化台');
+      assert.equal(items.at(-1), '寸阴灵阙');
       assert.doesNotMatch(await page.locator('dialog').innerText(), /88/);
       assert.match(await page.locator('dialog').innerText(), /敏感评分 56/);
       await capture('hero-menu');
