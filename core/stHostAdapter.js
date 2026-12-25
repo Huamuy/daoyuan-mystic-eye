@@ -27,11 +27,33 @@ import {
   DEFAULT_EXTENSION_SETTINGS,
   DEFAULT_L2_WIDGET_CLOUD_SETTINGS,
   DEFAULT_USER_PORTRAITS,
+  EXT_PROMPT_ID,
   EXT_SETTINGS_NAMESPACE,
   ensureAndMigrateExtensionSettings,
   normalizeL2WidgetCloudSettings,
   normalizeUserDefaultPortraitsSettings,
 } from './legacyMigration.js';
+import {
+  collectSameOriginWindows,
+  createBatchHydrationGate,
+  createExtraSidecarFloorIndex,
+  createSettingsCache,
+  createTransientPromptSyncer,
+  dispatchParallelStatePersisted,
+  getMemoizedNormalizedStat,
+  invalidateCrossFrameProbeCache,
+  isCrossOriginSecurityError,
+  isPureUiSettingsPatch,
+  logUnexpectedFrameError,
+  probeSafeParentWindow,
+  resolveCrossFrameMvuAndTavernHelper,
+} from './hostPerfCache.js';
+export {
+  collectSameOriginWindows,
+  isCrossOriginSecurityError,
+  probeSafeParentWindow,
+  resolveCrossFrameMvuAndTavernHelper,
+};
 import {
   clearAllCachedWidgetScripts,
   ensureUnlockedLazyWidgets,
@@ -121,75 +143,6 @@ const MVU_PERSISTED_FIELDS = [
   'delta_data',
 ];
 
-/** @type {WeakMap<object, boolean>} */
-const sameOriginWindowAccessCache = new WeakMap();
-/** @type {WeakMap<object, any>} */
-const safeParentWindowCache = new WeakMap();
-
-/**
- * Classifies browser cross-origin SecurityError exceptions so cross-origin frame probes
- * stay silent while genuine runtime bugs still surface via `console.warn`.
- * @param {any} err
- * @returns {boolean}
- */
-export function isCrossOriginSecurityError(err) {
-  if (!err) return false;
-  const name = String(err?.name || '');
-  const msg = String(err?.message || '');
-  return (
-    name === 'SecurityError' ||
-    /blocked a frame with origin|cross-origin|permission denied to access property/i.test(msg)
-  );
-}
-
-function logUnexpectedFrameError(contextLabel, err) {
-  if (isCrossOriginSecurityError(err)) return;
-  console.warn(`[stHostAdapter] ${contextLabel}:`, err);
-}
-
-function isWindowSameOriginAccessible(w) {
-  if (!w || typeof w !== 'object') return false;
-  if (sameOriginWindowAccessCache.has(w)) {
-    return sameOriginWindowAccessCache.get(w) === true;
-  }
-  try {
-    void w.Mvu;
-    void w.TavernHelper;
-    void w.document;
-    sameOriginWindowAccessCache.set(w, true);
-    return true;
-  } catch (err) {
-    sameOriginWindowAccessCache.set(w, false);
-    logUnexpectedFrameError('same-origin frame probe failed', err);
-    return false;
-  }
-}
-
-/**
- * Safely probes `win.parent` with per-window WeakMap caching:
- * silently returns `null` on cross-origin `SecurityError`, warns on unexpected errors.
- * @param {any} rootWin
- * @returns {any | null}
- */
-export function probeSafeParentWindow(rootWin) {
-  if (!rootWin || typeof rootWin !== 'object') return null;
-  if (safeParentWindowCache.has(rootWin)) {
-    return safeParentWindowCache.get(rootWin);
-  }
-  let resolvedParent = null;
-  try {
-    const p = rootWin.parent;
-    if (p && p !== rootWin && isWindowSameOriginAccessible(p)) {
-      resolvedParent = p;
-    }
-  } catch (err) {
-    logUnexpectedFrameError('parent window probe failed', err);
-    resolvedParent = null;
-  }
-  safeParentWindowCache.set(rootWin, resolvedParent);
-  return resolvedParent;
-}
-
 function hasValidDaoyuanProtagonistStat(rawStat) {
   if (!rawStat || typeof rawStat !== 'object') return false;
   const hero = rawStat.主角;
@@ -204,117 +157,14 @@ function hasValidDaoyuanProtagonistStat(rawStat) {
 }
 
 /**
- * Safely enumerates the host window, accessible same-origin parent, plus all accessible
- * same-origin child iframe windows (caching cross-origin SecurityError results via WeakMap).
- * @param {any} [rootWin]
- * @returns {any[]}
- */
-export function collectSameOriginWindows(rootWin) {
-  const baseWin = rootWin || (typeof window !== 'undefined' ? window : globalThis);
-  if (!baseWin) return [];
-  const out = [];
-  const visited = new Set();
-  const queue = [baseWin];
-
-  const parentWin = probeSafeParentWindow(baseWin);
-  if (parentWin && parentWin !== baseWin) {
-    queue.push(parentWin);
-  }
-
-  while (queue.length > 0 && out.length < 32) {
-    const w = queue.shift();
-    if (!w || visited.has(w)) continue;
-    visited.add(w);
-    out.push(w);
-
-    // 1. Probe same-origin DOM <iframe> elements
-    try {
-      const iframes = w.document?.querySelectorAll?.('iframe');
-      if (iframes && typeof iframes.length === 'number') {
-        for (let i = 0; i < iframes.length; i += 1) {
-          try {
-            const cw = iframes[i]?.contentWindow;
-            if (cw && !visited.has(cw) && isWindowSameOriginAccessible(cw)) {
-              queue.push(cw);
-            }
-          } catch (err) {
-            logUnexpectedFrameError('iframe contentWindow probe failed', err);
-          }
-        }
-      }
-    } catch (err) {
-      logUnexpectedFrameError('document iframe scan failed', err);
-    }
-
-    // 2. Probe window.frames array-like fallback (covers TauriTavern / lightweight frame hosts)
-    try {
-      const frames = w.frames;
-      const len = Number(frames?.length) || 0;
-      for (let i = 0; i < len && i < 24; i += 1) {
-        try {
-          const fw = frames[i];
-          if (fw && !visited.has(fw) && isWindowSameOriginAccessible(fw)) {
-            queue.push(fw);
-          }
-        } catch (err) {
-          logUnexpectedFrameError('window.frames entry probe failed', err);
-        }
-      }
-    } catch (err) {
-      logUnexpectedFrameError('window.frames list access failed', err);
-    }
-  }
-  return out;
-}
-
-/**
- * Discovers all accessible `Mvu` and `TavernHelper` runtime instances across the host window
- * and all same-origin frames (TauriTavern floor/script iframe compatibility).
- * @param {any} [rootWin]
- */
-export function resolveCrossFrameMvuAndTavernHelper(rootWin) {
-  const wins = collectSameOriginWindows(rootWin);
-  const mvuList = [];
-  const tavernHelperList = [];
-  const seenMvu = new Set();
-  const seenTh = new Set();
-
-  for (const w of wins) {
-    try {
-      if (w?.Mvu && typeof w.Mvu === 'object' && !seenMvu.has(w.Mvu)) {
-        seenMvu.add(w.Mvu);
-        mvuList.push({ win: w, mvu: w.Mvu });
-      }
-    } catch (err) {
-      logUnexpectedFrameError('Mvu property probe failed', err);
-    }
-    try {
-      if (w?.TavernHelper && typeof w.TavernHelper === 'object' && !seenTh.has(w.TavernHelper)) {
-        seenTh.add(w.TavernHelper);
-        tavernHelperList.push({ win: w, tavernHelper: w.TavernHelper });
-      }
-    } catch (err) {
-      logUnexpectedFrameError('TavernHelper property probe failed', err);
-    }
-  }
-
-  return {
-    windows: wins,
-    mvuList,
-    tavernHelperList,
-    primaryMvu: mvuList[0]?.mvu || null,
-    primaryTavernHelper: tavernHelperList[0]?.tavernHelper || null,
-  };
-}
-
-/**
  * Checks whether upstream MVU setting `兼容性.更新到聊天变量` is enabled.
  * @param {any} stContext
  * @param {any} [rootWin]
+ * @param {any} [preResolvedProbe]
  * @returns {boolean}
  */
-export function isMvuSyncToChatEnabled(stContext, rootWin = null) {
-  const probe = resolveCrossFrameMvuAndTavernHelper(rootWin);
+export function isMvuSyncToChatEnabled(stContext, rootWin = null, preResolvedProbe = null) {
+  const probe = preResolvedProbe || resolveCrossFrameMvuAndTavernHelper(rootWin);
   const readFlag = (cfg) => {
     if (!cfg || typeof cfg !== 'object') return undefined;
     const v = cfg?.兼容性?.更新到聊天变量;
@@ -943,8 +793,8 @@ function extractStatDataFromVariablesPayload(payload) {
   return null;
 }
 
-function readFloorStatRawAt(stContext, mvu, floorIdx, rootWin = null) {
-  const probe = resolveCrossFrameMvuAndTavernHelper(rootWin);
+function readFloorStatRawAt(stContext, mvu, floorIdx, rootWin = null, preResolvedProbe = null) {
+  const probe = preResolvedProbe || resolveCrossFrameMvuAndTavernHelper(rootWin);
   const candidateMvus = [];
   const seenMvu = new Set();
   if (mvu && typeof mvu.getMvuData === 'function') {
@@ -1038,9 +888,9 @@ export async function waitMvuReadySafe(timeoutMs = 3500, rootWin = null) {
  * @param {any} stContext
  * @param {any} [rootWin]
  */
-export function resolveLatestValidFloorSnapshot(stContext, rootWin = null) {
+export function resolveLatestValidFloorSnapshot(stContext, rootWin = null, preResolvedProbe = null) {
   const win = rootWin || (typeof window !== 'undefined' ? window : globalThis);
-  const probe = resolveCrossFrameMvuAndTavernHelper(win);
+  const probe = preResolvedProbe || resolveCrossFrameMvuAndTavernHelper(win);
   const mvu = probe.primaryMvu;
   const chat = Array.isArray(stContext?.chat) ? stContext.chat : [];
 
@@ -1050,7 +900,7 @@ export function resolveLatestValidFloorSnapshot(stContext, rootWin = null) {
   let prevRawStat = null;
 
   for (let i = chat.length - 1; i >= 0; i -= 1) {
-    const raw = readFloorStatRawAt(stContext, mvu, i, win);
+    const raw = readFloorStatRawAt(stContext, mvu, i, win, probe);
     if (!raw) continue;
     if (i > 0 && isMvuInitialPlaceholder(chat, i, raw)) continue;
     if (latestValidIdx < 0) {
@@ -1120,7 +970,7 @@ export function resolveLatestValidFloorSnapshot(stContext, rootWin = null) {
     latestAssistantIdx,
     sidecarFloorIdx,
     statData: latestRawStat ? normalizeStatDataTree(latestRawStat) : null,
-    prevStatData: prevRawStat ? normalizeStatDataTree(prevRawStat) : null,
+    prevStatData: prevRawStat ? getMemoizedNormalizedStat(prevRawStat, normalizeStatDataTree) : null,
   };
 }
 
@@ -1137,13 +987,13 @@ export function readSafeDaoyuanStatData(stContext, floorTarget = 'latest', rootW
     return resolveLatestValidFloorSnapshot(stContext, rootWin).statData;
   }
   const win = rootWin || (typeof window !== 'undefined' ? window : globalThis);
-  const mvu = resolveCrossFrameMvuAndTavernHelper(win).primaryMvu;
+  const probe = resolveCrossFrameMvuAndTavernHelper(win);
   const idx = Number(floorTarget);
   if (Number.isInteger(idx) && idx >= 0) {
-    const exact = readFloorStatRawAt(stContext, mvu, idx, win);
+    const exact = readFloorStatRawAt(stContext, probe.primaryMvu, idx, win, probe);
     if (exact) return normalizeStatDataTree(exact);
   }
-  return resolveLatestValidFloorSnapshot(stContext, rootWin).statData;
+  return resolveLatestValidFloorSnapshot(stContext, rootWin, probe).statData;
 }
 
 /**
@@ -1215,7 +1065,6 @@ function mergeSidecarWithExtraOverride(baseSidecar, extraOverride) {
  * Creates the live SillyTavern host adapter consumed by `createDaoyuanExtensionHud`.
  */
 export function createStHostAdapter(opts = {}) {
-  const fortuneAccess = createHostFortuneAccess({ getStContext, getActiveChatId, getL2WidgetState, setL2WidgetState, readAggregatedSidecarFromChat, readCachedExtraSidecar, displayHeroBranches: DISPLAY_HERO_SYNC_BRANCHES, getNativeChat: () => win?.__TAURITAVERN__?.api?.chat, getTavernHelper: () => resolveCrossFrameMvuAndTavernHelper(win).primaryTavernHelper || win?.TavernHelper || null, isMvuBusy: () => Boolean(mvuExtraAnalysisLock || reprocessingVariables || selfMutatingMvuDepth > 0 || Date.now() < selfMutatingMvuUntilMs || isGlobalExtraAnalysisActive(resolveCrossFrameMvuAndTavernHelper(win), mvuExtraAnalysisLock)), onParallelStatePersisted: (meta) => { emitWidgetStateChanged('tianming-zaohua-tai'); for (const cb of extraSidecarParsedListeners) { try { cb({ parsed: null, meta: { source: 'parallel-floor', ...(meta || {}) } }); } catch (err) { console.warn('[MysticEye] parallelStatePersisted listener error:', err); } } } });
   const win = opts?.win || (typeof window !== 'undefined' ? window : globalThis);
   let focusedSystemFortune = '';
   let mvuExtraAnalysisLock = false;
@@ -1225,26 +1074,25 @@ export function createStHostAdapter(opts = {}) {
   let reconcilingL2Widgets = false;
   let selfMutatingMvuDepth = 0;
   let selfMutatingMvuUntilMs = 0;
+  let silentSelfMutateDepth = 0;
+  let silentSelfMutateUntilMs = 0;
+  let lastObservedChatId = '';
   let extraLockTimer = null;
   let portraitManager = null;
   let portraitInitPromise = null;
-  /** @type {Map<string, any>} */
   const extraSidecarCache = new Map();
-  /** @type {Set<(partial: Record<string, any>) => void>} */
+  const extraSidecarFloorIndex = createExtraSidecarFloorIndex(EXTRA_SIDECAR_CHAT_META_KEY);
+  const transientPromptSyncer = createTransientPromptSyncer({
+    extPromptId: EXT_PROMPT_ID,
+    isDaoyuanCardActive,
+  });
   const settingsListeners = new Set();
-  /** @type {Set<(rev: number, reason: string) => void>} */
   const portraitListeners = new Set();
-  /** @type {Set<(status: any) => void>} */
   const extraApiStatusListeners = new Set();
-  /** @type {Set<(meta: any) => void>} */
   const extraSidecarParsedListeners = new Set();
-  /** @type {Set<(widgetId: string) => void>} */
   const widgetStateListeners = new Set();
-  /** @type {Set<(info: any) => void>} */
   const lazyWidgetHydratedListeners = new Set();
-  /** @type {Set<string>} */
   const inFlightImmediateWidgets = new Set();
-  /** @type {AbortController | null} */
   let silentImmediateController = null;
   const lazyManifestOverride = Array.isArray(opts?.lazyManifestOverride)
     ? opts.lazyManifestOverride
@@ -1253,6 +1101,59 @@ export function createStHostAdapter(opts = {}) {
     opts?.lazyLoaderTestDeps && typeof opts.lazyLoaderTestDeps === 'object'
       ? opts.lazyLoaderTestDeps
       : null;
+  const fortuneAccess = createHostFortuneAccess({
+    getStContext,
+    getActiveChatId,
+    getL2WidgetState,
+    setL2WidgetState,
+    readAggregatedSidecarFromChat,
+    readCachedExtraSidecar,
+    displayHeroBranches: DISPLAY_HERO_SYNC_BRANCHES,
+    getNativeChat: () => win?.__TAURITAVERN__?.api?.chat,
+    getTavernHelper: () => resolveCrossFrameMvuAndTavernHelper(win).primaryTavernHelper || win?.TavernHelper || null,
+    isMvuBusy: () => {
+      if (mvuExtraAnalysisLock || reprocessingVariables || selfMutatingMvuDepth > 0 || Date.now() < selfMutatingMvuUntilMs) {
+        return true;
+      }
+      return isGlobalExtraAnalysisActive(resolveCrossFrameMvuAndTavernHelper(win), false);
+    },
+    onParallelStatePersisted: (meta) =>
+      dispatchParallelStatePersisted(meta, {
+        emitWidgetStateChanged,
+        extraSidecarParsedListeners,
+        portraitListeners,
+        getPortraitRevision: () => (portraitManager ? portraitManager.getPortraitRevision() : 0),
+      }),
+  });
+  const batchHydrationGate = createBatchHydrationGate((ids, reason) =>
+    handlePostLazyHydration(ids, reason)
+  );
+  const settingsCache = createSettingsCache({
+    namespace: EXT_SETTINGS_NAMESPACE,
+    computeNormalized: (extSettingsRoot) => {
+      const ensured = ensureAndMigrateExtensionSettings(extSettingsRoot);
+      ensured.l2WidgetCloud = normalizeL2WidgetCloudSettings(
+        ensured.l2WidgetCloud,
+        L2_WIDGET_CLOUD_DEFAULTS
+      );
+      ensured.l2WidgetRemoteManifest = Array.isArray(ensured.l2WidgetRemoteManifest)
+        ? ensured.l2WidgetRemoteManifest
+        : [];
+      ensured.extraApi = normalizeExtraApiConfig(ensured.extraApi);
+      ensured.promptManager = normalizePromptManagerConfig(ensured.promptManager);
+      return ensured;
+    },
+  });
+
+  function syncObservedChatChange(ctx) {
+    const cid = getActiveChatId(ctx);
+    if (lastObservedChatId && cid !== lastObservedChatId) {
+      invalidateCrossFrameProbeCache(win);
+      transientPromptSyncer.invalidate();
+    }
+    lastObservedChatId = cid;
+    return cid;
+  }
 
   function emitLazyWidgetHydrated(payload) {
     for (const cb of lazyWidgetHydratedListeners) {
@@ -1292,17 +1193,7 @@ export function createStHostAdapter(opts = {}) {
       };
     }
     if (!ctx.extensionSettings) ctx.extensionSettings = {};
-    const ensured = ensureAndMigrateExtensionSettings(ctx.extensionSettings);
-    ensured.l2WidgetCloud = normalizeL2WidgetCloudSettings(
-      ensured.l2WidgetCloud,
-      L2_WIDGET_CLOUD_DEFAULTS
-    );
-    ensured.l2WidgetRemoteManifest = Array.isArray(ensured.l2WidgetRemoteManifest)
-      ? ensured.l2WidgetRemoteManifest
-      : [];
-    ensured.extraApi = normalizeExtraApiConfig(ensured.extraApi);
-    ensured.promptManager = normalizePromptManagerConfig(ensured.promptManager);
-    return ensured;
+    return settingsCache.get(ctx.extensionSettings);
   }
 
   function saveSettings(partial) {
@@ -1363,6 +1254,7 @@ export function createStHostAdapter(opts = {}) {
       }
       if (ctx?.extensionSettings) {
         ctx.extensionSettings[EXT_SETTINGS_NAMESPACE] = current;
+        settingsCache.bump(ctx.extensionSettings);
       }
       if (typeof ctx?.saveSettingsDebounced === 'function') {
         ctx.saveSettingsDebounced();
@@ -1427,6 +1319,7 @@ export function createStHostAdapter(opts = {}) {
         .forEach((k) => delete store[k]);
     }
     ctx.chatMetadata[EXTRA_SIDECAR_CHAT_META_KEY] = store;
+    extraSidecarFloorIndex.invalidate(ctx);
     try {
       if (typeof ctx.saveMetadataDebounced === 'function') {
         ctx.saveMetadataDebounced();
@@ -1442,6 +1335,7 @@ export function createStHostAdapter(opts = {}) {
     const cacheKey = getChatFloorCacheKey(ctx, floorIdx);
     const inMem = extraSidecarCache.get(cacheKey);
     if (inMem) return inMem;
+    if (!extraSidecarFloorIndex.mayHaveFloor(ctx, floorIdx, false)) return null;
     const persisted = ctx?.chatMetadata?.[EXTRA_SIDECAR_CHAT_META_KEY]?.[cacheKey];
     const payload = persisted && typeof persisted === 'object' ? persisted.payload || persisted : null;
     if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
@@ -1524,6 +1418,7 @@ export function createStHostAdapter(opts = {}) {
 
   function getSnapshot() {
     const ctx = getStContext();
+    syncObservedChatChange(ctx);
     const settings = getSettings();
     const resolved = resolveLatestValidFloorSnapshot(ctx, win);
     const statData = resolved.statData;
@@ -2079,19 +1974,25 @@ export function createStHostAdapter(opts = {}) {
     console.info(`[道渊魔眼][${cleanLevel}] ${text}`);
   }
 
-  function getL2WidgetState(widgetId) {
+  function getL2WidgetStateRaw(widgetId) {
     const ctx = getStContext();
     const id = String(widgetId || '').trim();
     if (!id) return {};
     const store = ctx?.chatMetadata?.[L2_WIDGET_METADATA_KEY];
-    if (store && typeof store === 'object' && store[id] && typeof store[id] === 'object') {
-      try {
-        return JSON.parse(JSON.stringify(store[id]));
-      } catch {
-        return { ...store[id] };
-      }
+    return store && typeof store === 'object' && store[id] && typeof store[id] === 'object'
+      ? store[id]
+      : {};
+  }
+
+  function getL2WidgetState(widgetId) {
+    const raw = getL2WidgetStateRaw(widgetId);
+    if (!raw || Object.keys(raw).length === 0) return {};
+    try {
+      return JSON.parse(JSON.stringify(raw));
+    } catch (err) {
+      console.warn('[stHostAdapter] getL2WidgetState clone fallback:', err);
+      return { ...raw };
     }
-    return {};
   }
 
   function setL2WidgetState(widgetId, patchOrFn) {
@@ -2158,8 +2059,8 @@ export function createStHostAdapter(opts = {}) {
     return next;
   }
 
-  async function writeMvuScopeAtomically(probe, ctx, scope, nextMvuData) {
-    const existingBucket = readRawVariableBucketAtScope(ctx, probe, scope);
+  async function writeMvuScopeAtomically(probe, ctx, scope, nextMvuData, existingBucketOverride = null) {
+    const existingBucket = existingBucketOverride || readRawVariableBucketAtScope(ctx, probe, scope);
     const mergedBucket = mergeMvuFieldsPreservingBucket(existingBucket, nextMvuData);
 
     for (const { mvu } of probe.mvuList) {
@@ -2610,7 +2511,7 @@ export function createStHostAdapter(opts = {}) {
 
     const ctx = getStContext();
     const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
-    const resolved = resolveLatestValidFloorSnapshot(ctx, win);
+    const resolved = resolveLatestValidFloorSnapshot(ctx, win, probe);
 
     if (fortuneAccess.hasInitialPlaceholder(chat, resolved.latestValidIdx)) return { ok: false, blocked: true, reason: '当前楼层只有初始变量，已暂停写入旧楼层。请等待原卡变量更新。' };
     if (
@@ -2664,14 +2565,19 @@ export function createStHostAdapter(opts = {}) {
         nextBucket.schema = MVU_DEFAULT_SCHEMA_SENTINEL;
       }
 
+      const silentHudRefresh = mutateOpts?.silentHudRefresh === true;
       selfMutatingMvuDepth += 1;
       selfMutatingMvuUntilMs = Date.now() + SELF_MUTATE_GUARD_WINDOW_MS;
+      if (silentHudRefresh) {
+        silentSelfMutateDepth += 1;
+        silentSelfMutateUntilMs = Date.now() + SELF_MUTATE_GUARD_WINDOW_MS;
+      }
       let writeRes = { ok: false, via: 'none' };
       let broadcastRes = { emitted: false, bus: 'none', count: 0 };
       try {
-        writeRes = await writeMvuScopeAtomically(probe, ctx, writeScope, nextBucket);
+        writeRes = await writeMvuScopeAtomically(probe, ctx, writeScope, nextBucket, sourceBucket);
         if (writeRes.ok) {
-          if (writeScope.type === 'message' && isMvuSyncToChatEnabled(ctx, win)) {
+          if (writeScope.type === 'message' && isMvuSyncToChatEnabled(ctx, win, probe)) {
             await writeMvuScopeAtomically(probe, ctx, { type: 'chat' }, nextBucket);
           }
           if (mutateOpts?.skipMvuBroadcast !== true) {
@@ -2683,11 +2589,15 @@ export function createStHostAdapter(opts = {}) {
         }
       } finally {
         selfMutatingMvuDepth = Math.max(0, selfMutatingMvuDepth - 1);
+        if (silentHudRefresh) {
+          silentSelfMutateDepth = Math.max(0, silentSelfMutateDepth - 1);
+        }
         if (writeRes.ok) {
-          selfMutatingMvuUntilMs = Math.max(
-            selfMutatingMvuUntilMs,
-            Date.now() + SELF_MUTATE_GUARD_WINDOW_MS
-          );
+          const until = Date.now() + SELF_MUTATE_GUARD_WINDOW_MS;
+          selfMutatingMvuUntilMs = Math.max(selfMutatingMvuUntilMs, until);
+          if (silentHudRefresh) {
+            silentSelfMutateUntilMs = Math.max(silentSelfMutateUntilMs, until);
+          }
         }
       }
 
@@ -2892,6 +2802,7 @@ export function createStHostAdapter(opts = {}) {
       grantFortune,
       grantItem,
       getWidgetState: getL2WidgetState,
+      getWidgetStateRaw: getL2WidgetStateRaw,
       setWidgetState: setL2WidgetState,
       getUiSettings: getL2WidgetUiSettings,
       setUiSettings: setL2WidgetUiSettings,
@@ -2958,6 +2869,13 @@ export function createStHostAdapter(opts = {}) {
    * @param {any} [overrideMeta]
    */
   function ingestLatestL2WidgetSidecars(overrideParsed = null, overrideMeta = null) {
+    if (
+      overrideMeta?.source === 'character-rendered' ||
+      overrideMeta?.source === 'message-received' ||
+      overrideMeta?.source === 'message-swiped'
+    ) {
+      invalidateCrossFrameProbeCache(win);
+    }
     const snap = getSnapshot();
     if (!snap.activeOnDaoyuan) return { dispatchedIds: [] };
     const meta = { ...getLatestFloorMeta(), ...(overrideMeta || {}) };
@@ -3049,6 +2967,8 @@ export function createStHostAdapter(opts = {}) {
   }
 
   function handleFloorRollback(rollbackMeta = {}) {
+    invalidateCrossFrameProbeCache(win);
+    transientPromptSyncer.invalidate();
     const ctx = getStContext();
     const cleanMeta = {};
     if (rollbackMeta && typeof rollbackMeta === 'object') {
@@ -3153,20 +3073,16 @@ export function createStHostAdapter(opts = {}) {
 
   function syncPrompt(isExtraAnalysis = false) {
     const ctx = getStContext();
-    const settings = getSettings();
-    const statData = readSafeDaoyuanStatData(ctx, 'latest', win);
-    return syncExtensionPromptWithHost({
+    const activeChatId = syncObservedChatChange(ctx);
+    return transientPromptSyncer.sync({
       stContext: ctx,
-      tavernHelper: resolveCrossFrameMvuAndTavernHelper(win).primaryTavernHelper || win?.TavernHelper,
-      statData,
-      settings,
-      focusedSystemFortune,
+      activeChatId,
+      settings: getSettings(),
       isExtraAnalysis:
         isExtraAnalysis ||
         mvuExtraAnalysisLock ||
         extraApiEngine.isRunning() ||
         Boolean(silentImmediateController),
-      useTransientPromptManager: true,
     });
   }
 
@@ -3566,24 +3482,29 @@ export function createStHostAdapter(opts = {}) {
       return { ok: true, wokeIds: [], newlyRegisteredIds: [], dormantIds: manifest.map((m) => m.id), failed: [] };
     }
 
-    const res = await ensureUnlockedLazyWidgets({
-      ...(lazyLoaderTestDeps || {}),
-      ...(runOpts || {}),
-      manifest,
-      statData: snap.statData || {},
-      debugForceUnlock:
-        runOpts?.debugForceUnlock !== undefined
-          ? Boolean(runOpts.debugForceUnlock)
-          : Boolean(getSettings().debugForceUnlock || getL2WidgetDebugForceUnlock()),
-      persistedWidgetStates: getPersistedWidgetStatesMap(ctx),
-      cloudConfig: runOpts?.cloudConfig || getL2WidgetCloudConfig(),
-      notify: notifyHost,
-    });
+    batchHydrationGate.enter();
+    try {
+      const res = await ensureUnlockedLazyWidgets({
+        ...(lazyLoaderTestDeps || {}),
+        ...(runOpts || {}),
+        manifest,
+        statData: snap.statData || {},
+        debugForceUnlock:
+          runOpts?.debugForceUnlock !== undefined
+            ? Boolean(runOpts.debugForceUnlock)
+            : Boolean(getSettings().debugForceUnlock || getL2WidgetDebugForceUnlock()),
+        persistedWidgetStates: getPersistedWidgetStatesMap(ctx),
+        cloudConfig: runOpts?.cloudConfig || getL2WidgetCloudConfig(),
+        notify: notifyHost,
+      });
 
-    if (res?.newlyRegisteredIds?.length > 0) {
-      handlePostLazyHydration(res.newlyRegisteredIds, runOpts?.reason || 'lazy-widget-hydrated');
+      if (res?.newlyRegisteredIds?.length > 0) {
+        batchHydrationGate.record(res.newlyRegisteredIds, runOpts?.reason || 'lazy-widget-hydrated');
+      }
+      return res;
+    } finally {
+      batchHydrationGate.exit();
     }
-    return res;
   }
 
   async function wakeLazyWidgetById(widgetId, wakeOpts = {}) {
@@ -3672,6 +3593,8 @@ export function createStHostAdapter(opts = {}) {
       }
       silentImmediateController = null;
     }
+    invalidateCrossFrameProbeCache(win);
+    transientPromptSyncer.invalidate();
     extraSidecarCache.clear();
     settingsListeners.clear();
     portraitListeners.clear();
@@ -3802,7 +3725,9 @@ export function createStHostAdapter(opts = {}) {
     injectMainChatPromptsOnReady,
     onUpdateSettings: (partial) => {
       saveSettings(partial);
-      syncPrompt(false);
+      if (!isPureUiSettingsPatch(partial)) {
+        syncPrompt(false);
+      }
       for (const cb of settingsListeners) {
         try {
           cb(partial || {});
@@ -3819,11 +3744,13 @@ export function createStHostAdapter(opts = {}) {
     setHostStreaming,
     isHostStreaming,
     getL2WidgetState,
+    getL2WidgetStateRaw,
     setL2WidgetState,
     getL2WidgetUiSettings,
     setL2WidgetUiSettings,
     mutateStatDataSafeViaMvu,
     isSelfMutatingMvu: () => selfMutatingMvuDepth > 0 || Date.now() < selfMutatingMvuUntilMs,
+    isSilentSelfMutatingMvu: () => silentSelfMutateDepth > 0 || Date.now() < silentSelfMutateUntilMs,
     isOpeningCreationActive: () => isOpeningCreationHeartbeatActive(getStContext(), getSnapshot(), win),
     reconcileActiveL2WidgetsStatData,
     reprocessLatestFloorVariables,

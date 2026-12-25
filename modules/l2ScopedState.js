@@ -6,7 +6,7 @@
 import { safeVal } from '../core/vwd.js';
 import { fortuneRoute } from './fortuneRoutes.js';
 
-const clone = value => value == null ? value : JSON.parse(JSON.stringify(value));
+const clone = (value) => (value == null || typeof value !== 'object' ? value : JSON.parse(JSON.stringify(value)));
 const object = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {};
 const entries = value => Array.isArray(value) ? value : [];
 const own = (map, key) => Object.hasOwn(object(map), key);
@@ -175,8 +175,10 @@ export function scopedStatePatch(patch, access, pending) {
   return raw => {
     const before = object(raw);
     if (before.v2?.version != null && before.v2.version !== 2) return before;
-    const current = clone(scopeWidgetState(before, access, pending));
-    const next = typeof patch === 'function' ? patch(current) : { ...current, ...object(patch) };
+    const scopedView = scopeWidgetState(before, access, pending);
+    const next = typeof patch === 'function'
+      ? patch(clone(scopedView))
+      : { ...scopedView, ...object(patch) };
     if (!next || typeof next !== 'object' || listOnly(access)) return before;
     if (group === 'L2-16') {
       const visible = splitLedgers(next, access);

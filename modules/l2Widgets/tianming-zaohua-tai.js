@@ -463,25 +463,36 @@ function readWrapLiveParallelFloorState(rootEl) {
 }
 
 function resolveParallelFloorState(ctx, bridge, rootEl = null) {
-  const candidates = [];
+  let fallback = null;
   const fromWrap = readWrapLiveParallelFloorState(rootEl);
-  if (fromWrap) candidates.push(fromWrap);
+  if (fromWrap) {
+    if (hasLiveParallelFloorFns(fromWrap)) return fromWrap;
+    fallback = fromWrap;
+  }
+  const fromCtx = ctx?.fateState?.parallelFloorState;
+  if (fromCtx && typeof fromCtx === 'object') {
+    if (hasLiveParallelFloorFns(fromCtx)) return fromCtx;
+    if (!fallback) fallback = fromCtx;
+  }
   try {
     const fromHostDeps = ctx?.hostDeps?.getFateState?.()?.parallelFloorState;
-    if (fromHostDeps && typeof fromHostDeps === 'object') candidates.push(fromHostDeps);
+    if (fromHostDeps && typeof fromHostDeps === 'object') {
+      if (hasLiveParallelFloorFns(fromHostDeps)) return fromHostDeps;
+      if (!fallback) fallback = fromHostDeps;
+    }
   } catch (err) {
     console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] resolveParallelFloorState hostDeps failed:', err);
   }
-  const fromCtx = ctx?.fateState?.parallelFloorState;
-  if (fromCtx && typeof fromCtx === 'object') candidates.push(fromCtx);
   try {
     const fromBridge = bridge?.getFateState?.()?.parallelFloorState;
-    if (fromBridge && typeof fromBridge === 'object') candidates.push(fromBridge);
+    if (fromBridge && typeof fromBridge === 'object') {
+      if (hasLiveParallelFloorFns(fromBridge)) return fromBridge;
+      if (!fallback) fallback = fromBridge;
+    }
   } catch (err) {
     console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] resolveParallelFloorState bridge failed:', err);
   }
-  const live = candidates.find(hasLiveParallelFloorFns);
-  return live || candidates[0] || null;
+  return fallback;
 }
 
 function isPfNeedsReviewBypassed(pf) {
@@ -1640,7 +1651,7 @@ async function commitStateAndSyncMvu(bridge, nextStateRaw, opts = {}) {
           try {
             const pfRes = await pf.ingestReplyXmlAndPatch(
               { dyPatch: { found: true, ops } },
-              { channel: 'ui-action', force: true }
+              { channel: 'ui-action', force: true, silentSelfRefresh: true }
             );
             if (pfRes?.ok && pfRes.lingxi) {
               pf.lingxi = pfRes.lingxi;
@@ -1706,7 +1717,7 @@ async function commitStateAndSyncMvu(bridge, nextStateRaw, opts = {}) {
     result = { ok:false, reason: err?.message || '同步未确认，请核对。' };
   }
   if (!result?.ok) bridge.notify?.('warning', result?.reason || '同步未确认，请重开核对。');
-  return { ...result, state, derived };
+  return { ...result, didMutateStat: Boolean(change && result?.ok), state, derived };
 }
 
 /**
@@ -1975,7 +1986,7 @@ function openFortunePickerModal(bridge, state, slotId, rerender, pf = null) {
                   restoreFortunes: prevRestoreEntry ? [prevRestoreEntry] : [],
                 });
                 if (res.ok) bridge.notify('success', `「${chosenName}」已入${slotSpec.label}。`);
-                rerender();
+                if (!res.ok || !res.didMutateStat || !isRealSillyTavernHost()) rerender();
               }, modalBodyEl, pf);
               return;
             }
@@ -2220,7 +2231,12 @@ function rememberScroll(root, panel) {
 function applyContainerWidthClasses(rootEl, ctx, bridge) {
   const shell = rootEl?.querySelector?.('.dyw-tmzh');
   if (!shell) return;
+  const cardEl = shell.querySelector('.dyw-tmzh-companion-card');
+  const mainCol = shell.querySelector('.dyw-tmzh-main-col');
+  // Batch DOM layout reads first to avoid read-write forced synchronous reflow thrashing
   const width = Math.round(rootEl.getBoundingClientRect?.().width || rootEl.clientWidth || 0);
+  const cardWidth = Math.round(cardEl?.getBoundingClientRect?.().width || cardEl?.clientWidth || 0);
+  const rightW = Math.round(mainCol?.getBoundingClientRect?.().width || mainCol?.clientWidth || 0);
   const hostMobile = Boolean(
     ctx?.isMobileMode ||
     bridge?.isMobile ||
@@ -2228,29 +2244,38 @@ function applyContainerWidthClasses(rootEl, ctx, bridge) {
   );
   const narrow = hostMobile || (width > 0 && width <= 520);
   const ultraNarrow = width > 0 ? width <= 300 : hostMobile;
+  const compactPills = cardWidth > 0 ? cardWidth < 270 : (narrow || width <= 640);
+  const compactRight = rightW > 0 && rightW < 360;
+  // Batch class writes after all geometry reads complete
   shell.classList.toggle('is-narrow-container', narrow);
   shell.classList.toggle('is-ultra-narrow', ultraNarrow);
-  const cardEl = shell.querySelector('.dyw-tmzh-companion-card');
-  const cardWidth = Math.round(cardEl?.getBoundingClientRect?.().width || cardEl?.clientWidth || 0);
-  const compactPills = cardWidth > 0 ? cardWidth < 270 : (narrow || width <= 640);
   shell.classList.toggle('is-compact-pills', compactPills);
-  const mainCol = shell.querySelector('.dyw-tmzh-main-col');
-  const rightW = Math.round(mainCol?.getBoundingClientRect?.().width || mainCol?.clientWidth || 0);
-  shell.classList.toggle('is-compact-right', rightW > 0 && rightW < 360);
+  shell.classList.toggle('is-compact-right', compactRight);
 }
 
 function ensureResizeObserver(rootEl, ctx, bridge) {
   applyContainerWidthClasses(rootEl, ctx, bridge);
-  resizeBindings.get(rootEl)?.();
   if (typeof ResizeObserver !== 'function' || !rootEl) return;
-  const ro = new ResizeObserver(() => {
-    applyContainerWidthClasses(rootEl, ctx, bridge);
+  const existing = resizeBindings.get(rootEl);
+  if (existing) {
+    existing.ctx = ctx;
+    existing.bridge = bridge;
+    return;
+  }
+  const state = { ctx, bridge, lastWidth: -1, ro: null, disconnect: null };
+  const ro = new ResizeObserver((entries) => {
+    const nextW = Math.round(entries?.[0]?.contentRect?.width || rootEl.clientWidth || 0);
+    if (nextW > 0 && nextW === state.lastWidth) return;
+    state.lastWidth = nextW;
+    applyContainerWidthClasses(rootEl, state.ctx, state.bridge);
   });
   ro.observe(rootEl);
-  resizeBindings.set(rootEl, () => {
+  state.ro = ro;
+  state.disconnect = () => {
     ro.disconnect();
     resizeBindings.delete(rootEl);
-  });
+  };
+  resizeBindings.set(rootEl, state);
 }
 
 function safetyMessage(bridge, scope = bridge.getLingxiScope?.(), pf = null) {
@@ -2975,7 +3000,7 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
             try {
               const pfRes = await livePf.ingestReplyXmlAndPatch(
                 { dyPatch: { found: true, ops: [{ op: 'replace', path: '/lingxi/activeForm', value: formId }] } },
-                { channel: 'ui-action', force: true }
+                { channel: 'ui-action', force: true, silentSelfRefresh: true }
               );
               if (pfRes?.ok && pfRes.lingxi) livePf.lingxi = pfRes.lingxi;
             } catch (pfErr) {
@@ -2997,17 +3022,20 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
           ) {
             const nextState = hydrateStateFromParallelFloor(bridge.getWidgetState(), livePf, liveStat, bridge);
             nextState.transmogLockedForm = formId;
-            void bridge.mutateStatData((draft) => {
-              const latest = computeZaohuaDerived(nextState, draft, bridge, [], livePf);
-              const npc = safeVal(draft.人物?.[LINGXI_NAME]);
-              const owned = !npc || (safeVal(npc.关系阶段) === '本命器灵' &&
-                String(safeVal(npc.描述) || '').startsWith('主角识海本命器灵灵汐'));
-              if (!draft.道侣?.[LINGXI_NAME] && owned) {
-                draft.人物 ??= {};
-                draft.人物[LINGXI_NAME] = buildExactV56Npc11(latest, nextState, npc);
-              }
-              return draft;
-            }).catch((mvuErr) => {
+            void bridge.mutateStatData(
+              (draft) => {
+                const latest = computeZaohuaDerived(nextState, draft, bridge, [], livePf);
+                const npc = safeVal(draft.人物?.[LINGXI_NAME]);
+                const owned = !npc || (safeVal(npc.关系阶段) === '本命器灵' &&
+                  String(safeVal(npc.描述) || '').startsWith('主角识海本命器灵灵汐'));
+                if (!draft.道侣?.[LINGXI_NAME] && owned) {
+                  draft.人物 ??= {};
+                  draft.人物[LINGXI_NAME] = buildExactV56Npc11(latest, nextState, npc);
+                }
+                return draft;
+              },
+              { silentHudRefresh: true }
+            ).catch((mvuErr) => {
               console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] background form MVU sync failed:', mvuErr);
             });
           }
@@ -3121,12 +3149,12 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
         yujianBtn.textContent = `小手机玉简同步：${nextEnabled ? '已开启' : '已关闭'}`;
         bridge.notify?.('info', nextEnabled ? '小手机玉简同步已开启' : '小手机玉简同步已关闭');
 
-        // 3. Patch floor dy_lingxi.storyFlags FIRST (zero MVU lock wait!)
+        // 3. Patch floor dy_lingxi.storyFlags FIRST (zero MVU lock wait, zero self-rebuild!)
         if (typeof livePf?.ingestReplyXmlAndPatch === 'function') {
           try {
             const pfRes = await livePf.ingestReplyXmlAndPatch(
               { dyPatch: { found: true, ops: [{ op: 'replace', path: '/lingxi/storyFlags', value: nextFlags }] } },
-              { channel: 'ui-action', force: true }
+              { channel: 'ui-action', force: true, silentSelfRefresh: true }
             );
             if (pfRes?.ok && pfRes.lingxi) livePf.lingxi = pfRes.lingxi;
           } catch (pfErr) {
@@ -3144,15 +3172,18 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
               (liveDerived.realmSync.writeJade && safeVal(curJade.境界) !== liveDerived.lingxiRealm.realmText) ||
               Number(safeVal(curJade.好感度)) !== liveDerived.effectiveBond);
           if (jadeNeedsSync && typeof bridge.mutateStatData === 'function') {
-            await bridge.mutateStatData((draft) => {
-              const latest = computeZaohuaDerived(nextState, draft, bridge, [], livePf);
-              const existingJade = safeVal(draft.玉简?.[LINGXI_NAME]);
-              if (!existingJade || !existingJade.关系 || safeVal(existingJade.关系) === '本命器灵') {
-                draft.玉简 ??= {};
-                draft.玉简[LINGXI_NAME] = buildExactV56Yujian5(latest, existingJade);
-              }
-              return draft;
-            });
+            await bridge.mutateStatData(
+              (draft) => {
+                const latest = computeZaohuaDerived(nextState, draft, bridge, [], livePf);
+                const existingJade = safeVal(draft.玉简?.[LINGXI_NAME]);
+                if (!existingJade || !existingJade.关系 || safeVal(existingJade.关系) === '本命器灵') {
+                  draft.玉简 ??= {};
+                  draft.玉简[LINGXI_NAME] = buildExactV56Yujian5(latest, existingJade);
+                }
+                return draft;
+              },
+              { silentHudRefresh: true }
+            );
           }
         }
       } finally {
@@ -3216,7 +3247,7 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
             restoreFortunes: [{ name: eqName, origSuppress: origStr, prevPressure: savedPrevPressure }],
           });
           if (res.ok) bridge.notify?.('success', `已归还「${eqName}」，${label}保留 +${slot.enhanceLevel}。`);
-          rerender();
+          if (!res.ok || !res.didMutateStat || !isRealSillyTavernHost()) rerender();
         }, null, livePf);
         return;
       }
@@ -3271,7 +3302,7 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
         slot.enhanceLevel = tier.nextLv;
         const res = await commitStateAndSyncMvu(bridge, current, { kind: 'enhance', token, pf: livePf });
         if (res.ok) bridge.notify?.('success', `${label}已温养至 +${tier.nextLv}，余 ${current.zaohuaEssence} 灵韵。`);
-        rerender();
+        if (!res.ok || !res.didMutateStat || !isRealSillyTavernHost()) rerender();
       }, null, livePf);
     });
   });
@@ -4952,7 +4983,7 @@ export default {
     ensureResizeObserver(rootEl, ctx, bridge);
     return () => {
       scrollBindings.get(rootEl)?.();
-      resizeBindings.get(rootEl)?.();
+      resizeBindings.get(rootEl)?.disconnect?.();
       rootEl.innerHTML = '';
     };
   },

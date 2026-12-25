@@ -38,12 +38,31 @@ import {
   normalizePlaybookBundle,
 } from './defaultPlaybooks.js';
 import { FORTUNE_ROUTES } from './fortuneRoutes.js';
-import { NYP_L1_UI_ASSETS } from './nypL1UiAssets.js';
-import { NYP_L2_UI_ASSETS } from './nypL2UiAssets.js';
 
 const STYLE_TAG_SELECTOR = 'style[data-nyp-settings-hub="1"]';
 const POPOVER_MASK_SELECTOR = '.nyp-shub-mask[data-nyp-settings-hub-root="1"]';
 const ACTIVE_POPOVERS = new WeakMap();
+let cachedSettingsHubCss = null;
+let cachedFortuneSearchIndex = null;
+
+function getFortuneSearchIndex() {
+  if (!cachedFortuneSearchIndex) {
+    cachedFortuneSearchIndex = FORTUNE_ROUTES.map((r) => ({
+      route: r,
+      haystack: [
+        r.name,
+        r.caseId,
+        r.id,
+        r.poolLabel || '',
+        r.label || '',
+        r.cardText || r.desc || '',
+      ]
+        .join('\n')
+        .toLowerCase(),
+    }));
+  }
+  return cachedFortuneSearchIndex;
+}
 
 const THEME_OPTIONS = Object.freeze([
   { value: 'pine-gold', label: '青黛鎏金（道渊松烟）', desc: '松烟青底与鎏金描边，经典国风默认配色' },
@@ -315,12 +334,7 @@ function triggerJsonDownload(doc, filename, jsonText) {
  * Strictly zero bare media queries, minimum font-size 12px, mobile backdrop-filter none.
  */
 export function buildSettingsHubCss() {
-  const jadePillUrl = NYP_L1_UI_ASSETS.topbarJadePillBg || '';
-  const darkBtnUrl = NYP_L1_UI_ASSETS.topbarDarkBtnBg || '';
-  const goldBtnUrl = NYP_L1_UI_ASSETS.topbarGoldBtnBg || '';
-  const starFlareUrl = NYP_L1_UI_ASSETS.starDividerFlare || '';
-  const bottomCloudUrl = NYP_L1_UI_ASSETS.bottomCloudBar || '';
-  const jade9SliceUrl = NYP_L2_UI_ASSETS.astrolabeJade9Slice || '';
+  if (cachedSettingsHubCss) return cachedSettingsHubCss;
 
   const scrollArrowUpSvg =
     'data:image/svg+xml;utf8,' +
@@ -333,7 +347,7 @@ export function buildSettingsHubCss() {
       '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="14" viewBox="0 0 12 14"><path d="M6 11L1.5 3.5H10.5Z" fill="#d8b97c"/></svg>'
     );
 
-  return `
+  cachedSettingsHubCss = `
 /* === DaoYuan Settings & 749 Fortune Workshop Popover === */
 .nyp-shub-mask {
   --shub-bg1: var(--nyp-bg1, #12211e);
@@ -350,8 +364,8 @@ export function buildSettingsHubCss() {
   position: fixed;
   inset: 0;
   z-index: 2147483000;
-  background: rgba(5, 11, 10, 0.74);
-  backdrop-filter: blur(4px);
+  background: rgba(5, 11, 10, 0.84);
+  backdrop-filter: none;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -474,7 +488,10 @@ export function buildSettingsHubCss() {
   pointer-events: none;
   opacity: 0.92;
   filter: var(--shub-tex-filter);
-  ${darkBtnUrl ? `border: 1px solid transparent; border-image-source: url("${darkBtnUrl}"); border-image-slice: 0 46 0 46 fill; border-image-width: 0 18px 0 18px;` : ''}
+  border: 1px solid transparent;
+  border-image-source: var(--nyp-l1-topbar-dark, none);
+  border-image-slice: 0 46 0 46 fill;
+  border-image-width: 0 18px 0 18px;
 }
 .nyp-shub-mask.is-mobile-mode .nyp-shub-btn,
 .nyp-shub-mask.is-ultra-narrow .nyp-shub-btn {
@@ -503,7 +520,9 @@ export function buildSettingsHubCss() {
 .nyp-shub-btn[aria-selected="true"]::before,
 .nyp-shub-btn.is-active::before {
   opacity: 0.98;
-  ${jadePillUrl ? `border-image-source: url("${jadePillUrl}"); border-image-slice: 0 46 0 46 fill; border-image-width: 0 18px 0 18px;` : ''}
+  border-image-source: var(--nyp-l1-topbar-jade, none);
+  border-image-slice: 0 46 0 46 fill;
+  border-image-width: 0 18px 0 18px;
 }
 .nyp-shub-btn.is-gold {
   border-color: rgba(240, 214, 158, 0.82);
@@ -514,7 +533,9 @@ export function buildSettingsHubCss() {
 }
 .nyp-shub-btn.is-gold::before {
   opacity: 0.96;
-  ${goldBtnUrl ? `border-image-source: url("${goldBtnUrl}"); border-image-slice: 0 46 0 46 fill; border-image-width: 0 18px 0 18px;` : ''}
+  border-image-source: var(--nyp-l1-topbar-gold, none);
+  border-image-slice: 0 46 0 46 fill;
+  border-image-width: 0 18px 0 18px;
 }
 .nyp-shub-btn.is-dark {
   border-color: rgba(212, 184, 132, 0.44);
@@ -524,7 +545,9 @@ export function buildSettingsHubCss() {
 }
 .nyp-shub-btn.is-dark::before {
   opacity: 0.94;
-  ${darkBtnUrl ? `border-image-source: url("${darkBtnUrl}"); border-image-slice: 0 46 0 46 fill; border-image-width: 0 16px 0 16px;` : ''}
+  border-image-source: var(--nyp-l1-topbar-dark, none);
+  border-image-slice: 0 46 0 46 fill;
+  border-image-width: 0 16px 0 16px;
 }
 .nyp-shub-btn.is-danger {
   border-color: rgba(242, 141, 168, 0.68);
@@ -581,7 +604,10 @@ export function buildSettingsHubCss() {
   pointer-events: none;
   opacity: 0.22;
   filter: var(--shub-tex-filter);
-  ${jade9SliceUrl ? `border: 14px solid transparent; border-image-source: url("${jade9SliceUrl}"); border-image-slice: 36 fill; border-image-repeat: stretch;` : ''}
+  border: 14px solid transparent;
+  border-image-source: var(--nyp-img-astro-9slice, none);
+  border-image-slice: 36 fill;
+  border-image-repeat: stretch;
 }
 .nyp-shub-card > * {
   position: relative;
@@ -602,7 +628,8 @@ export function buildSettingsHubCss() {
   width: 100%;
   opacity: 0.72;
   filter: var(--shub-tex-filter);
-  ${starFlareUrl ? `background: url("${starFlareUrl}") center / contain no-repeat;` : 'border-top: 1px solid rgba(230, 203, 148, 0.24); height: 1px;'}
+  border-top: 1px solid rgba(230, 203, 148, 0.24);
+  background: var(--nyp-l1-star-flare, none) center / contain no-repeat;
 }
 .nyp-shub-grid-2 {
   display: grid;
@@ -1024,7 +1051,8 @@ export function buildSettingsHubCss() {
   width: 100%;
   opacity: 0.72;
   filter: var(--shub-tex-filter);
-  ${bottomCloudUrl ? `background: url("${bottomCloudUrl}") center bottom / auto 18px repeat-x;` : 'border-top: 1px solid rgba(230, 203, 148, 0.2);'}
+  border-top: 1px solid rgba(230, 203, 148, 0.2);
+  background: var(--nyp-l1-bottom-cloud, none) center bottom / auto 18px repeat-x;
 }
 .nyp-shub-hidden {
   display: none !important;
@@ -1081,6 +1109,7 @@ export function buildSettingsHubCss() {
   background: transparent url("${scrollArrowDownSvg}") center / 10px 12px no-repeat;
 }
 `;
+  return cachedSettingsHubCss;
 }
 
 function ensureSettingsHubStylesMounted(shell, wrap) {
@@ -1306,7 +1335,11 @@ export function closeSettingsHubPopover(shell) {
   }
   const stray = target.querySelector?.(POPOVER_MASK_SELECTOR);
   if (stray) {
-    stray.remove();
+    if (typeof stray.__nypShubCleanup === 'function') {
+      stray.__nypShubCleanup();
+    } else {
+      stray.remove();
+    }
     return true;
   }
   return false;
@@ -1384,45 +1417,97 @@ export function openSettingsHubPopover({
   mask.setAttribute('aria-modal', 'true');
   mask.setAttribute('aria-label', '浮生命晷 · 插件设置与剧本工坊');
 
-  const syncLayoutClasses = () => {
-    const winW = doc.defaultView?.innerWidth || 0;
-    const maskW = mask.clientWidth || 0;
-    const hostW = mountTarget.clientWidth || wrap?.clientWidth || 0;
+  const win = doc.defaultView || (typeof window !== 'undefined' ? window : null);
+  const initialThemeKey = String(
+    currentSettings.theme ||
+    wrap?.dataset?.nypTheme ||
+    shell?.dataset?.nypTheme ||
+    'pine-gold'
+  );
+  mask.style.setProperty('--nyp-shub-tex-filter', THEME_TEX_FILTERS[initialThemeKey] || 'none');
+
+  const resolveLiveWrap = () => {
+    const liveParent = mask.parentElement || mountTarget;
+    return liveParent?.querySelector?.('.nyp-wrap') || wrap || null;
+  };
+  const setHostHibernating = (flag) => {
+    const liveWrap = resolveLiveWrap();
+    if (!liveWrap) return;
+    if (flag) {
+      liveWrap.classList.add('is-hibernating');
+    } else {
+      const liveParent = mask.parentElement || mountTarget;
+      const hasOtherModal = Boolean(
+        liveParent?.querySelector?.('.nyp-widget-submodal-mask, [data-fate-workbench-modal="1"]')
+      );
+      if (!hasOtherModal) liveWrap.classList.remove('is-hibernating');
+    }
+  };
+
+  let lastLayoutWidth = -1;
+  let lastLayoutModeKey = '';
+  let layoutRafId = null;
+  let searchDebounceTimer = null;
+  let advPipelineRendered = false;
+
+  const applyLayoutClassesNow = (force = false) => {
+    layoutRafId = null;
+    if (signal.aborted) return;
+    const liveParent = mask.parentElement || mountTarget;
+    const liveWrap = resolveLiveWrap();
+    const winW = Math.round(win?.innerWidth || 0);
+    const maskW = Math.round(mask.clientWidth || 0);
+    const hostW = Math.round(liveParent?.clientWidth || liveWrap?.clientWidth || 0);
     const effectiveW = maskW || winW || hostW || 960;
     const isMobile =
-      Boolean(wrap?.classList?.contains('is-mobile-mode')) ||
+      Boolean(liveWrap?.classList?.contains('is-mobile-mode')) ||
+      Boolean(liveParent?.classList?.contains('is-mobile-shell')) ||
       Boolean(shell?.classList?.contains('is-mobile-mode')) ||
       effectiveW < 680;
     const isUltraNarrow =
-      Boolean(wrap?.classList?.contains('is-ultra-narrow')) ||
+      Boolean(liveWrap?.classList?.contains('is-ultra-narrow')) ||
       effectiveW <= 340;
+    const modeKey = `${isMobile ? 1 : 0}:${isUltraNarrow ? 1 : 0}`;
+    if (!force && effectiveW === lastLayoutWidth && modeKey === lastLayoutModeKey) return;
+    lastLayoutWidth = effectiveW;
+    lastLayoutModeKey = modeKey;
     mask.classList.toggle('is-mobile-mode', isMobile);
     mask.classList.toggle('is-desktop-mode', !isMobile);
     mask.classList.toggle('is-ultra-narrow', isUltraNarrow);
-    const themeKey = String(
-      getHostSettings(hostAdapter, snap).theme ||
-      wrap?.dataset?.nypTheme ||
-      shell?.dataset?.nypTheme ||
-      'pine-gold'
-    );
-    mask.style.setProperty('--nyp-shub-tex-filter', THEME_TEX_FILTERS[themeKey] || 'none');
   };
-  syncLayoutClasses();
+
+  const syncLayoutClasses = (force = false) => {
+    if (force) {
+      if (layoutRafId !== null) {
+        win?.cancelAnimationFrame?.(layoutRafId);
+        layoutRafId = null;
+      }
+      applyLayoutClassesNow(true);
+      return;
+    }
+    if (layoutRafId !== null) return;
+    if (typeof win?.requestAnimationFrame === 'function') {
+      layoutRafId = win.requestAnimationFrame(() => applyLayoutClassesNow(false));
+    } else {
+      applyLayoutClassesNow(false);
+    }
+  };
+  applyLayoutClassesNow(true);
 
   let resizeObserver = null;
-  const ResizeObs = doc.defaultView?.ResizeObserver || (typeof ResizeObserver !== 'undefined' ? ResizeObserver : null);
+  const ResizeObs = win?.ResizeObserver || (typeof ResizeObserver !== 'undefined' ? ResizeObserver : null);
   if (ResizeObs) {
     try {
-      resizeObserver = new ResizeObs(() => syncLayoutClasses());
+      resizeObserver = new ResizeObs(() => syncLayoutClasses(false));
       resizeObserver.observe(mask);
-      if (mountTarget !== mask && mountTarget instanceof (doc.defaultView?.Element || Object)) {
+      if (mountTarget !== mask && mountTarget instanceof (win?.Element || Object)) {
         resizeObserver.observe(mountTarget);
       }
     } catch (err) {
       console.warn('[settingsHubPopover] ResizeObserver init warning:', err);
     }
   }
-  doc.defaultView?.addEventListener?.('resize', syncLayoutClasses, { signal });
+  win?.addEventListener?.('resize', () => syncLayoutClasses(false), { signal });
 
   mask.innerHTML = `
     <div class="nyp-shub-dialog">
@@ -1819,7 +1904,7 @@ export function openSettingsHubPopover({
           </div>
 
           <!-- Collapsed Advanced Prompt Pipeline Section (Preset Modes 1/2/3 & Custom Entries) -->
-          <details class="nyp-shub-details">
+          <details class="nyp-shub-details" data-adv-details="1">
             <summary>高级提示词管线（预设继承模式 1/2/3 与自定义条目）</summary>
             <div class="nyp-shub-details-body">
               <div class="nyp-shub-grid-2">
@@ -1856,7 +1941,8 @@ export function openSettingsHubPopover({
   `;
 
   mountTarget.appendChild(mask);
-  syncLayoutClasses();
+  setHostHibernating(true);
+  applyLayoutClassesNow(true);
 
   const $ = (sel) => mask.querySelector(sel);
   const $$ = (sel) => [...mask.querySelectorAll(sel)];
@@ -2349,18 +2435,14 @@ export function openSettingsHubPopover({
     const hitCountEl = $('[data-fortune-hit-count="1"]');
     if (!box) return;
     const q = fortuneSearchQuery.trim().toLowerCase();
-    const matched = FORTUNE_ROUTES.filter((r) => {
-      if (fortunePoolFilter !== 'all' && r.poolId !== fortunePoolFilter) return false;
-      if (!q) return true;
-      return (
-        r.name.toLowerCase().includes(q) ||
-        r.caseId.toLowerCase().includes(q) ||
-        r.id.toLowerCase().includes(q) ||
-        String(r.poolLabel || '').toLowerCase().includes(q) ||
-        String(r.label || '').toLowerCase().includes(q) ||
-        String(r.cardText || r.desc || '').toLowerCase().includes(q)
-      );
-    });
+    const index = getFortuneSearchIndex();
+    const matched = [];
+    for (let i = 0; i < index.length; i += 1) {
+      const item = index[i];
+      if (fortunePoolFilter !== 'all' && item.route.poolId !== fortunePoolFilter) continue;
+      if (q && !item.haystack.includes(q)) continue;
+      matched.push(item.route);
+    }
 
     if (hitCountEl) {
       hitCountEl.textContent = matched.length > 40
@@ -2490,6 +2572,7 @@ export function openSettingsHubPopover({
   }
 
   function renderAdvancedPipelineSection() {
+    advPipelineRendered = true;
     presetModeSelect.setValue(workingPm.mode || 'builtin-stack');
     const supChk = $('[data-adv-pm="autoSuppressMainProtocolWhenExtraEnabled"]');
     if (supChk) supChk.checked = workingPm.autoSuppressMainProtocolWhenExtraEnabled !== false;
@@ -2512,7 +2595,7 @@ export function openSettingsHubPopover({
   }
 
   function switchMainTab(tabName) {
-    syncLayoutClasses();
+    syncLayoutClasses(false);
     activeMainTab = tabName === 'workshop' ? 'workshop' : 'settings';
     $$('[data-main-tab]').forEach((btn) => {
       const active = btn.getAttribute('data-main-tab') === activeMainTab;
@@ -2526,10 +2609,16 @@ export function openSettingsHubPopover({
     });
     if (activeMainTab === 'workshop') {
       hydrateCapsBar();
-      renderPlaybookList();
-      renderPoolFilterButtons();
-      renderFortuneSearchResults();
-      renderAdvancedPipelineSection();
+      if (activeWorkshopLeftMode === 'fortune') {
+        renderPoolFilterButtons();
+        renderFortuneSearchResults();
+      } else {
+        renderPlaybookList();
+      }
+      const advDetails = $('[data-adv-details="1"]');
+      if (advDetails?.open && !advPipelineRendered) {
+        renderAdvancedPipelineSection();
+      }
       if (!draftPlaybook) {
         loadPlaybookIntoEditor(workingPm.playbooks[0] || null);
       }
@@ -2735,7 +2824,9 @@ export function openSettingsHubPopover({
         loadPlaybookIntoEditor(newEntry);
         setFeedback('workshop', `已按 [${routeObj.caseId} · ${poolCn}] 创建气运草稿，修改后请点「保存本条 / 保存工坊设置」`, 'gold');
       }
-      renderFortuneSearchResults();
+      $$('[data-mount="fortune-results"] [data-pick-route]').forEach((btn) => {
+        btn.classList.toggle('is-active', btn.getAttribute('data-pick-route') === routeObj.caseId);
+      });
       return;
     }
 
@@ -3347,12 +3438,40 @@ export function openSettingsHubPopover({
     }
   }, { signal });
 
+  const advDetailsEl = $('[data-adv-details="1"]');
+  advDetailsEl?.addEventListener('toggle', () => {
+    if (advDetailsEl.open && !advPipelineRendered) {
+      renderAdvancedPipelineSection();
+    }
+  }, { signal });
+
+  const scheduleFortuneSearch = () => {
+    if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = setTimeout(() => {
+      searchDebounceTimer = null;
+      if (!signal.aborted) renderFortuneSearchResults();
+    }, 120);
+  };
+
+  mask.addEventListener('compositionend', (ev) => {
+    const t = ev.target;
+    if (t?.hasAttribute?.('data-fortune-search')) {
+      fortuneSearchQuery = String(t.value || '');
+      if (searchDebounceTimer) {
+        clearTimeout(searchDebounceTimer);
+        searchDebounceTimer = null;
+      }
+      renderFortuneSearchResults();
+    }
+  }, { signal });
+
   mask.addEventListener('input', (ev) => {
     const t = ev.target;
     if (!t) return;
     if (t.hasAttribute?.('data-fortune-search')) {
+      if (isImeEvent(ev)) return;
       fortuneSearchQuery = String(t.value || '');
-      renderFortuneSearchResults();
+      scheduleFortuneSearch();
     } else if (t.getAttribute?.('data-api-field') === 'vertexLocation') {
       workingApi.vertexLocation = String(t.value || 'global').trim() || 'global';
       syncApiVisibility();
@@ -3386,7 +3505,18 @@ export function openSettingsHubPopover({
     setFeedback(targetSlot, initialMsg, isError ? 'error' : 'gold');
   }
 
+  let cleaned = false;
   const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (layoutRafId !== null) {
+      win?.cancelAnimationFrame?.(layoutRafId);
+      layoutRafId = null;
+    }
+    if (searchDebounceTimer) {
+      clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = null;
+    }
     controller.abort();
     try {
       offApiStatus?.();
@@ -3398,7 +3528,15 @@ export function openSettingsHubPopover({
     } catch (err) {
       console.warn('[settingsHubPopover] resizeObserver disconnect warning:', err);
     }
+    const liveParent = mask.parentElement;
     mask.remove();
+    if (liveParent && ACTIVE_POPOVERS.get(liveParent)?.maskEl === mask) {
+      ACTIVE_POPOVERS.delete(liveParent);
+    }
+    if (ACTIVE_POPOVERS.get(mountTarget)?.maskEl === mask) {
+      ACTIVE_POPOVERS.delete(mountTarget);
+    }
+    setHostHibernating(false);
     if (prevActiveEl && typeof prevActiveEl.focus === 'function' && prevActiveEl.isConnected) {
       try {
         prevActiveEl.focus();
@@ -3408,6 +3546,7 @@ export function openSettingsHubPopover({
     }
   };
 
+  mask.__nypShubCleanup = cleanup;
   ACTIVE_POPOVERS.set(mountTarget, { maskEl: mask, cleanup, prevActiveEl });
   return {
     el: mask,

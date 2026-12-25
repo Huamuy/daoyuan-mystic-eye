@@ -52,6 +52,19 @@ const widgetRuntimeStatus = new Map();
 /** @type {Set<(info: { id: string, status: any }) => void>} */
 const statusListeners = new Set();
 
+/** @type {WeakMap<object, any>} */
+const normalizedEntryCache = new WeakMap();
+
+function normalizeLazyManifestEntryCached(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (normalizedEntryCache.has(raw)) {
+    return normalizedEntryCache.get(raw);
+  }
+  const normalized = normalizeLazyManifestEntry(raw);
+  normalizedEntryCache.set(raw, normalized);
+  return normalized;
+}
+
 function emitStatusChange(id, status) {
   for (const cb of statusListeners) {
     try {
@@ -1007,9 +1020,21 @@ export async function loadLazyWidgetByEntry(rawEntry, opts = {}) {
  * waking and loading every eligible dormant widget concurrently (with Single-Flight deduplication).
  */
 export async function ensureUnlockedLazyWidgets(params = {}) {
-  const manifest = Array.isArray(params?.manifest)
-    ? params.manifest.map(normalizeLazyManifestEntry).filter(Boolean)
-    : [];
+  const rawManifest = Array.isArray(params?.manifest) ? params.manifest : [];
+  if (rawManifest.length === 0) {
+    return {
+      ok: true,
+      wokeIds: [],
+      newlyRegisteredIds: [],
+      dormantIds: [],
+      failed: [],
+    };
+  }
+  const manifest = [];
+  for (const item of rawManifest) {
+    const norm = normalizeLazyManifestEntryCached(item);
+    if (norm) manifest.push(norm);
+  }
   if (manifest.length === 0) {
     return {
       ok: true,
@@ -1018,6 +1043,28 @@ export async function ensureUnlockedLazyWidgets(params = {}) {
       dormantIds: [],
       failed: [],
     };
+  }
+
+  // O(1) fast path: when not force-reloading and every manifest widget is already
+  // registered and marked ready, skip fortune extraction and Promise fan-out completely.
+  if (!params?.forceReload && !params?.bypassCache && inFlightWidgetLoads.size === 0) {
+    let allReady = true;
+    for (let i = 0; i < manifest.length; i += 1) {
+      const entryId = manifest[i].id;
+      if (!getL2Widget(entryId) || !isLazyWidgetLoaded(widgetRuntimeStatus.get(entryId))) {
+        allReady = false;
+        break;
+      }
+    }
+    if (allReady) {
+      return {
+        ok: true,
+        wokeIds: manifest.map((e) => e.id),
+        newlyRegisteredIds: [],
+        dormantIds: [],
+        failed: [],
+      };
+    }
   }
 
   const statData = params?.statData || {};
@@ -1140,7 +1187,7 @@ export function isLazyWidgetLoaded(status) {
  */
 export function getLazyWidgetStatusList(manifestEntries = []) {
   return (Array.isArray(manifestEntries) ? manifestEntries : [])
-    .map(normalizeLazyManifestEntry)
+    .map(normalizeLazyManifestEntryCached)
     .filter(Boolean)
     .map((entry) => {
       const reg = getL2Widget(entry.id);

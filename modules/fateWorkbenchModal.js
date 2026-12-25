@@ -436,16 +436,21 @@ function mountFateWorkbenchBody(
     getParallelFloorStateForStat(curSnap?.statData) ||
     hostAdapter?.getFateState?.()?.parallelFloorState ||
     null;
-  const readLatestFateState = () => {
-    const latestSnap = readLatestSnap();
+  const readLatestFateState = (curSnap = null) => {
     const fromMethod =
       typeof hostAdapter?.getFateState === 'function' ? hostAdapter.getFateState() : null;
-    return fromMethod || latestSnap.fateState || null;
+    if (fromMethod) return fromMethod;
+    const latestSnap = curSnap || readLatestSnap();
+    return latestSnap.fateState || null;
   };
+
+  let lastRenderedSnap = null;
+  let lastRenderedFate = null;
+  let lastRenderedPf = null;
 
   // Reconcile on mount/open against parallel floor ledger (recovers rolled-back breakthrough realms)
   const openSnap = readLatestSnap();
-  const openFate = readLatestFateState();
+  const openFate = readLatestFateState(openSnap);
   const openPf = readLatestParallel(openSnap);
   const reconcileRes = reconcileFateLedgerWithParallelFloor({
     fateState: openFate,
@@ -490,9 +495,12 @@ function mountFateWorkbenchBody(
     realmSelectCtrl?.destroy?.();
     realmSelectCtrl = null;
 
-    const latestSnap = readLatestSnap();
-    const fate = readLatestFateState();
-    const pf = readLatestParallel(latestSnap);
+    const latestSnap = renderOpts?.reuseCache && lastRenderedSnap ? lastRenderedSnap : readLatestSnap();
+    const fate = renderOpts?.reuseCache && lastRenderedFate ? lastRenderedFate : readLatestFateState(latestSnap);
+    const pf = renderOpts?.reuseCache && lastRenderedPf !== undefined ? lastRenderedPf : readLatestParallel(latestSnap);
+    lastRenderedSnap = latestSnap;
+    lastRenderedFate = fate;
+    lastRenderedPf = pf;
     if (!fate) {
       bodyEl.innerHTML =
         '<div class="nyp-fate-empty">当前会话尚未接入天命造化状态（请确认处于《道渊》角色卡并已载入主角数据）。</div>';
@@ -1231,6 +1239,125 @@ function mountFateWorkbenchBody(
     }
   };
 
+  const patchFurnaceCoreInPlace = () => {
+    const fate = lastRenderedFate;
+    if (!fate || activeTab !== 'strengthen') return false;
+    const coreCard = bodyEl.querySelector('.nyp-fate-col-core');
+    if (!coreCard) return false;
+    const regularTargets = Array.isArray(fate.regularTargets) ? fate.regularTargets : [];
+    const pluginDrivingSet = new Set(Array.isArray(fate.pluginDrivingFortunes) ? fate.pluginDrivingFortunes : []);
+    const secondedSet = new Set(Array.isArray(fate.secondedFortunes) ? fate.secondedFortunes : []);
+    const furnace = fate.furnaceState || {
+      pity: 0,
+      smallPity: FURNACE_SMALL_PITY,
+      bigPity: FURNACE_BIG_PITY,
+      smallPityBonus: FURNACE_SMALL_PITY_BONUS,
+      guaranteed: false,
+    };
+    const pullPreview = computeFodderPullPreview(Array.from(selectedFodders), furnace);
+    const activeTargetObj = regularTargets.find((t) => t.name === selectedTargetName) || null;
+    const smallPity = furnace.smallPity || FURNACE_SMALL_PITY;
+    const bigPity = furnace.bigPity || FURNACE_BIG_PITY;
+    const curPity = Math.max(0, Math.min(bigPity - 1, Number(furnace.pity) || 0));
+    const inBigPhase = curPity >= smallPity || Boolean(furnace.guaranteed);
+    const phaseCap = inBigPhase ? bigPity : smallPity;
+    const hasSelection = pullPreview.totalCount > 0;
+    const dialPct = hasSelection
+      ? Math.max(0, Math.min(100, pullPreview.finalRate))
+      : Math.max(0, Math.min(100, Math.round((curPity / phaseCap) * 100)));
+    const isSmallTriggered = pullPreview.pityTrigger === 'small';
+    const isBigTriggered = pullPreview.pityTrigger === 'big';
+    const dialMainTxt = hasSelection ? `${pullPreview.finalRate}%` : `${curPity}/${phaseCap}`;
+    const dialSubTxt = isBigTriggered
+      ? '大保底·必成'
+      : isSmallTriggered
+        ? '小保底+50%'
+        : hasSelection
+          ? `水位 ${curPity}→${pullPreview.cappedProjectedPity}/${phaseCap}`
+          : inBigPhase
+            ? '太一定命·大保底'
+            : '小保底蓄势';
+    const pityDetailTxt = isBigTriggered
+      ? `触发 ${bigPity} 抽大保底 · 100% 必成`
+      : isSmallTriggered
+        ? `基础 ${pullPreview.baseRate}% + 小保底 ${FURNACE_SMALL_PITY_BONUS}% = ${pullPreview.finalRate}%`
+        : hasSelection
+          ? `基础 ${pullPreview.baseRate}% · 水位 ${curPity}→${pullPreview.projectedPity}/${phaseCap}`
+          : inBigPhase
+            ? `已入大保底蓄势，距 ${bigPity} 抽必成还差 ${Math.max(0, bigPity - curPity)} 抽`
+            : `距 ${smallPity} 抽小保底（额外 +50%）还差 ${Math.max(0, smallPity - curPity)} 抽`;
+    const overflowWarnTxt =
+      pullPreview.overflowRate > 0
+        ? `⚠ 成算已溢出 +${pullPreview.overflowRate}%（可取消多余祭品免致浪费）`
+        : '凡命 +5%(1抽) · 真命 +15%(3抽) · 14抽小保底+50% · 28抽大保底必成';
+    const ctaSuffix = isBigTriggered ? '（大保底）' : isSmallTriggered ? '（小保底）' : '';
+
+    const headPill = coreCard.querySelector('.is-core-head .nyp-fate-jewel-pill');
+    if (headPill) {
+      const goldTone = inBigPhase || isBigTriggered || isSmallTriggered;
+      headPill.classList.toggle('is-gold', goldTone);
+      headPill.classList.toggle('is-jade', !goldTone);
+    }
+    const dial = coreCard.querySelector('.nyp-fate-bagua-dial');
+    if (dial) {
+      dial.classList.toggle('is-guaranteed', inBigPhase || isBigTriggered);
+      dial.classList.toggle('is-boiling', !(inBigPhase || isBigTriggered) && isSmallTriggered);
+      dial.setAttribute('aria-label', `祭炼成算 ${dialMainTxt} ${dialSubTxt}`);
+    }
+    const arc = coreCard.querySelector('.nyp-fate-bagua-arc');
+    if (arc) arc.setAttribute('stroke-dasharray', `${dialPct} 100`);
+    const pctEl = coreCard.querySelector('.nyp-fate-bagua-pct');
+    if (pctEl) pctEl.textContent = dialMainTxt;
+    const lblEl = coreCard.querySelector('.nyp-fate-bagua-lbl');
+    if (lblEl) lblEl.textContent = dialSubTxt;
+    const prevLine = coreCard.querySelector('.nyp-fate-preview-line strong');
+    if (prevLine) prevLine.textContent = activeTargetObj?.nextPreviewLabel || '择取凡品本命查看';
+    const prevSub = coreCard.querySelector('.nyp-fate-preview-sub');
+    if (prevSub) {
+      prevSub.innerHTML = `已选 <strong>${pullPreview.totalCount}</strong> 枚（凡×${pullPreview.normalCount} · 真×${pullPreview.trueCount}，+${pullPreview.totalPulls}抽） · <strong>${escapeHtml(pityDetailTxt)}</strong>`;
+    }
+    const prevHint = coreCard.querySelector('.nyp-fate-preview-hint');
+    if (prevHint) prevHint.textContent = overflowWarnTxt;
+    const runBtn = coreCard.querySelector('[data-fate-act="run-strengthen"]');
+    if (runBtn) {
+      runBtn.textContent = `✦ 启炉淬命 · ${pullPreview.finalRate}%${ctaSuffix}`;
+      runBtn.disabled = Boolean(busyAction || pendingFodderKey || !selectedTargetName || pullPreview.totalCount === 0);
+    }
+    const segTargetSub = bodyEl.querySelector('[data-fate-furnace-seg="target"] .nyp-fate-seg-sub');
+    if (segTargetSub) segTargetSub.textContent = activeTargetObj ? activeTargetObj.name : '未择定';
+    const segFodderSub = bodyEl.querySelector('[data-fate-furnace-seg="fodder"] .nyp-fate-seg-sub');
+    if (segFodderSub) segFodderSub.textContent = `已选${pullPreview.totalCount}枚 · ${pullPreview.finalRate}%`;
+    if (!pendingFodderKey) {
+      bodyEl.querySelector('.nyp-fate-confirm-box.is-danger')?.remove();
+    }
+    const selectedProtectedFodders = Array.from(selectedFodders).filter(
+      (n) => pluginDrivingSet.has(n) || secondedSet.has(n)
+    );
+    const lxComment = buildLingxiFateComment({
+      activeTab,
+      fate,
+      lingxiState: lastRenderedPf?.lingxi || null,
+      selectedProtectedFodders,
+      activeSeal: null,
+    });
+    const lxEl = bodyEl.querySelector('[data-fate-lingxi-comment="1"]');
+    if (lxEl) lxEl.textContent = lxComment.text;
+    if (typeof onTabChange === 'function') {
+      try {
+        onTabChange(activeTab, {
+          comment: lxComment,
+          fate,
+          lingxiState: lastRenderedPf?.lingxi || null,
+          selectedProtectedFodders,
+          activeSeal: null,
+        });
+      } catch (err) {
+        console.warn('[fateWorkbenchModal] onTabChange callback warning:', err);
+      }
+    }
+    return true;
+  };
+
   renderContent();
 
   bodyEl.addEventListener(
@@ -1258,23 +1385,33 @@ function mountFateWorkbenchBody(
       if (tabAttr && validTabs.includes(tabAttr)) {
         activeTab = tabAttr;
         pendingFodderKey = '';
-        renderContent({ resetScroll: !embedded });
+        renderContent({ resetScroll: !embedded, reuseCache: true });
         return;
       }
 
       const furnaceSegAttr = targetEl.getAttribute('data-fate-furnace-seg');
       if (furnaceSegAttr === 'target' || furnaceSegAttr === 'fodder') {
         mobileFurnacePane = furnaceSegAttr;
-        renderContent();
+        const layout = bodyEl.querySelector('.nyp-fate-furnace-layout');
+        if (layout) {
+          layout.setAttribute('data-mobile-pane', mobileFurnacePane);
+          bodyEl.querySelectorAll('[data-fate-furnace-seg]').forEach((btn) => {
+            const active = btn.getAttribute('data-fate-furnace-seg') === mobileFurnacePane;
+            btn.classList.toggle('is-active', active);
+            btn.setAttribute('aria-selected', active ? 'true' : 'false');
+          });
+        } else {
+          renderContent({ reuseCache: true });
+        }
         return;
       }
 
       const diffAttr = targetEl.getAttribute('data-fate-diff');
       if (diffAttr) {
-        const curFate = readLatestFateState();
+        const curFate = lastRenderedFate || readLatestFateState();
         if (curFate && canUpgradeDifficulty(curFate.difficulty, diffAttr)) {
           pendingDiffUpgrade = diffAttr;
-          renderContent();
+          renderContent({ reuseCache: true });
         }
         return;
       }
@@ -1284,37 +1421,101 @@ function mountFateWorkbenchBody(
         selectedTargetName = targetFortuneAttr;
         selectedFodders.delete(targetFortuneAttr);
         pendingFodderKey = '';
-        renderContent();
+        const fate = lastRenderedFate;
+        const fodderListEl = bodyEl.querySelector('.nyp-fate-col-fodder .nyp-fate-list');
+        if (fate && fodderListEl) {
+          bodyEl.querySelectorAll('[data-fate-target]').forEach((btn) => {
+            btn.classList.toggle('is-selected', btn.getAttribute('data-fate-target') === selectedTargetName);
+          });
+          const regularTargets = Array.isArray(fate.regularTargets) ? fate.regularTargets : [];
+          const activeTargetObj = regularTargets.find((t) => t.name === selectedTargetName) || null;
+          const pluginDrivingSet = new Set(Array.isArray(fate.pluginDrivingFortunes) ? fate.pluginDrivingFortunes : []);
+          const secondedSet = new Set(Array.isArray(fate.secondedFortunes) ? fate.secondedFortunes : []);
+          const fodderCandidates = regularTargets.filter((t) => t.name !== selectedTargetName);
+          fodderListEl.innerHTML =
+            fodderCandidates.length === 0
+              ? '<div class="nyp-fate-empty">暂无可作为祭品献祭的其他气运</div>'
+              : fodderCandidates
+                  .map((f) => {
+                    const checked = selectedFodders.has(f.name);
+                    const isTrue = isTrueFortuneName(f.name);
+                    const isPluginCore = pluginDrivingSet.has(f.name);
+                    const isSeconded = Boolean(f.isSeconded) || secondedSet.has(f.name);
+                    return `<button type="button" class="nyp-fate-fodder-item${checked ? ' is-selected' : ''}${isPluginCore || isSeconded ? ' is-plugin-locked' : ''}" data-fate-fodder="${escapeHtml(f.name)}">
+                      <div class="nyp-fate-fodder-row">
+                        <span class="nyp-fate-fodder-left">
+                          <span class="nyp-fate-chk${checked ? ' is-checked' : ''}" aria-hidden="true"></span>
+                          <span class="nyp-fate-fodder-name">${escapeHtml(f.name)}</span>
+                        </span>
+                        <span class="nyp-fate-fodder-right">
+                          ${isSeconded ? '<span class="nyp-fate-core-lock" title="此气运正在阵眼借调供能，献祭前将二次确认">🔒借调</span>' : ''}
+                          ${isPluginCore ? '<span class="nyp-fate-core-lock" title="此词条驱动魔眼核心视界仪或独立面板，献祭前将二次确认">🔒核心</span>' : ''}
+                          <span class="nyp-fate-jewel-pill ${isTrue ? 'is-violet' : 'is-jade'}" title="${isTrue ? '基础成算 +15%，推进 3 抽保底水位' : '基础成算 +5%，推进 1 抽保底水位'}">${isTrue ? '真命 +15%' : '凡命 +5%'}</span>
+                        </span>
+                      </div>
+                    </button>`;
+                  })
+                  .join('');
+          const pathHost = bodyEl.querySelector('.nyp-fate-core-meta .nyp-fate-path-track, .nyp-fate-core-meta .nyp-fate-path-empty');
+          if (pathHost && activeTargetObj) {
+            const curLv = Math.max(0, Number(activeTargetObj.level || 0));
+            const steps = activeTargetObj.hasCanonicalTruePair
+              ? ['凡品', '+1', '+2', activeTargetObj.canonicalTrueName || `真·${String(activeTargetObj.baseName || activeTargetObj.name || '').replace(/\+\d+$/, '')}`]
+              : ['凡品', ...Array.from({ length: Math.max(1, Math.min(5, Number(activeTargetObj.maxLevel || 5))) }, (_, i) => `+${i + 1}`)];
+            pathHost.outerHTML = `<div class="nyp-fate-path-track">${steps
+              .map((lbl, idx) => {
+                const cls = idx === curLv ? 'is-current' : idx < curLv ? 'is-passed' : (activeTargetObj.hasCanonicalTruePair && idx === 3 ? 'is-true-goal' : '');
+                return `<span class="nyp-fate-path-node ${cls}" title="${escapeHtml(lbl)}">${escapeHtml(lbl)}</span>${idx < steps.length - 1 ? '<span class="nyp-fate-path-sep" aria-hidden="true">➔</span>' : ''}`;
+              })
+              .join('')}</div>`;
+          }
+          if (!patchFurnaceCoreInPlace()) renderContent({ reuseCache: true });
+        } else {
+          renderContent({ reuseCache: true });
+        }
         return;
       }
 
       const fodderAttr = targetEl.getAttribute('data-fate-fodder');
       if (fodderAttr) {
-        if (selectedFodders.has(fodderAttr)) selectedFodders.delete(fodderAttr);
-        else selectedFodders.add(fodderAttr);
+        const willSelect = !selectedFodders.has(fodderAttr);
+        if (willSelect) selectedFodders.add(fodderAttr);
+        else selectedFodders.delete(fodderAttr);
         pendingFodderKey = '';
-        renderContent();
+        targetEl.classList.toggle('is-selected', willSelect);
+        targetEl.querySelector('.nyp-fate-chk')?.classList.toggle('is-checked', willSelect);
+        if (!patchFurnaceCoreInPlace()) renderContent({ reuseCache: true });
         return;
       }
 
       const sealIdAttr = targetEl.getAttribute('data-fate-seal-id');
       if (sealIdAttr) {
         selectedSealId = sealIdAttr;
-        renderContent();
+        renderContent({ reuseCache: true });
         return;
       }
 
       const sealActionAttr = targetEl.getAttribute('data-fate-seal-action');
       if (sealActionAttr === 'draw' || sealActionAttr === 'strengthen') {
         selectedSealAction = sealActionAttr;
-        renderContent();
+        renderContent({ reuseCache: true });
         return;
       }
 
       const sealTargetAttr = targetEl.getAttribute('data-fate-seal-target');
       if (sealTargetAttr) {
         selectedSealTarget = sealTargetAttr;
-        renderContent();
+        const runSealBtn = bodyEl.querySelector('[data-fate-act="run-heart-seal"]');
+        const activeSeal = (lastRenderedFate?.pendingSeals || []).find((s) => s.id === selectedSealId);
+        if (runSealBtn && activeSeal) {
+          bodyEl.querySelectorAll('[data-fate-seal-target]').forEach((btn) => {
+            btn.classList.toggle('is-selected', btn.getAttribute('data-fate-seal-target') === selectedSealTarget);
+          });
+          runSealBtn.textContent = `♡ 启封同心印 · 免祭强化「${selectedSealTarget}」 (${activeSeal.successRate}%)`;
+          runSealBtn.disabled = Boolean(busyAction || !selectedSealTarget);
+        } else {
+          renderContent({ reuseCache: true });
+        }
         return;
       }
 
@@ -1337,7 +1538,7 @@ function mountFateWorkbenchBody(
             }
           : { tone: 'error', text: res?.reason || '调整难度失败' };
         if (typeof refresh === 'function') {
-          await refresh(true, { bypassFocusGuard: true, preserveFateModal: true });
+          await refresh(false, { bypassFocusGuard: true, preserveFateModal: true });
         }
         renderContent();
         return;
@@ -1509,7 +1710,7 @@ function mountFateWorkbenchBody(
             }
           : { tone: 'error', text: res?.reason || '补录心印失败' };
         if (typeof refresh === 'function') {
-          await refresh(true, { bypassFocusGuard: true, preserveFateModal: true });
+          await refresh(false, { bypassFocusGuard: true, preserveFateModal: true });
         }
         renderContent();
       }
@@ -1565,6 +1766,8 @@ export function mountEmbeddedFateWorkbenchPane(
   containerEl.classList.add('nyp-fate-embedded-host');
   containerEl.setAttribute('data-fate-embedded-pane', '1');
 
+  let lastNarrow = null;
+  let lastCompactEmbed = null;
   const syncCompactMode = () => {
     const hostMobile = Boolean(
       wrap?.classList?.contains('is-mobile-mode') ||
@@ -1573,6 +1776,9 @@ export function mountEmbeddedFateWorkbenchPane(
     const width = Number(containerEl.clientWidth) || 0;
     const isNarrow = hostMobile || width === 0 || width < 480;
     const isCompactEmbed = hostMobile || width === 0 || width < 460;
+    if (isNarrow === lastNarrow && isCompactEmbed === lastCompactEmbed) return;
+    lastNarrow = isNarrow;
+    lastCompactEmbed = isCompactEmbed;
     containerEl.classList.toggle('is-mobile-mode', isNarrow);
     containerEl.classList.toggle('is-desktop-mode', !isNarrow);
     containerEl.classList.toggle('is-compact-embed', isCompactEmbed);
@@ -1702,6 +1908,19 @@ export function openFateWorkbenchModal({
     signal,
   });
 
+  const syncFateHibernating = (opening) => {
+    const liveWrap = shell.querySelector('.nyp-wrap') || wrap;
+    if (!liveWrap) return;
+    if (opening) {
+      liveWrap.classList.add('is-hibernating');
+    } else {
+      const hasOtherModal = Boolean(
+        shell.querySelector('.nyp-shub-mask[data-nyp-settings-hub-root="1"], .nyp-widget-submodal-mask')
+      );
+      if (!hasOtherModal) liveWrap.classList.remove('is-hibernating');
+    }
+  };
+
   const closeSelf = () => {
     modalCtrl.abort();
     bodyHandle.destroy();
@@ -1710,6 +1929,7 @@ export function openFateWorkbenchModal({
       if (idx >= 0) subModalStack.splice(idx, 1);
     }
     mask.remove();
+    syncFateHibernating(false);
     if (prevFocus && typeof prevFocus.focus === 'function') {
       try {
         prevFocus.focus();
@@ -1721,6 +1941,7 @@ export function openFateWorkbenchModal({
   mask.__nypFateCleanup = () => {
     modalCtrl.abort();
     bodyHandle.destroy();
+    syncFateHibernating(false);
   };
 
   const onShellKeydown = (ev) => {
@@ -1746,6 +1967,7 @@ export function openFateWorkbenchModal({
   );
 
   scrollHost.appendChild(mask);
+  syncFateHibernating(true);
   if (Array.isArray(subModalStack)) {
     subModalStack.push({
       id: modalId,

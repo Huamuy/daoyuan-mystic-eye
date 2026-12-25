@@ -12,7 +12,7 @@
  */
 
 import { EXT_PROMPT_ID } from './legacyMigration.js';
-import { recentInputs, readWindow } from './sidecarReadCache.js';
+import { recentInputs, readWindow, readAggregatedWindow } from './sidecarReadCache.js';
 import {
   FORTUNE_UI_REGISTRY,
   isQiyunItemSuppressed,
@@ -22,6 +22,7 @@ import {
   resolveUserSystemSpec,
 } from '../modules/fortuneUiRegistry.js';
 import { cacheableSidecar, readFortuneView } from '../modules/fortuneView.js';
+import * as l2RegMod from '../modules/l2WidgetRegistry.js';
 import { confirmMainChatActions, listL2Widgets, resolveSupersededFortuneSets, subscribeActionLedger, withoutDaoquScan } from '../modules/l2WidgetRegistry.js';
 import { legacyFortuneName } from '../modules/canonicalFortuneCatalog.js';
 import {
@@ -65,48 +66,86 @@ const SIDE_TAG_UNCLOSED_RE = /<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)\b
 const SIDE_TAG_OPEN_RE = /<(?:MysticEyeData|mystic_eye_data|daoyuan_qiyun)\b/i;
 
 /**
- * Strips MVU internal meta keys (`$meta`, `$internal`, `$__META_EXTENSIBLE__$`, etc.) recursively,
+ * Strips MVU internal meta keys (`$meta`, `$internal`, `$__META_EXTENSIBLE__$`, etc.) recursively
+ * in a single pass with cycle protection (`WeakSet`) and `safeVal` unwrapping,
  * while preserving `stat_data.$器灵台词` at the root and respecting `NON_VWD_ARRAY_KEYS`.
  * @param {any} input
  * @param {boolean} [isRoot]
  * @param {string} [keyName]
+ * @param {WeakSet<object>} [seen]
  */
-export function omitMetaKeys(input, isRoot = false, keyName = '') {
+export function omitMetaKeys(input, isRoot = false, keyName = '', seen = new WeakSet()) {
   const unwrapped = safeVal(input, keyName);
-  if (unwrapped === null || unwrapped === undefined || typeof unwrapped !== 'object') {
+  if (unwrapped === null || unwrapped === undefined) {
     return unwrapped;
   }
-  if (Array.isArray(unwrapped)) {
-    return unwrapped.map((item) => omitMetaKeys(item, false, ''));
+  const t = typeof unwrapped;
+  if (t === 'function' || t === 'symbol') {
+    return undefined;
   }
-  const out = {};
-  for (const [k, v] of Object.entries(unwrapped)) {
-    if (!k) continue;
-    if (k === '$meta' || k === '$internal' || k === '$__META_EXTENSIBLE__$' || k === '$schema') {
-      continue;
-    }
-    if (k.startsWith('$') && !(isRoot && k === '$器灵台词')) {
-      continue;
-    }
-    out[k] = omitMetaKeys(v, false, k);
+  if (t !== 'object') {
+    return unwrapped;
   }
-  return out;
+  if (unwrapped instanceof Date) {
+    return unwrapped.toISOString();
+  }
+  if (seen.has(unwrapped)) {
+    return undefined;
+  }
+  seen.add(unwrapped);
+  try {
+    if (Array.isArray(unwrapped)) {
+      const arrOut = new Array(unwrapped.length);
+      for (let i = 0; i < unwrapped.length; i += 1) {
+        const item = omitMetaKeys(unwrapped[i], false, '', seen);
+        arrOut[i] = item === undefined ? null : item;
+      }
+      return arrOut;
+    }
+    const out = {};
+    const keys = Object.keys(unwrapped);
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (!k) continue;
+      if (k === '$meta' || k === '$internal' || k === '$__META_EXTENSIBLE__$' || k === '$schema') {
+        continue;
+      }
+      if (k.startsWith('$') && !(isRoot && k === '$器灵台词')) {
+        continue;
+      }
+      const nextVal = omitMetaKeys(unwrapped[k], false, k, seen);
+      if (nextVal !== undefined) {
+        out[k] = nextVal;
+      }
+    }
+    return out;
+  } finally {
+    seen.delete(unwrapped);
+  }
 }
 
 /**
- * Normalizes a cloned `stat_data` object by stripping reactive Proxies, MVU meta keys, and VWD tuples.
+ * Normalizes a `stat_data` object in a single pass by stripping reactive Proxies,
+ * MVU meta keys, and VWD tuples without redundant `JSON.parse(JSON.stringify(...))`.
  * @param {any} rawStat
  */
 export function normalizeStatDataTree(rawStat) {
   if (!rawStat || typeof rawStat !== 'object') return null;
-  let plain = rawStat;
   try {
-    plain = JSON.parse(JSON.stringify(rawStat));
-  } catch {
-    plain = rawStat;
+    return omitMetaKeys(rawStat, true, '', new WeakSet());
+  } catch (err) {
+    console.warn('[s012Protocol] normalizeStatDataTree single-pass fallback:', err);
+    try {
+      return omitMetaKeys(JSON.parse(JSON.stringify(rawStat)), true, '', new WeakSet());
+    } catch (err2) {
+      console.warn('[s012Protocol] normalizeStatDataTree JSON fallback failed:', err2);
+      return null;
+    }
   }
-  return omitMetaKeys(plain, true);
 }
+
+/** @type {WeakMap<object, { name: string, world: string, active: boolean }>} */
+const charCardActiveCache = new WeakMap();
 
 /**
  * Strict scope check: activates ONLY when the current session belongs to 《道渊》
@@ -127,7 +166,6 @@ export function isDaoyuanCardActive(stContext, statData) {
     return true;
   }
 
-  // Check worldbook / character_book names
   const worldName = String(
     charObj?.data?.extensions?.world ||
       charObj?.data?.character_book?.name ||
@@ -137,21 +175,30 @@ export function isDaoyuanCardActive(stContext, statData) {
     return true;
   }
 
-  // Check TavernHelper scripts in BOTH object `{ scripts: [...] }` and tuple `[['scripts', [...]]]` formats
-  const thExt = charObj?.data?.extensions?.tavern_helper;
-  let scriptsArr = [];
-  if (Array.isArray(thExt)) {
-    const scriptsTuple = thExt.find((item) => Array.isArray(item) && item[0] === 'scripts' && Array.isArray(item[1]));
-    scriptsArr = scriptsTuple ? scriptsTuple[1] : thExt;
-  } else if (Array.isArray(thExt?.scripts)) {
-    scriptsArr = thExt.scripts;
-  }
-  if (
-    scriptsArr.some((s) =>
-      /道渊|MagVarUpdate@daoyuan/i.test(`${s?.name || ''} ${s?.content || ''}`)
-    )
-  ) {
-    return true;
+  if (charObj && typeof charObj === 'object') {
+    const cached = charCardActiveCache.get(charObj);
+    if (cached && cached.name === String(charObj.name || '') && cached.world === worldName) {
+      if (cached.active) return true;
+    } else {
+      // Check TavernHelper scripts in BOTH object `{ scripts: [...] }` and tuple `[['scripts', [...]]]` formats
+      const thExt = charObj?.data?.extensions?.tavern_helper;
+      let scriptsArr = [];
+      if (Array.isArray(thExt)) {
+        const scriptsTuple = thExt.find((item) => Array.isArray(item) && item[0] === 'scripts' && Array.isArray(item[1]));
+        scriptsArr = scriptsTuple ? scriptsTuple[1] : thExt;
+      } else if (Array.isArray(thExt?.scripts)) {
+        scriptsArr = thExt.scripts;
+      }
+      const scriptMatch = scriptsArr.some((s) =>
+        /道渊|MagVarUpdate@daoyuan/i.test(`${s?.name || ''} ${s?.content || ''}`)
+      );
+      charCardActiveCache.set(charObj, {
+        name: String(charObj.name || ''),
+        world: worldName,
+        active: scriptMatch,
+      });
+      if (scriptMatch) return true;
+    }
   }
 
   // Fallback check on valid `stat_data.主角` cultivation structure
@@ -1800,7 +1847,23 @@ function pickDaoquWhitelistFields(val) {
   return out;
 }
 
+let cachedAliasMapVer = null;
+let cachedAliasMap = null;
+let cachedBareRegexVer = null;
+let cachedBareRegexKey = '';
+let cachedBareRegexes = null;
+let cachedVocabVer = null;
+let cachedVocab = null;
+
+function readL2RegistryVersionSafe() {
+  return typeof l2RegMod.getL2RegistryVersion === 'function' ? l2RegMod.getL2RegistryVersion() : null;
+}
+
 function buildWidgetAliasLookupMap() {
+  const regVer = readL2RegistryVersionSafe();
+  if (regVer !== null && cachedAliasMapVer === regVer && cachedAliasMap) {
+    return cachedAliasMap;
+  }
   const map = new Map(BUILTIN_WIDGET_ALIAS_TO_ID);
   try {
     const list = typeof listL2Widgets === 'function' ? listL2Widgets({ side: 'all' }) : [];
@@ -1812,8 +1875,12 @@ function buildWidgetAliasLookupMap() {
       const title = String(w?.title || '').trim();
       if (title) map.set(title, id);
     }
-  } catch {
-    // ignore widget registry errors
+  } catch (err) {
+    console.warn('[s012Protocol] buildWidgetAliasLookupMap warning:', err);
+  }
+  if (regVer !== null) {
+    cachedAliasMapVer = regVer;
+    cachedAliasMap = map;
   }
   return map;
 }
@@ -2403,7 +2470,19 @@ function getRegisteredL2WidgetIds() {
   }
 }
 
-function getBareSidecarRegexes(widgetIds = getRegisteredL2WidgetIds()) {
+function getBareSidecarRegexes(widgetIds = null) {
+  const useDefault = widgetIds === null || widgetIds === undefined;
+  const regVer = useDefault ? readL2RegistryVersionSafe() : null;
+  if (useDefault && regVer !== null && cachedBareRegexVer === regVer && cachedBareRegexes) {
+    cachedBareRegexes.globalRe.lastIndex = 0;
+    return cachedBareRegexes;
+  }
+  const ids = useDefault ? getRegisteredL2WidgetIds() : widgetIds;
+  const idsKey = Array.isArray(ids) ? ids.join('\u001f') : '';
+  if (cachedBareRegexKey === idsKey && cachedBareRegexes) {
+    cachedBareRegexes.globalRe.lastIndex = 0;
+    return cachedBareRegexes;
+  }
   const baseKeys = [
     '在场',
     '气运补全',
@@ -2417,10 +2496,10 @@ function getBareSidecarRegexes(widgetIds = getRegisteredL2WidgetIds()) {
     'xiuzhen-chat-group',
     '诸天聊天群',
   ];
-  const alt = Array.from(new Set([...baseKeys, ...widgetIds]))
+  const alt = Array.from(new Set([...baseKeys, ...(Array.isArray(ids) ? ids : [])]))
     .map(escapeRegExpLiteral)
     .join('|');
-  return {
+  const compiled = {
     startRe: new RegExp(`^\\{\\s*"(?:${alt})"\\s*:`),
     inlineRe: new RegExp(`\\{\\s*"(?:${alt})"\\s*:`),
     globalRe: new RegExp(`\\{\\s*"(?:${alt})"\\s*:`, 'g'),
@@ -2429,6 +2508,12 @@ function getBareSidecarRegexes(widgetIds = getRegisteredL2WidgetIds()) {
       'i'
     ),
   };
+  cachedBareRegexKey = idsKey;
+  cachedBareRegexes = compiled;
+  if (useDefault && regVer !== null) {
+    cachedBareRegexVer = regVer;
+  }
+  return compiled;
 }
 
 /**
@@ -2585,6 +2670,7 @@ function extractTrailingBareSidecarJson(strippedThink, opts = {}) {
   const rawSrc = String(strippedThink || '');
   const src = hasPlaybookTags(rawSrc) ? stripPlaybookTagsFromText(rawSrc) : rawSrc;
   const { globalRe } = opts?.bareRegexes || getBareSidecarRegexes();
+  globalRe.lastIndex = 0;
   const matches = Array.from(src.matchAll(globalRe));
 
   for (let idx = matches.length - 1; idx >= 0; idx -= 1) {
@@ -2778,7 +2864,20 @@ export function parseMysticEyeSidecarFromText(rawText, opts = {}) {
 
 // Workers have no UI registry. Share the registered IDs and aliases only.
 export function sidecarVocabulary() {
-  return { aliases: [...buildWidgetAliasLookupMap()], ids: getRegisteredL2WidgetIds() };
+  const regVer = readL2RegistryVersionSafe();
+  if (regVer !== null && cachedVocabVer === regVer && cachedVocab) {
+    return cachedVocab;
+  }
+  const vocab = { aliases: [...buildWidgetAliasLookupMap()], ids: getRegisteredL2WidgetIds() };
+  Object.defineProperty(vocab, '__vocabKey', {
+    value: JSON.stringify(vocab),
+    enumerable: false,
+  });
+  if (regVer !== null) {
+    cachedVocabVer = regVer;
+    cachedVocab = vocab;
+  }
+  return vocab;
 }
 
 export function createFloorParser(vocabulary) {
@@ -2824,102 +2923,108 @@ export function collectRecentCharacterSidecars(chatArr, maxIdx, lookbackDepth = 
   const inputs = recentInputs(chatArr, minScan, safeMax);
   const latestNonUserIdx = inputs.at(-1)?.index ?? -1;
   const vocabulary = sidecarVocabulary();
-  const details = readWindow(chatArr, vocabulary, inputs, createFloorParser(vocabulary));
+  const extraRefs = inputs.map(({ msg, swipeId }) => msg?.extra?.nyp_mystic_eye?.[String(swipeId)] ?? null);
 
-  const mergedPresent = {};
-  const mergedBackfill = {};
-  const mergedExtPanels = {};
-  const mergedL2Widgets = {};
-  const mergedUserSystems = {};
-  let latestFloorL2Widgets = {};
-  let latestFloorUserSystems = {};
-  let latestFloorDyScene = null;
-  let latestFloorDyPatch = null;
-  let latestFloorNames = [];
-  let currentFloorNames = [];
-  let scanFloorNames;
-  let scanRosterFloor = -1;
-  let latestFloorHasSidecar = false;
-  for (const [position, { index: i, msg, swipeId }] of inputs.entries()) {
-    const detailed = details[position];
-    let parsed = detailed.parsed;
-    if (parsed) {
-      if (i === latestNonUserIdx) {
-        if (detailed.source === 'tag' || detailed.source === 'bare-json' || detailed.source === 'playbook-xml') {
-          latestFloorHasSidecar = true;
-        } else if (
-          detailed.source === 'update-var-salvage' &&
-          Object.keys(parsed.在场 || {}).filter((k) => !isReservedNonCharSidecarKey(k)).length > 0
-        ) {
-          latestFloorHasSidecar = true;
+  return readAggregatedWindow(chatArr, vocabulary, inputs, extraRefs, () => {
+    const details = readWindow(chatArr, vocabulary, inputs, createFloorParser(vocabulary));
+
+    const mergedPresent = {};
+    const mergedBackfill = {};
+    const mergedExtPanels = {};
+    const mergedL2Widgets = {};
+    const mergedUserSystems = {};
+    let latestFloorL2Widgets = {};
+    let latestFloorUserSystems = {};
+    let latestFloorDyScene = null;
+    let latestFloorDyPatch = null;
+    let latestFloorNames = [];
+    let currentFloorNames = [];
+    let scanFloorNames;
+    let scanRosterFloor = -1;
+    let latestFloorHasSidecar = false;
+    for (const [position, { index: i, msg, swipeId }] of inputs.entries()) {
+      const detailed = details[position];
+      let parsed = detailed.parsed;
+      if (parsed) {
+        if (i === latestNonUserIdx) {
+          if (detailed.source === 'tag' || detailed.source === 'bare-json' || detailed.source === 'playbook-xml') {
+            latestFloorHasSidecar = true;
+          } else if (
+            detailed.source === 'update-var-salvage' &&
+            Object.keys(parsed.在场 || {}).filter((k) => !isReservedNonCharSidecarKey(k)).length > 0
+          ) {
+            latestFloorHasSidecar = true;
+          }
+          if (parsed.dyScene?.found) latestFloorDyScene = parsed.dyScene;
+          if (parsed.dyPatch?.found) latestFloorDyPatch = parsed.dyPatch;
         }
-        if (parsed.dyScene?.found) latestFloorDyScene = parsed.dyScene;
-        if (parsed.dyPatch?.found) latestFloorDyPatch = parsed.dyPatch;
-      }
-      // Cache per-swipe inside `msg.extra.nyp_mystic_eye` (non-invasive metadata cache)
-      try {
-        if (!msg.extra || typeof msg.extra !== 'object') msg.extra = {};
-        if (!msg.extra.nyp_mystic_eye || typeof msg.extra.nyp_mystic_eye !== 'object') {
-          msg.extra.nyp_mystic_eye = {};
+        // Cache per-swipe inside `msg.extra.nyp_mystic_eye` only on fresh parse or missing slot
+        if (detailed._freshParse || !msg?.extra?.nyp_mystic_eye?.[String(swipeId)]) {
+          try {
+            if (!msg.extra || typeof msg.extra !== 'object') msg.extra = {};
+            if (!msg.extra.nyp_mystic_eye || typeof msg.extra.nyp_mystic_eye !== 'object') {
+              msg.extra.nyp_mystic_eye = {};
+            }
+            msg.extra.nyp_mystic_eye[String(swipeId)] = cacheableSidecar(parsed);
+          } catch (err) {
+            console.warn('[s012Protocol] msg.extra.nyp_mystic_eye write skipped:', err?.message || err);
+          }
         }
-        msg.extra.nyp_mystic_eye[String(swipeId)] = cacheableSidecar(parsed);
-      } catch {
-        // ignore frozen chat item
+      } else if (msg?.extra?.nyp_mystic_eye?.[String(swipeId)]) {
+        parsed = cacheableSidecar(msg.extra.nyp_mystic_eye[String(swipeId)]);
       }
-    } else if (msg?.extra?.nyp_mystic_eye?.[String(swipeId)]) {
-      parsed = cacheableSidecar(msg.extra.nyp_mystic_eye[String(swipeId)]);
-    }
 
-    // A report-only response does not declare a departure. Use only the
-    // last explicit roster in the HUD's bounded, active-swipe window.
-    // A cached copy from an earlier edit must never resurrect a name.
-    if (detailed.rosterDeclared && !msg.is_system) {
-      scanFloorNames = Object.keys(detailed.parsed?.在场 || {}).filter(k =>
-        !isReservedNonCharSidecarKey(k) && isPlainObject(detailed.parsed.在场[k]));
-      scanRosterFloor = i;
-    }
-    if (!parsed) continue;
-    const namesHere = Object.keys(parsed.在场 || {}).filter((k) => !isReservedNonCharSidecarKey(k));
-    if (i === latestNonUserIdx) currentFloorNames = namesHere;
-    if (namesHere.length > 0) latestFloorNames = namesHere;
-
-    for (const [cName, cVal] of Object.entries(parsed.在场 || {})) {
-      if (isReservedNonCharSidecarKey(cName)) continue;
-      if (!cVal || typeof cVal !== 'object') continue;
-      mergedPresent[cName] = {
-        ...(mergedPresent[cName] || {}),
-        ...cVal,
-      };
-    }
-    Object.assign(mergedBackfill, parsed.气运补全 || {});
-    Object.assign(mergedExtPanels, parsed.ext_panels || {});
-    if (parsed.l2Widgets && typeof parsed.l2Widgets === 'object') {
-      Object.assign(mergedL2Widgets, parsed.l2Widgets);
-      if (i === latestNonUserIdx) {
-        latestFloorL2Widgets = { ...parsed.l2Widgets };
+      // A report-only response does not declare a departure. Use only the
+      // last explicit roster in the HUD's bounded, active-swipe window.
+      // A cached copy from an earlier edit must never resurrect a name.
+      if (detailed.rosterDeclared && !msg.is_system) {
+        scanFloorNames = Object.keys(detailed.parsed?.在场 || {}).filter(k =>
+          !isReservedNonCharSidecarKey(k) && isPlainObject(detailed.parsed.在场[k]));
+        scanRosterFloor = i;
       }
-    }
-    if (parsed.userSystems && typeof parsed.userSystems === 'object') {
-      Object.assign(mergedUserSystems, parsed.userSystems);
-      if (i === latestNonUserIdx) {
-        latestFloorUserSystems = { ...parsed.userSystems };
+      if (!parsed) continue;
+      const namesHere = Object.keys(parsed.在场 || {}).filter((k) => !isReservedNonCharSidecarKey(k));
+      if (i === latestNonUserIdx) currentFloorNames = namesHere;
+      if (namesHere.length > 0) latestFloorNames = namesHere;
+
+      for (const [cName, cVal] of Object.entries(parsed.在场 || {})) {
+        if (isReservedNonCharSidecarKey(cName)) continue;
+        if (!cVal || typeof cVal !== 'object') continue;
+        mergedPresent[cName] = {
+          ...(mergedPresent[cName] || {}),
+          ...cVal,
+        };
+      }
+      Object.assign(mergedBackfill, parsed.气运补全 || {});
+      Object.assign(mergedExtPanels, parsed.ext_panels || {});
+      if (parsed.l2Widgets && typeof parsed.l2Widgets === 'object') {
+        Object.assign(mergedL2Widgets, parsed.l2Widgets);
+        if (i === latestNonUserIdx) {
+          latestFloorL2Widgets = { ...parsed.l2Widgets };
+        }
+      }
+      if (parsed.userSystems && typeof parsed.userSystems === 'object') {
+        Object.assign(mergedUserSystems, parsed.userSystems);
+        if (i === latestNonUserIdx) {
+          latestFloorUserSystems = { ...parsed.userSystems };
+        }
       }
     }
-  }
 
-  return {
-    在场: mergedPresent,
-    气运补全: mergedBackfill,
-    ext_panels: mergedExtPanels,
-    l2Widgets: mergedL2Widgets,
-    userSystems: mergedUserSystems,
-    latestFloorL2Widgets,
-    latestFloorUserSystems,
-    ...(latestFloorDyScene ? { latestFloorDyScene } : {}),
-    ...(latestFloorDyPatch ? { latestFloorDyPatch } : {}),
-    latestFloorNames, currentFloorNames, scanFloorNames, scanRosterFloor,
-    latestFloorHasSidecar,
-  };
+    return {
+      在场: mergedPresent,
+      气运补全: mergedBackfill,
+      ext_panels: mergedExtPanels,
+      l2Widgets: mergedL2Widgets,
+      userSystems: mergedUserSystems,
+      latestFloorL2Widgets,
+      latestFloorUserSystems,
+      ...(latestFloorDyScene ? { latestFloorDyScene } : {}),
+      ...(latestFloorDyPatch ? { latestFloorDyPatch } : {}),
+      latestFloorNames, currentFloorNames, scanFloorNames, scanRosterFloor,
+      latestFloorHasSidecar,
+    };
+  });
 }
 
 /**
@@ -2938,6 +3043,7 @@ export function stripMysticEyeBlocksFromText(text) {
     out = out.replace(SIDE_TAG_BLOCK_RE, '').replace(SIDE_TAG_UNCLOSED_RE, '').trim();
   }
   const { globalRe } = getBareSidecarRegexes();
+  globalRe.lastIndex = 0;
   const bareMatches = Array.from(out.matchAll(globalRe));
   if (bareMatches.length > 0) {
     for (let idx = bareMatches.length - 1; idx >= 0; idx -= 1) {

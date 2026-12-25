@@ -64,6 +64,7 @@ export function registerHostAdapterCapabilities({
     setL2WidgetState: typeof setL2WidgetState === 'function' ? setL2WidgetState : null,
     destroyed: false,
     sessions: new Set(),
+    activeDiskReads: new Set(),
   };
   if (hostRecord.getL2WidgetState) fnToHost.set(hostRecord.getL2WidgetState, hostRecord);
   if (hostRecord.setL2WidgetState) fnToHost.set(hostRecord.setL2WidgetState, hostRecord);
@@ -81,6 +82,16 @@ export function destroyHostAdapterCapabilities(hostRecord) {
       }
     }
     hostRecord.sessions.clear();
+  }
+  if (hostRecord.activeDiskReads instanceof Set) {
+    for (const item of hostRecord.activeDiskReads) {
+      try {
+        item.ctrl?.abort?.('宿主适配器已销毁');
+      } catch (err) {
+        console.warn('[MysticEye] abort activeDiskRead on destroy warning:', err);
+      }
+    }
+    hostRecord.activeDiskReads.clear();
   }
   const prefix = `${hostRecord.hostId}::`;
   for (const key of [...pendingImmediateReqByHostWidget.keys()]) {
@@ -679,16 +690,50 @@ async function readDiskMetadata(host, req) {
     if (meta) return { meta };
   }
   if (!req.http) return null;
-  const resp = await globalThis.fetch(req.endpoint, {
-    method: 'POST',
-    cache: 'no-store',
-    headers: req.liveCtx.getRequestHeaders(),
-    body: JSON.stringify(req.bodyPayload),
-  });
-  if (!resp?.ok) return null;
-  const disk = await resp.json();
-  if (!stillCurrent()) return null;
-  return { meta: Array.isArray(disk) ? disk[0]?.chat_metadata : disk?.chat_metadata || null };
+  if (host?.activeDiskReads instanceof Set) {
+    for (const item of [...host.activeDiskReads]) {
+      if (
+        item.chatId !== req.chatId ||
+        item.groupId !== req.groupId ||
+        item.avatarUrl !== req.bodyPayload.avatar_url ||
+        item.fileName !== req.bodyPayload.file_name
+      ) {
+        try {
+          item.ctrl?.abort?.('聊天上下文已切换');
+        } catch (err) {
+          console.warn('[MysticEye] abort stale chat disk read warning:', err);
+        }
+        host.activeDiskReads.delete(item);
+      }
+    }
+  }
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  const tracked = ctrl && host?.activeDiskReads instanceof Set
+    ? {
+        ctrl,
+        chatId: req.chatId,
+        groupId: req.groupId,
+        avatarUrl: req.bodyPayload.avatar_url,
+        fileName: req.bodyPayload.file_name,
+      }
+    : null;
+  if (tracked) host.activeDiskReads.add(tracked);
+  try {
+    const fetchOpts = {
+      method: 'POST',
+      cache: 'no-store',
+      headers: req.liveCtx.getRequestHeaders(),
+      body: JSON.stringify(req.bodyPayload),
+    };
+    if (ctrl) fetchOpts.signal = ctrl.signal;
+    const resp = await globalThis.fetch(req.endpoint, fetchOpts);
+    if (!resp?.ok) return null;
+    const disk = await resp.json();
+    if (!stillCurrent()) return null;
+    return { meta: Array.isArray(disk) ? disk[0]?.chat_metadata : disk?.chat_metadata || null };
+  } finally {
+    if (tracked) host.activeDiskReads.delete(tracked);
+  }
 }
 
 /**

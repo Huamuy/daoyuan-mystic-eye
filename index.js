@@ -224,7 +224,7 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
       adapter.setUserDefaultPortraits?.({ lingxiTaichu: String(t.value || '').trim() });
       hudInstance.handlePortraitUpdate?.();
     }
-    hudInstance.refresh().then(syncFormFromSettings);
+    hudInstance.refresh().then((r) => syncFormFromSettings(r?.snap));
   };
 
   const onClick = async (ev) => {
@@ -340,7 +340,6 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
   panelEl.addEventListener('change', onChange);
   panelEl.addEventListener('click', onClick);
   const offApiStatus = adapter.onExtraApiStatusChange?.(() => syncFormFromSettings());
-  const offSettings = adapter.onSettingsChanged?.(() => syncFormFromSettings());
   const offLazyStatus = adapter.onLazyWidgetStatusChange?.(() => syncFormFromSettings());
   syncFormFromSettings();
 
@@ -349,7 +348,6 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
     cleanup: () => {
       try {
         offApiStatus?.();
-        offSettings?.();
         offLazyStatus?.();
       } catch (err) {
         console.warn('[daoyuan-mystic-eye] settings cleanup listener warning:', err);
@@ -402,6 +400,8 @@ export async function bootDaoyuanMysticEyeExtension() {
     adapter.setHostStreaming?.(isHostStreaming);
   };
 
+  let pendingPassiveL2Refresh = false;
+
   const refreshAll = debounce(async () => {
     activateNativeTakeoverAndSweepLegacy({
       win,
@@ -412,9 +412,15 @@ export async function bootDaoyuanMysticEyeExtension() {
     if (!isHostStreaming) {
       adapter.runDomPurifierIfEnabled();
     }
-    await hud.refresh();
-    settingsBinding?.updateStatus?.();
-    apiBridge.emit('snapshot', apiBridge.api.getSnapshot());
+    const { redrawn = false, snap: refreshedSnap = null } = (await hud.refresh()) || {};
+    if (!redrawn && pendingPassiveL2Refresh) {
+      pendingPassiveL2Refresh = false;
+      hud.refreshAllMountedL2Widgets?.();
+    } else if (redrawn) {
+      pendingPassiveL2Refresh = false;
+    }
+    settingsBinding?.updateStatus?.(refreshedSnap);
+    apiBridge.emit('snapshot', refreshedSnap || apiBridge.api.getSnapshot());
   }, 80);
 
   const maybeTriggerAutoExtraAnalysis = debounce(() => {
@@ -424,8 +430,9 @@ export async function bootDaoyuanMysticEyeExtension() {
     if (!snap.activeOnDaoyuan || !extraCfg.enabled || !extraCfg.autoParseOnMissing) return;
     void adapter.runExtraSidecarAnalysis?.({ force: false }).then((res) => {
       if (res?.ok && !res.skipped) {
-        void hud.refresh();
-        settingsBinding?.updateStatus?.();
+        void hud.refresh().then((r) => {
+          settingsBinding?.updateStatus?.(r?.snap);
+        });
       }
     });
   }, 420);
@@ -434,8 +441,8 @@ export async function bootDaoyuanMysticEyeExtension() {
 
   // Bidirectional sync when portraits or Extra API status change asynchronously
   unbinders.push(
-    adapter.onPortraitChange(() => {
-      hud.handlePortraitUpdate?.();
+    adapter.onPortraitChange((_rev, reason) => {
+      hud.handlePortraitUpdate?.(reason);
       apiBridge.emit('portraits', adapter.getPortraitManager?.()?.getLastScanReport?.() || {});
     })
   );
@@ -450,8 +457,9 @@ export async function bootDaoyuanMysticEyeExtension() {
   if (typeof adapter.onExtraSidecarParsed === 'function') {
     unbinders.push(
       adapter.onExtraSidecarParsed(() => {
-        void hud.refresh();
-        settingsBinding?.updateStatus?.();
+        void hud.refresh().then((r) => {
+          settingsBinding?.updateStatus?.(r?.snap);
+        });
       })
     );
   }
@@ -558,12 +566,15 @@ export async function bootDaoyuanMysticEyeExtension() {
   const onMvuEnded = () => {
     if (adapter.isReprocessingVariables?.()) return;
     if (adapter.isSelfMutatingMvu?.()) {
+      if (adapter.isSilentSelfMutatingMvu?.()) {
+        void adapter.ensureUnlockedLazyWidgetsLoaded?.({ reason: 'mvu-self-mutate-silent' });
+        return;
+      }
       const selfSnap = adapter.getSnapshot();
       void adapter.ensureUnlockedLazyWidgetsLoaded?.({
         statData: selfSnap?.statData,
         reason: 'mvu-self-mutate',
       });
-      hud.refreshAllMountedL2Widgets?.();
       refreshAll();
       return;
     }
@@ -584,12 +595,12 @@ export async function bootDaoyuanMysticEyeExtension() {
     ) {
       void adapter.reconcileActiveL2WidgetsStatData?.({ source: 'mvu-ended' }).then((recRes) => {
         if (recRes?.ok && Array.isArray(recRes.reconciledIds) && recRes.reconciledIds.length > 0) {
-          hud.refreshAllMountedL2Widgets?.();
+          pendingPassiveL2Refresh = true;
           refreshAll();
         }
       });
     }
-    hud.refreshAllMountedL2Widgets?.();
+    pendingPassiveL2Refresh = true;
     refreshAll();
     maybeTriggerAutoExtraAnalysis();
   };
@@ -845,8 +856,8 @@ export async function bootDaoyuanMysticEyeExtension() {
 
   adapter.syncPrompt(false);
   adapter.runDomPurifierIfEnabled();
-  await hud.refresh();
-  settingsBinding?.updateStatus?.();
+  const { snap: bootSnap = null } = (await hud.refresh()) || {};
+  settingsBinding?.updateStatus?.(bootSnap);
 
   activeBootCleanup = () => {
     setStreamingState(false);

@@ -411,8 +411,8 @@ export function buildNypRefinedCss(themeKey = 'pine-gold', _opts = {}) {
   }
 
   /* Mobile Redline: strictly zero backdrop-filter across all mobile layers */
-  .nyp-hud-shell:has(.is-mobile-bar),
-  .nyp-hud-shell:has(.is-mobile-bar) *,
+  .nyp-hud-shell.is-mobile-shell,
+  .nyp-hud-shell.is-mobile-shell *,
   .nyp-hud-scroll.is-mobile-mode,
   .nyp-hud-scroll.is-mobile-mode *,
   .nyp-wrap.is-mobile-mode,
@@ -1374,13 +1374,13 @@ export function buildNypRefinedCss(themeKey = 'pine-gold', _opts = {}) {
     display: block;
     width: 12px;
     height: 14px;
-    background: transparent url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 14'%3E%3Cpath d='M6 3L10.5 10H1.5Z' fill='%23d4b574'/%3E%3C/svg%3E") center / 10px 12px no-repeat;
+    background: transparent var(--nyp-scroll-arrow-up) center / 10px 12px no-repeat;
   }
   *::-webkit-scrollbar-button:single-button:vertical:increment {
     display: block;
     width: 12px;
     height: 14px;
-    background: transparent url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 14'%3E%3Cpath d='M6 11L10.5 4H1.5Z' fill='%23d4b574'/%3E%3C/svg%3E") center / 10px 12px no-repeat;
+    background: transparent var(--nyp-scroll-arrow-down) center / 10px 12px no-repeat;
   }
   *::-webkit-scrollbar-corner {
     background: transparent;

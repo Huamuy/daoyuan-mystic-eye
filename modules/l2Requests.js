@@ -491,6 +491,60 @@ export function createHostFortuneAccess(hostCaps = {}) {
   const pendingAcceptors = new Map();
   /** @type {Map<string, Promise<any>>} */
   const ingestedReplyPromises = new Map();
+  /** @type {WeakMap<object, { swipeId: number, textLen: number, hasTags: boolean, payload: any, autoIngestId: string }>} */
+  const autoScanFloorCache = new WeakMap();
+
+  const extractChangedDomainsFromPlaybook = (dyScene, dyPatch) => {
+    let lingxi = Boolean(dyScene?.lingxi);
+    let lingxiFormChanged = Boolean(dyScene?.lingxi?.form);
+    const widgetIdSet = new Set();
+    const ops = Array.isArray(dyPatch?.ops) ? dyPatch.ops : [];
+    for (const opObj of ops) {
+      const rawPath = String(opObj?.path || '').trim();
+      if (!rawPath) continue;
+      const parts = rawPath.split('/').slice(1).map((p) => p.replace(/~1/g, '/').replace(/~0/g, '~'));
+      if (parts.length === 0) continue;
+      if (parts[0] === 'lingxi') {
+        lingxi = true;
+        if (
+          parts[1] === 'activeForm' ||
+          (parts[1] === 'floorScene' && parts[2] === 'form')
+        ) {
+          lingxiFormChanged = true;
+        }
+      } else if (parts[0] === 'qiyun') {
+        if (parts[1] === 'widgets' && parts[2]) {
+          widgetIdSet.add(parts[2]);
+        }
+      } else if (parts[0] === 'widgets' && parts[1]) {
+        widgetIdSet.add(parts[1]);
+      } else if (
+        parts[0] === 'activeForm' ||
+        parts[0] === 'bond' ||
+        parts[0] === 'slots' ||
+        parts[0] === 'actStage' ||
+        parts[0] === 'storyFlags' ||
+        parts[0] === 'unlockedForms' ||
+        parts[0] === 'zaohuaEssence' ||
+        parts[0] === 'firstCondenseBonusClaimed' ||
+        parts[0] === 'fateLedger' ||
+        parts[0] === 'floorScene'
+      ) {
+        lingxi = true;
+        if (
+          parts[0] === 'activeForm' ||
+          (parts[0] === 'floorScene' && parts[1] === 'form')
+        ) {
+          lingxiFormChanged = true;
+        }
+      }
+    }
+    return {
+      lingxi,
+      lingxiFormChanged,
+      widgetIds: Array.from(widgetIdSet),
+    };
+  };
   /** @type {{ ctx: any, chat: any, chatId: string, floorIdx: number, swipeId: number, statData: any, activeOnDaoyuan: boolean, lastParallelFloorState: any }} */
   const parallelCtx = {
     ctx: null,
@@ -579,13 +633,19 @@ export function createHostFortuneAccess(hostCaps = {}) {
   };
 
   const buildParallelIo = (ctx, chat, targetFloorIdx, targetSwipeId) => {
+    let cachedThLoaded = false;
+    let cachedTh = null;
     const getTh = () => {
-      try {
-        return typeof hostCaps.getTavernHelper === 'function' ? hostCaps.getTavernHelper() : null;
-      } catch (err) {
-        console.warn('[l2Requests] getTavernHelper warning:', err);
-        return null;
+      if (!cachedThLoaded) {
+        cachedThLoaded = true;
+        try {
+          cachedTh = typeof hostCaps.getTavernHelper === 'function' ? hostCaps.getTavernHelper() : null;
+        } catch (err) {
+          console.warn('[l2Requests] getTavernHelper warning:', err);
+          cachedTh = null;
+        }
       }
+      return cachedTh;
     };
 
     const getFloorVars = (i, sw) => {
@@ -654,7 +714,8 @@ export function createHostFortuneAccess(hostCaps = {}) {
         return;
       }
       if (typeof hostCaps.isMvuBusy === 'function') {
-        for (let attempt = 0; attempt < 40; attempt += 1) {
+        const backoffDelays = [25, 25, 50, 50, 50, 100, 100, 100, 100, 100, 100, 100, 100];
+        for (let attempt = 0; attempt < backoffDelays.length; attempt += 1) {
           let busy = false;
           try {
             busy = Boolean(hostCaps.isMvuBusy());
@@ -663,7 +724,7 @@ export function createHostFortuneAccess(hostCaps = {}) {
             busy = false;
           }
           if (!busy) return;
-          await new Promise((resolve) => setTimeout(resolve, 25));
+          await new Promise((resolve) => setTimeout(resolve, backoffDelays[attempt]));
         }
       }
     };
@@ -934,6 +995,7 @@ export function createHostFortuneAccess(hostCaps = {}) {
           parallelCtx.lastParallelFloorState.qiyun = writeRes.qiyun;
         }
         if (!hostRecord.destroyed && typeof hostCaps.onParallelStatePersisted === 'function') {
+          const changedDomains = extractChangedDomainsFromPlaybook(dyScene, dyPatch);
           try {
             hostCaps.onParallelStatePersisted({
               channel,
@@ -942,6 +1004,8 @@ export function createHostFortuneAccess(hostCaps = {}) {
               swipeId,
               sceneApplied,
               patchAppliedCount,
+              silentSelfRefresh: Boolean(ingestOpts?.silentSelfRefresh),
+              changedDomains,
             });
           } catch (err) {
             console.warn('[l2Requests] onParallelStatePersisted callback failed:', err);
@@ -1281,19 +1345,10 @@ export function createHostFortuneAccess(hostCaps = {}) {
         const floorScene = sidecarData?.latestFloorDyScene || null;
         const floorPatch = sidecarData?.latestFloorDyPatch || null;
         let payloadToIngest = null;
+        let autoIngestId = '';
         if (floorScene?.found || floorPatch?.found) {
           payloadToIngest = { dyScene: floorScene, dyPatch: floorPatch };
-        } else {
-          const rawFloorText = resolveFloorText(chat, resolvedFloorIdx, swipe);
-          if (rawFloorText && /<dy_(?:scene|patch)\b/i.test(rawFloorText)) {
-            const parsedFloor = parsePlaybookSidecarFromText(rawFloorText);
-            if (parsedFloor.found) {
-              payloadToIngest = { dyScene: parsedFloor.dyScene, dyPatch: parsedFloor.dyPatch };
-            }
-          }
-        }
-        if (payloadToIngest) {
-          const autoIngestId = buildIngestId({
+          autoIngestId = buildIngestId({
             channel: 'main-chat',
             floorIdx: resolvedFloorIdx,
             swipeId: swipe,
@@ -1301,6 +1356,45 @@ export function createHostFortuneAccess(hostCaps = {}) {
             dyPatch: payloadToIngest.dyPatch,
             userWhisper: '',
           });
+        } else {
+          const targetFloorMsg = Array.isArray(chat) && resolvedFloorIdx >= 0 ? chat[resolvedFloorIdx] : null;
+          const rawFloorText = resolveFloorText(chat, resolvedFloorIdx, swipe);
+          const textLen = rawFloorText.length;
+          const cachedScan = targetFloorMsg && typeof targetFloorMsg === 'object'
+            ? autoScanFloorCache.get(targetFloorMsg)
+            : null;
+          if (cachedScan && cachedScan.swipeId === swipe && cachedScan.textLen === textLen) {
+            payloadToIngest = cachedScan.hasTags ? cachedScan.payload : null;
+            autoIngestId = cachedScan.autoIngestId;
+          } else {
+            let hasTags = false;
+            if (rawFloorText && /<dy_(?:scene|patch)\b/i.test(rawFloorText)) {
+              const parsedFloor = parsePlaybookSidecarFromText(rawFloorText);
+              if (parsedFloor.found) {
+                hasTags = true;
+                payloadToIngest = { dyScene: parsedFloor.dyScene, dyPatch: parsedFloor.dyPatch };
+                autoIngestId = buildIngestId({
+                  channel: 'main-chat',
+                  floorIdx: resolvedFloorIdx,
+                  swipeId: swipe,
+                  dyScene: payloadToIngest.dyScene,
+                  dyPatch: payloadToIngest.dyPatch,
+                  userWhisper: '',
+                });
+              }
+            }
+            if (targetFloorMsg && typeof targetFloorMsg === 'object') {
+              autoScanFloorCache.set(targetFloorMsg, {
+                swipeId: swipe,
+                textLen,
+                hasTags,
+                payload: payloadToIngest,
+                autoIngestId,
+              });
+            }
+          }
+        }
+        if (payloadToIngest) {
           const alreadyPersistedOnFloor = Boolean(
             autoIngestId &&
               parallelRead.lingxiSourceFloorIdx === resolvedFloorIdx &&

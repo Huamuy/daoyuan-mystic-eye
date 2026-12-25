@@ -29,6 +29,29 @@ function isFemale(rawGender, rawObj, isDaoLv = false) {
 }
 
 const DQYD_WIDGET_ID = 'daoqu-yudie';
+const DQYD_VIEW_STATE_MAX_CHATS = 32;
+const dqydActiveTargetByChat = new Map();
+
+function getRememberedDqydTargetKey(scopeKey) {
+  const key = String(scopeKey || 'default').trim() || 'default';
+  if (!dqydActiveTargetByChat.has(key)) return '';
+  const val = dqydActiveTargetByChat.get(key) || '';
+  dqydActiveTargetByChat.delete(key);
+  dqydActiveTargetByChat.set(key, val);
+  return val;
+}
+
+function setRememberedDqydTargetKey(scopeKey, targetKey) {
+  const key = String(scopeKey || 'default').trim() || 'default';
+  const val = String(targetKey || '').trim();
+  if (!val) return;
+  if (dqydActiveTargetByChat.has(key)) dqydActiveTargetByChat.delete(key);
+  dqydActiveTargetByChat.set(key, val);
+  while (dqydActiveTargetByChat.size > DQYD_VIEW_STATE_MAX_CHATS) {
+    const oldest = dqydActiveTargetByChat.keys().next().value;
+    dqydActiveTargetByChat.delete(oldest);
+  }
+}
 
 function unwrapMvuVal(v) {
   return Array.isArray(v) && v.length === 2 && typeof v[1] === 'string' ? v[0] : v;
@@ -3255,8 +3278,21 @@ export default {
           ? `char::${initialHostChar}`
           : '';
 
+    const resolveViewScopeKey = () => {
+      const pf = resolveParallelFloorState(currentCtx, bridge, rootEl);
+      const chatId = String(pf?.chatId || currentCtx?.chatId || 'default').trim() || 'default';
+      const side = String(currentCtx?.side || bridge?.side || 'char').trim() || 'char';
+      return `${chatId}::${side}`;
+    };
+
+    const rememberedKey = getRememberedDqydTargetKey(resolveViewScopeKey());
+    const initialActiveTargetKey =
+      currentCtx?.side === 'char' && initialHostChar && currentCtx?.charActivated === true
+        ? `char::${initialHostChar}`
+        : rememberedKey || defaultTargetKey;
+
     const localUi = {
-      activeTargetKey: defaultTargetKey,
+      activeTargetKey: initialActiveTargetKey,
       lastHostCharName: initialHostChar,
       activeTab: 'parts', // 'parts' | 'toys' | 'logs' | 'plays'
       partGroup: 'all', // 'all' | 'upper' | 'core' | 'limbs'
@@ -3274,7 +3310,7 @@ export default {
         currentNames: [],
       },
       modalBodyEl: null,
-      modalActiveKey: defaultTargetKey,
+      modalActiveKey: initialActiveTargetKey,
       lastPfIdentity: '',
       lastSyncedPfStamp: 0,
       containerWidth: 0,
@@ -3338,17 +3374,76 @@ export default {
       return buildSandboxDemoReport(target);
     };
 
+    const buildPartZoomHtml = (partKey, label, group, scope) => `<button
+                    type="button"
+                    class="dyw-dqyd-part-zoom"
+                    data-dqyd-zoom-close="${esc(partKey)}"
+                    data-dqyd-zoom-scope="${scope}"
+                    aria-label="收起高清部位纹章"
+                  >
+                    ${renderPartSchematicHtml(partKey, { imgClass: 'dyw-dqyd-part-zoom-img', fallbackZone: group })}
+                    <span class="dyw-dqyd-part-zoom-cap">${esc(label)} · 点击收起大图</span>
+                  </button>`;
+
+    const applyPartZoomInPlace = (containerEl, nextPartKey, isModal = false) => {
+      if (!containerEl) return false;
+      const listEl = containerEl.querySelector('.dyw-dqyd-part-list');
+      if (!listEl) return false;
+      const scope = isModal ? 'modal' : 'narrow';
+      listEl.querySelectorAll('.dyw-dqyd-part-row.is-expanded').forEach((row) => {
+        row.classList.remove('is-expanded');
+        const thumb = row.querySelector('.dyw-dqyd-part-thumb');
+        if (thumb) {
+          thumb.classList.remove('is-expanded');
+          thumb.setAttribute('aria-expanded', 'false');
+          thumb.setAttribute('title', '点击端详 144×144 高清部位纹章');
+        }
+        row.querySelector('.dyw-dqyd-part-zoom')?.remove();
+      });
+      if (!nextPartKey) return true;
+      const targetRow = Array.from(listEl.querySelectorAll('.dyw-dqyd-part-row')).find(
+        (row) => row.getAttribute('data-part-key') === nextPartKey
+      );
+      if (!targetRow) return false;
+      targetRow.classList.add('is-expanded');
+      const thumb = targetRow.querySelector('.dyw-dqyd-part-thumb');
+      if (thumb) {
+        thumb.classList.add('is-expanded');
+        thumb.setAttribute('aria-expanded', 'true');
+        thumb.setAttribute('title', '点击收起高清纹章');
+      }
+      const label = targetRow.getAttribute('data-part-label') || nextPartKey;
+      const group = targetRow.getAttribute('data-part-group') || '';
+      targetRow.insertAdjacentHTML('beforeend', buildPartZoomHtml(nextPartKey, label, group, scope));
+      return true;
+    };
+
+    const applyPartGroupFilterInPlace = (containerEl, nextGroup) => {
+      if (!containerEl) return false;
+      const listEl = containerEl.querySelector('.dyw-dqyd-part-list');
+      if (!listEl) return false;
+      containerEl.querySelectorAll('[data-dqyd-part-group]').forEach((btn) => {
+        btn.classList.toggle('is-active', btn.getAttribute('data-dqyd-part-group') === nextGroup);
+      });
+      listEl.querySelectorAll('.dyw-dqyd-part-row').forEach((row) => {
+        const g = row.getAttribute('data-part-group') || '';
+        row.hidden = nextGroup !== 'all' && g !== nextGroup;
+      });
+      applyPartZoomInPlace(containerEl, '', false);
+      return true;
+    };
+
     const renderPartRowsHtml = (parts, groupFilter, expandedPartKey = '', isModal = false) => {
       const partArr = Array.isArray(parts) ? parts : [];
-      const filtered =
-        groupFilter === 'all' ? partArr : partArr.filter((p) => p && p.group === groupFilter);
       const scope = isModal ? 'modal' : 'narrow';
-      return `<div class="dyw-dqyd-part-list">${filtered
+      return `<div class="dyw-dqyd-part-list">${partArr
+        .filter(Boolean)
         .map((p) => {
           const pct = Math.max(0, Math.min(100, Number(p.devPercent) || 0));
           const toneCls = pct >= 75 ? ' is-high' : pct >= 45 ? ' is-mid' : '';
-          const isExpanded = Boolean(expandedPartKey && expandedPartKey === p.key);
-          return `<div class="dyw-dqyd-part-row${isExpanded ? ' is-expanded' : ''}" data-part-key="${esc(p.key)}">
+          const isHidden = groupFilter !== 'all' && p.group !== groupFilter;
+          const isExpanded = !isHidden && Boolean(expandedPartKey && expandedPartKey === p.key);
+          return `<div class="dyw-dqyd-part-row${isExpanded ? ' is-expanded' : ''}" data-part-key="${esc(p.key)}" data-part-group="${esc(p.group || '')}" data-part-label="${esc(p.label || '')}"${isHidden ? ' hidden' : ''}>
             <div class="dyw-dqyd-part-main">
               <button
                 type="button"
@@ -3373,20 +3468,7 @@ export default {
                 <div class="dyw-dqyd-part-comment">${esc(p.comment || '尚无评语')}</div>
               </div>
             </div>
-            ${
-              isExpanded
-                ? `<button
-                    type="button"
-                    class="dyw-dqyd-part-zoom"
-                    data-dqyd-zoom-close="${esc(p.key)}"
-                    data-dqyd-zoom-scope="${scope}"
-                    aria-label="收起高清部位纹章"
-                  >
-                    ${renderPartSchematicHtml(p.key, { imgClass: 'dyw-dqyd-part-zoom-img', fallbackZone: p.group })}
-                    <span class="dyw-dqyd-part-zoom-cap">${esc(p.label)} · 点击收起大图</span>
-                  </button>`
-                : ''
-            }
+            ${isExpanded ? buildPartZoomHtml(p.key, p.label, p.group, scope) : ''}
           </div>`;
         })
         .join('')}</div>`;
@@ -4204,14 +4286,14 @@ export default {
             const zoomCloseBtn = hit.closest?.('[data-dqyd-zoom-close]');
             if (zoomCloseBtn) {
               localUi.modalExpandedPartKey = '';
-              renderWideModal();
+              if (!applyPartZoomInPlace(bodyEl, '', true)) renderWideModal();
               return;
             }
             const zoomBtn = hit.closest?.('[data-dqyd-zoom-part]');
             if (zoomBtn) {
               const partKey = zoomBtn.getAttribute('data-dqyd-zoom-part') || '';
               localUi.modalExpandedPartKey = localUi.modalExpandedPartKey === partKey ? '' : partKey;
-              renderWideModal();
+              if (!applyPartZoomInPlace(bodyEl, localUi.modalExpandedPartKey, true)) renderWideModal();
               return;
             }
             const tierBtn = hit.closest?.('[data-dqyd-batch-size]');
@@ -4227,14 +4309,7 @@ export default {
               localUi.activeTargetKey = nextKey;
               localUi.modalExpandedPartKey = '';
               localUi.expandedPartKey = '';
-              const stamp = Date.now();
-              const statNow = bridge.getStatData() || {};
-              bridge.setWidgetState?.((prev) => ({
-                ...(prev && typeof prev === 'object' ? prev : {}),
-                activeTargetKey: nextKey,
-                pfSyncStamp: stamp,
-              }));
-              pushStateToParallelFloor(bridge.getWidgetState?.() || {}, statNow);
+              setRememberedDqydTargetKey(resolveViewScopeKey(), nextKey);
               renderWideModal();
               renderNarrow();
               return;
@@ -4422,7 +4497,7 @@ export default {
       const zoomCloseBtn = hit.closest?.('[data-dqyd-zoom-close]');
       if (zoomCloseBtn) {
         localUi.expandedPartKey = '';
-        renderNarrow();
+        if (!applyPartZoomInPlace(rootEl, '', false)) renderNarrow();
         return;
       }
 
@@ -4430,7 +4505,7 @@ export default {
       if (zoomBtn) {
         const partKey = zoomBtn.getAttribute('data-dqyd-zoom-part') || '';
         localUi.expandedPartKey = localUi.expandedPartKey === partKey ? '' : partKey;
-        renderNarrow();
+        if (!applyPartZoomInPlace(rootEl, localUi.expandedPartKey, false)) renderNarrow();
         return;
       }
 
@@ -4446,14 +4521,7 @@ export default {
         const nextKey = targetBtn.getAttribute('data-dqyd-target') || '';
         localUi.activeTargetKey = nextKey;
         localUi.expandedPartKey = '';
-        const stamp = Date.now();
-        const statNow = bridge.getStatData() || {};
-        bridge.setWidgetState?.((prev) => ({
-          ...(prev && typeof prev === 'object' ? prev : {}),
-          activeTargetKey: nextKey,
-          pfSyncStamp: stamp,
-        }));
-        pushStateToParallelFloor(bridge.getWidgetState?.() || {}, statNow);
+        setRememberedDqydTargetKey(resolveViewScopeKey(), nextKey);
         renderNarrow();
         return;
       }
@@ -4469,7 +4537,7 @@ export default {
       if (grpBtn) {
         localUi.partGroup = grpBtn.getAttribute('data-dqyd-part-group') || 'all';
         localUi.expandedPartKey = '';
-        renderNarrow();
+        if (!applyPartGroupFilterInPlace(rootEl, localUi.partGroup)) renderNarrow();
         return;
       }
 

@@ -500,8 +500,10 @@ export function extractLegacyLingxiReadOnly(chatMetadata, statData) {
   });
 }
 
-export function detectSwipeBagDivergence(lingxiState, statData) {
-  const conformed = conformLingxiState(lingxiState);
+export function detectSwipeBagDivergence(lingxiState, statData, opts = {}) {
+  const conformed = opts?.alreadyConformed === true && lingxiState && typeof lingxiState === 'object'
+    ? lingxiState
+    : conformLingxiState(lingxiState);
   const mismatchedSlots = [];
 
   const hero = statData && typeof statData === 'object' ? safeVal(statData.主角) : null;
@@ -558,11 +560,59 @@ export function detectSwipeBagDivergence(lingxiState, statData) {
   };
 }
 
-function readFloorVarsBucket({ chat, i, isTargetFloor, swipeId, getFloorVars }) {
+/** @type {WeakMap<any[], Map<string, any>>} */
+const parallelReadCache = new WeakMap();
+let parallelWriteEpoch = 0;
+
+function invalidateParallelReadCacheForAll() {
+  parallelWriteEpoch += 1;
+}
+
+function cloneLingxiMutable(src) {
+  const slots = {};
+  for (const spec of LINGXI_SLOT_SPECS) {
+    const s = src.slots?.[spec.slotId];
+    slots[spec.slotId] = s ? { ...s } : { fortune: null, lv: 0 };
+  }
+  return {
+    ...src,
+    storyFlags: Array.isArray(src.storyFlags) ? [...src.storyFlags] : [],
+    unlockedForms: Array.isArray(src.unlockedForms) ? [...src.unlockedForms] : ['qingling'],
+    slots,
+    fateLedger: {
+      ...(src.fateLedger || { drawnRealms: [], smallPity: 0, bigPity: 0 }),
+      drawnRealms: Array.isArray(src.fateLedger?.drawnRealms) ? [...src.fateLedger.drawnRealms] : [],
+    },
+    floorScene: {
+      ...(src.floorScene || { mood: '', form: '', line: '', whispers: [], appliedIngestIds: [] }),
+      whispers: Array.isArray(src.floorScene?.whispers) ? src.floorScene.whispers.map((w) => (w && typeof w === 'object' ? { ...w } : w)) : [],
+      appliedIngestIds: Array.isArray(src.floorScene?.appliedIngestIds) ? [...src.floorScene.appliedIngestIds] : [],
+    },
+  };
+}
+
+function cloneQiyunMutable(src) {
+  return {
+    ...src,
+    trackers: src.trackers && typeof src.trackers === 'object' ? { ...src.trackers } : {},
+    widgets: src.widgets && typeof src.widgets === 'object' ? { ...src.widgets } : {},
+    floorScene: {
+      qiyunFx: Array.isArray(src.floorScene?.qiyunFx) ? src.floorScene.qiyunFx.map((x) => (x && typeof x === 'object' ? { ...x } : x)) : [],
+      charStates: Array.isArray(src.floorScene?.charStates) ? src.floorScene.charStates.map((x) => (x && typeof x === 'object' ? { ...x } : x)) : [],
+    },
+  };
+}
+
+function createLazyFloorVarsReader({ chat, i, isTargetFloor, swipeId, getFloorVars }) {
   const msg = Array.isArray(chat) ? chat[i] : undefined;
   const resolvedSwipeId = isTargetFloor
     ? (swipeId !== undefined && swipeId !== null ? swipeId : (msg?.swipe_id ?? 0))
     : (msg?.swipe_id ?? 0);
+
+  let primaryLoaded = false;
+  let primaryVal = null;
+  let fallbackLoaded = false;
+  let fallbackVal = null;
 
   const readFromGetter = () => {
     if (typeof getFloorVars !== 'function') return null;
@@ -582,22 +632,32 @@ function readFloorVarsBucket({ chat, i, isTargetFloor, swipeId, getFloorVars }) 
     return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
   };
 
-  if (isTargetFloor) {
-    const primary = readFromGetter();
-    const fallback = readFromChat();
-    return { primary, fallback };
-  }
-  const primary = readFromChat();
-  const fallback = readFromGetter();
-  return { primary, fallback };
+  return {
+    getPrimary() {
+      if (!primaryLoaded) {
+        primaryLoaded = true;
+        primaryVal = isTargetFloor ? readFromGetter() : readFromChat();
+      }
+      return primaryVal;
+    },
+    getFallback() {
+      if (!fallbackLoaded) {
+        fallbackLoaded = true;
+        fallbackVal = isTargetFloor ? readFromChat() : readFromGetter();
+      }
+      return fallbackVal;
+    },
+  };
 }
 
-function pickBucketValue(buckets, key) {
-  if (buckets.primary && Object.hasOwn(buckets.primary, key) && buckets.primary[key] && typeof buckets.primary[key] === 'object') {
-    return buckets.primary[key];
+function pickBucketValueLazy(reader, key) {
+  const primary = reader.getPrimary();
+  if (primary && Object.hasOwn(primary, key) && primary[key] && typeof primary[key] === 'object') {
+    return primary[key];
   }
-  if (buckets.fallback && Object.hasOwn(buckets.fallback, key) && buckets.fallback[key] && typeof buckets.fallback[key] === 'object') {
-    return buckets.fallback[key];
+  const fallback = reader.getFallback();
+  if (fallback && Object.hasOwn(fallback, key) && fallback[key] && typeof fallback[key] === 'object') {
+    return fallback[key];
   }
   return null;
 }
@@ -621,34 +681,131 @@ export function readParallelFloorState({
     effectiveFloorIdx = chat.length - 1;
   }
 
+  const canUseCache = Array.isArray(chat) && effectiveFloorIdx >= 0 && effectiveFloorIdx < chat.length;
+  const targetMsg = canUseCache ? chat[effectiveFloorIdx] : null;
+  const targetSwipeKey = swipeId !== undefined && swipeId !== null ? swipeId : (targetMsg?.swipe_id ?? 0);
+  const cacheKey = `${effectiveFloorIdx}::${targetSwipeKey}`;
+  const legacyRawRef = chatMetadata?.[LEGACY_L2_METADATA_KEY]?.[LEGACY_LINGXI_WIDGET_ID] ?? null;
+
+  let preloadedTargetGetter = false;
+  let targetGetterBucket = null;
+  const readTargetGetterOnce = () => {
+    if (!preloadedTargetGetter) {
+      preloadedTargetGetter = true;
+      if (typeof getFloorVars === 'function' && effectiveFloorIdx >= 0) {
+        try {
+          const v = getFloorVars(effectiveFloorIdx, swipeId);
+          targetGetterBucket = v && typeof v === 'object' && !Array.isArray(v) ? v : null;
+        } catch (err) {
+          warnOnce(`读取楼层变量失败（floor=${effectiveFloorIdx}）：${err?.message || '异常'}`);
+          targetGetterBucket = null;
+        }
+      }
+    }
+    return targetGetterBucket;
+  };
+
+  if (canUseCache) {
+    const byKey = parallelReadCache.get(chat);
+    const hit = byKey?.get(cacheKey);
+    if (
+      hit &&
+      hit.writeEpoch === parallelWriteEpoch &&
+      hit.chatLen === chat.length &&
+      hit.targetMsgRef === targetMsg &&
+      hit.legacyRawRef === legacyRawRef &&
+      !hit.usedGetterForNonTarget
+    ) {
+      const curTargetGetter = readTargetGetterOnce();
+      const targetGetterMatch =
+        curTargetGetter === hit.targetGetterBucketRef &&
+        curTargetGetter?.[PARALLEL_LINGXI_KEY] === hit.targetGetterLingxiRef &&
+        curTargetGetter?.[PARALLEL_QIYUN_KEY] === hit.targetGetterQiyunRef;
+      let refsMatch = targetGetterMatch;
+      for (let idx = 0; refsMatch && idx < hit.scannedFloors.length; idx += 1) {
+        const sf = hit.scannedFloors[idx];
+        const m = chat[sf.i];
+        const sw = sf.i === effectiveFloorIdx ? targetSwipeKey : (m?.swipe_id ?? 0);
+        const curBucket = m?.variables?.[sw] ?? null;
+        if (m !== sf.msgRef || curBucket !== sf.chatBucketRef) {
+          refsMatch = false;
+          break;
+        }
+        if (sf.lingxiRef !== undefined && curBucket?.[PARALLEL_LINGXI_KEY] !== sf.lingxiRef) {
+          refsMatch = false;
+          break;
+        }
+        if (sf.qiyunRef !== undefined && curBucket?.[PARALLEL_QIYUN_KEY] !== sf.qiyunRef) {
+          refsMatch = false;
+          break;
+        }
+      }
+      if (refsMatch) {
+        const lingxi = cloneLingxiMutable(hit.lingxi);
+        const qiyun = cloneQiyunMutable(hit.qiyun);
+        const swipeDivergence = detectSwipeBagDivergence(lingxi, statData, { alreadyConformed: true });
+        return {
+          lingxi,
+          qiyun,
+          sourceFloorIdx: hit.sourceFloorIdx,
+          lingxiSourceFloorIdx: hit.lingxiSourceFloorIdx,
+          qiyunSourceFloorIdx: hit.qiyunSourceFloorIdx,
+          inheritedFromLegacy: hit.inheritedFromLegacy,
+          swipeDivergence,
+        };
+      }
+    }
+  }
+
   let foundLingxiRaw = null;
   let lingxiSourceFloorIdx = -1;
   let foundQiyunRaw = null;
   let qiyunSourceFloorIdx = -1;
+  let usedGetterForNonTarget = false;
+  const scannedFloors = [];
 
   for (let i = effectiveFloorIdx; i >= 0; i -= 1) {
     if (foundLingxiRaw && foundQiyunRaw) break;
-    const buckets = readFloorVarsBucket({
+    const isTarget = i === effectiveFloorIdx;
+    const msg = Array.isArray(chat) ? chat[i] : undefined;
+    const resolvedSw = isTarget ? targetSwipeKey : (msg?.swipe_id ?? 0);
+    const chatBucketRef = msg?.variables?.[resolvedSw] ?? null;
+    const reader = createLazyFloorVarsReader({
       chat,
       i,
-      isTargetFloor: i === effectiveFloorIdx,
+      isTargetFloor: isTarget,
       swipeId,
-      getFloorVars,
+      getFloorVars: isTarget ? () => readTargetGetterOnce() : getFloorVars,
     });
 
     if (!foundLingxiRaw) {
-      const candidate = pickBucketValue(buckets, PARALLEL_LINGXI_KEY);
+      const candidate = pickBucketValueLazy(reader, PARALLEL_LINGXI_KEY);
       if (candidate) {
         foundLingxiRaw = candidate;
         lingxiSourceFloorIdx = i;
+        if (!isTarget && (!chatBucketRef || chatBucketRef[PARALLEL_LINGXI_KEY] !== candidate)) {
+          usedGetterForNonTarget = true;
+        }
       }
     }
     if (!foundQiyunRaw) {
-      const candidate = pickBucketValue(buckets, PARALLEL_QIYUN_KEY);
+      const candidate = pickBucketValueLazy(reader, PARALLEL_QIYUN_KEY);
       if (candidate) {
         foundQiyunRaw = candidate;
         qiyunSourceFloorIdx = i;
+        if (!isTarget && (!chatBucketRef || chatBucketRef[PARALLEL_QIYUN_KEY] !== candidate)) {
+          usedGetterForNonTarget = true;
+        }
       }
+    }
+    if (canUseCache) {
+      scannedFloors.push({
+        i,
+        msgRef: msg,
+        chatBucketRef,
+        lingxiRef: chatBucketRef ? chatBucketRef[PARALLEL_LINGXI_KEY] : undefined,
+        qiyunRef: chatBucketRef ? chatBucketRef[PARALLEL_QIYUN_KEY] : undefined,
+      });
     }
   }
 
@@ -699,7 +856,37 @@ export function readParallelFloorState({
         ? qiyunSourceFloorIdx
         : -1;
 
-  const swipeDivergence = detectSwipeBagDivergence(lingxi, statData);
+  if (canUseCache && !usedGetterForNonTarget && !inheritedFromLegacy) {
+    let byKey = parallelReadCache.get(chat);
+    if (!byKey) {
+      byKey = new Map();
+      parallelReadCache.set(chat, byKey);
+    }
+    if (byKey.size > 16) {
+      const oldestKey = byKey.keys().next().value;
+      if (oldestKey !== undefined) byKey.delete(oldestKey);
+    }
+    const tGetter = preloadedTargetGetter ? targetGetterBucket : null;
+    byKey.set(cacheKey, {
+      writeEpoch: parallelWriteEpoch,
+      chatLen: chat.length,
+      targetMsgRef: targetMsg,
+      legacyRawRef,
+      targetGetterBucketRef: tGetter,
+      targetGetterLingxiRef: tGetter?.[PARALLEL_LINGXI_KEY],
+      targetGetterQiyunRef: tGetter?.[PARALLEL_QIYUN_KEY],
+      scannedFloors,
+      usedGetterForNonTarget,
+      lingxi: cloneLingxiMutable(lingxi),
+      qiyun: cloneQiyunMutable(qiyun),
+      sourceFloorIdx,
+      lingxiSourceFloorIdx,
+      qiyunSourceFloorIdx,
+      inheritedFromLegacy,
+    });
+  }
+
+  const swipeDivergence = detectSwipeBagDivergence(lingxi, statData, { alreadyConformed: true });
 
   return {
     lingxi,
@@ -1338,6 +1525,7 @@ export async function writeParallelFloorStateSerialized({
   const targetOption = { type: 'message', message_id: floorIdx };
 
   return runSerializedPerFloor(queueKey, async () => {
+    invalidateParallelReadCacheForAll();
     if (typeof waitForMvuIdle === 'function') {
       await waitForMvuIdle();
     }
@@ -1410,6 +1598,8 @@ export async function writeParallelFloorStateSerialized({
         await updateVariablesWith((vars) => commitIntoBucket(vars, resolvedNext), targetOption);
       }
     }
+
+    invalidateParallelReadCacheForAll();
 
     const result = {
       ok: true,

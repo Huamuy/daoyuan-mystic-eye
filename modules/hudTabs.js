@@ -122,10 +122,14 @@ function openPicker(wrap, bar, trigger, onClose) {
 export function bindHudTabs(wrap, hints, signal) {
   const shells = new Map();
   const owner = new WeakMap();
+  const pendingBars = new Set();
+  const win = wrap.ownerDocument.defaultView || (typeof window !== 'undefined' ? window : null);
+  let rafId = null;
   let picker = null;
 
   function measure(bar) {
     const state = shells.get(bar);
+    if (!state) return;
     const { shell, trigger } = state;
     if (!shell.clientWidth) {
       if (picker?.bar === bar) picker.dismiss(false);
@@ -148,14 +152,37 @@ export function bindHudTabs(wrap, hints, signal) {
     }
   }
 
+  function flushMeasures() {
+    rafId = null;
+    if (signal?.aborted) {
+      pendingBars.clear();
+      return;
+    }
+    const batch = Array.from(pendingBars);
+    pendingBars.clear();
+    for (const bar of batch) {
+      if (shells.has(bar)) measure(bar);
+    }
+  }
+
+  function scheduleMeasure(bar) {
+    if (!bar || !shells.has(bar)) return;
+    pendingBars.add(bar);
+    if (rafId !== null) return;
+    if (typeof win?.requestAnimationFrame === 'function') {
+      rafId = win.requestAnimationFrame(flushMeasures);
+    } else {
+      flushMeasures();
+    }
+  }
+
   const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(entries => {
-    // Observe stable parent and tab content sizes, never the width reduced by
-    // the trigger itself. Skip inactive views until they have a real width.
+    // Observe stable parent and scroller sizes, never individual tab buttons.
     for (const bar of new Set(entries.map(entry => owner.get(entry.target)))) {
-      if (bar && shells.has(bar)) measure(bar);
+      if (bar && shells.has(bar)) scheduleMeasure(bar);
     }
   }) : null;
-  if (!resize) window.addEventListener('resize', () => shells.forEach((_, bar) => measure(bar)), { signal });
+  if (!resize) window.addEventListener('resize', () => shells.forEach((_, bar) => scheduleMeasure(bar)), { signal });
 
   function observe(el, bar) {
     owner.set(el, bar);
@@ -177,7 +204,7 @@ export function bindHudTabs(wrap, hints, signal) {
       annotateScores(bar);
       if (picker?.bar === bar && picker.isStale()) picker.dismiss();
       hints.refresh(bar, scoreLabel);
-      measure(bar);
+      scheduleMeasure(bar);
     }
   });
 
@@ -200,11 +227,11 @@ export function bindHudTabs(wrap, hints, signal) {
       shell.append(trigger);
       shells.set(bar, { shell, trigger });
       observe(shell, bar);
-      for (const tab of bar.children) observe(tab, bar);
+      observe(bar, bar);
       annotateScores(bar);
       // ResizeObserver delivers the initial size before paint. Avoid forcing
       // layout between construction of each successive character's tabs.
-      if (!resize) measure(bar);
+      if (!resize) scheduleMeasure(bar);
       changes.observe(bar, {
         childList: true, subtree: true,
         attributeFilter: ['aria-selected', 'hidden', 'disabled', 'inert', 'aria-hidden', 'aria-disabled'],
@@ -240,6 +267,11 @@ export function bindHudTabs(wrap, hints, signal) {
   return {
     register,
     destroy() {
+      if (rafId !== null) {
+        win?.cancelAnimationFrame?.(rafId);
+        rafId = null;
+      }
+      pendingBars.clear();
       resize?.disconnect();
       changes.disconnect();
       picker?.dismiss(false);

@@ -67,10 +67,36 @@ function sourceField(item, keys) {
   return values.size > 1 ? null : [...values][0] || '';
 }
 
+const heldFortunesCache = new WeakMap();
+
+function buildFortunesSignature(fortunes) {
+  const parts = [];
+  for (const [key, raw] of Object.entries(fortunes)) {
+    const val = safeVal(raw);
+    if (val === null || val === undefined) {
+      parts.push(`${key}:null`);
+    } else if (typeof val === 'string') {
+      parts.push(`${key}:s:${val}`);
+    } else if (typeof val === 'object' && !Array.isArray(val)) {
+      parts.push(
+        `${key}:o:${text(val.类型)}|${text(val.使用状态)}|${text(val.状态)}|${text(val.压制状态)}|${text(val.id)}|${text(val.fortuneId)}|${text(val.catalogId)}|${text(val.目录ID)}|${text(val.来源ID)}|${text(val.poolId)}|${text(val.来源池)}|${text(val.来源池ID)}|${text(val.效果 ?? val.描述)}`
+      );
+    } else {
+      parts.push(`${key}:other`);
+    }
+  }
+  return parts.join('\u001e');
+}
+
 export function readHeldFortunes(statData) {
   const hero = safeVal(statData?.主角);
   const fortunes = safeVal(hero?.气运);
   if (!fortunes || typeof fortunes !== 'object' || Array.isArray(fortunes)) return [];
+  const sig = buildFortunesSignature(fortunes);
+  const cached = heldFortunesCache.get(fortunes);
+  if (cached && cached.sig === sig) {
+    return cached.records.slice();
+  }
   const records = [];
   for (const [key, raw] of Object.entries(fortunes)) {
     const name = key.trim();
@@ -95,7 +121,8 @@ export function readHeldFortunes(statData) {
       type: text(item.类型) || '被动',
     });
   }
-  return records;
+  heldFortunesCache.set(fortunes, { sig, records });
+  return records.slice();
 }
 
 export function displayItem(record) {

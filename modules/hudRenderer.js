@@ -47,13 +47,8 @@ import {
   resolveRailGlowDot,
   resolveUserDualRings,
 } from './nypDualPaneCore.js';
-import { buildHostFloatingShellCss, buildNypShadowCss } from './nypStyles.js';
+import * as nypStylesMod from './nypStyles.js';
 import { createPortraitManager } from './portraitManager.js';
-import {
-  closeSettingsHubPopover,
-  isSettingsHubPopoverOpen,
-  openSettingsHubPopover,
-} from './settingsHubPopover.js';
 import { renderUserSystemPivotCabin } from './userSystemWidgets.js';
 import {
   collectL2VirtualCharacters,
@@ -62,6 +57,7 @@ import {
   detectWidgetActiveInput,
   ensureWidgetCssInShadowRoot,
   extractExternalWidgetIdFromVisionTab,
+  getL2RegistryVersion,
   getL2Widget,
   getL2WidgetDebugForceUnlock,
   getPendingActionBuffersSignature,
@@ -436,6 +432,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
   let hostListenersBound = false;
   let lastDeviceMode = null;
   let lastRenderSig = '';
+  let lastHostThemeKey = '';
+  let lastOrbHtmlKey = '';
   let lastSyncedOutputMode = '';
   let lastDrawerOpenedAt = 0;
   let justDraggedUntil = 0;
@@ -481,9 +479,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     isDrawerOpen = sandboxState.drawerOpen;
   }
 
-  function getPortraitManagerSafe(snapshotPortraits) {
+  function getPortraitManagerSafe(snapshotPortraits, userDefaultPortraits = null) {
     const adapterPm = hostAdapter.getPortraitManager?.();
     if (adapterPm) return adapterPm;
+    const customDefaults = userDefaultPortraits || hostAdapter.getUserDefaultPortraits?.() || null;
     if (!fallbackPortraitMgr) {
       fallbackPortraitMgr = createPortraitManager({
         win,
@@ -491,10 +490,11 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         autoSniff: !embedded,
         disableRemoteFetch: embedded,
         seedPortraits: snapshotPortraits || {},
+        userDefaultPortraits: customDefaults || undefined,
       });
       void fallbackPortraitMgr.init();
-    } else if (snapshotPortraits && Object.keys(snapshotPortraits).length > 0 && fallbackPortraitMgr.getCustomCount() === 0) {
-      // keep seed synced if adapter provides fresh portraits
+    } else if (customDefaults) {
+      fallbackPortraitMgr.setUserDefaultPortraits?.(customDefaults);
     }
     return fallbackPortraitMgr;
   }
@@ -675,12 +675,12 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     floatingDrawerEl?.classList?.remove('is-opening-prep');
   }
 
-  function applyDrawerOpenVisuals(open, settings, animateOpen = true) {
+  function applyDrawerOpenVisuals(open, settings, animateOpen = true, skipGeometry = false) {
     if (!floatingDrawerEl || !floatingOrbEl || !floatingBackdropEl) return;
     cancelDrawerOpenPrep();
     const mode = getDeviceMode();
     const wasAlreadyOpen = floatingDrawerEl.classList.contains('is-open');
-    applyLayoutGeometry(mode, settings, false);
+    if (!skipGeometry) applyLayoutGeometry(mode, settings, false);
 
     if (open && !wasAlreadyOpen && animateOpen && typeof win.requestAnimationFrame === 'function') {
       // Pre-commit `--nyp-origin-x/y` and collapsed scale(0.08)/opacity:0 BEFORE triggering `.is-open`
@@ -722,6 +722,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     } else {
       floatingBackdropEl.classList.remove('is-clickable');
     }
+    syncWrapHibernation();
   }
 
   function openFloatingDrawer(persist = true) {
@@ -749,6 +750,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
   function ensureHostStyles(themeKey) {
     if (!doc) return;
+    if (hostStyleEl?.isConnected && lastHostThemeKey === themeKey) return;
     if (!hostStyleEl || !hostStyleEl.isConnected) {
       hostStyleEl = doc.getElementById(HOST_STYLE_ID);
       if (!hostStyleEl) {
@@ -758,10 +760,71 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         doc.head?.appendChild(hostStyleEl);
       }
     }
-    const nextCss = buildHostFloatingShellCss(themeKey);
-    if (hostStyleEl.textContent !== nextCss) {
-      hostStyleEl.textContent = nextCss;
+    const nextCss = nypStylesMod.buildHostFloatingShellCss(themeKey);
+    if (hostStyleEl.textContent !== nextCss) hostStyleEl.textContent = nextCss;
+    lastHostThemeKey = themeKey;
+  }
+
+  function ensureStaticAssetsStyleMounted(sr) {
+    if (!sr || !doc || sr.querySelector('style[data-nyp-static-assets="1"]')) return;
+    const staticCss = nypStylesMod.buildNypStaticAssetsCss?.() || '';
+    if (!staticCss) return;
+    const st = doc.createElement('style');
+    st.setAttribute('data-nyp-static-assets', '1');
+    st.textContent = staticCss;
+    sr.prepend(st);
+  }
+
+  function ensureShadowBaseStyle(sr, themeKey, isLatestFloor) {
+    if (!sr || !doc) return;
+    const fallbackCss = nypStylesMod.buildNypShadowCss(themeKey, { isLatestFloor, shadowRoot: sr });
+    let baseEl = sr.querySelector('style[data-nyp-shadow-base="1"]');
+    if (fallbackCss) {
+      if (!baseEl) {
+        baseEl = doc.createElement('style');
+        baseEl.setAttribute('data-nyp-shadow-base', '1');
+        const staticEl = sr.querySelector('style[data-nyp-static-assets="1"]');
+        if (staticEl) staticEl.after(baseEl);
+        else sr.prepend(baseEl);
+      }
+      if (baseEl.textContent !== fallbackCss) baseEl.textContent = fallbackCss;
+    } else if (baseEl) {
+      baseEl.remove();
     }
+  }
+
+  function ensurePersistentShell(isMobile) {
+    if (!shadowRoot || !doc) return null;
+    let shellEl = Array.from(shadowRoot.children || []).find((el) => el.classList?.contains('nyp-hud-shell')) || null;
+    if (!shellEl) {
+      shellEl = doc.createElement('div');
+      shellEl.className = 'nyp-hud-shell';
+      shadowRoot.appendChild(shellEl);
+    }
+    shellEl.classList.toggle('is-mobile-shell', isMobile);
+    shellEl.classList.toggle('is-desktop-shell', !isMobile);
+    return shellEl;
+  }
+
+  function isSettingsHubOpenNow() {
+    const scope = shadowRoot?.querySelector?.('.nyp-hud-shell') || shadowRoot;
+    return Boolean(scope?.querySelector?.('.nyp-shub-mask[data-nyp-settings-hub-root="1"]'));
+  }
+
+  function syncWrapHibernation() {
+    const wrap = shadowRoot?.querySelector?.('.nyp-wrap');
+    if (!wrap) return;
+    const shell = shadowRoot?.querySelector?.('.nyp-hud-shell') || shadowRoot;
+    const hasModal = Boolean(
+      subModalStack.length > 0 ||
+      activeLightboxEl ||
+      shell?.querySelector?.('.nyp-shub-mask[data-nyp-settings-hub-root="1"], [data-fate-workbench-modal="1"]')
+    );
+    const activeRightWidget =
+      uiMem.rightL2Open && uiMem.activeUserL2Tab && uiMem.activeUserL2Tab !== 'qiyun'
+        ? getL2Widget(uiMem.activeUserL2Tab)
+        : null;
+    wrap.classList.toggle('is-hibernating', Boolean(!isDrawerOpen || hasModal || activeRightWidget?.foldUserHeaderBlocks));
   }
 
   function ensureFloatingDom(themeKey) {
@@ -918,8 +981,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         closeSubModal();
         return;
       }
-      const curShell = shadowRoot?.querySelector?.('.nyp-hud-shell') || shadowRoot;
-      if (isApiPopoverOpen || (curShell && isSettingsHubPopoverOpen(curShell))) {
+      if (isApiPopoverOpen || isSettingsHubOpenNow()) {
         closeApiPopover();
         return;
       }
@@ -1029,19 +1091,19 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       runCleanup('大图浮层移除失败', () => activeLightboxEl.remove());
       activeLightboxEl = null;
     }
+    syncWrapHibernation();
   }
 
   function closeApiPopover() {
     isApiPopoverOpen = false;
-    const shell = shadowRoot?.querySelector?.('.nyp-hud-shell') || shadowRoot;
-    if (shell) {
-      closeSettingsHubPopover(shell);
-    }
-    const mask = shadowRoot?.querySelector?.('.nyp-shub-mask[data-nyp-settings-hub-root="1"], .nyp-api-popover-mask');
-    if (mask) {
-      runCleanup('设置浮层移除失败', () => mask.remove());
-    }
+    shadowRoot?.querySelectorAll?.('.nyp-shub-mask[data-nyp-settings-hub-root="1"], .nyp-api-popover-mask').forEach((mask) => {
+      runCleanup('设置浮层清理失败', () => {
+        mask.__nypShubCleanup?.();
+        mask.remove();
+      });
+    });
     syncApiHeaderBtnVisual();
+    syncWrapHibernation();
   }
 
   function ensureSubModalEscListener() {
@@ -1102,6 +1164,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     if (subModalStack.length === 0) {
       teardownSubModalEscListener();
     }
+    syncWrapHibernation();
   }
 
   function openSubModal(opts = {}) {
@@ -1179,6 +1242,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       stacked: isStacked,
     });
     ensureSubModalEscListener();
+    syncWrapHibernation();
   }
 
   function openFateProgressionModal(initialTab = 'draw') {
@@ -1196,6 +1260,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       subModalStack,
       closeSubModal,
     });
+    syncWrapHibernation();
   }
 
   function unmountAllL2Widgets() {
@@ -1249,108 +1314,81 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     return normalizeExtraApiConfig(snap.settings?.extraApi).enabled ? 'extra-api' : 'main-chat';
   }
 
-  function buildWidgetHostDeps() {
-    const getLiveSnap = () => hostAdapter.getSnapshot() || {};
+  function syncSilentHudSignature() {
+    if (destroyed || !shadowRoot) return;
+    try {
+      const latestSnap = prepareHudSnapshot(hostAdapter, uiMem, null, false);
+      const pm = getPortraitManagerSafe(latestSnap.portraits);
+      const rev = pm ? pm.getPortraitRevision() : (latestSnap.portraitRev || 0);
+      lastRenderSig = hudRevision(latestSnap, computeHudSignature(latestSnap, getDeviceMode(), rev));
+      const wrap = shadowRoot.querySelector('.nyp-wrap');
+      if (wrap) wrap.setAttribute('data-nyp-hud-sig', lastRenderSig);
+    } catch (err) {
+      console.warn('[DaoyuanMysticEye][hudRenderer] syncSilentHudSignature warning:', err);
+    }
+  }
+
+  function buildWidgetHostDeps(fixedSnap = null) {
+    const getLiveSnap = () => fixedSnap || hostAdapter.getSnapshot() || {};
+    const wrapGrant = (methodName, label) => async (input, opts = {}) => {
+      if (typeof hostAdapter[methodName] !== 'function') return { ok: false, reason: `当前宿主未挂载${label}接口` };
+      const res = await hostAdapter[methodName](input, opts);
+      if (res?.ok && !res?.noop) void refresh(false);
+      return res;
+    };
+    const resolveTargetPortrait = (name, opts = {}, evictUrl = null) => {
+      const snap = getLiveSnap();
+      const pm = getPortraitManagerSafe(snap.portraits);
+      const heroName = String(safeVal(snap.statData?.主角?.姓名) || '道友').trim();
+      const heroGender = String(safeVal(snap.statData?.主角?.性别) || '').trim();
+      return evictUrl !== null
+        ? pm.evictDeadLocalBlobAndHeal(evictUrl, { name: name || heroName, ...opts }, { heroName, heroGender })
+        : pm.resolvePortraitForTarget({ name: name || heroName, ...opts }, { heroName, heroGender });
+    };
     return {
-      getOutputMode: () => getCurrentOutputMode(),
+      getOutputMode: () => getCurrentOutputMode(fixedSnap),
       getStatData: () => getLiveSnap().statData || {},
-      mutateStatData: async (fn) => {
-        if (typeof hostAdapter.mutateStatDataSafeViaMvu === 'function') {
-          const res = await hostAdapter.mutateStatDataSafeViaMvu(fn);
-          if (res?.ok) {
-            void refresh(true);
-          }
-          return res;
+      mutateStatData: async (fn, opts = {}) => {
+        if (typeof hostAdapter.mutateStatDataSafeViaMvu !== 'function') {
+          return { ok: false, reason: '当前宿主未挂载 stat_data 写回接口' };
         }
-        return { ok: false, reason: '当前宿主未挂载 stat_data 写回接口' };
-      },
-      grantRewards: async (batchSpec, opts = {}) => {
-        if (typeof hostAdapter.grantRewards === 'function') {
-          const res = await hostAdapter.grantRewards(batchSpec, opts);
-          if (res?.ok && !res?.noop) {
-            void refresh(true);
-          }
-          return res;
+        const res = await hostAdapter.mutateStatDataSafeViaMvu(fn, opts);
+        if (res?.ok) {
+          if (opts?.silentHudRefresh === true) syncSilentHudSignature();
+          else void refresh(false);
         }
-        return { ok: false, reason: '当前宿主未挂载批量奖励发放接口' };
+        return res;
       },
-      grantFortune: async (fortuneInput, opts = {}) => {
-        if (typeof hostAdapter.grantFortune === 'function') {
-          const res = await hostAdapter.grantFortune(fortuneInput, opts);
-          if (res?.ok && !res?.noop) {
-            void refresh(true);
-          }
-          return res;
-        }
-        return { ok: false, reason: '当前宿主未挂载气运发放接口' };
-      },
-      grantItem: async (itemInput, opts = {}) => {
-        if (typeof hostAdapter.grantItem === 'function') {
-          const res = await hostAdapter.grantItem(itemInput, opts);
-          if (res?.ok && !res?.noop) {
-            void refresh(true);
-          }
-          return res;
-        }
-        return { ok: false, reason: '当前宿主未挂载物品发放接口' };
-      },
-      getWidgetState: (widgetId) =>
-        typeof hostAdapter.getL2WidgetState === 'function' ? hostAdapter.getL2WidgetState(widgetId) : {},
-      setWidgetState: (widgetId, patchOrFn) =>
-        typeof hostAdapter.setL2WidgetState === 'function'
-          ? hostAdapter.setL2WidgetState(widgetId, patchOrFn)
-          : {},
-      getUiSettings: (widgetId) =>
-        typeof hostAdapter.getL2WidgetUiSettings === 'function'
-          ? hostAdapter.getL2WidgetUiSettings(widgetId)
-          : {},
-      setUiSettings: (widgetId, patch) =>
-        typeof hostAdapter.setL2WidgetUiSettings === 'function'
-          ? hostAdapter.setL2WidgetUiSettings(widgetId, patch)
-          : {},
-      triggerImmediateAction: async (widgetId, record) => {
-        if (typeof hostAdapter.triggerImmediateL2Action === 'function') {
-          return await hostAdapter.triggerImmediateL2Action(widgetId, record);
-        }
-        return { ok: false, reason: '当前宿主未挂载即时触发通道' };
-      },
+      grantRewards: wrapGrant('grantRewards', '批量奖励发放'),
+      grantFortune: wrapGrant('grantFortune', '气运发放'),
+      grantItem: wrapGrant('grantItem', '物品发放'),
+      getWidgetState: (wid) => hostAdapter.getL2WidgetState?.(wid) ?? {},
+      getWidgetStateRaw: (wid) =>
+        typeof hostAdapter.getL2WidgetStateRaw === 'function'
+          ? hostAdapter.getL2WidgetStateRaw(wid)
+          : hostAdapter.getL2WidgetState?.(wid) ?? {},
+      setWidgetState: (wid, patchOrFn) => hostAdapter.setL2WidgetState?.(wid, patchOrFn) ?? {},
+      getUiSettings: (wid) => hostAdapter.getL2WidgetUiSettings?.(wid) ?? {},
+      setUiSettings: (wid, patch) => hostAdapter.setL2WidgetUiSettings?.(wid, patch) ?? {},
+      triggerImmediateAction: async (wid, record) =>
+        typeof hostAdapter.triggerImmediateL2Action === 'function'
+          ? await hostAdapter.triggerImmediateL2Action(wid, record)
+          : { ok: false, reason: '当前宿主未挂载即时触发通道' },
       abortExtraApiRequest: (reason) => hostAdapter.abortExtraApiRequest?.(reason),
       openSubModal,
       closeSubModal,
       navigateToPeer,
       isMobile: getDeviceMode() === 'mobile',
-      resolvePortrait: (name, opts = {}) => {
-        const snap = getLiveSnap();
-        const pm = getPortraitManagerSafe(snap.portraits);
-        const heroName = String(safeVal(snap.statData?.主角?.姓名) || '道友').trim();
-        const heroGender = String(safeVal(snap.statData?.主角?.性别) || '').trim();
-        return pm.resolvePortraitForTarget(
-          { name: name || heroName, ...(opts || {}) },
-          { heroName, heroGender }
-        );
-      },
-      evictDeadPortrait: (failedUrl, name, lingxiForm = '') => {
-        const snap = getLiveSnap();
-        const pm = getPortraitManagerSafe(snap.portraits);
-        const heroName = String(safeVal(snap.statData?.主角?.姓名) || '道友').trim();
-        const heroGender = String(safeVal(snap.statData?.主角?.性别) || '').trim();
-        return pm.evictDeadLocalBlobAndHeal(
-          failedUrl,
-          { name: name || heroName, isUser: false, lingxiForm: lingxiForm || undefined },
-          { heroName, heroGender }
-        );
-      },
+      resolvePortrait: (name, opts = {}) => resolveTargetPortrait(name, opts),
+      evictDeadPortrait: (failedUrl, name, lingxiForm = '') =>
+        resolveTargetPortrait(name, { isUser: false, lingxiForm: lingxiForm || undefined }, failedUrl),
       openPortraitLightbox: (req = {}) => {
-        const snap = getLiveSnap();
-        const pm = getPortraitManagerSafe(snap.portraits);
-        const heroName = String(safeVal(snap.statData?.主角?.姓名) || '道友').trim();
-        const heroGender = String(safeVal(snap.statData?.主角?.性别) || '').trim();
         const targetName = String(req?.charName || '灵汐').trim() || '灵汐';
         const lingxiForm = String(req?.lingxiForm || '').trim();
-        const resolved = pm.resolvePortraitForTarget(
-          { name: targetName, isUser: Boolean(req?.isUser), lingxiForm: lingxiForm || undefined },
-          { heroName, heroGender }
-        );
+        const resolved = resolveTargetPortrait(targetName, {
+          isUser: Boolean(req?.isUser),
+          lingxiForm: lingxiForm || undefined,
+        });
         openLightbox({
           charName: targetName,
           isUser: Boolean(req?.isUser),
@@ -1363,33 +1401,23 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           lore: req?.lore || '',
         });
       },
-      getFateState: () => {
-        const snap = getLiveSnap();
-        return snap.fateState || hostAdapter.getFateState?.() || null;
-      },
-      openFateWorkbench: (tabKey = 'draw') => {
-        openFateProgressionModal(tabKey || 'draw');
-      },
-      notify: (level, msg) => {
-        if (typeof hostAdapter.notifyHost === 'function') {
-          hostAdapter.notifyHost(level, msg);
-        } else {
-          console.info(`[DaoyuanL2Widget][${level}] ${msg}`);
-        }
-      },
-      onWidgetStateChanged: (changedWidgetId) => {
-        refreshMountedL2WidgetsOnStateChange(changedWidgetId);
-      },
+      getFateState: () => getLiveSnap().fateState || hostAdapter.getFateState?.() || null,
+      openFateWorkbench: (tabKey = 'draw') => openFateProgressionModal(tabKey || 'draw'),
+      notify: (level, msg) =>
+        typeof hostAdapter.notifyHost === 'function'
+          ? hostAdapter.notifyHost(level, msg)
+          : console.info(`[DaoyuanL2Widget][${level}] ${msg}`),
+      onWidgetStateChanged: (changedWidgetId) => refreshMountedL2WidgetsOnStateChange(changedWidgetId),
     };
   }
 
-  function resolveLiveLingxiHudMeta(statDataOverride = null) {
+  function resolveLiveLingxiHudMeta(statDataOverride = null, snapOverride = null) {
     const widget = getL2Widget('tianming-zaohua-tai');
     if (!widget || widget.enabled === false || typeof widget.getLingxiMeta !== 'function') {
       return null;
     }
     try {
-      const deps = buildWidgetHostDeps();
+      const deps = buildWidgetHostDeps(snapOverride);
       const baseDeps = statDataOverride
         ? { ...deps, getStatData: () => statDataOverride }
         : deps;
@@ -1424,8 +1452,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     return { charData: null, charItem: null, isSpiritPet: false };
   }
 
-  function buildWidgetCtx(side, targetCharName = '', containerEl = null, extraCtx = {}) {
-    const snap = hostAdapter.getSnapshot() || {};
+  function buildWidgetCtx(side, targetCharName = '', containerEl = null, extraCtx = {}, snapOverride = null) {
+    const snap = snapOverride || hostAdapter.getSnapshot() || {};
     const cleanCharName = side === 'char' ? String(targetCharName || '').trim() : '';
     const resolvedChar =
       side === 'char'
@@ -1456,12 +1484,9 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     if (!slotEl) return;
 
     ensureWidgetCssInShadowRoot(shadowRoot, widget);
-    const bridge = createL2WidgetBridge(widget, {
-      ...buildWidgetHostDeps(),
-      side: 'user',
-      targetCharName: '',
-    });
-    const ctx = buildWidgetCtx('user', '', slotEl);
+    const deps = updateOpts?.hostDeps || buildWidgetHostDeps(updateOpts?.snap || null);
+    const bridge = createL2WidgetBridge(widget, { ...deps, side: 'user', targetCharName: '' });
+    const ctx = buildWidgetCtx('user', '', slotEl, {}, updateOpts?.snap || null);
     const existing = mountedUserWidgets.get(widgetId);
     const reason = updateOpts?.reason === 'passive' ? 'passive' : 'active';
 
@@ -1526,14 +1551,11 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     if (!mountEl) return;
 
     ensureWidgetCssInShadowRoot(shadowRoot, widget);
-    const bridge = createL2WidgetBridge(widget, {
-      ...buildWidgetHostDeps(),
-      side: 'char',
-      targetCharName: charName,
-    });
+    const deps = updateOpts?.hostDeps || buildWidgetHostDeps(updateOpts?.snap || null);
+    const bridge = createL2WidgetBridge(widget, { ...deps, side: 'char', targetCharName: charName });
     const ctx = buildWidgetCtx('char', charName, mountEl, {
       charActivated: Boolean(updateOpts?.charActivated),
-    });
+    }, updateOpts?.snap || null);
     const mapKey = `${charName}::${widgetId}`;
     const existing = mountedCharWidgets.get(mapKey);
     const reason = updateOpts?.reason === 'passive' ? 'passive' : 'active';
@@ -1573,13 +1595,20 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     }
   }
 
-  function refreshMountedL2WidgetsOnStateChange(changedWidgetId) {
-    if (!shadowRoot || destroyed) return;
-    const hostDeps = buildWidgetHostDeps();
-    const widget = getL2Widget(changedWidgetId);
-    if (widget && typeof widget.getBadge === 'function') {
-      const escWid = cssAttrEscape(changedWidgetId);
-      // Update Right-Pane User tab badge with `side: 'user'`
+  function applyTabBadgeHtml(btn, nextHtml) {
+    const curHtml = Array.from(btn.querySelectorAll('.nyp-l2-badge-dot, .nyp-l2-badge-count'))
+      .map((n) => n.outerHTML)
+      .join('');
+    if (curHtml === nextHtml) return;
+    btn.querySelectorAll('.nyp-l2-badge-dot, .nyp-l2-badge-count').forEach((n) => n.remove());
+    if (nextHtml) btn.insertAdjacentHTML('beforeend', nextHtml);
+  }
+
+  function patchWidgetTabBadges(widget, hostDeps) {
+    if (!widget || typeof widget.getBadge !== 'function') return;
+    const escWid = cssAttrEscape(widget.id);
+    const userBtns = shadowRoot.querySelectorAll(`.nyp-user-l2-tab[data-user-l2-tab="${escWid}"]`);
+    if (userBtns.length > 0) {
       let userBadgeVal = null;
       try {
         userBadgeVal = widget.getBadge(
@@ -1588,37 +1617,32 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         );
       } catch { warnOnce('组件角标读取失败，本次隐藏角标'); }
       const userBadgeHtml = renderWidgetBadgeHtml(userBadgeVal);
-      shadowRoot
-        .querySelectorAll(`.nyp-user-l2-tab[data-user-l2-tab="${escWid}"]`)
-        .forEach((btn) => {
-          btn.querySelectorAll('.nyp-l2-badge-dot, .nyp-l2-badge-count').forEach((n) => n.remove());
-          if (userBadgeHtml) btn.insertAdjacentHTML('beforeend', userBadgeHtml);
-        });
-      // Update Left-Pane Char micro-tab badges independently per character view
-      shadowRoot
-        .querySelectorAll(`.nyp-vision-tab[data-l2-widget-id="${escWid}"]`)
-        .forEach((btn) => {
-          const charView = btn.closest?.('.nyp-char-detail-view');
-          const cName = String(charView?.getAttribute?.('data-char-name') || '').trim();
-          let charBadgeVal = null;
-          try {
-            charBadgeVal = widget.getBadge(
-              createL2WidgetBridge(widget, { ...hostDeps, side: 'char', targetCharName: cName }),
-              { side: 'char', charName: cName, targetCharName: cName }
-            );
-          } catch { warnOnce('组件角标读取失败，本次隐藏角标'); }
-          const charBadgeHtml = renderWidgetBadgeHtml(charBadgeVal);
-          btn.querySelectorAll('.nyp-l2-badge-dot, .nyp-l2-badge-count').forEach((n) => n.remove());
-          if (charBadgeHtml) btn.insertAdjacentHTML('beforeend', charBadgeHtml);
-        });
+      userBtns.forEach((btn) => applyTabBadgeHtml(btn, userBadgeHtml));
     }
-    // Active state updates execute immediately with live `ctx.hasActiveInput`
+    shadowRoot.querySelectorAll(`.nyp-vision-tab[data-l2-widget-id="${escWid}"]`).forEach((btn) => {
+      const cName = String(btn.closest?.('.nyp-char-detail-view')?.getAttribute?.('data-char-name') || '').trim();
+      let charBadgeVal = null;
+      try {
+        charBadgeVal = widget.getBadge(
+          createL2WidgetBridge(widget, { ...hostDeps, side: 'char', targetCharName: cName }),
+          { side: 'char', charName: cName, targetCharName: cName }
+        );
+      } catch { warnOnce('组件角标读取失败，本次隐藏角标'); }
+      applyTabBadgeHtml(btn, renderWidgetBadgeHtml(charBadgeVal));
+    });
+  }
+
+  function refreshMountedL2WidgetsOnStateChange(changedWidgetId) {
+    if (!shadowRoot || destroyed) return;
+    const fixedSnap = hostAdapter.getSnapshot() || {};
+    const hostDeps = buildWidgetHostDeps(fixedSnap);
+    patchWidgetTabBadges(getL2Widget(changedWidgetId), hostDeps);
     if (mountedUserWidgets.has(changedWidgetId)) {
-      mountOrUpdateUserWidget(changedWidgetId, { reason: 'active' });
+      mountOrUpdateUserWidget(changedWidgetId, { reason: 'active', snap: fixedSnap, hostDeps });
     }
     for (const [k] of mountedCharWidgets.entries()) {
       if (k.endsWith(`::${changedWidgetId}`)) {
-        mountOrUpdateActiveCharWidget('', '', { reason: 'active' });
+        mountOrUpdateActiveCharWidget('', '', { reason: 'active', snap: fixedSnap, hostDeps });
         break;
       }
     }
@@ -1626,11 +1650,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
   function refreshAllMountedL2WidgetsPassive(opts = {}) {
     if (!shadowRoot || destroyed) return;
-    const includeBadges = opts?.includeBadges !== false;
-    const hostDeps = buildWidgetHostDeps();
-    if (includeBadges) {
-      const seenBadgeIds = new Set();
-      for (const widgetId of mountedUserWidgets.keys()) seenBadgeIds.add(widgetId);
+    const fixedSnap = hostAdapter.getSnapshot() || {};
+    const hostDeps = buildWidgetHostDeps(fixedSnap);
+    if (opts?.includeBadges !== false) {
+      const seenBadgeIds = new Set(mountedUserWidgets.keys());
       for (const [mapKey, entry] of mountedCharWidgets.entries()) {
         const sepIdx = mapKey.lastIndexOf('::');
         const wid = sepIdx > 0 ? mapKey.slice(sepIdx + 2) : entry?.widget?.id || '';
@@ -1644,47 +1667,11 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         const wid = String(btn.getAttribute('data-l2-widget-id') || '').trim();
         if (wid) seenBadgeIds.add(wid);
       });
-      for (const wid of seenBadgeIds) {
-        const widget = getL2Widget(wid);
-        if (!widget || typeof widget.getBadge !== 'function') continue;
-        const escWid = cssAttrEscape(wid);
-        let userBadgeVal = null;
-        try {
-          userBadgeVal = widget.getBadge(
-            createL2WidgetBridge(widget, { ...hostDeps, side: 'user', targetCharName: '' }),
-            { side: 'user', charName: '', targetCharName: '' }
-          );
-        } catch { warnOnce('组件角标读取失败，本次隐藏角标'); }
-        const userBadgeHtml = renderWidgetBadgeHtml(userBadgeVal);
-        shadowRoot
-          .querySelectorAll(`.nyp-user-l2-tab[data-user-l2-tab="${escWid}"]`)
-          .forEach((btn) => {
-            btn.querySelectorAll('.nyp-l2-badge-dot, .nyp-l2-badge-count').forEach((n) => n.remove());
-            if (userBadgeHtml) btn.insertAdjacentHTML('beforeend', userBadgeHtml);
-          });
-        shadowRoot
-          .querySelectorAll(`.nyp-vision-tab[data-l2-widget-id="${escWid}"]`)
-          .forEach((btn) => {
-            const charView = btn.closest?.('.nyp-char-detail-view');
-            const cName = String(charView?.getAttribute?.('data-char-name') || '').trim();
-            let charBadgeVal = null;
-            try {
-              charBadgeVal = widget.getBadge(
-                createL2WidgetBridge(widget, { ...hostDeps, side: 'char', targetCharName: cName }),
-                { side: 'char', charName: cName, targetCharName: cName }
-              );
-            } catch { warnOnce('组件角标读取失败，本次隐藏角标'); }
-            const charBadgeHtml = renderWidgetBadgeHtml(charBadgeVal);
-            btn.querySelectorAll('.nyp-l2-badge-dot, .nyp-l2-badge-count').forEach((n) => n.remove());
-            if (charBadgeHtml) btn.insertAdjacentHTML('beforeend', charBadgeHtml);
-          });
-      }
+      for (const wid of seenBadgeIds) patchWidgetTabBadges(getL2Widget(wid), hostDeps);
     }
-    // Notify all mounted User-side L2 widgets with focus-protection (`reason: 'passive'`)
     for (const widgetId of Array.from(mountedUserWidgets.keys())) {
-      mountOrUpdateUserWidget(widgetId, { reason: 'passive' });
+      mountOrUpdateUserWidget(widgetId, { reason: 'passive', snap: fixedSnap, hostDeps });
     }
-    // Notify all mounted Char-side L2 widgets with focus-protection (`reason: 'passive'`)
     for (const [mapKey, entry] of Array.from(mountedCharWidgets.entries())) {
       const sepIdx = mapKey.lastIndexOf('::');
       const charName = sepIdx > 0 ? mapKey.slice(0, sepIdx) : '';
@@ -1692,7 +1679,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       if (!widgetId || !entry?.rootEl || entry.rootEl.isConnected === false) continue;
       const widget = getL2Widget(widgetId);
       if (!widget) continue;
-      const ctx = buildWidgetCtx('char', charName, entry.rootEl);
+      const ctx = buildWidgetCtx('char', charName, entry.rootEl, {}, fixedSnap);
       entry.ctx = ctx;
       if (ctx.hasActiveInput) {
         deferredPassiveCharWidgetKeys.add(mapKey);
@@ -1700,12 +1687,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       }
       if (typeof widget.update === 'function') {
         try {
-          const bridge = createL2WidgetBridge(widget, {
-            ...hostDeps,
-            side: 'char',
-            targetCharName: charName,
-          });
-          widget.update(entry.rootEl, bridge, ctx);
+          widget.update(entry.rootEl, createL2WidgetBridge(widget, { ...hostDeps, side: 'char', targetCharName: charName }), ctx);
         } catch (err) {
           entry.rootEl.innerHTML = `<div class="nyp-widget-err-card">组件「${escapeHtml(widget.title)}」更新失败：${escapeHtml(err?.message || '未知异常')}</div>`;
         }
@@ -1749,9 +1731,9 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     };
   }
 
-  function syncApiHeaderBtnVisual() {
+  function syncApiHeaderBtnVisual(snapOverride = null) {
     if (!shadowRoot) return;
-    const snap = hostAdapter.getSnapshot();
+    const snap = snapOverride || hostAdapter.getSnapshot();
     const apiCfg = normalizeExtraApiConfig(snap.settings?.extraApi);
     const liveStatus = hostAdapter.getExtraApiStatus?.() || apiPopoverStatus;
     const isMobileMode = getDeviceMode() === 'mobile';
@@ -1775,8 +1757,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       modeBtn.classList.toggle('is-api-running', modeState.running);
     }
 
-    const shell = shadowRoot.querySelector('.nyp-hud-shell') || shadowRoot;
-    const openNow = Boolean(shell && isSettingsHubPopoverOpen(shell));
+    const openNow = isSettingsHubOpenNow();
     isApiPopoverOpen = openNow;
 
     const apiBtn = shadowRoot.querySelector('[data-hud-act="toggle-api"]');
@@ -1832,19 +1813,29 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           ? openOpts.statusMessage
           : '';
     const isError = Boolean(openOpts && typeof openOpts === 'object' && openOpts.isError);
-    openSettingsHubPopover({
-      shell,
-      wrap,
-      snap: hostAdapter.getSnapshot(),
-      hostAdapter,
-      refresh,
-      initialTab: initialTab || 'api',
-      statusMessage,
-      isError,
-      onResetGeometry: resetFloatingGeometry,
-    });
-    isApiPopoverOpen = Boolean(isSettingsHubPopoverOpen(shell));
-    syncApiHeaderBtnVisual();
+    void import('./settingsHubPopover.js')
+      .then((mod) => {
+        if (destroyed || !shadowRoot) return;
+        const liveShell = shadowRoot.querySelector('.nyp-hud-shell') || shell;
+        const liveWrap = shadowRoot.querySelector('.nyp-wrap') || wrap;
+        mod.openSettingsHubPopover?.({
+          shell: liveShell,
+          wrap: liveWrap,
+          snap: hostAdapter.getSnapshot(),
+          hostAdapter,
+          refresh,
+          initialTab: initialTab || 'api',
+          statusMessage,
+          isError,
+          onResetGeometry: resetFloatingGeometry,
+        });
+        isApiPopoverOpen = isSettingsHubOpenNow();
+        syncApiHeaderBtnVisual();
+        syncWrapHibernation();
+      })
+      .catch((err) => {
+        console.warn('[DaoyuanMysticEye][hudRenderer] openApiPopover load failed:', err);
+      });
   }
 
   /**
@@ -1875,7 +1866,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       const clean = String(f || '').trim().toLowerCase();
       return clean === 'qingling' || clean === 'feiyan' || clean === 'taichu' ? clean : '';
     };
-    const liveLingxiMeta = isLingxiLightbox ? resolveLiveLingxiHudMeta(snap.statData) : null;
+    const liveLingxiMeta = isLingxiLightbox ? resolveLiveLingxiHudMeta(snap.statData, snap) : null;
     let activeLingxiForm = isLingxiLightbox
       ? (normalizeLbForm(payload.lingxiForm) || normalizeLbForm(liveLingxiMeta?.displayForm) || 'qingling')
       : '';
@@ -2334,6 +2325,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
     doc.body.appendChild(el);
     activeLightboxEl = el;
+    syncWrapHibernation();
   }
 
   function snapshotScrollAndOpenState() {
@@ -2377,28 +2369,35 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
   /**
    * In-place hot-patch for asynchronous portrait updates: avoids tearing down ShadowRoot when structure didn't change.
    */
-  function handlePortraitUpdate() {
+  function handlePortraitUpdate(reasonOrRev = '', maybeReason = '') {
     if (destroyed) return;
     if (!shadowRoot) {
       void refresh(true);
       return;
     }
+    const reason = typeof maybeReason === 'string' && maybeReason
+      ? maybeReason
+      : (typeof reasonOrRev === 'string' ? reasonOrRev : '');
     const snap = hostAdapter.getSnapshot();
     const pm = getPortraitManagerSafe(snap.portraits);
     const heroName = String(safeVal(snap.statData?.主角?.姓名) || '道友').trim();
     const heroGender = String(safeVal(snap.statData?.主角?.性别) || '').trim();
-    const liveLingxiForm = resolveLiveLingxiHudMeta(snap.statData)?.displayForm || '';
+    const liveLingxiForm = resolveLiveLingxiHudMeta(snap.statData, snap)?.displayForm || '';
     let needsStructuralRedraw = false;
+    let lingxiOrHeroPortraitChanged = false;
 
     const patchScopeImages = (scope) => {
       if (!scope) return;
       scope.querySelectorAll('img[data-char-name]').forEach((imgEl) => {
         const cName = imgEl.getAttribute('data-char-name') || '';
         const isUser = imgEl.getAttribute('data-is-user') === '1';
-        const lingxiForm =
-          imgEl.getAttribute('data-lingxi-form') ||
-          (!isUser && cName === '灵汐' ? liveLingxiForm : '');
+        const lingxiForm = !isUser && cName === '灵汐'
+          ? (liveLingxiForm || imgEl.getAttribute('data-lingxi-form') || '')
+          : (imgEl.getAttribute('data-lingxi-form') || '');
         if (!cName && !isUser) return;
+        if (lingxiForm && imgEl.getAttribute('data-lingxi-form') !== lingxiForm) {
+          imgEl.setAttribute('data-lingxi-form', lingxiForm);
+        }
         const resolved = pm.resolvePortraitForTarget(
           {
             name: cName || heroName,
@@ -2412,11 +2411,13 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           if (imgEl.getAttribute('src') !== resolved.url) {
             imgEl.setAttribute('src', resolved.url);
             imgEl.style.display = '';
+            if (isUser || cName === '灵汐') lingxiOrHeroPortraitChanged = true;
           }
           const btn = imgEl.closest?.('.nyp-circle-avatar-btn');
           if (btn) {
             btn.setAttribute('data-portrait-url', resolved.url);
             btn.setAttribute('data-portrait-source', resolved.sourceLabel || '');
+            if (lingxiForm) btn.setAttribute('data-lingxi-form', lingxiForm);
           }
         }
       });
@@ -2439,12 +2440,15 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       const nowHasArt = resolved.sourceType !== 'fallback' && Boolean(resolved.url);
       if (wasNoArt && nowHasArt) {
         needsStructuralRedraw = true;
+        if (cName === '灵汐') lingxiOrHeroPortraitChanged = true;
       } else if (!wasNoArt && !nowHasArt) {
         row.classList.add('is-no-art');
       }
     });
 
-    refreshMountedL2WidgetsOnStateChange('tianming-zaohua-tai');
+    if (reason !== 'lingxi-form-change' && lingxiOrHeroPortraitChanged && mountedUserWidgets.has('tianming-zaohua-tai')) {
+      refreshMountedL2WidgetsOnStateChange('tianming-zaohua-tai');
+    }
 
     if (needsStructuralRedraw) {
       if (hasAnyActiveWidgetInput()) {
@@ -2456,66 +2460,65 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     }
   }
 
+  function quickSigHash(val) {
+    const str = String(val ?? '');
+    let h = str.length;
+    for (let i = 0; i < str.length; i += 1) h = (h * 31 + str.charCodeAt(i)) | 0;
+    return `${str.length}:${h >>> 0}`;
+  }
+
+  function mapDigest(obj, fmt) {
+    if (!obj || typeof obj !== 'object') return '';
+    return Object.entries(obj)
+      .filter(([k]) => k && !k.startsWith('$'))
+      .map(([k, v]) => fmt(k, safeVal(v)))
+      .join(',');
+  }
+
   function computeHudSignature(snap, mode, portraitRev) {
     const s = snap.settings || {};
     const hero = snap.statData?.主角 || {};
     const world = snap.statData?.世界 || {};
-    const lingxiMeta = resolveLiveLingxiHudMeta(snap.statData);
-    const qKeys = Object.entries(hero.气运 || {})
-      .filter(([k]) => k && !k.startsWith('$'))
-      .map(([k, v]) => {
-        const uv = safeVal(v);
-        if (!uv || typeof uv !== 'object') return k;
-        return `${k}:${safeVal(uv.使用状态) || ''}:${safeVal(uv.压制状态) || ''}`;
-      })
-      .join(',');
+    const lingxiMeta = resolveLiveLingxiHudMeta(snap.statData, snap);
+    const qKeys = mapDigest(hero.气运, (k, uv) =>
+      uv && typeof uv === 'object'
+        ? `${k}:${safeVal(uv.品阶) || ''}:${safeVal(uv.使用状态) || ''}:${safeVal(uv.压制状态) || ''}:${quickSigHash(safeVal(uv.效果))}`
+        : `${k}:${quickSigHash(uv)}`
+    );
+    const fmtChar = (bondKey) => (k, uv) =>
+      `${k}:${safeVal(uv?.[bondKey])}:${safeVal(uv?.性别) || ''}:${safeVal(uv?.种族) || ''}:${safeVal(uv?.境界) || ''}:${safeVal(uv?.关系阶段 ?? uv?.关系) || ''}:${quickSigHash(safeVal(uv?.状态))}`;
     const charDigest = [
-      Object.entries(snap.statData?.道侣 || {})
-        .map(([k, v]) => `${k}:${safeVal(v?.亲密)}:${safeVal(v?.性别) || ''}:${safeVal(v?.种族) || ''}`)
-        .join(','),
-      Object.entries(snap.statData?.灵宠 || {})
-        .map(([k, v]) => `${k}:${safeVal(v?.亲密度)}:${safeVal(v?.性别) || ''}:${safeVal(v?.种族) || ''}`)
-        .join(','),
-      Object.entries(snap.statData?.人物 || {})
-        .map(([k, v]) => `${k}:${safeVal(v?.好感)}:${safeVal(v?.性别) || ''}:${safeVal(v?.种族) || ''}`)
-        .join(','),
+      mapDigest(snap.statData?.道侣, fmtChar('亲密')),
+      mapDigest(snap.statData?.灵宠, fmtChar('亲密度')),
+      mapDigest(snap.statData?.人物, fmtChar('好感')),
     ].join('|');
     const sideDigest = [
-      Object.keys(snap.sidecarData?.在场 || {}).join(','),
+      mapDigest(snap.sidecarData?.在场, (k, uv) =>
+        `${k}:${quickSigHash(uv?.心声)}:${uv?.唤醒 ?? ''}:${quickSigHash(uv?.印记)}:${uv?.模式 || ''}`
+      ),
       Object.keys(snap.sidecarData?.ext_panels || {}).join(','),
       Object.keys(snap.sidecarData?.l2Widgets || {}).join(','),
     ].join('|');
-    const gongfaDigest = Object.entries(hero.功法 || {})
-      .filter(([k]) => k && !k.startsWith('$'))
-      .map(([k, v]) => {
-        const uv = safeVal(v);
-        if (!uv || typeof uv !== 'object') return k;
-        return `${k}:${safeVal(uv.境界) || ''}:${safeVal(uv.熟练度) ?? ''}`;
-      })
-      .join(',');
-    const gearDigest = Object.entries(hero.器物 || {})
-      .filter(([k]) => k && !k.startsWith('$'))
-      .map(([k, v]) => {
-        const uv = safeVal(v);
-        if (!uv || typeof uv !== 'object') return k;
-        return `${k}:${safeVal(uv.等级) || ''}:${safeVal(uv.状态) || ''}:${safeVal(uv.损耗度) ?? ''}`;
-      })
-      .join(',');
+    const gongfaDigest = mapDigest(hero.功法, (k, uv) =>
+      uv && typeof uv === 'object' ? `${k}:${safeVal(uv.境界) || ''}:${safeVal(uv.熟练度) ?? ''}` : k
+    );
+    const gearDigest = mapDigest(hero.器物, (k, uv) =>
+      uv && typeof uv === 'object' ? `${k}:${safeVal(uv.等级) || ''}:${safeVal(uv.状态) || ''}:${safeVal(uv.损耗度) ?? ''}` : k
+    );
+    const bagDigest = mapDigest(hero.储物袋, (k, uv) =>
+      uv && typeof uv === 'object' ? `${k}:${safeVal(uv.数量) ?? ''}:${quickSigHash(safeVal(uv.描述 ?? uv.状态))}` : `${k}:${uv ?? ''}`
+    );
+    const jadeDigest = mapDigest(snap.statData?.玉简, (k, uv) => `${k}:${quickSigHash(typeof uv === 'object' ? JSON.stringify(uv) : uv)}`);
+    const spiritTail = Array.isArray(snap.statData?.$器灵台词) ? snap.statData.$器灵台词.slice(-1)[0] || '' : '';
     const widgetDigest =
-      (getL2WidgetDebugForceUnlock() ? 'U1:' : 'U0:') +
+      `${getL2WidgetDebugForceUnlock() ? 'U1' : 'U0'}:R${getL2RegistryVersion()}:` +
       listL2Widgets({ side: 'all' })
-        .map(
-          (w) =>
-            `${w.id}@${w.version}:${w.side}:${w.enabled !== false ? 1 : 0}:${w.supersedeBuiltin !== false ? 1 : 0}:${w.foldUserHeaderBlocks ? 1 : 0}:${w.matchMode || 'any'}:${typeof w.canShow === 'function' ? 1 : 0}:${(w.matchFortunes || []).join('|')}`
-        )
+        .map((w) => `${w.id}@${w.version}:${w.side}:${w.enabled !== false ? 1 : 0}:${w.supersedeBuiltin !== false ? 1 : 0}:${w.foldUserHeaderBlocks ? 1 : 0}:${w.matchMode || 'any'}:${typeof w.canShow === 'function' ? 1 : 0}:${(w.matchFortunes || []).join('|')}`)
         .join(',');
     return [
       mode,
-      s.theme || 'pine-gold',
       s.genderFilterMode || 'male-strict-female-bi',
-      s.hudMaxWidthPx || 1160,
-      Boolean(s.extraApi?.enabled) ? '1' : '0',
-      String(s.extraApi?.provider || 'st-native'),
+      snap.isLatestFloor !== false ? 'L1' : 'L0',
       snap.floorId || 'latest',
       snap.floorLabel || '',
       portraitRev,
@@ -2524,7 +2527,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       s.userDefaultPortraits?.lingxiQingling || '',
       s.userDefaultPortraits?.lingxiFeiyan || '',
       s.userDefaultPortraits?.lingxiTaichu || '',
-      lingxiMeta ? `${lingxiMeta.isCondensed ? 1 : 0}:${lingxiMeta.displayForm || ''}` : '',
+      lingxiMeta ? `${lingxiMeta.isCondensed ? 1 : 0}:${lingxiMeta.displayForm || ''}:${quickSigHash(lingxiMeta.moodLine)}:${quickSigHash(lingxiMeta.latestSpiritLine)}` : '',
+      quickSigHash(spiritTail),
       safeVal(hero.姓名),
       safeVal(hero.境界),
       safeVal(hero.性别),
@@ -2538,6 +2542,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       qKeys,
       gongfaDigest,
       gearDigest,
+      bagDigest,
+      jadeDigest,
       charDigest,
       sideDigest,
       widgetDigest,
@@ -2549,7 +2555,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
   }
 
   async function refresh(forceRedraw = false, refreshOpts = {}) {
-    if (!doc || destroyed) return;
+    if (!doc || destroyed) return { redrawn: false, snap: null };
     const snap = prepareHudSnapshot(hostAdapter, uiMem, closeApiPopover, forceRedraw);
     const {
       statData,
@@ -2570,10 +2576,12 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       if (floatingOrbEl) floatingOrbEl.style.display = 'none';
       if (floatingDrawerEl) floatingDrawerEl.classList.remove('is-open');
       if (floatingBackdropEl) floatingBackdropEl.classList.remove('is-open', 'is-clickable');
-      return;
+      return { redrawn: false, snap };
     }
 
     ensureFloatingDom(themeKey);
+    ensureStaticAssetsStyleMounted(shadowRoot);
+    ensureShadowBaseStyle(shadowRoot, themeKey, isLatestFloor);
     if (floatingOrbEl) floatingOrbEl.style.display = '';
 
     const pm = getPortraitManagerSafe(portraits);
@@ -2609,7 +2617,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
     const virtualChars = collectL2VirtualCharacters({
       statData,
-      hostDeps: buildWidgetHostDeps(),
+      hostDeps: buildWidgetHostDeps(snap),
       debugForceUnlock: Boolean(settings?.debugForceUnlock || getL2WidgetDebugForceUnlock()),
     });
     const chars = collectCharactersFromStatData(
@@ -2632,23 +2640,28 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     if (floatingOrbEl) {
       const hasCrisis = Boolean(crisis && crisis !== '无' && crisis !== '低' && crisis !== '正常');
       floatingOrbEl.classList.toggle('is-crisis', hasCrisis);
-      if (isMobile) {
-        floatingOrbEl.innerHTML = `<span class="nyp-orb-glyph">晷</span><span class="nyp-orb-badge">${inSceneCount}</span>`;
-      } else {
-        floatingOrbEl.innerHTML = `<span>◈ 浮生命晷 · 在场 ${inSceneCount} · 气运 ${activeQiyun.length}</span>`;
+      const orbKey = `${isMobile ? 'm' : 'd'}:${inSceneCount}:${activeQiyun.length}`;
+      if (orbKey !== lastOrbHtmlKey) {
+        lastOrbHtmlKey = orbKey;
+        floatingOrbEl.innerHTML = isMobile
+          ? `<span class="nyp-orb-glyph">晷</span><span class="nyp-orb-badge">${inSceneCount}</span>`
+          : `<span>◈ 浮生命晷 · 在场 ${inSceneCount} · 气运 ${activeQiyun.length}</span>`;
       }
     }
 
     applyLayoutGeometry(mode, settings || {}, modeChanged);
     lastDeviceMode = mode;
+    ensurePersistentShell(isMobile);
 
     // Always synchronize topbar output-mode / API buttons in-place BEFORE signature early-return
-    syncApiHeaderBtnVisual();
+    syncApiHeaderBtnVisual(snap);
 
     // Incremental diff check: skip rebuilding ShadowRoot if signature is identical
     if (!forceRedraw && !modeChanged && nextSig === lastRenderSig && shadowRoot?.querySelector('.nyp-wrap')) {
-      applyDrawerOpenVisuals(isDrawerOpen, settings || {});
-      return;
+      applyDrawerOpenVisuals(isDrawerOpen, settings || {}, true, true);
+      shadowRoot.querySelector('.nyp-wrap')?.__nypSyncRails?.();
+      syncWrapHibernation();
+      return { redrawn: false, snap };
     }
 
     // Focus-protection guard: defer passive full-DOM host refreshes while user is actively typing
@@ -2660,8 +2673,9 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       hasAnyActiveWidgetInput()
     ) {
       deferredPassiveHudRefresh = true;
-      applyDrawerOpenVisuals(isDrawerOpen, settings || {});
-      return;
+      applyDrawerOpenVisuals(isDrawerOpen, settings || {}, true, true);
+      syncWrapHibernation();
+      return { redrawn: false, snap };
     }
 
     // Snapshot L2 & scroll state before rebuilding ShadowRoot (Constraint #3)
@@ -2696,8 +2710,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     lastRenderSig = nextSig;
 
     const bonuses = computeRealHeroBonuses(heroRealm, qiyunMap, sidecarData, statData);
-    const widgetHostDeps = buildWidgetHostDeps();
-    const lingxiHudMeta = resolveLiveLingxiHudMeta(statData);
+    const widgetHostDeps = buildWidgetHostDeps(snap);
+    const lingxiHudMeta = resolveLiveLingxiHudMeta(statData, snap);
     if (lingxiHudMeta) {
       const lingxiChar = chars.find((c) => c.name === '灵汐');
       if (lingxiChar) {
@@ -3303,22 +3317,12 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           </div>`
         : '';
 
-    const shadowCss = buildNypShadowCss(themeKey, { isLatestFloor, shadowRoot });
-    // Preserve live Settings Hub popover DOM & unsaved form drafts across HUD refreshes
-    const prevShellEl = shadowRoot.querySelector('.nyp-hud-shell') || shadowRoot;
-    const preservedSettingsHubMask =
-      prevShellEl?.querySelector?.('.nyp-shub-mask[data-nyp-settings-hub-root="1"]') || null;
-    const preservedSettingsHubStyle =
-      shadowRoot.querySelector('style[data-nyp-settings-hub="1"]') || null;
-    if (preservedSettingsHubMask) {
-      preservedSettingsHubMask.remove();
-    } else if (isApiPopoverOpen) {
-      closeApiPopover();
-    }
-
-    shadowRoot.innerHTML = `<style>${shadowCss}</style>
-      <div class="nyp-hud-shell">
-        ${topBarHtml}
+    const shellEl = ensurePersistentShell(isMobile);
+    const liveSettingsHubMask = shellEl?.querySelector?.('.nyp-shub-mask[data-nyp-settings-hub-root="1"]') || null;
+    if (!liveSettingsHubMask && isApiPopoverOpen) closeApiPopover();
+    shellEl.querySelectorAll(':scope > .nyp-hud-bar, :scope > .nyp-hud-scroll, :scope > .nyp-hud-hint').forEach((n) => n.remove());
+    const contentTpl = doc.createElement('template');
+    contentTpl.innerHTML = `${topBarHtml}
         <div class="nyp-hud-scroll${isMobile ? ' is-mobile-mode' : ' is-desktop-mode'}">
           <div class="nyp-wrap is-hud-mode ${isMobile ? 'is-mobile-mode' : 'is-desktop-mode'}" data-nyp-hud-sig="${escapeHtml(nextSig)}">
             <div class="nyp-body">
@@ -3442,8 +3446,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
               </div>
             </div>
           </div>
-        </div>
-      </div>`;
+        </div>`;
+    shellEl.insertBefore(contentTpl.content, liveSettingsHubMask || null);
 
     const wrapEl = shadowRoot.querySelector('.nyp-wrap');
     bindDualPaneInteractions(shadowRoot, {
@@ -3460,6 +3464,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         if (uiMem.activeUserL2Tab !== 'qiyun') {
           mountOrUpdateUserWidget(uiMem.activeUserL2Tab);
         }
+        syncWrapHibernation();
       },
       onCharActiveChange: (charName, charKey, meta = {}) => {
         uiMem.activeCharKey = charKey;
@@ -3524,6 +3529,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           uiMem.rightL2Open = isOpen;
           if (!isOpen) uiMem.rightL2ScrollTop = 0;
         }
+        syncWrapHibernation();
       },
       onAvatarZoom: (payload) => openLightbox(payload),
       onPortraitError: ({ failedUrl, charName, isUser, lingxiForm }) =>
@@ -3598,8 +3604,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
             });
           }
         } else if (act === 'toggle-api') {
-          const curShell = shadowRoot?.querySelector?.('.nyp-hud-shell') || shadowRoot;
-          if (curShell && isSettingsHubPopoverOpen(curShell)) closeApiPopover();
+          if (isSettingsHubOpenNow()) closeApiPopover();
           else openApiPopover();
         }
       });
@@ -3611,23 +3616,13 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         const fateBtn = ev.target?.closest?.('[data-fate-open]');
         if (!fateBtn) return;
         ev.stopPropagation();
-        const targetTab = fateBtn.getAttribute('data-fate-open') || 'draw';
-        openFateProgressionModal(targetTab);
+        openFateProgressionModal(fateBtn.getAttribute('data-fate-open') || 'draw');
       });
     }
 
-    if (preservedSettingsHubMask) {
-      const nextShell = shadowRoot.querySelector('.nyp-hud-shell') || shadowRoot;
-      if (preservedSettingsHubStyle && !shadowRoot.querySelector('style[data-nyp-settings-hub="1"]')) {
-        shadowRoot.appendChild(preservedSettingsHubStyle);
-      }
-      if (nextShell) {
-        nextShell.appendChild(preservedSettingsHubMask);
-        isApiPopoverOpen = true;
-        syncApiHeaderBtnVisual();
-      } else {
-        closeApiPopover();
-      }
+    if (liveSettingsHubMask) {
+      isApiPopoverOpen = true;
+      syncApiHeaderBtnVisual(snap);
     }
 
     // Desktop Floating Drawer Topbar Pointer Drag (works identically in ST & AIS Sandbox!)
@@ -3705,7 +3700,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
     // Restore L2 panes & scroll positions cleanly (Constraint #3) without re-triggering open zoom flash
     restoreL2AndScrollState(wrapEl, mode);
-    applyDrawerOpenVisuals(isDrawerOpen, settings || {}, false);
+    applyDrawerOpenVisuals(isDrawerOpen, settings || {}, false, true);
 
     // Re-attach preserved Fate Progression modal cleanly & sync desktop/mobile mode class
     if (preservedFateModals.length > 0) {
@@ -3732,6 +3727,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         ensureSubModalEscListener();
       }
     }
+    syncWrapHibernation();
+    return { redrawn: true, snap };
   }
 
   // rAF-throttled viewport / visualViewport resize handler (never rebuilds ShadowRoot unless deviceMode flips!)
@@ -3762,7 +3759,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
   }
 
   const offLazyHydrated = hostAdapter.onLazyWidgetHydrated?.(() => {
-    if (!destroyed) void refresh(true);
+    if (!destroyed) void refresh(false);
   });
 
   return {
@@ -3839,17 +3836,14 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     },
     resetPositions: resetFloatingGeometry,
     getShadowRoot: () => shadowRoot,
-    getStateForDebug: () => {
-      const curShell = shadowRoot?.querySelector?.('.nyp-hud-shell') || shadowRoot;
-      return {
-        isDrawerOpen,
-        isApiPopoverOpen: Boolean(isApiPopoverOpen || (curShell && isSettingsHubPopoverOpen(curShell))),
-        subModalDepth: subModalStack.length,
-        deferredPassiveHudRefresh,
-        deviceMode: getDeviceMode(),
-        uiMem: { ...uiMem, openQyKeys: Array.from(uiMem.openQyKeys) },
-      };
-    },
+    getStateForDebug: () => ({
+      isDrawerOpen,
+      isApiPopoverOpen: Boolean(isApiPopoverOpen || isSettingsHubOpenNow()),
+      subModalDepth: subModalStack.length,
+      deferredPassiveHudRefresh,
+      deviceMode: getDeviceMode(),
+      uiMem: { ...uiMem, openQyKeys: Array.from(uiMem.openQyKeys) },
+    }),
     destroy: () => {
       destroyed = true;
       cancelDrawerOpenPrep();

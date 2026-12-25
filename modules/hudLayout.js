@@ -223,17 +223,29 @@ function fitHeader(row, floor) {
   const compactFloor = fullFloor.match(/#\d+/)?.[0] || fullFloor;
   const initial = loc.textContent;
   const last = loc.title.split(/\s*[·•・/／>→]\s*/).filter(Boolean).pop() || initial;
+  const win = row.ownerDocument.defaultView || (typeof window !== 'undefined' ? window : null);
+  let range = null;
+  let rafId = null;
+  let lastFitSig = '';
   // A clipped glyph can trigger a whole ellipsis even if both integer
   // widths round to the same pixel, notably in the host's mobile font.
-  const range = row.ownerDocument.createRange();
   function clipped(el) {
     if (!el) return false;
     if (el.scrollWidth > el.clientWidth) return true;
+    if (el.clientWidth <= 0) return false;
+    if (!range) range = row.ownerDocument.createRange();
     range.selectNodeContents(el);
     return range.getBoundingClientRect().width > el.getBoundingClientRect().width + 0.05;
   }
   const tight = () => row.scrollWidth > row.clientWidth || [loc, time, crisis].some(clipped);
-  return () => {
+  const runFit = (force = false) => {
+    rafId = null;
+    if (!row.isConnected) return;
+    const width = Math.round(row.clientWidth || 0);
+    if (!width) return;
+    const fitSig = `${width}|${fullFloor}|${initial}`;
+    if (!force && fitSig === lastFitSig) return;
+    lastFitSig = fitSig;
     // Start with the unabridged layout so enlarging the drawer is reversible.
     row.classList.remove('has-crisis-line');
     if (floor.textContent !== fullFloor) floor.textContent = fullFloor;
@@ -246,6 +258,22 @@ function fitHeader(row, floor) {
     if (initial !== last) loc.textContent = last;
     if (tight()) row.classList.add('has-crisis-line');
   };
+  const scheduleFit = (force = false) => {
+    if (force) lastFitSig = '';
+    if (rafId !== null) return;
+    if (typeof win?.requestAnimationFrame === 'function') {
+      rafId = win.requestAnimationFrame(() => runFit(force));
+    } else {
+      runFit(force);
+    }
+  };
+  scheduleFit.cancel = () => {
+    if (rafId !== null) {
+      win?.cancelAnimationFrame?.(rafId);
+      rafId = null;
+    }
+  };
+  return scheduleFit;
 }
 
 // One local, dismissible explanation. Text comes from the current HUD only.
@@ -321,7 +349,7 @@ function bindHints(shell, row, signal) {
     if (text) show(anchor, text);
     else hide();
   }
-  return { show, hide, refresh };
+  return { show, hide, refresh, destroy: () => { hide(); hint.remove(); } };
 }
 
 export function bindHudLayout(wrap, fullTitle, options) {
@@ -377,8 +405,8 @@ export function bindHudLayout(wrap, fullTitle, options) {
   const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(resize) : null;
   if (observer) observer.observe(bar);
   else window.addEventListener('resize', resize, { signal });
-  bar.ownerDocument.fonts?.addEventListener('loadingdone', fit, { signal });
-  resize();
+  bar.ownerDocument.fonts?.addEventListener('loadingdone', () => fit(true), { signal });
+  if (!observer) resize();
 
   const openFate = (tabKey = 'draw') =>
     openFateWorkbenchModal({
@@ -521,6 +549,8 @@ export function bindHudLayout(wrap, fullTitle, options) {
       delete wrap.__nypMountEmbeddedFatePane;
       delete wrap.__nypGetParallelFloorState;
       whisperDrawer.destroy();
+      fit.cancel?.();
+      hints.destroy?.();
       controller.abort();
       observer?.disconnect();
       tabs.destroy();

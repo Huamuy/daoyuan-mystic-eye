@@ -9,12 +9,15 @@ export function warmDetails(wrap, options, binding, signal) {
   const mobile = wrap.classList.contains('is-mobile-mode');
   const preference = mobile ? observeMobilePreference(wrap, drawer, binding, signal) : null;
   const listeners = new AbortController();
-  let timer, idle;
+  let timer = null, idle = null;
   let retries = 0;
+  let scrollQueued = false;
   const cancel = () => {
-    win.clearTimeout(timer);
+    if (timer != null) win.clearTimeout(timer);
+    timer = null;
     if (idle != null) win.cancelIdleCallback(idle);
     idle = null;
+    scrollQueued = false;
   };
   const canWarm = () => !signal.aborted && wrap.isConnected && binding?.valid() &&
     drawer.classList.contains('is-open') && !drawer.inert &&
@@ -44,6 +47,8 @@ export function warmDetails(wrap, options, binding, signal) {
       return;
     }
     timer = win.setTimeout(() => {
+      timer = null;
+      scrollQueued = false;
       if (!canWarm()) return;
       // High-refresh devices may never offer an 8ms idle budget.
       idle = win.requestIdleCallback(deadline => {
@@ -62,6 +67,11 @@ export function warmDetails(wrap, options, binding, signal) {
       });
     }, 380);
   }
+  const onScroll = () => {
+    if (scrollQueued && timer != null) return;
+    scrollQueued = true;
+    schedule();
+  };
   // A rapid tap wins over warmup. Closing, refreshing or switching chats
   // must not let an old idle callback touch a detached drawer.
   // Animated opening clears inert one frame before is-open. Watch both
@@ -76,9 +86,10 @@ export function warmDetails(wrap, options, binding, signal) {
     signal.removeEventListener('abort', dispose);
   }
   wrap.addEventListener('pointerdown', cancel, { signal: listeners.signal, passive: true });
-  for (const type of ['pointerup', 'pointercancel', 'scroll']) {
+  for (const type of ['pointerup', 'pointercancel']) {
     wrap.addEventListener(type, schedule, { signal: listeners.signal, capture: true, passive: true });
   }
+  wrap.addEventListener('scroll', onScroll, { signal: listeners.signal, capture: true, passive: true });
   signal.addEventListener('abort', dispose, { once: true });
   schedule();
 }

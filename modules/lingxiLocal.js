@@ -100,13 +100,18 @@ function assertValidWidgetState(candidate) {
   }
 }
 
+function cloneFast(value) {
+  if (value == null || typeof value !== 'object') return value;
+  return JSON.parse(JSON.stringify(value));
+}
+
 function recordFloorMutationLocal(state, { chatId = 'default', widgetId = '', floor, swipeId = 0, actionId = '', sourceIds = [], beforeState = {}, summary = '' } = {}) {
   const floorNum = Number(floor);
   if (!Number.isInteger(floorNum) || floorNum < 0) throw new Error(`无效的楼层序号：${String(floor)}`);
-  const base = state && typeof state === 'object' ? JSON.parse(JSON.stringify(state)) : {};
+  const base = state && typeof state === 'object' ? cloneFast(state) : {};
   const v2 = base.v2 && typeof base.v2 === 'object' ? { ...base.v2 } : { version: 2, rev: 0 };
   const prevJournal = v2.floorJournal && typeof v2.floorJournal === 'object'
-    ? JSON.parse(JSON.stringify(v2.floorJournal))
+    ? cloneFast(v2.floorJournal)
     : { version: 2, chatId: cleanStr(chatId, 'default'), widgetId: cleanStr(widgetId), latestFloor: floorNum, earliestRecordedFloor: floorNum, entries: {} };
   const key = String(floorNum);
   const swipeStr = cleanStr(swipeId, '0');
@@ -115,7 +120,7 @@ function recordFloorMutationLocal(state, { chatId = 'default', widgetId = '', fl
   if (existing && cleanStr(existing.swipeId, '0') === swipeStr) {
     existing.operations = [...(Array.isArray(existing.operations) ? existing.operations : []), op];
   } else {
-    const stripped = beforeState && typeof beforeState === 'object' ? JSON.parse(JSON.stringify(beforeState)) : {};
+    const stripped = beforeState && typeof beforeState === 'object' ? cloneFast(beforeState) : {};
     if (stripped.v2 && typeof stripped.v2 === 'object') {
       const { floorJournal: _fj, actionLedger: _al, ...restV2 } = stripped.v2;
       if (Object.keys(restV2).length > 0) stripped.v2 = restV2;
@@ -173,11 +178,11 @@ async function commitVersionedWidgetStateLocal(hostStore, {
           ...(clonedBefore.v2 && typeof clonedBefore.v2 === 'object' ? clonedBefore.v2 : {}),
           version: SUPPORTED_V2_VERSION,
           rev: beforeRev,
-          preMigrationBackup: { chatId: cleanStr(chatId, 'default'), widgetId: cleanWid, legacyVersion: clonedBefore.version ?? 1, branch: cleanStr(branch, '0'), backedUpAt: Date.now(), raw: JSON.parse(JSON.stringify(clonedBefore)) },
+          preMigrationBackup: { chatId: cleanStr(chatId, 'default'), widgetId: cleanWid, legacyVersion: clonedBefore.version ?? 1, branch: cleanStr(branch, '0'), backedUpAt: Date.now(), raw: cloneFast(clonedBefore) },
         };
     let updatedV2;
     try {
-      updatedV2 = update(JSON.parse(JSON.stringify(baseV2)), JSON.parse(JSON.stringify(clonedBefore)));
+      updatedV2 = update(cloneFast(baseV2), cloneFast(clonedBefore));
     } catch (err) {
       return { ok: false, reason: `状态构造异常：${err?.message || '未知异常'}` };
     }
@@ -218,7 +223,7 @@ async function commitVersionedWidgetStateLocal(hostStore, {
     try { readback = hostStore.getWidgetState(cleanWid); } catch (err) {
       return { ok: false, readbackMismatch: true, needsReview: true, reason: `状态读回异常：${err?.message || '未知异常'}` };
     }
-    if (Number(readback?.v2?.rev) !== nextRev || cleanStr(readback?.v2?.lastOpId) !== cleanOpId || stableJson(readback?.v2) !== stableJson(checked.safe.v2)) {
+    if (Number(readback?.v2?.rev) !== nextRev || cleanStr(readback?.v2?.lastOpId) !== cleanOpId || (readback !== checked.safe && stableJson(readback?.v2) !== stableJson(checked.safe.v2))) {
       return { ok: false, readbackMismatch: true, needsReview: true, reason: '状态读回校验不一致，已转入待核对' };
     }
     return {

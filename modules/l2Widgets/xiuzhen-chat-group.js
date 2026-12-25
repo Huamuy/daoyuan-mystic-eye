@@ -441,7 +441,39 @@ const isMvuExtraAnalysisRunning = (localLock = false) => {
   return false;
 };
 
+const XZCG_VIEW_STATE_MAX_CHATS = 32;
+const XZCG_MSG_WINDOW = 25;
+const xzcgViewStateByChat = new Map();
+
+const getXzcgViewState = (chatKey, fallbackState = null) => {
+  const key = String(chatKey || 'default').trim() || 'default';
+  if (xzcgViewStateByChat.has(key)) {
+    const existing = xzcgViewStateByChat.get(key);
+    xzcgViewStateByChat.delete(key);
+    xzcgViewStateByChat.set(key, existing);
+    return existing;
+  }
+  const created = {
+    activeChannel: String(fallbackState?.activeChannel || 'chat'),
+    rosterExpanded: Boolean(fallbackState?.rosterExpanded),
+    lotusOpen: Boolean(fallbackState?.lotusOpen),
+    showAllMessages: false,
+  };
+  xzcgViewStateByChat.set(key, created);
+  while (xzcgViewStateByChat.size > XZCG_VIEW_STATE_MAX_CHATS) {
+    const oldestKey = xzcgViewStateByChat.keys().next().value;
+    xzcgViewStateByChat.delete(oldestKey);
+  }
+  return created;
+};
+
 const readLiveStatDataCompat = (bridge) => {
+  if (typeof bridge?.getStatData === 'function') {
+    const bridgedStat = bridge.getStatData();
+    if (bridgedStat && typeof bridgedStat === 'object' && unwrapMvuVal(bridgedStat.主角)) {
+      return bridgedStat;
+    }
+  }
   const { stCtx, mvu } = resolveHostRuntime();
   if (stCtx && typeof mvu?.getMvuData === 'function') {
     const valid = resolveLatestValidMvuFloor(stCtx, mvu);
@@ -593,7 +625,8 @@ const mutateStatDataCompat = async (bridge, mutatorFn, opts = {}) => {
     }
   }
 
-  // Channel 1: Sync host in-memory snapshot via bridge.mutateStatData using idempotent target values
+  // Channel 1: Sync host in-memory snapshot & MVU floor via bridge.mutateStatData
+  let hostMutateDone = false;
   if (typeof bridge?.mutateStatData === 'function') {
     const hostRes = await bridge.mutateStatData((draft) => {
       applyTargetSectionDiff(draft, nextStat, bagKeys, artifactKeys, artKeys, stoneKeys);
@@ -604,10 +637,11 @@ const mutateStatDataCompat = async (bridge, mutatorFn, opts = {}) => {
     if (!hostRes) {
       return { ok: false };
     }
+    hostMutateDone = Boolean(hostRes.ok);
   }
 
-  // Channel 2: Persist exact target values into real MVU effective floor (preserving VWD/$meta/schema) & optional chat scope
-  if (hasRealMvu && floorInfo) {
+  // Channel 2: Standalone fallback when no host bridge.mutateStatData persisted the MVU floor
+  if (!hostMutateDone && hasRealMvu && floorInfo) {
     try {
       const freshFloorMvu = clonePlainData(mvu.getMvuData(floorInfo.scope) || baseMvu || {});
       if (!freshFloorMvu.stat_data || typeof freshFloorMvu.stat_data !== 'object') {
@@ -2169,17 +2203,18 @@ export default {
 
     const makeBridgeProxy = (b) => {
       if (!b || typeof b !== 'object') return b;
-      return new Proxy(b, {
-        get(target, prop, receiver) {
-          if (prop === 'setWidgetState') {
+      const proxyTarget = Object.create(b);
+      return new Proxy(proxyTarget, {
+        get(_target, prop) {
+          if (prop === 'setWidgetState' && typeof b.setWidgetState === 'function') {
             return (updater) => {
-              const res = target.setWidgetState(updater);
+              const res = b.setWidgetState(updater);
               syncLiveParallelFloor(res);
               return res;
             };
           }
-          const val = Reflect.get(target, prop, receiver);
-          return typeof val === 'function' ? val.bind(target) : val;
+          const val = Reflect.get(b, prop, b);
+          return typeof val === 'function' ? val.bind(b) : val;
         },
       });
     };
@@ -2875,7 +2910,13 @@ export default {
     const runtimeUnsubscribers = [];
     const handledCustomEvents = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
 
-    const getAllRosterMembers = (stat) => {
+    const resolveViewState = (st = null) => {
+      const pf = resolveParallelFloorState(rootEl, liveCtx, rawBridge);
+      const chatKey = String(pf?.chatId || st?.lastKnownChatId || 'default').trim() || 'default';
+      return getXzcgViewState(chatKey, st);
+    };
+
+    const getAllRosterMembers = (stat, portraitCache = null) => {
       const st = ensureState();
       const list = CORE_MEMBERS.map((m) => ({
         ...m,
@@ -2908,7 +2949,13 @@ export default {
           if (!info || typeof info !== 'object') continue;
           if (isDisallowedRosterEntity(stat, name, info)) continue;
           if (list.some((x) => x.name === name)) continue;
-          const resolved = bridge.resolvePortrait?.(name, { statData: stat }) || {};
+          let resolved = null;
+          if (portraitCache && portraitCache.has(name)) {
+            resolved = portraitCache.get(name);
+          } else {
+            resolved = bridge.resolvePortrait?.(name, { statData: stat }) || {};
+            if (portraitCache) portraitCache.set(name, resolved);
+          }
           list.push({
             name,
             title: groupLabel,
@@ -4263,7 +4310,7 @@ export default {
         `;
         containerEl.querySelector('[data-at="1"]')?.addEventListener('click', () => {
           draftInputValue = `@${m.name} `;
-          bridge.setWidgetState((prev) => ({ ...prev, activeChannel: 'chat' }));
+          resolveViewState(ensureState()).activeChannel = 'chat';
           onDone();
           refreshAllViews();
         });
@@ -4305,9 +4352,15 @@ export default {
       });
     };
 
-    const buildChannelHtml = (st, stat, isBig) => {
-      const ch = st.activeChannel || 'chat';
-      const members = getAllRosterMembers(stat);
+    const buildChannelHtml = (st, stat, isBig, portraitCache = null) => {
+      const viewState = resolveViewState(st);
+      const ch = viewState.activeChannel || 'chat';
+      const cache = portraitCache || new Map();
+      let membersCache = null;
+      const getMembers = () => {
+        if (!membersCache) membersCache = getAllRosterMembers(stat, cache);
+        return membersCache;
+      };
 
       if (ch === 'world') {
         const bounties = Array.isArray(st.bounties) ? st.bounties : [];
@@ -4404,6 +4457,7 @@ export default {
       }
 
       if (ch === 'members') {
+        const members = getMembers();
         return `
           <div class="dyw-xzcg-subview">
             <div class="dyw-xzcg-card">
@@ -4468,13 +4522,33 @@ export default {
 
       // Default: 'chat' channel
       const messages = Array.isArray(st.messages) ? st.messages : [];
-      const feedHtml = messages
+      const hiddenCount =
+        !viewState.showAllMessages && messages.length > XZCG_MSG_WINDOW
+          ? messages.length - XZCG_MSG_WINDOW
+          : 0;
+      const visibleMessages = hiddenCount > 0 ? messages.slice(-XZCG_MSG_WINDOW) : messages;
+      const expandHistoryHtml =
+        hiddenCount > 0
+          ? `<div class="dyw-xzcg-sys-note"><button type="button" class="dyw-xzcg-btn" data-act="expand-history">展开更早传音（剩余 ${hiddenCount} 条）</button></div>`
+          : '';
+      const feedHtml =
+        expandHistoryHtml +
+        visibleMessages
         .map((m) => {
           if (m.type === 'system') {
             return `<div class="dyw-xzcg-sys-note">${esc(m.text)}</div>`;
           }
           const avatarText = esc(String(m.sender || '道').slice(0, 1));
-          const resolved = m.isSelf ? {} : bridge.resolvePortrait?.(m.sender, { statData: stat }) || {};
+          let resolved = {};
+          if (!m.isSelf) {
+            const senderKey = String(m.sender || '').trim();
+            if (senderKey && cache.has(senderKey)) {
+              resolved = cache.get(senderKey);
+            } else {
+              resolved = bridge.resolvePortrait?.(m.sender, { statData: stat }) || {};
+              if (senderKey) cache.set(senderKey, resolved);
+            }
+          }
           const avatarInner = resolved.url
             ? `<img src="${esc(resolved.url)}" alt="${esc(m.sender)}" referrerpolicy="no-referrer" />`
             : avatarText;
@@ -4556,12 +4630,12 @@ export default {
             ? `
           <button type="button" class="dyw-xzcg-roster-bar" data-act="toggle-roster">
             <span class="dyw-xzcg-roster-left">${SVG_USERS}<span>诸天聊天群 (${Number(st.memberCount || 128)}人)</span></span>
-            <span>${st.rosterExpanded ? '收起 ▲' : '群友 ▼'}</span>
+            <span>${viewState.rosterExpanded ? '收起 ▲' : '群友 ▼'}</span>
           </button>
           ${
-            st.rosterExpanded
+            viewState.rosterExpanded
               ? `<div class="dyw-xzcg-roster-drawer">
-                  ${members
+                  ${getMembers()
                     .slice(0, 8)
                     .map(
                       (m) =>
@@ -4588,7 +4662,7 @@ export default {
             : ''
         }
         ${
-          st.lotusOpen
+          viewState.lotusOpen
             ? `<div class="dyw-xzcg-lotus-drawer">
                 <div class="dyw-xzcg-muted">快捷水群短语与一键操作</div>
                 <div class="dyw-xzcg-quick-phrases">
@@ -4613,7 +4687,7 @@ export default {
           </button>
         </div>
         <div class="dyw-xzcg-composer">
-          <button type="button" class="dyw-xzcg-lotus-btn ${st.lotusOpen ? 'is-active' : ''}" data-act="toggle-lotus" aria-label="快捷水群与签到">${SVG_LOTUS}</button>
+          <button type="button" class="dyw-xzcg-lotus-btn ${viewState.lotusOpen ? 'is-active' : ''}" data-act="toggle-lotus" aria-label="快捷水群与签到">${SVG_LOTUS}</button>
           <input type="text" class="dyw-xzcg-input" data-chat-input="1" value="${esc(draftInputValue)}" placeholder="请输入传讯内容..." />
           <button type="button" class="dyw-xzcg-send-btn" data-act="send-chat" ${isWaiting ? 'disabled' : ''}>${SVG_SEND}<span>${isWaiting ? '传音中' : '传讯'}</span></button>
         </div>
@@ -4621,7 +4695,7 @@ export default {
     };
 
     const buildChannelTabsHtml = (st) => {
-      const ch = st.activeChannel || 'chat';
+      const ch = resolveViewState(st).activeChannel || 'chat';
       const unopened = (st.messages || []).filter((m) => m.type === 'redpacket' && !m.opened).length;
       const badgeNum = unopened > 0 ? unopened : Number(st.unreadCount || 0);
       const desktopTabs = [
@@ -4666,22 +4740,31 @@ export default {
       scopeEl.querySelectorAll('[data-channel]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const nextCh = btn.getAttribute('data-channel') || 'chat';
-          bridge.setWidgetState((prev) => ({
-            ...prev,
-            activeChannel: nextCh,
-            unreadCount: nextCh === 'chat' ? 0 : prev?.unreadCount || 0,
-          }));
+          const st = ensureState();
+          const viewState = resolveViewState(st);
+          viewState.activeChannel = nextCh;
+          if (nextCh === 'chat' && Number(st?.unreadCount || 0) > 0) {
+            bridge.setWidgetState((prev) => ({ ...prev, unreadCount: 0 }));
+          }
           refreshAllViews();
         });
       });
 
       scopeEl.querySelector('[data-act="toggle-roster"]')?.addEventListener('click', () => {
-        bridge.setWidgetState((prev) => ({ ...prev, rosterExpanded: !prev?.rosterExpanded }));
+        const viewState = resolveViewState(ensureState());
+        viewState.rosterExpanded = !viewState.rosterExpanded;
         refreshAllViews();
       });
 
       scopeEl.querySelector('[data-act="toggle-lotus"]')?.addEventListener('click', () => {
-        bridge.setWidgetState((prev) => ({ ...prev, lotusOpen: !prev?.lotusOpen }));
+        const viewState = resolveViewState(ensureState());
+        viewState.lotusOpen = !viewState.lotusOpen;
+        refreshAllViews();
+      });
+
+      scopeEl.querySelector('[data-act="expand-history"]')?.addEventListener('click', () => {
+        const viewState = resolveViewState(ensureState());
+        viewState.showAllMessages = true;
         refreshAllViews();
       });
 
@@ -4766,7 +4849,7 @@ export default {
           const name = btn.getAttribute('data-at-member');
           if (!name) return;
           draftInputValue = `@${name} `;
-          bridge.setWidgetState((prev) => ({ ...prev, activeChannel: 'chat' }));
+          resolveViewState(ensureState()).activeChannel = 'chat';
           refreshAllViews();
         });
       });
@@ -4798,7 +4881,7 @@ export default {
           const idx = Number(btn.getAttribute('data-quick-phrase') || 0);
           const phrase = QUICK_PHRASES[idx];
           if (phrase) {
-            bridge.setWidgetState((prev) => ({ ...prev, lotusOpen: false }));
+            resolveViewState(ensureState()).lotusOpen = false;
             void handleSendChat(phrase);
           }
         });
@@ -4834,7 +4917,8 @@ export default {
       if (!bigScreenBodyEl) return;
       const st = ensureState();
       const stat = readLiveStatDataCompat(bridge);
-      const members = getAllRosterMembers(stat);
+      const portraitCache = new Map();
+      const members = getAllRosterMembers(stat, portraitCache);
       const worldTime = String(unwrapVal(stat?.世界?.当前时间) || '未知时辰');
       const signed = st.lastSignInTime === worldTime;
       const pending = bridge.getPendingActions();
@@ -4877,7 +4961,7 @@ export default {
             <!-- Center Stage: Channel Bar + Chat Feed / SubView + Composer -->
             <div class="dyw-xzcg-big-col" data-big-center="1">
               ${buildChannelTabsHtml(st)}
-              ${buildChannelHtml(st, stat, true)}
+              ${buildChannelHtml(st, stat, true, portraitCache)}
             </div>
 
             ${

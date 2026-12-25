@@ -56,6 +56,23 @@ import {
   safeVal,
 } from './s012Protocol.js';
 
+let staticNegativeFlawIds = null;
+function getStaticNegativeFlawIds() {
+  if (!staticNegativeFlawIds) {
+    const next = new Set();
+    for (const item of CANONICAL_749_FORTUNES) {
+      if (classifyFortuneHeavenlyDaoSlot(item.name, item.desc, '被动').slot === 'negative_flaw') {
+        next.add(item.id);
+      }
+    }
+    staticNegativeFlawIds = next;
+  }
+  return staticNegativeFlawIds;
+}
+
+/** @type {WeakMap<object, { key: string, summary: any }>} */
+const fateSummaryViewMemo = new WeakMap();
+
 export const FATE_LEDGER_SCHEMA_VERSION = 1;
 export const MAX_PERSISTED_FATE_LEDGERS = 24;
 export const MAX_TRUE_EVOLVE_STEP = 3; // +1, +2, then 3rd success -> 真·
@@ -1368,9 +1385,8 @@ export function getEligibleBreakthroughPool(statData, opts = {}) {
     // 5) Entry-level gender compatibility (prevents male/female cross-leak across ALL ero/heavy pools)
     if (!isFortuneCompatibleWithHeroGender(item, gender)) continue;
 
-    // 6) Purify negative flaws from breakthrough rewards
-    const slot = classifyFortuneHeavenlyDaoSlot(item.name, item.desc, '被动');
-    if (slot.slot === 'negative_flaw') continue;
+    // 6) Purify negative flaws from breakthrough rewards (lazily precomputed once)
+    if (getStaticNegativeFlawIds().has(item.id)) continue;
 
     out.push(item);
   }
@@ -2232,11 +2248,74 @@ export function prunePersistedFateLedgers(ledgersMap) {
   return Object.fromEntries(keep);
 }
 
+function buildFateSummaryCacheKey(ledger, statData, drivingArr) {
+  const hero = statData?.主角 && typeof statData.主角 === 'object' ? statData.主角 : {};
+  const qMap = hero.气运 && typeof hero.气运 === 'object' ? hero.气运 : {};
+  const qParts = Object.entries(qMap).map(([k, v]) =>
+    `${k}:${String(safeVal(v?.压制状态) || '')}:${String(safeVal(v?.效果) || '').length}`
+  );
+  const daolvMap = statData?.道侣 && typeof statData.道侣 === 'object' ? statData.道侣 : {};
+  const dParts = Object.entries(daolvMap).map(([k, v]) => `${k}:${String(safeVal(v?.境界) || '')}`);
+  const sealSig = (ledger.companionSeals || []).map((s) => `${s.id}:${s.status}:${s.snapshotRealm}`).join(',');
+  const legacySig = (ledger.legacyBaselineCompanions || []).map((c) => `${c.canonicalName || c.charName}:${c.claimed}:${c.realm}`).join(',');
+  const enhanceSig = Object.entries(ledger.fortuneEnhanceLevels || {}).map(([k, v]) => `${k}=${v}`).join(',');
+  const offerSig = ledger.pendingTripleOffer
+    ? `${ledger.pendingTripleOffer.id || ''}:${(ledger.pendingTripleOffer.options || []).map((o) => o?.name || '').join(',')}`
+    : '';
+  return [
+    ledger.chatId,
+    ledger.updatedAt,
+    ledger.difficulty,
+    ledger.openingDifficulty,
+    ledger.difficultyUpgraded,
+    ledger.includeHeavyEro,
+    ledger.highestClaimedRealmIndex,
+    ledger.availableBreakthroughDraws,
+    ledger.availableRerolls,
+    ledger.furnacePity,
+    offerSig,
+    sealSig,
+    (ledger.claimedCompanionNames || []).join(','),
+    legacySig,
+    enhanceSig,
+    (ledger.historyLog || []).length,
+    String(safeVal(hero.境界) || ''),
+    String(safeVal(hero.性别) || ''),
+    qParts.join(';'),
+    dParts.join(';'),
+    drivingArr.join(','),
+  ].join('\u001e');
+}
+
 /**
  * Builds a complete, UI-ready summary view of the Fate Progression System for HUD / API Bridge.
  */
 export function buildFateSummaryView(rawLedger, statData, opts = {}) {
   const ledger = normalizeFateLedger(rawLedger, rawLedger?.chatId);
+  const drivingArr = opts.pluginDrivingFortunes instanceof Set
+    ? Array.from(opts.pluginDrivingFortunes)
+    : Array.isArray(opts.pluginDrivingFortunes)
+      ? opts.pluginDrivingFortunes
+      : [];
+  const memoKey = statData && typeof statData === 'object'
+    ? buildFateSummaryCacheKey(ledger, statData, drivingArr)
+    : '';
+  if (memoKey) {
+    const cached = fateSummaryViewMemo.get(statData);
+    if (cached && cached.key === memoKey) {
+      return {
+        ...cached.summary,
+        regularTargets: cached.summary.regularTargets.slice(),
+        heartSealTargets: cached.summary.heartSealTargets.slice(),
+        pendingSeals: cached.summary.pendingSeals.slice(),
+        manualClaimCandidates: cached.summary.manualClaimCandidates.slice(),
+        historyLog: cached.summary.historyLog.slice(),
+        secondedFortunes: cached.summary.secondedFortunes.slice(),
+        pluginDrivingFortunes: drivingArr.slice(),
+      };
+    }
+  }
+
   const hero = statData?.主角 && typeof statData.主角 === 'object' ? statData.主角 : {};
   const realmInfo = parseMajorRealmInfo(hero.境界, { statData });
   const nextRealmIdx = Math.min(CANONICAL_MAJOR_REALMS.length - 1, realmInfo.index + 1);
@@ -2285,7 +2364,7 @@ export function buildFateSummaryView(rawLedger, statData, opts = {}) {
     .filter(([, obj]) => isFortuneSecondedByZaohua(obj))
     .map(([name]) => name);
 
-  return {
+  const summary = {
     chatId: ledger.chatId,
     difficulty: ledger.difficulty,
     openingDifficulty: ledger.openingDifficulty,
@@ -2323,12 +2402,12 @@ export function buildFateSummaryView(rawLedger, statData, opts = {}) {
     manualClaimCandidates,
     historyLog: (ledger.historyLog || []).slice(-12).reverse(),
     secondedFortunes,
-    pluginDrivingFortunes: opts.pluginDrivingFortunes instanceof Set
-      ? Array.from(opts.pluginDrivingFortunes)
-      : Array.isArray(opts.pluginDrivingFortunes)
-        ? opts.pluginDrivingFortunes
-        : [],
+    pluginDrivingFortunes: drivingArr,
   };
+  if (memoKey) {
+    fateSummaryViewMemo.set(statData, { key: memoKey, summary });
+  }
+  return summary;
 }
 
 // ============================================================================

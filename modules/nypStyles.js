@@ -216,7 +216,6 @@ export function buildHostFloatingShellCss(themeKey) {
       transform: scale(0.08);
       pointer-events: none;
       visibility: hidden;
-      will-change: transform, opacity;
       transition: transform 0.26s cubic-bezier(0.32, 0, 0.20, 1), opacity 0.22s cubic-bezier(0.32, 0, 0.20, 1), border-radius 0.26s cubic-bezier(0.32, 0, 0.20, 1), visibility 0s linear 0.26s;
     }
     #nyp-mvu-floating-backdrop.is-sandbox-scoped,
@@ -242,6 +241,7 @@ export function buildHostFloatingShellCss(themeKey) {
       -webkit-backdrop-filter: blur(12px);
     }
     #nyp-mvu-floating-drawer.is-opening-prep {
+      will-change: transform, opacity;
       transition: none !important;
       opacity: 0 !important;
       transform: scale(0.08) !important;
@@ -678,13 +678,22 @@ export function buildHostFloatingShellCss(themeKey) {
 /**
  * Full ShadowRoot CSS combining verbatim v0.28 `.nyp-*` HUD rules + narrow-safe L2 sub-widget rules.
  */
+let cachedStaticAssetsCss = '';
+
+export function buildNypStaticAssetsCss() {
+  if (!cachedStaticAssetsCss) {
+    cachedStaticAssetsCss = `:host { --nyp-img-astro-card: url("${NYP_L2_UI_ASSETS.astrolabeCardFrame}"); --nyp-img-astro-9slice: url("${NYP_L2_UI_ASSETS.astrolabeJade9Slice}"); --nyp-img-dc-normal: url("${NYP_L2_UI_ASSETS.dcCellNormalBg}"); --nyp-img-dc-max: url("${NYP_L2_UI_ASSETS.dcCellMaxBg}"); --nyp-img-bonus-pill: url("${NYP_L2_UI_ASSETS.bonusPillBg}"); --nyp-img-fate-btn: url("${NYP_L2_UI_ASSETS.fateBtnWideBg}"); --nyp-img-fate-compact: url("${NYP_L2_UI_ASSETS.fateBtnCompactBg}"); --nyp-img-fate-rose: url("${NYP_L2_UI_ASSETS.fateBtnRoseBg}"); --nyp-img-bagua-dial: url("${NYP_L2_UI_ASSETS.baguaDizhiDial}"); --nyp-img-daobody: url("${NYP_L2_UI_ASSETS.daoBodyCardBg}"); --nyp-img-tab-flare: url("${NYP_L2_UI_ASSETS.tabStarFlare}"); --nyp-img-chat-ico: url("${NYP_L2_UI_ASSETS.chatPrismIcon}"); --nyp-img-true-strip: url("${NYP_L2_UI_ASSETS.trueTierStrip}"); --nyp-img-pill-jade: url("${NYP_L2_UI_ASSETS.pillJewelJade}"); --nyp-img-pill-violet: url("${NYP_L2_UI_ASSETS.pillJewelViolet}"); --nyp-img-mark-plaque: url("${NYP_L2_UI_ASSETS.markPlaqueBg}"); --nyp-img-sub-strip: url("${NYP_L2_UI_ASSETS.subStripBg}"); --nyp-img-seal-crimson: url("${NYP_L2_UI_ASSETS.sealCrimsonBg}"); --nyp-img-seal-gold: url("${NYP_L2_UI_ASSETS.sealGoldBg}"); --nyp-img-seal-violet: url("${NYP_L2_UI_ASSETS.sealVioletBg}"); --nyp-l1-title-bar: url("${NYP_L1_UI_ASSETS.titleBarBg}"); --nyp-l1-brand-wordmark: url("${NYP_L1_UI_ASSETS.brandWordmark}"); --nyp-l1-topbar-jade: url("${NYP_L1_UI_ASSETS.topbarJadePillBg}"); --nyp-l1-topbar-gold: url("${NYP_L1_UI_ASSETS.topbarGoldBtnBg}"); --nyp-l1-topbar-api-hub: url("${NYP_L1_UI_ASSETS.topbarApiHubBtnBg}"); --nyp-l1-topbar-dark: url("${NYP_L1_UI_ASSETS.topbarDarkBtnBg}"); --nyp-l1-filter-active: url("${NYP_L1_UI_ASSETS.filterPillActiveBg}"); --nyp-l1-filter-desktop-active: url("${NYP_L1_UI_ASSETS.filterPillDesktopActiveBg}"); --nyp-l1-filter-idle: url("${NYP_L1_UI_ASSETS.filterPillIdleBg}"); --nyp-l1-star-flare: url("${NYP_L1_UI_ASSETS.starDividerFlare}"); --nyp-l1-card-gold: url("${NYP_L1_UI_ASSETS.charCardGoldFrame}"); --nyp-l1-card-idle: url("${NYP_L1_UI_ASSETS.charCardIdleFrame}"); --nyp-l1-seal-gold: url("${NYP_L1_UI_ASSETS.sealNameGold}"); --nyp-l1-seal-idle: url("${NYP_L1_UI_ASSETS.sealNameIdle}"); --nyp-l1-fav-pill: url("${NYP_L1_UI_ASSETS.favCapsuleBg}"); --nyp-l1-card-detail-pill: url("${NYP_L1_UI_ASSETS.cardDetailCapsuleBg}"); --nyp-l1-scroll-top: url("${NYP_L1_UI_ASSETS.scrollFinialTop}"); --nyp-l1-scroll-track: url("${NYP_L1_UI_ASSETS.scrollTrackRail}"); --nyp-l1-scroll-thumb: url("${NYP_L1_UI_ASSETS.scrollThumbGlow}"); --nyp-l1-scroll-bottom: url("${NYP_L1_UI_ASSETS.scrollFinialBottom}"); --nyp-l1-bottom-cloud: url("${NYP_L1_UI_ASSETS.bottomCloudBar}"); --nyp-l1-fortune-badge: url("${NYP_L1_UI_ASSETS.rightFortuneBadgeBg}"); --nyp-l1-cabin-bg: url("${NYP_L1_UI_ASSETS.rightSummaryCabinBg}"); --nyp-l1-dc-pill: url("${NYP_L1_UI_ASSETS.dcCapsuleBg}"); --nyp-l1-entry-diamond: url("${NYP_L1_UI_ASSETS.userEntryDiamond}"); --nyp-l1-detail-btn: url("${NYP_L1_UI_ASSETS.detailButtonBg}"); --nyp-scroll-arrow-up: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 14'%3E%3Cpath d='M6 3L10.5 10H1.5Z' fill='%23d4b574'/%3E%3C/svg%3E"); --nyp-scroll-arrow-down: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 14'%3E%3Cpath d='M6 11L10.5 4H1.5Z' fill='%23d4b574'/%3E%3C/svg%3E"); }`;
+  }
+  return cachedStaticAssetsCss;
+}
+
 export function buildNypShadowCss(themeKey, opts = {}) {
   const palette = resolveNypThemePalette(themeKey);
   const isLatestFloor = opts.isLatestFloor !== false;
   return installHudSheet(opts.shadowRoot, palette, isLatestFloor, composeShadowCss);
 }
 
-function composeShadowCss(palette, isLatestFloor) {
+function composeShadowCss(palette, isLatestFloor, includeStaticAssets = true) {
   const headBg = palette.bgEnd || '#0E1C1A';
   const cardBg = palette.bgStart || '#11211F';
   const scrimRgb = hexToRgbTriplet(headBg, '14, 28, 26');
@@ -694,35 +703,25 @@ function composeShadowCss(palette, isLatestFloor) {
   const accentJadeRgb = hexToRgbTriplet(palette.accentJade || palette.accentFav || '#7FD1C7', '127, 209, 199');
   const accentLustRgb = hexToRgbTriplet(palette.accentLust || '#F28DA8', '242, 141, 168');
 
-  return `
+  return `${includeStaticAssets ? buildNypStaticAssetsCss() : ''}
   @keyframes nypCharSwitch { from { opacity: 0.22; } to { opacity: 1; } }
-  @keyframes nypSubModalPop {
-    from { opacity: 0; transform: translateY(6px) scale(0.985); }
-    to { opacity: 1; transform: translateY(0) scale(1); }
-  }
-  /* v1.9: FLIP 飞行态坚持纯 GPU 零动态高斯模糊（侧轨切人保留独立柔焦定焦） */
-  @keyframes nypRailAvatarFocus {
-    0% { opacity: 0.38; filter: blur(3.5px) brightness(1.03); transform: scale(1.03); }
-    100% { opacity: 1; filter: blur(0px) brightness(1); transform: scale(1); }
-  }
-  @keyframes nypRailHeadArtFocus {
-    0% { opacity: 0.28; filter: blur(3.5px) brightness(1.04) contrast(1.02); transform: scale(1.03); }
-    100% { opacity: 0.62; filter: blur(0px) brightness(1.04) contrast(1.02); transform: scale(1); }
-  }
+  @keyframes nypSubModalPop { from { opacity: 0; transform: translateY(6px) scale(0.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
+  /* 侧轨切人坚持纯合成器属性（零逐帧 blur 重光栅） */
+  @keyframes nypRailAvatarFocus { 0% { opacity: 0.38; transform: scale(1.03); } 100% { opacity: 1; transform: scale(1); } }
+  @keyframes nypRailHeadArtFocus { 0% { opacity: 0.28; transform: scale(1.03); } 100% { opacity: 0.62; transform: scale(1); } }
   @keyframes nypTabFade { from { opacity: 0; } to { opacity: 1; } }
   @keyframes nypApiPulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(90,210,186,0.34); } 50% { box-shadow: 0 0 0 4px rgba(90,210,186,0.08); } }
   @keyframes nypDesktopSpritePulse { 0%, 100% { filter: brightness(1.06) drop-shadow(0 0 4px rgba(90,210,186,0.56)); } 50% { filter: brightness(1.18) drop-shadow(0 0 8px rgba(126,232,210,0.84)); } }
   *, *::before, *::after { box-sizing: border-box; }
-  :host { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; position: relative; --nyp-ink: #EEF2EC; --nyp-ink-2: #B7C8C4; --nyp-ivory: #EEF2EC; --nyp-gold: ${palette.goldText}; --nyp-accent: ${palette.accentGold}; --nyp-jade: ${palette.accentFav}; --nyp-fav: ${palette.accentFav}; --nyp-coral: ${palette.accentLust}; --nyp-lust: ${palette.accentLust}; --nyp-violet: ${palette.accentWeak}; --nyp-muted: #9EB5B0; --nyp-bg1: ${palette.bgStart}; --nyp-bg2: ${palette.bgEnd}; --nyp-border: ${palette.borderMain}; --nyp-img-astro-card: url("${NYP_L2_UI_ASSETS.astrolabeCardFrame}"); --nyp-img-astro-9slice: url("${NYP_L2_UI_ASSETS.astrolabeJade9Slice}"); --nyp-img-dc-normal: url("${NYP_L2_UI_ASSETS.dcCellNormalBg}"); --nyp-img-dc-max: url("${NYP_L2_UI_ASSETS.dcCellMaxBg}"); --nyp-img-bonus-pill: url("${NYP_L2_UI_ASSETS.bonusPillBg}"); --nyp-img-fate-btn: url("${NYP_L2_UI_ASSETS.fateBtnWideBg}"); --nyp-img-fate-compact: url("${NYP_L2_UI_ASSETS.fateBtnCompactBg}"); --nyp-img-fate-rose: url("${NYP_L2_UI_ASSETS.fateBtnRoseBg}"); --nyp-img-bagua-dial: url("${NYP_L2_UI_ASSETS.baguaDizhiDial}"); --nyp-img-daobody: url("${NYP_L2_UI_ASSETS.daoBodyCardBg}"); --nyp-img-tab-flare: url("${NYP_L2_UI_ASSETS.tabStarFlare}"); --nyp-img-chat-ico: url("${NYP_L2_UI_ASSETS.chatPrismIcon}"); --nyp-img-true-strip: url("${NYP_L2_UI_ASSETS.trueTierStrip}"); --nyp-img-pill-jade: url("${NYP_L2_UI_ASSETS.pillJewelJade}"); --nyp-img-pill-violet: url("${NYP_L2_UI_ASSETS.pillJewelViolet}"); --nyp-img-mark-plaque: url("${NYP_L2_UI_ASSETS.markPlaqueBg}"); --nyp-img-sub-strip: url("${NYP_L2_UI_ASSETS.subStripBg}"); --nyp-img-seal-crimson: url("${NYP_L2_UI_ASSETS.sealCrimsonBg}"); --nyp-img-seal-gold: url("${NYP_L2_UI_ASSETS.sealGoldBg}"); --nyp-img-seal-violet: url("${NYP_L2_UI_ASSETS.sealVioletBg}"); --nyp-l1-title-bar: url("${NYP_L1_UI_ASSETS.titleBarBg}"); --nyp-l1-brand-wordmark: url("${NYP_L1_UI_ASSETS.brandWordmark}"); --nyp-l1-topbar-jade: url("${NYP_L1_UI_ASSETS.topbarJadePillBg}"); --nyp-l1-topbar-gold: url("${NYP_L1_UI_ASSETS.topbarGoldBtnBg}"); --nyp-l1-topbar-api-hub: url("${NYP_L1_UI_ASSETS.topbarApiHubBtnBg}"); --nyp-l1-topbar-dark: url("${NYP_L1_UI_ASSETS.topbarDarkBtnBg}"); --nyp-l1-filter-active: url("${NYP_L1_UI_ASSETS.filterPillActiveBg}"); --nyp-l1-filter-desktop-active: url("${NYP_L1_UI_ASSETS.filterPillDesktopActiveBg}"); --nyp-l1-filter-idle: url("${NYP_L1_UI_ASSETS.filterPillIdleBg}"); --nyp-l1-star-flare: url("${NYP_L1_UI_ASSETS.starDividerFlare}"); --nyp-l1-card-gold: url("${NYP_L1_UI_ASSETS.charCardGoldFrame}"); --nyp-l1-card-idle: url("${NYP_L1_UI_ASSETS.charCardIdleFrame}"); --nyp-l1-seal-gold: url("${NYP_L1_UI_ASSETS.sealNameGold}"); --nyp-l1-seal-idle: url("${NYP_L1_UI_ASSETS.sealNameIdle}"); --nyp-l1-fav-pill: url("${NYP_L1_UI_ASSETS.favCapsuleBg}"); --nyp-l1-card-detail-pill: url("${NYP_L1_UI_ASSETS.cardDetailCapsuleBg}"); --nyp-l1-scroll-top: url("${NYP_L1_UI_ASSETS.scrollFinialTop}"); --nyp-l1-scroll-track: url("${NYP_L1_UI_ASSETS.scrollTrackRail}"); --nyp-l1-scroll-thumb: url("${NYP_L1_UI_ASSETS.scrollThumbGlow}"); --nyp-l1-scroll-bottom: url("${NYP_L1_UI_ASSETS.scrollFinialBottom}"); --nyp-l1-bottom-cloud: url("${NYP_L1_UI_ASSETS.bottomCloudBar}"); --nyp-l1-fortune-badge: url("${NYP_L1_UI_ASSETS.rightFortuneBadgeBg}"); --nyp-l1-cabin-bg: url("${NYP_L1_UI_ASSETS.rightSummaryCabinBg}"); --nyp-l1-dc-pill: url("${NYP_L1_UI_ASSETS.dcCapsuleBg}"); --nyp-l1-entry-diamond: url("${NYP_L1_UI_ASSETS.userEntryDiamond}"); --nyp-l1-detail-btn: url("${NYP_L1_UI_ASSETS.detailButtonBg}"); }
+  :host { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; position: relative; --nyp-ink: #EEF2EC; --nyp-ink-2: #B7C8C4; --nyp-ivory: #EEF2EC; --nyp-gold: ${palette.goldText}; --nyp-accent: ${palette.accentGold}; --nyp-jade: ${palette.accentFav}; --nyp-fav: ${palette.accentFav}; --nyp-coral: ${palette.accentLust}; --nyp-lust: ${palette.accentLust}; --nyp-violet: ${palette.accentWeak}; --nyp-muted: #9EB5B0; --nyp-bg1: ${palette.bgStart}; --nyp-bg2: ${palette.bgEnd}; --nyp-border: ${palette.borderMain}; }
   :host(:not(.is-open)), :host(:not(.is-open)) * { pointer-events: none !important; }
-  :host(#nyp-mvu-floating-drawer:not(.is-open)) *, .nyp-wrap.is-hibernating *, .nyp-layer-l2:not(.is-active) *, .nyp-char-detail-view:not(.is-active) *, .nyp-vision-panel:not(.is-active) *, .nyp-sys-panel:not(.is-active) *, .nyp-user-l2-qiyun-wrap.is-folded * { animation-play-state: paused !important; }
+  :host(#nyp-mvu-floating-drawer:not(.is-open)) *, .nyp-wrap.is-hibernating *, .nyp-wrap.is-hibernating :is(.nyp-orbit-rune-spin, .nyp-orbit-star, .nyp-orbit-outer-breath, .nyp-orbit-inner-breath, .nyp-orbit-inner-tip, .nyp-orbit-crown-needle, .nyp-astro-orbit-spin, .nyp-astro-corona-group, .nyp-astro-star), .nyp-layer-l2:not(.is-active) *, .nyp-char-detail-view:not(.is-active) *, .nyp-vision-panel:not(.is-active) *, .nyp-sys-panel:not(.is-active) *, .nyp-user-l2-qiyun-wrap.is-folded * { animation-play-state: paused !important; }
 
   /* HUD 顶栏、独立 API 枢机配置浮层与内嵌预览外壳 */
   .nyp-hud-shell { position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; background: linear-gradient(168deg, ${palette.bgStart} 0%, ${palette.bgEnd} 100%); border-radius: inherit; overflow: hidden; }
   .nyp-hud-shell.is-embedded-preview { border: 1px solid ${palette.borderMain}; border-radius: 12px; box-shadow: 0 16px 40px rgba(0,0,0,0.62), inset 0 1px 0 rgba(238,214,162,0.14); }
   /* 桌面端四周柔和内金边收口（悬浮抽屉与工坊内嵌双兼容，pointer-events: none 不挡点击） */
-  .nyp-hud-shell:has(.is-desktop-mode)::after,
-  .nyp-hud-shell:has(.nyp-hud-bar.is-desktop-bar)::after { content: ""; position: absolute; inset: 0; z-index: 48; pointer-events: none; border-radius: inherit; border: 1px solid rgba(226,194,133,0.36); box-shadow: inset 0 0 0 1px rgba(226,194,133,0.12), inset 0 -1px 0 rgba(226,194,133,0.22); }
+  .nyp-hud-shell.is-desktop-shell::after { content: ""; position: absolute; inset: 0; z-index: 48; pointer-events: none; border-radius: inherit; border: 1px solid rgba(226,194,133,0.36); box-shadow: inset 0 0 0 1px rgba(226,194,133,0.12), inset 0 -1px 0 rgba(226,194,133,0.22); }
   .nyp-hud-bar { background: linear-gradient(90deg, rgba(230,203,148,0.11) 0%, ${palette.topbarBg} 46%, rgba(8,16,14,0.62) 100%); border-bottom: 1px solid ${palette.topbarBorder}; user-select: none; color: ${palette.goldText}; flex-shrink: 0; }
   .nyp-hud-bar.is-desktop-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 12px; cursor: grab; font-size: 13px; }
   .nyp-hud-bar.is-desktop-bar.is-dragging { cursor: grabbing; }
@@ -761,7 +760,7 @@ function composeShadowCss(palette, isLatestFloor) {
   .nyp-hud-scroll { flex: 1 1 0%; min-height: 0; overflow: hidden; display: flex; flex-direction: column; position: relative; }
 
   /* 面板内置双页签枢机弹层（三段式吸顶吸底布局：顶栏与页签固定，中区独立滚动，底栏操作与状态条常驻可见） */
-  .nyp-api-popover-mask { position: absolute; inset: 0; z-index: 58; background: rgba(4, 10, 9, 0.58); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); display: flex; align-items: flex-start; justify-content: flex-end; padding: 8px; }
+  .nyp-api-popover-mask { position: absolute; inset: 0; z-index: 58; background: rgba(4, 10, 9, 0.78); backdrop-filter: none; -webkit-backdrop-filter: none; display: flex; align-items: flex-start; justify-content: flex-end; padding: 8px; }
   .nyp-api-popover { width: min(100%, 510px); max-height: 100%; height: auto; overflow: hidden; border-radius: 10px; border: 1px solid rgba(226,194,133,0.44); background: linear-gradient(168deg, ${palette.bgStart} 0%, #0b1614 100%); box-shadow: 0 18px 42px rgba(0,0,0,0.8); display: flex; flex-direction: column; color: #EEF2EC; font-size: 12px; }
   .nyp-api-pop-top { flex-shrink: 0; padding: 10px 12px 8px; display: flex; flex-direction: column; gap: 8px; border-bottom: 1px solid rgba(226,194,133,0.18); background: rgba(9, 18, 16, 0.92); }
   .nyp-api-pop-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
@@ -1672,8 +1671,8 @@ function composeShadowCss(palette, isLatestFloor) {
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-entering .nyp-circle-avatar-img,
   .nyp-wrap.is-desktop-mode .nyp-layer-l2.is-leaving .nyp-circle-avatar-img { filter: none !important; }
   /* 边界守卫：左栏 L2 侧轨切人柔焦定焦（3.5px -> 0px）+ 圆头像内部图元 1.03x 防暗圈补偿 */
-  .nyp-wrap.is-desktop-mode .nyp-char-l2-head.is-switching .nyp-circle-avatar-img { animation: nypRailAvatarFocus 0.2s cubic-bezier(0.22, 1, 0.36, 1) both; will-change: filter, transform, opacity; }
-  .nyp-wrap.is-desktop-mode .nyp-char-l2-head.is-switching .nyp-head-art-img { animation: nypRailHeadArtFocus 0.2s cubic-bezier(0.22, 1, 0.36, 1) both; will-change: filter, transform, opacity; }
+  .nyp-wrap.is-desktop-mode .nyp-char-l2-head.is-switching .nyp-circle-avatar-img { animation: nypRailAvatarFocus 0.2s cubic-bezier(0.22, 1, 0.36, 1) both; will-change: transform, opacity; }
+  .nyp-wrap.is-desktop-mode .nyp-char-l2-head.is-switching .nyp-head-art-img { animation: nypRailHeadArtFocus 0.2s cubic-bezier(0.22, 1, 0.36, 1) both; will-change: transform, opacity; }
   .nyp-wrap.is-mobile-mode .nyp-flip-morph,
   .nyp-wrap.is-mobile-mode .nyp-flip-morph-ring { display: none !important; }
   /* 桌面端左栏 L2 满幅无缝贴合双轨灵犀仪（弱化内缩方盒感，通透无框衔接顶幅与二级视界页签） */
@@ -2062,9 +2061,9 @@ function composeShadowCss(palette, isLatestFloor) {
     position: absolute;
     inset: 0;
     z-index: 68;
-    background: rgba(${scrimRgb}, 0.72);
-    backdrop-filter: blur(5px);
-    -webkit-backdrop-filter: blur(5px);
+    background: rgba(${scrimRgb}, 0.82);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
     display: flex;
     align-items: center;
     justify-content: center;

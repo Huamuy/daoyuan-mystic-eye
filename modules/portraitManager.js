@@ -1068,13 +1068,14 @@ function decodePortraitPath(value) {
   }
 }
 
-function extractCssBackgroundUrl(el, winRef) {
+function extractCssBackgroundUrl(el, winRef, allowComputed = false) {
   if (!el) return '';
   let bg = el.style?.backgroundImage || '';
-  if (!bg && winRef && typeof winRef.getComputedStyle === 'function') {
+  if (!bg && allowComputed && winRef && typeof winRef.getComputedStyle === 'function') {
     try {
       bg = winRef.getComputedStyle(el)?.backgroundImage || '';
-    } catch {
+    } catch (err) {
+      void err;
       bg = '';
     }
   }
@@ -1143,6 +1144,14 @@ export function createPortraitManager(opts = {}) {
   let portraitRev = 1;
   let initialized = false;
   let destroyed = false;
+  let inFlightRescanPromise = null;
+  let externalRescanTimer = null;
+  let hydrateRevisionTimer = null;
+  let lastScanContextSig = '';
+  let lastScanCompletedAt = 0;
+  let lastScanHadChanges = true;
+  /** @type {Map<string, Promise<string>>} */
+  const inFlightHydrate = new Map();
   let lastScanReport = {
     statusBarDbCount: 0,
     officialCatalogCount: 0,
@@ -1196,6 +1205,51 @@ export function createPortraitManager(opts = {}) {
         // isolate subscriber errors
       }
     }
+  }
+
+  function scheduleHydrateRevisionBump() {
+    if (destroyed || hydrateRevisionTimer) return;
+    hydrateRevisionTimer = setTimeout(() => {
+      hydrateRevisionTimer = null;
+      if (!destroyed) bumpRevision('idb-hydrate');
+    }, 50);
+  }
+
+  function computePortraitSourcesSig() {
+    const hashMap = (mapObj) => {
+      const parts = [];
+      for (const [k, v] of mapObj.entries()) {
+        const sample = typeof v === 'string' ? v : (v?.url || (Array.isArray(v) ? v.length : 'o'));
+        parts.push(`${k}=${sample}`);
+      }
+      return `${mapObj.size}:${parts.join('|')}`;
+    };
+    return [
+      hashMap(customMap),
+      hashMap(statusBarCustomMap),
+      hashMap(statusBarDbMap),
+      hashMap(nativeApiMap),
+      hashMap(officialCacheMap),
+      hashMap(siblingPoolMap),
+      hashMap(domSniffMap),
+      `lazy:${lazyIdbEntries.length}`,
+    ].join('##');
+  }
+
+  function computeScanContextSig(allowRemote) {
+    let floorCount = 0;
+    let lastMesId = '';
+    try {
+      const mesNodes = doc?.querySelectorAll?.('#chat > .mes, #chat .mes');
+      if (mesNodes && mesNodes.length > 0) {
+        floorCount = mesNodes.length;
+        const lastEl = mesNodes[mesNodes.length - 1];
+        lastMesId = String(lastEl?.getAttribute?.('mesid') || '');
+      }
+    } catch (err) {
+      void err;
+    }
+    return `${floorCount}|${lastMesId}|${liveKnownNames.size}|${officialCacheMap.size > 0 ? 1 : 0}|${customMap.size}|${allowRemote ? 1 : 0}`;
   }
 
   function touchLru(entryId, dataUrl) {
@@ -2052,9 +2106,7 @@ export function createPortraitManager(opts = {}) {
     const collectFromRoot = (rootNode, winRef, isIframeDoc = false) => {
       if (!rootNode || typeof rootNode.querySelectorAll !== 'function') return;
 
-      const imgSelector = isIframeDoc
-        ? 'img, [data-char-name] img'
-        : '#chat .mes_text img, #daoyuan-floating-mvu-root img, [data-char-name] img';
+      const imgSelector = 'img, [data-char-name] img';
       const imgs = rootNode.querySelectorAll(imgSelector);
       for (const img of imgs) {
         if (img.closest?.('.avatar, #user_avatar_block, #nyp-mvu-floating-drawer, #nyp-global-lightbox')) continue;
@@ -2073,14 +2125,11 @@ export function createPortraitManager(opts = {}) {
         pushCandidate(src, nameHint, img, true, winRef);
       }
 
-      // Also inspect CSS `background-image` portrait cards inside StatusBar / iframe / shadow DOM
-      const bgSelector = isIframeDoc
-        ? '[style*="background-image"], [data-char-name], .portrait, .char-portrait, .avatar-box'
-        : '#chat .mes_text [style*="background-image"], #chat .mes_text [data-char-name], #daoyuan-floating-mvu-root [style*="background-image"]';
-      const bgEls = rootNode.querySelectorAll(bgSelector);
+      // Inspect inline CSS `background-image` portrait cards without bulk getComputedStyle or `*` traversal
+      const bgEls = rootNode.querySelectorAll('[style*="background-image"]');
       for (const el of bgEls) {
         if (el.closest?.('.avatar, #user_avatar_block, #nyp-mvu-floating-drawer, #nyp-global-lightbox')) continue;
-        const bgUrl = extractCssBackgroundUrl(el, winRef);
+        const bgUrl = extractCssBackgroundUrl(el, winRef, false);
         if (!bgUrl) continue;
         const nameHint =
           el.getAttribute('data-char-name') ||
@@ -2091,26 +2140,44 @@ export function createPortraitManager(opts = {}) {
         pushCandidate(bgUrl, nameHint, el, false, winRef);
       }
 
-      // Recursively traverse open ShadowRoot trees (excluding our own floating HUD)
-      const allNodes = rootNode.querySelectorAll(isIframeDoc ? '*' : '#chat *, #daoyuan-floating-mvu-root *');
-      for (const node of allNodes) {
-        if (node.id === 'nyp-mvu-floating-drawer' || node.id === 'nyp-global-lightbox') continue;
-        if (node.shadowRoot) {
-          collectFromRoot(node.shadowRoot, winRef, true);
-        }
+      if (!isIframeDoc && rootNode.shadowRoot && rootNode.id !== 'nyp-mvu-floating-drawer' && rootNode.id !== 'nyp-global-lightbox') {
+        collectFromRoot(rootNode.shadowRoot, winRef, true);
       }
     };
 
     try {
-      collectFromRoot(doc, win, false);
-      const iframes = doc.querySelectorAll('#chat iframe, #tavern_helper iframe, #daoyuan-floating-mvu-root iframe, iframe.TH-render');
+      // Scope host DOM sniffing strictly to the latest 3 chat floors + status bar root
+      const allFloors = Array.from(doc.querySelectorAll('#chat > .mes'));
+      const recentFloors = (allFloors.length > 0 ? allFloors : Array.from(doc.querySelectorAll('#chat .mes'))).slice(-3);
+      const scanRoots = [...recentFloors];
+      const floatingRoot = doc.getElementById?.('daoyuan-floating-mvu-root');
+      if (floatingRoot) scanRoots.push(floatingRoot);
+      if (scanRoots.length === 0) {
+        const chatFallback = doc.querySelectorAll('#chat .mes_text');
+        if (chatFallback.length > 0) {
+          scanRoots.push(...Array.from(chatFallback).slice(-3));
+        } else {
+          scanRoots.push(doc);
+        }
+      }
+
+      const iframeSet = new Set();
+      for (const scopeEl of scanRoots) {
+        collectFromRoot(scopeEl, win, false);
+        if (typeof scopeEl.querySelectorAll === 'function') {
+          scopeEl.querySelectorAll('iframe').forEach((fr) => iframeSet.add(fr));
+        }
+      }
+      doc.querySelectorAll('#tavern_helper iframe, #daoyuan-floating-mvu-root iframe').forEach((fr) => iframeSet.add(fr));
+      const iframes = Array.from(iframeSet).slice(-6);
       for (const fr of iframes) {
         try {
           if (fr.contentDocument) {
             collectFromRoot(fr.contentDocument, fr.contentWindow || win, true);
           }
-        } catch {
+        } catch (err) {
           // cross-origin iframe
+          void err;
         }
       }
 
@@ -2438,48 +2505,64 @@ export function createPortraitManager(opts = {}) {
       touchLru(entry.id, cached);
       return cached;
     }
+    if (entry.id && inFlightHydrate.has(entry.id)) {
+      return inFlightHydrate.get(entry.id);
+    }
     if (idbApi && entry.dbName && entry.storeName && entry.rawKey !== undefined) {
-      let db;
-      try {
-        db = await openPortraitDb(idbApi, entry.dbName);
-        if (!db) return '';
-        const val = await new Promise((resolve, reject) => {
-          const tx = db.transaction(entry.storeName, 'readonly');
-          tx.onabort = () => reject(tx.error);
-          const req = tx.objectStore(entry.storeName).get(entry.rawKey);
-          req.onsuccess = () => resolve(req.result);
-          req.onerror = () => reject(req.error);
-        });
-        let dataUrl = '';
-        if (typeof val === 'string' && isValidPortraitSrc(val)) {
-          dataUrl = val;
-        } else if (val instanceof Blob) {
-          const enc = await encodePortraitBlobLosslessAware(val, {
-            nameHint: String(entry.rawKey || ''),
-            skipCanvasResize: true,
+      const task = (async () => {
+        let db;
+        try {
+          db = await openPortraitDb(idbApi, entry.dbName);
+          if (!db) return '';
+          const val = await new Promise((resolve, reject) => {
+            const tx = db.transaction(entry.storeName, 'readonly');
+            tx.onabort = () => reject(tx.error);
+            const req = tx.objectStore(entry.storeName).get(entry.rawKey);
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error);
           });
-          dataUrl = enc.dataUrl;
-        } else if (val && typeof val === 'object') {
-          if (val.blob instanceof Blob) {
-            const enc = await encodePortraitBlobLosslessAware(val.blob, {
+          let dataUrl = '';
+          if (typeof val === 'string' && isValidPortraitSrc(val)) {
+            dataUrl = val;
+          } else if (val instanceof Blob) {
+            const enc = await encodePortraitBlobLosslessAware(val, {
               nameHint: String(entry.rawKey || ''),
               skipCanvasResize: true,
             });
             dataUrl = enc.dataUrl;
-          } else if (isValidPortraitSrc(val.url || val.dataUrl || val.src)) {
-            dataUrl = val.url || val.dataUrl || val.src;
+          } else if (val && typeof val === 'object') {
+            if (val.blob instanceof Blob) {
+              const enc = await encodePortraitBlobLosslessAware(val.blob, {
+                nameHint: String(entry.rawKey || ''),
+                skipCanvasResize: true,
+              });
+              dataUrl = enc.dataUrl;
+            } else if (isValidPortraitSrc(val.url || val.dataUrl || val.src)) {
+              dataUrl = val.url || val.dataUrl || val.src;
+            }
           }
+          if (dataUrl) {
+            touchLru(entry.id, dataUrl);
+            return dataUrl;
+          }
+        } catch (err) {
+          void err;
+          warnOnce('立绘资源读取失败，保留原有立绘');
+          return '';
+        } finally {
+          closePortraitDb(db);
         }
-        if (dataUrl) {
-          touchLru(entry.id, dataUrl);
-          return dataUrl;
-        }
-      } catch {
-        warnOnce('立绘资源读取失败，保留原有立绘');
         return '';
-      } finally {
-        closePortraitDb(db);
+      })();
+      if (entry.id) {
+        inFlightHydrate.set(entry.id, task);
+        task.finally(() => {
+          if (inFlightHydrate.get(entry.id) === task) {
+            inFlightHydrate.delete(entry.id);
+          }
+        });
       }
+      return task;
     }
     return '';
   }
@@ -2698,7 +2781,7 @@ export function createPortraitManager(opts = {}) {
           return { url: hydrated, fallbackUrl, sourceType: 'daoyuan-idb', sourceLabel: '原卡本地库', matchedKey: key };
         }
         void hydrateLibraryEntry(idbEntry).then((u) => {
-          if (u && !destroyed) bumpRevision('idb-hydrate');
+          if (u && !destroyed) scheduleHydrateRevisionBump();
         });
       }
     }
@@ -2970,50 +3053,90 @@ export function createPortraitManager(opts = {}) {
     return uniq.size;
   }
 
-  async function rescanAllPortraitSources(allowRemote = true) {
-    const prevTotal = localLibIndex.length;
-    await loadCustomPortraitsFromIdb();
-    // Auto-evict dirty cross-character / world-cover bindings before rebuilding index
-    const cleanRes = await cleanDirtyPortraitCaches({ evictSharedDuplicates: false });
-
-    if (autoSniff) {
-      await scanDaoyuanNativePortraitApis();
-      scanSiblingStatusBarMemoryPortraits();
-      await sniffFloorMvuStatusBarPortraits();
-      if (allowRemote) {
-        await fetchOfficialImagesWithFallback(officialCacheMap.size === 0);
-      }
+  async function rescanAllPortraitSources(allowRemote = true, rescanOpts = {}) {
+    if (inFlightRescanPromise) return inFlightRescanPromise;
+    const force = Boolean(rescanOpts?.force);
+    const contextSig = computeScanContextSig(allowRemote);
+    if (
+      !force &&
+      !lastScanHadChanges &&
+      lastScanCompletedAt > 0 &&
+      Date.now() - lastScanCompletedAt < 90_000 &&
+      contextSig === lastScanContextSig
+    ) {
+      return { ...lastScanReport, skippedCooldown: true };
     }
 
-    rebuildLocalLibraryIndex();
-    bumpRevision('rescan');
+    const run = (async () => {
+      const prevTotal = localLibIndex.length;
+      const beforeSig = computePortraitSourcesSig();
+      await loadCustomPortraitsFromIdb();
+      // Auto-evict dirty cross-character / world-cover bindings before rebuilding index
+      const cleanRes = await cleanDirtyPortraitCaches({ evictSharedDuplicates: false });
 
-    lastScanReport = {
-      statusBarDbCount:
-        countDistinctCanonicalKeys(statusBarCustomMap) +
-        countDistinctCanonicalKeys(statusBarDbMap) +
-        lazyIdbEntries.length,
-      officialCatalogCount: countDistinctCanonicalKeys(officialCacheMap),
-      siblingPoolCount: countDistinctCanonicalKeys(siblingPoolMap),
-      domSniffCount: domSniffMap.size,
-      customCount: countDistinctCanonicalKeys(customMap),
-      evictedDirtyCount: cleanRes.evictedCount,
-      newlyMatchedCount: Math.max(0, localLibIndex.length - prevTotal),
-      totalIndexed: localLibIndex.length,
-      portraitRev,
-    };
-    return { ...lastScanReport };
+      if (autoSniff) {
+        await scanDaoyuanNativePortraitApis();
+        scanSiblingStatusBarMemoryPortraits();
+        await sniffFloorMvuStatusBarPortraits();
+        if (allowRemote) {
+          await fetchOfficialImagesWithFallback(officialCacheMap.size === 0);
+        }
+      }
+
+      const afterSig = computePortraitSourcesSig();
+      const changed = afterSig !== beforeSig || cleanRes.evictedCount > 0;
+      if (changed || localLibIndex.length === 0) {
+        rebuildLocalLibraryIndex();
+      }
+      if (changed) {
+        bumpRevision('rescan');
+      }
+      lastScanHadChanges = changed;
+      lastScanContextSig = computeScanContextSig(allowRemote);
+      lastScanCompletedAt = Date.now();
+
+      lastScanReport = {
+        statusBarDbCount:
+          countDistinctCanonicalKeys(statusBarCustomMap) +
+          countDistinctCanonicalKeys(statusBarDbMap) +
+          lazyIdbEntries.length,
+        officialCatalogCount: countDistinctCanonicalKeys(officialCacheMap),
+        siblingPoolCount: countDistinctCanonicalKeys(siblingPoolMap),
+        domSniffCount: domSniffMap.size,
+        customCount: countDistinctCanonicalKeys(customMap),
+        evictedDirtyCount: cleanRes.evictedCount,
+        newlyMatchedCount: Math.max(0, localLibIndex.length - prevTotal),
+        totalIndexed: localLibIndex.length,
+        portraitRev,
+      };
+      return { ...lastScanReport };
+    })();
+
+    inFlightRescanPromise = run;
+    try {
+      return await run;
+    } finally {
+      if (inFlightRescanPromise === run) {
+        inFlightRescanPromise = null;
+      }
+    }
   }
 
   function handleExternalPortraitEvent() {
     if (destroyed) return;
-    void rescanAllPortraitSources(false);
+    if (externalRescanTimer) clearTimeout(externalRescanTimer);
+    externalRescanTimer = setTimeout(() => {
+      externalRescanTimer = null;
+      if (destroyed) return;
+      lastScanContextSig = '';
+      void rescanAllPortraitSources(false, { force: true });
+    }, 400);
   }
 
   async function init() {
     if (initialized) return;
     initialized = true;
-    await rescanAllPortraitSources(false);
+    await rescanAllPortraitSources(false, { force: true });
     // Non-blocking remote official catalog warm-up when local official cache is empty
     if (autoSniff && officialCacheMap.size === 0 && !opts.disableRemoteFetch) {
       void fetchOfficialImagesWithFallback(true).then((fetched) => {
@@ -3021,6 +3144,7 @@ export function createPortraitManager(opts = {}) {
           rebuildLocalLibraryIndex();
           lastScanReport.officialCatalogCount = countDistinctCanonicalKeys(officialCacheMap);
           lastScanReport.totalIndexed = localLibIndex.length;
+          lastScanContextSig = '';
           bumpRevision('official-fetch');
         }
       });
@@ -3028,19 +3152,28 @@ export function createPortraitManager(opts = {}) {
     try {
       win?.addEventListener?.('daoyuan_images_changed', handleExternalPortraitEvent);
       win?.addEventListener?.('daoyuan_portraits_changed', handleExternalPortraitEvent);
-    } catch {
-      // ignore
+    } catch (err) {
+      void err;
     }
   }
 
   function destroy() {
     destroyed = true;
+    if (externalRescanTimer) {
+      clearTimeout(externalRescanTimer);
+      externalRescanTimer = null;
+    }
+    if (hydrateRevisionTimer) {
+      clearTimeout(hydrateRevisionTimer);
+      hydrateRevisionTimer = null;
+    }
+    inFlightHydrate.clear();
     listeners.clear();
     try {
       win?.removeEventListener?.('daoyuan_images_changed', handleExternalPortraitEvent);
       win?.removeEventListener?.('daoyuan_portraits_changed', handleExternalPortraitEvent);
-    } catch {
-      // ignore
+    } catch (err) {
+      void err;
     }
   }
 

@@ -3208,15 +3208,35 @@ function invalidateWidgetLifecycleActions(widgetId, reason = 'widget-lifecycle')
 }
 
 let globalDebugForceUnlock = false;
+let registryVersion = 0;
+
+/**
+ * Monotonically increasing counter bumped on every widget registry mutation
+ * (register / unregister / clear / enable-toggle) so HUD signature builders can
+ * detect registry changes in O(1) without rebuilding descriptor digests.
+ */
+export function getL2RegistryVersion() {
+  return registryVersion;
+}
 
 function clonePlain(val) {
-  if (val === null || val === undefined) return val;
+  if (val === null || val === undefined || typeof val !== 'object') return val;
   try {
     return JSON.parse(JSON.stringify(val));
   } catch (err) {
     console.warn('[L2WidgetRegistry] clonePlain fallback:', err);
     return val;
   }
+}
+
+function readRawWidgetState(hostDeps, widgetId) {
+  if (typeof hostDeps?.getWidgetStateRaw === 'function') {
+    return hostDeps.getWidgetStateRaw(widgetId);
+  }
+  if (typeof hostDeps?.getWidgetState === 'function') {
+    return hostDeps.getWidgetState(widgetId);
+  }
+  return {};
 }
 
 function stableSerializeSidecarPayload(val) {
@@ -3557,6 +3577,7 @@ export function registerL2Widget(rawWidget) {
   releaseCoverage(widgetRegistry.get(checked.widget.id));
   invalidateWidgetLifecycleActions(checked.widget.id, 'widget-reregistered');
   widgetRegistry.set(checked.widget.id, trackWidgetCoverage(checked.widget));
+  registryVersion += 1;
   notifyRegistryChanged('register', checked.widget.id);
   return checked.widget;
 }
@@ -3570,6 +3591,7 @@ export function unregisterL2Widget(id) {
   releaseCoverage(widgetRegistry.get(cleanId));
   widgetRegistry.delete(cleanId);
   invalidateWidgetLifecycleActions(cleanId, 'widget-unregistered');
+  registryVersion += 1;
   notifyRegistryChanged('unregister', cleanId);
   return true;
 }
@@ -3592,6 +3614,7 @@ export function clearL2Widgets() {
   inFlightResaveByActionId.clear();
   ingestedSidecarKeys.clear();
   ingestedSidecarPayloads.clear();
+  registryVersion += 1;
   notifyActionLedgerChanged('clear', '', '');
   notifyRegistryChanged('clear', '');
 }
@@ -3619,6 +3642,7 @@ export function setL2WidgetEnabled(id, enabled) {
     invalidateWidgetLifecycleActions(cleanId, 'widget-disabled');
   }
   widget.enabled = next;
+  registryVersion += 1;
   notifyRegistryChanged('toggle', cleanId);
   return true;
 }
@@ -5676,7 +5700,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
         return {};
       }
     },
-    mutateStatData: async (fn) => {
+    mutateStatData: async (fn, mutateOpts = {}) => {
       if (!allowsSettlement()) return denied();
       if (typeof activeSettlementGuard === 'function') {
         const preWriteCheck = activeSettlementGuard();
@@ -5694,15 +5718,68 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
         return { ok: false, reason: '当前宿主不支持修改 stat_data' };
       }
       try {
-        // F06: Enforce host stat_data boundary validation BEFORE calling the MVU writer
-        const beforeStat = clonePlain(getAccess()?.stat || hostDeps.getStatData?.() || {});
-        const candidateStat = mutateStatDataSafe(beforeStat, fn);
-        const boundaryCheck = validateHostStatBoundary(beforeStat, candidateStat);
-        if (!boundaryCheck.ok) {
-          safeNotify('warning', boundaryCheck.reason);
-          return { ok: false, blocked: true, reason: boundaryCheck.reason, statData: beforeStat };
+        // F06: Validate host stat_data boundary in a single draft pass without pre-running
+        // an extra full-tree `clonePlain + mutateStatDataSafe` trial before `hostDeps.mutateStatData`.
+        let boundaryFailure = null;
+        const safeMutator = (draft) => {
+          const beforeWorld = safeVal(draft?.世界);
+          const beforeHero = safeVal(draft?.主角);
+          const beforeProbe = {
+            世界: beforeWorld && beforeWorld.当前时间 !== undefined
+              ? { 当前时间: clonePlain(beforeWorld.当前时间) }
+              : undefined,
+            战斗: draft?.战斗 !== undefined ? clonePlain(draft.战斗) : undefined,
+            主角: beforeHero
+              ? (() => {
+                  const h = {};
+                  if (beforeHero.境界 !== undefined) h.境界 = clonePlain(beforeHero.境界);
+                  for (const vital of REGULAR_BOUNDED_VITALS) {
+                    if (beforeHero[vital] !== undefined) h[vital] = clonePlain(beforeHero[vital]);
+                  }
+                  return h;
+                })()
+              : undefined,
+            $meta: draft?.$meta,
+          };
+          const returned = fn(draft);
+          const nextDraft =
+            returned && typeof returned === 'object' && !Array.isArray(returned) ? returned : draft;
+          if (nextDraft.主角 && typeof nextDraft.主角 === 'object') {
+            for (const vitalKey of PROTAGONIST_BOUNDED_VITALS) {
+              if (nextDraft.主角[vitalKey] !== undefined) {
+                const rawV = safeVal(nextDraft.主角[vitalKey]);
+                if (typeof rawV === 'number' && Number.isFinite(rawV)) {
+                  const clamped = Math.max(0, Math.min(100, rawV));
+                  if (Array.isArray(nextDraft.主角[vitalKey]) && nextDraft.主角[vitalKey].length === 2) {
+                    nextDraft.主角[vitalKey] = [clamped, nextDraft.主角[vitalKey][1]];
+                  } else {
+                    nextDraft.主角[vitalKey] = clamped;
+                  }
+                }
+              }
+            }
+          }
+          const boundaryCheck = validateHostStatBoundary(beforeProbe, nextDraft);
+          if (!boundaryCheck.ok) {
+            boundaryFailure = {
+              ok: false,
+              blocked: true,
+              reason: boundaryCheck.reason,
+              statData: beforeProbe,
+            };
+            throw boundaryFailure;
+          }
+          return nextDraft;
+        };
+        try {
+          return await hostDeps.mutateStatData(safeMutator, mutateOpts);
+        } catch (innerErr) {
+          if (boundaryFailure && innerErr === boundaryFailure) {
+            safeNotify('warning', boundaryFailure.reason);
+            return boundaryFailure;
+          }
+          throw innerErr;
         }
-        return await hostDeps.mutateStatData(fn);
       } catch (err) {
         safeNotify('error', `修改 stat_data 失败：${err?.message || '未知异常'}`);
         return { ok: false, error: err?.message || '修改失败' };
@@ -5818,8 +5895,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       try {
         const access = getAccess();
         if (rollback ? !cleaning() : !access) return {};
-        const st =
-          typeof hostDeps.getWidgetState === 'function' ? hostDeps.getWidgetState(widgetId) : {};
+        const st = readRawWidgetState(hostDeps, widgetId);
         const state = st && typeof st === 'object' ? st : {};
         const projected = clonePlain(
           cleaning() ? state : scopeWidgetState(state, access, pendingFor(widget, access))
@@ -5880,8 +5956,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
               );
             }
           }
-          const rawBefore =
-            typeof hostDeps.getWidgetState === 'function' ? hostDeps.getWidgetState(widgetId) : {};
+          const rawBefore = readRawWidgetState(hostDeps, widgetId);
           const beforeObj =
             rawBefore && typeof rawBefore === 'object' && !Array.isArray(rawBefore) ? rawBefore : {};
           const freezeScope = !cleaning()
@@ -5916,13 +5991,16 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
           ) {
             lastPreOverflowState = { ts: Date.now(), state: clonePlain(beforeObj) };
           }
+          const groupCode = widgetGroup(widgetId)?.group;
           const patch = cleaning()
-            ? rollbackStatePatch(widgetGroup(widgetId)?.group, patchOrFn)
+            ? rollbackStatePatch(groupCode, patchOrFn)
             : scopedStatePatch(patchOrFn, access, pending);
+          const isScopedWrapper =
+            !cleaning() && ['L2-03', 'L2-04', 'L2-16'].includes(groupCode);
           const candidate =
             typeof patch === 'function'
-              ? patch(clonePlain(beforeObj))
-              : { ...clonePlain(beforeObj), ...(patch && typeof patch === 'object' ? patch : {}) };
+              ? patch(isScopedWrapper ? beforeObj : clonePlain(beforeObj))
+              : { ...beforeObj, ...(patch && typeof patch === 'object' ? patch : {}) };
           let shouldRestoreFlushAfterWrite = false;
           let isW02PreEnqueueOptimisticWrite = false;
           if (!cleaning() && widgetId === 'xiuzhen-chat-group') {
@@ -7610,7 +7688,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
     bridge.getScanTargets = () => {
       const access = getAccess();
       if (!access?.panel) return [];
-      return authorizedRoster(widget,access,hostDeps.getWidgetState?.(widgetId)).map(row => {
+      return authorizedRoster(widget,access,readRawWidgetState(hostDeps, widgetId)).map(row => {
         const item = {key:row.key,side:row.side,name:row.name};
         issuedScanRows.set(item,row);
         return item;
@@ -7620,68 +7698,200 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
   return bindBridgeAccess(bridge, getAccess);
 }
 
+const HEADLESS_READONLY_ERR = Object.freeze({
+  ok: false,
+  readonly: true,
+  reason: '无头提示词编译态仅支持只读访问',
+});
+const headlessReadonlyAsync = async () => HEADLESS_READONLY_ERR;
+const headlessNoop = () => {};
+
 /**
- * Builds a complete read-only headless `bridge` safe to invoke BEFORE a widget has ever mounted
- * (e.g. minimized HUD floor prompt injection, Extra API background parsing, or live payload preview).
- * Exposes `getStatData`, `getWidgetState`, `getUiSettings`, `getPendingActions`, `resolvePortrait`,
- * `resolveCanonicalFortune`, `lookupFortuneUiEntry`, `extractFortuneEnhanceLevel`, `isMobile`,
- * and isolated `notify`; blocks mutations to guarantee pure side-effect-free compilation.
+ * Builds a lightweight read-only headless `bridge` safe to invoke BEFORE a widget has ever mounted
+ * (e.g. badge evaluation, `getLingxiMeta`, virtual characters, minimized HUD floor prompt injection,
+ * Extra API background parsing, or live payload preview).
+ *
+ * Skips write closures, `registerSessionHostStore`, eager ledger hydration, and redundant whole-tree
+ * `JSON.parse(JSON.stringify(stat_data))` clones while preserving 100% identical `resolveWidgetAccess`
+ * privacy/gender/spirit-pet filtering.
  * @param {any} widget
  * @param {any} [hostDeps]
  */
 export function createHeadlessL2WidgetBridge(widget, hostDeps = {}) {
-  const scanView = hostDeps[scanViewKey];
-  const base = createL2WidgetBridge(widget, {
-    ...(hostDeps || {}),
-    notify: () => {}, // suppress toast spam during silent compilation/preview
-  });
-  return {
-    widgetId: base.widgetId,
-    side: base.side,
-    targetCharName: base.targetCharName,
+  const safeDeps = hostDeps && typeof hostDeps === 'object' ? hostDeps : {};
+  const scanView = safeDeps[scanViewKey];
+  const widgetId = widget?.id || 'unknown-widget';
+  const getAccess = bridgeReader(widget, safeDeps);
+  let cachedLingxiScopeBridge = null;
+
+  const readScopedState = () => {
+    if (scanView) return scanView.state;
+    const access = getAccess();
+    if (!access) return {};
+    const st = readRawWidgetState(safeDeps, widgetId);
+    const state = st && typeof st === 'object' ? st : {};
+    const scoped = scopeWidgetState(state, access, pendingFor(widget, access));
+    if (isDaoqu(widget)) {
+      const active = pendingFor(widget, access).at(-1);
+      const scope = actionScopesById.get(active?.actionId);
+      if (scope?.scanHead) {
+        const queuedMainTargets = [...scope.scanHead, ...scope.scanTail]
+          .filter((row) => scanMembers(widget, access, [row]).length)
+          .map(({ key, side, name }) => ({ key, side, name, focusNote: scope.scanFocus }));
+        return {
+          ...scoped,
+          queuedMainTargets,
+          lastRequestedTarget: queuedMainTargets[0] || null,
+        };
+      }
+    }
+    return scoped;
+  };
+
+  const bridge = {
+    widgetId,
+    side: String(safeDeps.side || ''),
+    targetCharName: String(safeDeps.targetCharName || ''),
     get isMobile() {
-      return base.isMobile;
+      return resolveBridgeIsMobile(safeDeps);
     },
     isHeadless: true,
-    ...(base.getLingxiScope ? { getLingxiScope: base.getLingxiScope } : {}),
-    getActiveSubFortunes: base.getActiveSubFortunes,
-    getOutputMode: base.getOutputMode,
-    getStatData: scanView ? () => clonePlain(scanView.stat) : base.getStatData,
-    getWidgetState: scanView ? () => clonePlain(scanView.state) : base.getWidgetState,
-    getUiSettings: base.getUiSettings,
-    getDraft: base.getDraft,
-    getActionLedger: base.getActionLedger,
-    getPendingActions: scanView ? () => clonePlain(scanView.pending) : base.getPendingActions,
-    resolvePortrait: base.resolvePortrait,
+    getActiveSubFortunes: () => activeSubFortunes(getAccess(true)),
+    getOutputMode: () => resolveBridgeOutputMode(safeDeps),
+    getStatData: () => {
+      if (scanView) return scanView.stat || {};
+      try {
+        return getAccess()?.stat || {};
+      } catch (err) {
+        console.warn(`[L2Widget:${widgetId}] headless getStatData failed:`, err);
+        return {};
+      }
+    },
+    getWidgetState: readScopedState,
+    getUiSettings: () => {
+      if (!getAccess()) return {};
+      try {
+        const st = typeof safeDeps.getUiSettings === 'function' ? safeDeps.getUiSettings(widgetId) : {};
+        return st && typeof st === 'object' ? st : {};
+      } catch (err) {
+        console.warn(`[L2Widget:${widgetId}] headless getUiSettings failed:`, err);
+        return {};
+      }
+    },
+    getDraft: () => {
+      const access = getAccess();
+      if (!access) return null;
+      return getLedgerDraft(actionLedger, {
+        chatId: access.context.chatId || 'default',
+        widgetId,
+        side: access.context.side || 'user',
+        targetRef: access.context.targetRef || '',
+        scopeKey: getHostPartitionId(safeDeps, access.stat, access.context.sessionId),
+      });
+    },
+    getActionLedger: () => {
+      const access = getAccess();
+      if (!access) return { active: [], draft: null, receipts: [] };
+      hydrateWidgetLedgerFromHost(safeDeps, access, widgetId);
+      const chatId = access.context.chatId || 'default';
+      const sessionId = sessionKeyOf(access.context.sessionId);
+      const scopeKey = getHostPartitionId(safeDeps, access.stat, sessionId);
+      const active = pendingFor(widget, access);
+      const draft = getLedgerDraft(actionLedger, {
+        chatId,
+        widgetId,
+        side: access.context.side || 'user',
+        targetRef: access.context.targetRef || '',
+        scopeKey,
+      });
+      const receipts = listReceipts(actionLedger, chatId, widgetId).filter((r) => {
+        const rScope = receiptScopesByActionId.get(r.actionId);
+        if (rScope?.sessionId && sessionId && String(rScope.sessionId) !== sessionId) return false;
+        if (!restrictedWidget(widgetId)) return true;
+        return r.side === access.context.side && r.targetRef === (access.context.targetRef || '');
+      });
+      return { active, draft, receipts };
+    },
+    getPendingActions: () => {
+      if (scanView) return Array.isArray(scanView.pending) ? scanView.pending : [];
+      const access = getAccess();
+      if (!access) return [];
+      hydrateWidgetLedgerFromHost(safeDeps, access, widgetId);
+      return pendingFor(widget, access);
+    },
+    resolvePortrait: (name, opts = {}) => {
+      if ((!restrictedWidget(widgetId) || Boolean(getAccess())) && typeof safeDeps.resolvePortrait === 'function') {
+        return safeDeps.resolvePortrait(name, opts);
+      }
+      return {
+        url: '',
+        fallbackUrl: '',
+        sourceType: 'fallback',
+        sourceLabel: '国风灵印兜底',
+      };
+    },
     evictDeadPortrait: () => null,
-    openPortraitLightbox: () => {},
-    getFateState: base.getFateState,
-    openFateWorkbench: () => {},
-    resolveCanonicalFortune: base.resolveCanonicalFortune,
-    lookupFortuneUiEntry: base.lookupFortuneUiEntry,
-    extractFortuneEnhanceLevel: base.extractFortuneEnhanceLevel,
-    mutateStatData: async () => ({ ok: false, readonly: true, reason: '无头提示词编译态仅支持只读访问' }),
-    grantRewards: async (_batchSpec, _opts) => ({ ok: false, readonly: true, reason: '无头提示词编译态仅支持只读访问' }),
-    grantFortune: async (_fortuneInput, _opts) => ({ ok: false, readonly: true, reason: '无头提示词编译态仅支持只读访问' }),
-    grantItem: async (_itemInput, _opts) => ({ ok: false, readonly: true, reason: '无头提示词编译态仅支持只读访问' }),
-    setWidgetState: () => base.getWidgetState(),
-    commitWidgetState: async () => ({ ok: false, readonly: true, reason: '无头提示词编译态仅支持只读访问' }),
-    settleAction: async () => ({ ok: false, readonly: true, reason: '无头提示词编译态仅支持只读访问' }),
-    setUiSettings: () => base.getUiSettings(),
-    setDraft: () => ({ ok: false, readonly: true, reason: '无头提示词编译态仅支持只读访问' }),
-    discardDraft: () => ({ ok: false, readonly: true, reason: '无头提示词编译态仅支持只读访问' }),
-    cancelAction: () => ({ ok: false, readonly: true, reason: '无头提示词编译态仅支持只读访问' }),
-    retryAction: async () => ({ ok: false, readonly: true, reason: '无头提示词编译态仅支持只读访问' }),
-    resaveUnconfirmedResult: async () => ({ ok: false, readonly: true, reason: '无头提示词编译态仅支持只读访问' }),
-    resolveActionReview: () => ({ ok: false, readonly: true, reason: '无头提示词编译态仅支持只读访问' }),
-    clearPendingActions: () => {},
+    openPortraitLightbox: headlessNoop,
+    getFateState: () => {
+      if (!getAccess()) return null;
+      if (typeof safeDeps.getFateState === 'function') {
+        try {
+          const st = safeDeps.getFateState();
+          return st && typeof st === 'object' ? st : null;
+        } catch (err) {
+          console.warn(`[L2Widget:${widgetId}] headless getFateState failed:`, err);
+          return null;
+        }
+      }
+      return null;
+    },
+    openFateWorkbench: headlessNoop,
+    resolveCanonicalFortune: (rawName) => resolveCanonicalFortuneForBridge(rawName),
+    lookupFortuneUiEntry: (fortuneName) => lookupFortuneUiEntryForBridge(fortuneName),
+    extractFortuneEnhanceLevel: (fortuneName, qItem, statData) =>
+      extractFortuneEnhanceLevelForBridge(
+        fortuneName,
+        qItem,
+        statData ?? (typeof safeDeps.getStatData === 'function' ? safeDeps.getStatData() : null)
+      ),
+    mutateStatData: headlessReadonlyAsync,
+    grantRewards: headlessReadonlyAsync,
+    grantFortune: headlessReadonlyAsync,
+    grantItem: headlessReadonlyAsync,
+    setWidgetState: readScopedState,
+    commitWidgetState: headlessReadonlyAsync,
+    settleAction: headlessReadonlyAsync,
+    setUiSettings: () => bridge.getUiSettings(),
+    setDraft: () => HEADLESS_READONLY_ERR,
+    discardDraft: () => HEADLESS_READONLY_ERR,
+    cancelAction: () => HEADLESS_READONLY_ERR,
+    retryAction: headlessReadonlyAsync,
+    resaveUnconfirmedResult: headlessReadonlyAsync,
+    resolveActionReview: () => HEADLESS_READONLY_ERR,
+    clearPendingActions: headlessNoop,
     enqueueAction: async () => ({ ok: false, readonly: true }),
-    openSubModal: () => {},
-    closeSubModal: () => {},
-    navigateToPeer: () => {},
-    abortExtraApiRequest: (_reason) => ({ ok: false, aborted: false, readonly: true }),
-    notify: () => {},
+    openSubModal: headlessNoop,
+    closeSubModal: headlessNoop,
+    navigateToPeer: headlessNoop,
+    abortExtraApiRequest: () => ({ ok: false, aborted: false, readonly: true }),
+    notify: headlessNoop,
   };
+
+  if (widgetId === 'tianming-zaohua-tai') {
+    bridge.getLingxiScope = () => {
+      if (!cachedLingxiScopeBridge) {
+        cachedLingxiScopeBridge = lingxiLocalBridge({
+          host: safeDeps,
+          access: () => getAccess(),
+          mutate: headlessReadonlyAsync,
+          notify: headlessNoop,
+        });
+      }
+      return cachedLingxiScopeBridge.getLingxiScope?.() ?? null;
+    };
+  }
+
+  return bindBridgeAccess(bridge, getAccess);
 }
 
 /**

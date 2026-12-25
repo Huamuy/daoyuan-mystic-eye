@@ -656,6 +656,8 @@ export function selectActivePlaybooks(playbooks, context = {}) {
 
   const resolvedRoutes = [];
   const seenRouteKeys = new Set();
+  const routeByPoolAndId = new Map();
+  const routeByPoolAndCase = new Map();
   for (const record of heldRecords) {
     const route = resolveHeldFortuneRoute(record);
     if (!route) continue;
@@ -663,6 +665,10 @@ export function selectActivePlaybooks(playbooks, context = {}) {
     if (seenRouteKeys.has(dedupKey)) continue;
     seenRouteKeys.add(dedupKey);
     resolvedRoutes.push(route);
+    routeByPoolAndId.set(dedupKey, route);
+    if (route.caseId) {
+      routeByPoolAndCase.set(`${route.poolId}::${route.caseId}`, route);
+    }
   }
 
   const lingxiCore = [];
@@ -688,32 +694,38 @@ export function selectActivePlaybooks(playbooks, context = {}) {
         lingxiForm.push(entry);
       }
     } else if (entry.kind === 'fortune') {
-      for (const route of resolvedRoutes) {
-        if (!matchesFortunePlaybookEntry(entry, route)) continue;
-        const entryDedup = entry.id || `${route.poolId}::${route.id}`;
-        if (seenFortuneEntryIds.has(entryDedup)) break;
-        seenFortuneEntryIds.add(entryDedup);
+      const entryPool = cleanString(entry.poolId || entry.pool);
+      const entryCaseId = cleanString(entry.caseId);
+      const entryRouteId = cleanString(entry.routeId || entry.catalogId);
+      if (!entryPool || (!entryCaseId && !entryRouteId)) continue;
+      const byCase = entryCaseId ? routeByPoolAndCase.get(`${entryPool}::${entryCaseId}`) : null;
+      const byId = entryRouteId ? routeByPoolAndId.get(`${entryPool}::${entryRouteId}`) : null;
+      if (entryCaseId && entryRouteId && (!byCase || !byId || byCase.id !== byId.id)) continue;
+      const route = byCase || byId;
+      if (!route || !matchesFortunePlaybookEntry(entry, route)) continue;
 
-        const pinned = isEntryPinned(entry, route, pinnedSet);
-        const rendered = formatFortuneLine(entry, route);
-        matchedFortunes.push({
-          entry: {
-            ...entry,
-            caseId: route.caseId,
-            routeId: route.id,
-            poolId: route.poolId,
-            fortuneName: entry.fortuneName || route.name,
-            resolvedRoute: route,
-            pinned,
-            charCount: rendered.length,
-          },
-          tier: fortunePriorityTier(route, pinned),
-          subRank: fortuneSubRank(route, entry, inSceneNames),
-          order: idx,
+      const entryDedup = entry.id || `${route.poolId}::${route.id}`;
+      if (seenFortuneEntryIds.has(entryDedup)) continue;
+      seenFortuneEntryIds.add(entryDedup);
+
+      const pinned = isEntryPinned(entry, route, pinnedSet);
+      const rendered = formatFortuneLine(entry, route);
+      matchedFortunes.push({
+        entry: {
+          ...entry,
+          caseId: route.caseId,
+          routeId: route.id,
+          poolId: route.poolId,
+          fortuneName: entry.fortuneName || route.name,
+          resolvedRoute: route,
+          pinned,
           charCount: rendered.length,
-        });
-        break;
-      }
+        },
+        tier: fortunePriorityTier(route, pinned),
+        subRank: fortuneSubRank(route, entry, inSceneNames),
+        order: idx,
+        charCount: rendered.length,
+      });
     }
   }
 
