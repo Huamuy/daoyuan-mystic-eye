@@ -11,8 +11,118 @@
  *  - 女主「淫纹共鸣」自动聚合本插件已刻与 stat_data 野生持纹女修，支持快感共享与隔空交合
  *  - 「血脉污染」保留原效果，展示并同步已受污染的作用对象名录
  *  - SillyTavern 实机零演示污染短路 + `floorNum >= Number(meta.messageId)` 级联楼层回滚
- *  - 全面继承 `--nyp-*` 四套深浅主题令牌，显式双端类、零裸 `@media`、全字号 >= 12px、移动端零 backdrop-filter
+ *  - 全面继承 `--nyp-*` 四套深浅主题令牌，显式双端类、零裸视口媒体查询、全字号 >= 12px、移动端零 backdrop-filter
  */
+const WIDGET_ID = 'feiyin-lingqi';
+
+const unwrapFeiyinVal = (v) =>
+  Array.isArray(v) && v.length === 2 && typeof v[1] === 'string' ? v[0] : v;
+
+const isPetOrUnknownFeiyinEntity = (stat, name, obj) => {
+  const cleanName = String(name || '').trim();
+  if (cleanName && /^(?:身份不明|未知|神秘人|无名氏?|\?+|？+)$/.test(cleanName)) return true;
+  const petBucket = unwrapFeiyinVal(stat?.灵宠);
+  if (cleanName && petBucket && typeof petBucket === 'object' && Object.prototype.hasOwnProperty.call(petBucket, cleanName)) {
+    return true;
+  }
+  if (obj && typeof obj === 'object') {
+    const race = String(unwrapFeiyinVal(obj.种族) || '').trim();
+    const role = String(unwrapFeiyinVal(obj.身份) || unwrapFeiyinVal(obj.关系) || unwrapFeiyinVal(obj.头衔) || '').trim();
+    if (/(?:灵宠|灵兽|妖兽|异兽|神兽|凶兽|仙禽|灵禽|兽族|妖宠|宠物)/.test(`${race} ${role}`)) {
+      return true;
+    }
+    if (/身份不明|未知身份/.test(role)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const resolveFeiyinParallelFloorState = (rootEl, ctx, bridge) => {
+  try {
+    const fromWrap =
+      rootEl?.closest?.('.nyp-wrap')?.__nypGetParallelFloorState?.() ||
+      rootEl?.getRootNode?.()?.querySelector?.('.nyp-wrap')?.__nypGetParallelFloorState?.() ||
+      null;
+    if (fromWrap && typeof fromWrap === 'object') return fromWrap;
+  } catch (err) {
+    console.warn('[feiyin-lingqi] __nypGetParallelFloorState failed:', err);
+  }
+  try {
+    const fromHostDeps = ctx?.hostDeps?.getFateState?.()?.parallelFloorState;
+    if (fromHostDeps && typeof fromHostDeps === 'object') return fromHostDeps;
+  } catch (err) {
+    console.warn('[feiyin-lingqi] hostDeps.getFateState failed:', err);
+  }
+  if (ctx?.fateState?.parallelFloorState && typeof ctx.fateState.parallelFloorState === 'object') {
+    return ctx.fateState.parallelFloorState;
+  }
+  try {
+    const fromBridge = bridge?.getFateState?.()?.parallelFloorState;
+    if (fromBridge && typeof fromBridge === 'object') return fromBridge;
+  } catch (err) {
+    console.warn('[feiyin-lingqi] bridge.getFateState failed:', err);
+  }
+  return null;
+};
+
+const pickFeiyinParallelSnapshot = (st) => {
+  if (!st || typeof st !== 'object') return null;
+  try {
+    return JSON.parse(
+      JSON.stringify({
+        seededVersion: st.seededVersion || 'v1',
+        contracts: st.contracts && typeof st.contracts === 'object' ? st.contracts : {},
+        heroState: st.heroState && typeof st.heroState === 'object' ? st.heroState : { crests: [] },
+        bloodlineTargets: Array.isArray(st.bloodlineTargets) ? st.bloodlineTargets : [],
+        lastKnownChatId: String(st.lastKnownChatId || ''),
+        lastKnownFloor: Number.isFinite(Number(st.lastKnownFloor)) ? Number(st.lastKnownFloor) : 0,
+        lastUpdatedAt: Number(st.lastUpdatedAt || Date.now()),
+      })
+    );
+  } catch (err) {
+    console.warn('[feiyin-lingqi] pickFeiyinParallelSnapshot failed:', err);
+    return null;
+  }
+};
+
+const syncFeiyinStateToParallelFloor = (pf, st) => {
+  if (!pf || typeof pf !== 'object') return;
+  const snapshot = pickFeiyinParallelSnapshot(st);
+  if (!snapshot) return;
+  try {
+    if (!pf.qiyun || typeof pf.qiyun !== 'object') {
+      pf.qiyun = { schemaVersion: 1, trackers: {}, widgets: {}, floorScene: { qiyunFx: [], charStates: [] } };
+    }
+    if (!pf.qiyun.widgets || typeof pf.qiyun.widgets !== 'object' || Array.isArray(pf.qiyun.widgets)) {
+      pf.qiyun.widgets = {};
+    }
+    pf.qiyun.widgets[WIDGET_ID] = snapshot;
+  } catch (err) {
+    console.warn('[feiyin-lingqi] local pf.qiyun.widgets update failed:', err);
+  }
+  if (typeof pf.ingestReplyXmlAndPatch === 'function') {
+    try {
+      const pending = pf.ingestReplyXmlAndPatch(
+        {
+          dyPatch: {
+            found: true,
+            ops: [{ op: 'add', path: `/qiyun/widgets/${WIDGET_ID}`, value: snapshot }],
+          },
+        },
+        { channel: 'ui-action', force: true }
+      );
+      if (pending && typeof pending.catch === 'function') {
+        pending.catch((err) => {
+          console.warn('[feiyin-lingqi] parallel floor patch sync failed:', err);
+        });
+      }
+    } catch (err) {
+      console.warn('[feiyin-lingqi] parallel floor patch sync threw:', err);
+    }
+  }
+};
+
 export default {
   id: 'feiyin-lingqi',
   version: '1.0.3',
@@ -64,6 +174,7 @@ export default {
 
     if (side === 'char') {
       if (ctx?.isSpiritPet) return false;
+      if (isPetOrUnknownFeiyinEntity(ctx?.statData, ctx?.charName, ctx?.charData)) return false;
       const daoLvBucket = unwrap(ctx?.statData?.道侣);
       const isDaoLvChar = Boolean(
         ctx?.charName &&
@@ -136,7 +247,7 @@ export default {
       max-width: 100%;
     }
 
-    /* 桌面端图鉴弹窗尺寸（显式双端类，零裸 @media） */
+    /* 桌面端图鉴弹窗尺寸（显式双端类，零裸视口媒体查询） */
     .nyp-wrap.is-desktop-mode ~ .nyp-widget-submodal-mask[data-widget-submodal="feiyin-lingqi"] .nyp-widget-submodal-card,
     .is-desktop-mode .nyp-widget-submodal-mask[data-widget-submodal="feiyin-lingqi"] .nyp-widget-submodal-card,
     .nyp-widget-submodal-mask[data-widget-submodal="feiyin-lingqi"][data-fylq-mode="desktop"] .nyp-widget-submodal-card {
@@ -156,10 +267,105 @@ export default {
     /* 移动端全层级禁用 backdrop-filter，保证流畅滚动与 6/6 护栏合规 */
     .nyp-wrap.is-mobile-mode ~ .nyp-widget-submodal-mask[data-widget-submodal="feiyin-lingqi"],
     .is-mobile-mode .nyp-widget-submodal-mask[data-widget-submodal="feiyin-lingqi"],
+    .nyp-widget-submodal-mask[data-widget-submodal="feiyin-lingqi"][data-fylq-mode="mobile"],
+    .is-mobile-mode .dyw-fylq,
+    .is-mobile-mode .dyw-fylq *,
+    .dyw-fylq.is-mobile-mode,
+    .dyw-fylq.is-mobile-mode *,
+    .is-mobile-mode .dyw-fylq-modal,
+    .is-mobile-mode .dyw-fylq-modal *,
+    .dyw-fylq-modal.is-mobile-mode,
+    .dyw-fylq-modal.is-mobile-mode * {
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+    }
+    .nyp-wrap.is-mobile-mode ~ .nyp-widget-submodal-mask[data-widget-submodal="feiyin-lingqi"],
+    .is-mobile-mode .nyp-widget-submodal-mask[data-widget-submodal="feiyin-lingqi"],
     .nyp-widget-submodal-mask[data-widget-submodal="feiyin-lingqi"][data-fylq-mode="mobile"] {
-      backdrop-filter: none;
-      -webkit-backdrop-filter: none;
       background: rgba(10, 8, 12, 0.88);
+    }
+
+    /* Ornate Gilded WebKit Scrollbars (auto width, recessed jade rail, champagne-gold finials) */
+    .dyw-fylq,
+    .dyw-fylq *,
+    .dyw-fylq-modal,
+    .dyw-fylq-modal *,
+    .nyp-widget-submodal-mask[data-widget-submodal="feiyin-lingqi"] .nyp-widget-submodal-body {
+      scrollbar-width: auto;
+    }
+    .dyw-fylq::-webkit-scrollbar,
+    .dyw-fylq *::-webkit-scrollbar,
+    .dyw-fylq-modal::-webkit-scrollbar,
+    .dyw-fylq-modal *::-webkit-scrollbar,
+    .nyp-widget-submodal-mask[data-widget-submodal="feiyin-lingqi"] .nyp-widget-submodal-body::-webkit-scrollbar {
+      width: 12px;
+      height: 12px;
+      background: transparent;
+    }
+    .dyw-fylq::-webkit-scrollbar-track,
+    .dyw-fylq *::-webkit-scrollbar-track,
+    .dyw-fylq-modal::-webkit-scrollbar-track,
+    .dyw-fylq-modal *::-webkit-scrollbar-track,
+    .nyp-widget-submodal-mask[data-widget-submodal="feiyin-lingqi"] .nyp-widget-submodal-body::-webkit-scrollbar-track {
+      background: rgba(8, 18, 16, 0.72);
+      border: 1px solid rgba(214, 186, 128, 0.28);
+      border-radius: 999px;
+      margin: 2px 0;
+    }
+    .dyw-fylq::-webkit-scrollbar-thumb,
+    .dyw-fylq *::-webkit-scrollbar-thumb,
+    .dyw-fylq-modal::-webkit-scrollbar-thumb,
+    .dyw-fylq-modal *::-webkit-scrollbar-thumb,
+    .nyp-widget-submodal-mask[data-widget-submodal="feiyin-lingqi"] .nyp-widget-submodal-body::-webkit-scrollbar-thumb {
+      background: linear-gradient(180deg, #e8cb8e 0%, #c69f59 100%);
+      border-radius: 999px;
+      border: 2px solid transparent;
+      background-clip: content-box;
+      min-height: 28px;
+    }
+    .dyw-fylq::-webkit-scrollbar-thumb:hover,
+    .dyw-fylq *::-webkit-scrollbar-thumb:hover,
+    .dyw-fylq-modal::-webkit-scrollbar-thumb:hover,
+    .dyw-fylq-modal *::-webkit-scrollbar-thumb:hover,
+    .nyp-widget-submodal-mask[data-widget-submodal="feiyin-lingqi"] .nyp-widget-submodal-body::-webkit-scrollbar-thumb:hover {
+      background: linear-gradient(180deg, #f5deb0 0%, #d9b26a 100%);
+      border: 2px solid transparent;
+      background-clip: content-box;
+    }
+    .dyw-fylq::-webkit-scrollbar-button:single-button:vertical:decrement,
+    .dyw-fylq *::-webkit-scrollbar-button:single-button:vertical:decrement,
+    .dyw-fylq-modal::-webkit-scrollbar-button:single-button:vertical:decrement,
+    .dyw-fylq-modal *::-webkit-scrollbar-button:single-button:vertical:decrement,
+    .nyp-widget-submodal-mask[data-widget-submodal="feiyin-lingqi"] .nyp-widget-submodal-body::-webkit-scrollbar-button:single-button:vertical:decrement {
+      display: block;
+      height: 12px;
+      width: 12px;
+      background-color: transparent;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M6 2.2 L10.6 9.5 H1.4 Z' fill='%23c8ad75'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: center;
+      background-size: 9px 7px;
+    }
+    .dyw-fylq::-webkit-scrollbar-button:single-button:vertical:increment,
+    .dyw-fylq *::-webkit-scrollbar-button:single-button:vertical:increment,
+    .dyw-fylq-modal::-webkit-scrollbar-button:single-button:vertical:increment,
+    .dyw-fylq-modal *::-webkit-scrollbar-button:single-button:vertical:increment,
+    .nyp-widget-submodal-mask[data-widget-submodal="feiyin-lingqi"] .nyp-widget-submodal-body::-webkit-scrollbar-button:single-button:vertical:increment {
+      display: block;
+      height: 12px;
+      width: 12px;
+      background-color: transparent;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M1.4 2.5 H10.6 L6 9.8 Z' fill='%23c8ad75'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: center;
+      background-size: 9px 7px;
+    }
+    .dyw-fylq::-webkit-scrollbar-corner,
+    .dyw-fylq *::-webkit-scrollbar-corner,
+    .dyw-fylq-modal::-webkit-scrollbar-corner,
+    .dyw-fylq-modal *::-webkit-scrollbar-corner,
+    .nyp-widget-submodal-mask[data-widget-submodal="feiyin-lingqi"] .nyp-widget-submodal-body::-webkit-scrollbar-corner {
+      background: transparent;
     }
     .nyp-wrap.is-mobile-mode ~ .nyp-widget-submodal-mask[data-widget-submodal="feiyin-lingqi"] .nyp-widget-submodal-card,
     .is-mobile-mode .nyp-widget-submodal-mask[data-widget-submodal="feiyin-lingqi"] .nyp-widget-submodal-card,
@@ -168,17 +374,19 @@ export default {
       max-height: 92%;
     }
 
-    /* 主容器：继承宿主 --nyp-* 四套深浅主题令牌 */
+    /* 主容器：继承宿主 --nyp-* 四套深浅主题令牌，融合绯莲鎏金质感 */
     .dyw-fylq {
+      --fylq-crimson: #e35d7f;
       width: 100%;
       display: flex;
       flex-direction: column;
       gap: 10px;
-      padding: 12px;
+      padding: 11px;
       border-radius: 10px;
-      border: 1px solid var(--nyp-border, rgba(198, 174, 126, 0.34));
-      background: linear-gradient(168deg, var(--nyp-bg1, #15121a) 0%, var(--nyp-bg2, #1d1722) 100%);
-      color: var(--nyp-ivory, #f0eae6);
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e2c285) 36%, var(--nyp-border, rgba(198, 174, 126, 0.34)));
+      background: linear-gradient(168deg, color-mix(in srgb, var(--nyp-bg1, #15121a) 94%, rgba(56, 18, 32, 0.16)) 0%, color-mix(in srgb, var(--nyp-bg2, #100d15) 98%, transparent) 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 243, 212, 0.08);
+      color: var(--nyp-ivory, var(--nyp-ink, #f0eae6));
       font-size: 12.5px;
       line-height: 1.55;
       overflow-x: hidden;
@@ -192,8 +400,11 @@ export default {
       justify-content: space-between;
       gap: 8px;
       flex-wrap: wrap;
-      padding-bottom: 8px;
-      border-bottom: 1px solid var(--nyp-topbar-border, rgba(198, 174, 126, 0.22));
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e2c285) 34%, transparent);
+      background: linear-gradient(160deg, var(--nyp-l1-topbar-jade, color-mix(in srgb, var(--nyp-bg1, #1b1724) 92%, rgba(92, 26, 48, 0.2))) 0%, var(--nyp-l1-topbar-dark, color-mix(in srgb, var(--nyp-bg2, #100d16) 96%, transparent)) 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 243, 212, 0.1);
     }
     .dyw-fylq-title-wrap {
       display: flex;
@@ -205,12 +416,13 @@ export default {
       font-family: "Noto Serif SC", "Songti SC", serif;
       font-size: 15px;
       font-weight: 700;
-      color: var(--nyp-gold, #e5c389);
+      color: var(--nyp-gold, #f3d79e);
       letter-spacing: 0.04em;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.88);
     }
     .dyw-fylq-meta {
       font-size: 12px;
-      color: var(--nyp-muted, #a9a29a);
+      color: var(--nyp-ink-2, var(--nyp-muted, #bcb5ae));
       font-variant-numeric: tabular-nums;
     }
     .dyw-fylq-head-actions {
@@ -220,27 +432,28 @@ export default {
       flex-wrap: wrap;
     }
 
-    /* 单层区块（杜绝卡片套卡片与厚左色条） */
+    /* 单层区块（杜绝卡片套卡片与厚左色条，四主题自适应通透底纹） */
     .dyw-fylq-section {
       display: flex;
       flex-direction: column;
       gap: 8px;
-      padding: 10px 12px;
-      border-radius: 8px;
-      border: 1px solid var(--nyp-border, rgba(198, 174, 126, 0.24));
-      background: var(--nyp-card, rgba(255, 255, 255, 0.03));
+      padding: 10px 11px;
+      border-radius: 9px;
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e2c285) 28%, var(--nyp-border, rgba(198, 174, 126, 0.24)));
+      background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-bg1, #14121b) 88%, transparent), color-mix(in srgb, var(--nyp-bg2, #0b0a10) 94%, transparent));
+      box-shadow: inset 0 1px 0 rgba(255, 243, 212, 0.06);
     }
     .dyw-fylq-section-curse {
-      border-color: rgba(201, 59, 59, 0.52);
-      background: rgba(201, 59, 59, 0.08);
+      border-color: color-mix(in srgb, #dc5656 58%, var(--nyp-gold, #e2c285));
+      background: linear-gradient(165deg, color-mix(in srgb, #7a1b26 32%, var(--nyp-bg1, #181016)), color-mix(in srgb, var(--nyp-bg2, #0d090e) 94%, transparent));
     }
     .dyw-fylq-section-forced {
-      border-color: rgba(200, 164, 100, 0.48);
-      background: rgba(200, 164, 100, 0.07);
+      border-color: color-mix(in srgb, var(--nyp-gold, #d8b26a) 56%, transparent);
+      background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-gold, #d8b26a) 16%, var(--nyp-bg1, #171512)), color-mix(in srgb, var(--nyp-bg2, #0d0c0a) 94%, transparent));
     }
     .dyw-fylq-section-essence {
-      border-color: rgba(217, 72, 107, 0.42);
-      background: rgba(217, 72, 107, 0.06);
+      border-color: color-mix(in srgb, var(--fylq-crimson, #e35d7f) 52%, var(--nyp-gold, #e2c285));
+      background: linear-gradient(165deg, color-mix(in srgb, #9b264d 24%, var(--nyp-bg1, #17111a)), color-mix(in srgb, var(--nyp-bg2, #0d0a10) 94%, transparent));
     }
 
     .dyw-fylq-sec-hd {
@@ -280,7 +493,7 @@ export default {
       font-weight: 600;
     }
 
-    /* 按钮系统：全触控热区 >= 40px，窄栏安全自动换行 */
+    /* 按钮系统：全触控热区 >= 40px，精致静置玉金肌理与高对比亮金激活字色 #fff7e2 */
     .dyw-fylq-btn {
       display: inline-flex;
       align-items: center;
@@ -288,10 +501,12 @@ export default {
       gap: 5px;
       min-height: 40px;
       padding: 7px 12px;
-      border-radius: 7px;
-      border: 1px solid var(--nyp-border, rgba(198, 174, 126, 0.34));
-      background: var(--nyp-card, rgba(255, 255, 255, 0.05));
-      color: var(--nyp-ivory, #f0eae6);
+      border-radius: 8px;
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e2c285) 38%, transparent);
+      background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-bg1, #142220) 90%, transparent), color-mix(in srgb, var(--nyp-bg2, #091311) 95%, transparent));
+      box-shadow: inset 0 1px 0 rgba(255, 243, 212, 0.09);
+      color: var(--nyp-ivory, var(--nyp-ink, #f0eae6));
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
       font-size: 12.5px;
       font-weight: 600;
       line-height: 1.35;
@@ -300,37 +515,50 @@ export default {
       word-break: break-word;
       overflow-wrap: anywhere;
       text-align: center;
-      transition: opacity 160ms cubic-bezier(0.16, 1, 0.3, 1), transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
+      transition: filter 160ms cubic-bezier(0.16, 1, 0.3, 1), border-color 160ms ease, transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
     }
     .dyw-fylq-btn:hover:not(:disabled) {
-      opacity: 0.9;
+      border-color: var(--nyp-gold, #ebd094);
+      color: #fff7e2;
+      filter: brightness(1.08);
     }
     .dyw-fylq-btn:active:not(:disabled) {
-      transform: scale(0.98);
+      transform: scale(0.985);
     }
     .dyw-fylq-btn:disabled {
       opacity: 0.48;
       cursor: not-allowed;
     }
     .dyw-fylq-btn-primary {
-      border-color: rgba(217, 72, 107, 0.68);
-      background: linear-gradient(135deg, rgba(188, 45, 86, 0.88) 0%, rgba(140, 28, 66, 0.92) 100%);
-      color: #fff6f8;
+      border-color: color-mix(in srgb, #f288a8 65%, var(--nyp-gold, #e2c285));
+      background: linear-gradient(155deg, rgba(188, 45, 86, 0.92) 0%, rgba(126, 24, 58, 0.96) 100%);
+      box-shadow: 0 0 10px rgba(217, 72, 107, 0.25), inset 0 1px 0 rgba(255, 243, 212, 0.24);
+      color: #fff7e2 !important;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
+      font-weight: 700;
     }
     .dyw-fylq-btn-gold {
-      border-color: rgba(200, 164, 100, 0.65);
-      background: rgba(200, 164, 100, 0.16);
-      color: var(--nyp-gold, #f0d49b);
+      border-color: var(--nyp-gold, #e5c389);
+      background: linear-gradient(160deg, color-mix(in srgb, var(--nyp-gold, #e2c285) 32%, var(--nyp-bg1, #261f14)), color-mix(in srgb, var(--nyp-bg2, #120f09) 94%, transparent));
+      box-shadow: inset 0 1px 0 rgba(255, 247, 226, 0.22);
+      color: #fff7e2 !important;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
+      font-weight: 700;
     }
     .dyw-fylq-btn-jade {
-      border-color: rgba(45, 168, 138, 0.56);
-      background: rgba(45, 168, 138, 0.15);
-      color: #7ee3c7;
+      border-color: color-mix(in srgb, var(--nyp-jade, #5ad2ba) 58%, transparent);
+      background: linear-gradient(160deg, color-mix(in srgb, var(--nyp-jade, #5ad2ba) 24%, var(--nyp-bg1, #102824)), color-mix(in srgb, var(--nyp-bg2, #081614) 94%, transparent));
+      box-shadow: inset 0 1px 0 rgba(230, 255, 248, 0.16);
+      color: #fff7e2 !important;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+      font-weight: 700;
     }
     .dyw-fylq-btn-danger {
-      border-color: rgba(201, 59, 59, 0.55);
-      background: rgba(201, 59, 59, 0.14);
-      color: #f39393;
+      border-color: rgba(226, 98, 98, 0.65);
+      background: linear-gradient(160deg, rgba(146, 34, 42, 0.88) 0%, rgba(86, 18, 24, 0.94) 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 228, 228, 0.16);
+      color: #fff7e2 !important;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
     }
     .dyw-fylq-btn-full {
       width: 100%;
@@ -455,26 +683,24 @@ export default {
       color: var(--nyp-muted, #b5aba2);
       font-weight: 600;
     }
-    .dyw-fylq-input,
-    .dyw-fylq-select {
+    .dyw-fylq-input {
       width: 100%;
       max-width: 100%;
       min-width: 0;
       min-height: 40px;
       padding: 7px 10px;
       border-radius: 7px;
-      border: 1px solid var(--nyp-border, rgba(198, 174, 126, 0.34));
-      background: var(--nyp-bg1, rgba(14, 12, 18, 0.72));
-      color: var(--nyp-ivory, #f0eae6);
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e2c285) 36%, transparent);
+      background: color-mix(in srgb, var(--nyp-bg2, #0b0a10) 94%, transparent);
+      color: var(--nyp-ivory, var(--nyp-ink, #f0eae6));
       font-size: 12.5px;
       line-height: 1.4;
       outline: none;
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    .dyw-fylq-input:focus,
-    .dyw-fylq-select:focus {
-      border-color: #d9486b;
+    .dyw-fylq-input:focus {
+      border-color: var(--nyp-gold, #e5c389);
     }
 
     /* 分段交互筛选栏 */
@@ -489,10 +715,11 @@ export default {
       min-height: 36px;
       max-width: 100%;
       padding: 5px 10px;
-      border-radius: 6px;
-      border: 1px solid var(--nyp-border, rgba(198, 174, 126, 0.28));
-      background: transparent;
-      color: var(--nyp-muted, #b0a7a0);
+      border-radius: 7px;
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e2c285) 34%, transparent);
+      background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-bg1, #13211e) 90%, transparent), color-mix(in srgb, var(--nyp-bg2, #091210) 95%, transparent));
+      box-shadow: inset 0 1px 0 rgba(255, 243, 212, 0.08);
+      color: var(--nyp-ink-2, #c8c0b8);
       font-size: 12px;
       font-weight: 600;
       cursor: pointer;
@@ -500,11 +727,19 @@ export default {
       word-break: break-word;
       overflow-wrap: anywhere;
       text-align: left;
+      transition: border-color 150ms ease, background 150ms ease, color 150ms ease;
+    }
+    .dyw-fylq-tab:hover {
+      border-color: var(--nyp-gold, #e5c389);
+      color: #fff7e2;
     }
     .dyw-fylq-tab.is-active {
-      border-color: rgba(217, 72, 107, 0.65);
-      background: rgba(217, 72, 107, 0.18);
-      color: var(--nyp-ivory, #fff4f6);
+      border-color: color-mix(in srgb, #f288a8 58%, var(--nyp-gold, #e2c285));
+      background: linear-gradient(160deg, color-mix(in srgb, #c93b6b 42%, var(--nyp-bg1, #261320)), color-mix(in srgb, var(--nyp-bg2, #120911) 94%, transparent));
+      box-shadow: 0 0 10px rgba(217, 72, 107, 0.24), inset 0 1px 0 rgba(255, 247, 226, 0.24);
+      color: #fff7e2 !important;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
+      font-weight: 700;
     }
 
     /* 共鸣节点与血脉行 */
@@ -554,19 +789,24 @@ export default {
       width: 100%;
       padding: 10px;
       border-radius: 8px;
-      border: 1px solid var(--nyp-border, rgba(198, 174, 126, 0.24));
-      background: var(--nyp-card, rgba(255, 255, 255, 0.03));
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e2c285) 30%, transparent);
+      background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-bg1, #14121b) 90%, transparent), color-mix(in srgb, var(--nyp-bg2, #0b0a10) 95%, transparent));
       color: inherit;
       text-align: left;
       cursor: pointer;
-      transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), opacity 150ms cubic-bezier(0.16, 1, 0.3, 1);
+      transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), border-color 150ms ease, background 150ms ease;
     }
     .dyw-fylq-codex-card:hover:not(:disabled) {
-      border-color: rgba(217, 72, 107, 0.62);
+      border-color: color-mix(in srgb, #e35d7f 65%, var(--nyp-gold, #e2c285));
     }
     .dyw-fylq-codex-card.is-selected {
-      border-color: #e35d7f;
-      background: rgba(217, 72, 107, 0.14);
+      border-color: var(--nyp-gold, #e5c389);
+      background: linear-gradient(160deg, color-mix(in srgb, #c93b6b 34%, var(--nyp-bg1, #261320)), color-mix(in srgb, var(--nyp-bg2, #120911) 94%, transparent));
+      box-shadow: 0 0 10px rgba(217, 72, 107, 0.22);
+    }
+    .dyw-fylq-codex-card.is-selected .dyw-fylq-crest-name {
+      color: #fff7e2;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
     }
     .dyw-fylq-codex-card.is-locked-curse {
       opacity: 0.72;
@@ -630,12 +870,44 @@ export default {
       line-height: 1.55;
     }
 
-    /* 桌面端小幅增强 */
+    /* 桌面端小幅增强 + ResizeObserver 窄栏防溢出守护（239 / 255 / 293 / 320px） */
     .is-desktop-mode .dyw-fylq {
       padding: 12px 14px;
     }
     .is-mobile-mode .dyw-fylq {
-      padding: 10px;
+      padding: 9px;
+    }
+    .dyw-fylq.is-narrow-320 {
+      padding: 8px;
+      gap: 8px;
+    }
+    .dyw-fylq.is-narrow-320 .dyw-fylq-head {
+      padding: 7px 8px;
+    }
+    .dyw-fylq.is-narrow-320 .dyw-fylq-section {
+      padding: 8px 9px;
+      gap: 6px;
+    }
+    .dyw-fylq.is-narrow-260 {
+      padding: 6px;
+      gap: 6px;
+    }
+    .dyw-fylq.is-narrow-260 .dyw-fylq-section {
+      padding: 7px;
+    }
+    .dyw-fylq.is-narrow-260 .dyw-fylq-sigil-box {
+      flex: 0 0 46px;
+      width: 46px;
+      height: 40px;
+    }
+    .dyw-fylq.is-narrow-260 .dyw-fylq-sigil-box .dyw-fylq-sigil-img,
+    .dyw-fylq.is-narrow-260 .dyw-fylq-sigil-box svg {
+      width: 38px;
+      height: 32px;
+    }
+    .dyw-fylq.is-narrow-260 .dyw-fylq-btn-row > .dyw-fylq-btn {
+      flex: 1 1 88px;
+      padding: 6px 8px;
     }
   `,
 
@@ -702,7 +974,10 @@ export default {
         for (const [k, rec] of Object.entries(contracts)) {
           if (!rec || !Array.isArray(rec.crests) || rec.crests.length === 0) continue;
           const n = String(rec.targetName || k.replace(/^char::/, '')).trim();
-          if (n && n !== heroName) names.add(n);
+          if (!n || n === heroName) continue;
+          const charEntry = unwrap(stat?.道侣)?.[n] || unwrap(stat?.人物)?.[n] || null;
+          if (isPetOrUnknownFeiyinEntity(stat, n, unwrap(charEntry))) continue;
+          names.add(n);
         }
         for (const bucketKey of ['道侣', '人物']) {
           const bucket = unwrap(stat?.[bucketKey]);
@@ -711,6 +986,7 @@ export default {
             if (!n || n.startsWith('$') || n === heroName || names.has(n)) continue;
             const entry = unwrap(rawVal);
             if (!entry || typeof entry !== 'object') continue;
+            if (isPetOrUnknownFeiyinEntity(stat, n, entry)) continue;
             if (!isFemale(entry?.性别, entry, bucketKey === '道侣')) continue;
             const probeText = [
               unwrap(entry.印记),
@@ -1256,7 +1532,7 @@ export default {
         extractedBloodline.length > 0;
       if (!hasChanges) return;
 
-      bridge.setWidgetState((prev) => {
+      const savedIngestState = bridge.setWidgetState((prev) => {
         const cur = prev && typeof prev === 'object' ? prev : {};
         const floorSnapshots =
           cur.floorSnapshots && typeof cur.floorSnapshots === 'object'
@@ -1425,6 +1701,7 @@ export default {
           lastUpdatedAt: Date.now(),
         };
       });
+      syncFeiyinStateToParallelFloor(resolveFeiyinParallelFloorState(null, null, bridge), savedIngestState);
     },
 
     onRollbackFloor(meta, bridge) {
@@ -1433,7 +1710,7 @@ export default {
       const chatId = String(meta?.chatId || 'default');
       const isSandboxDefaultAlias = (a, b) =>
         (a === 'default' && b === 'studio-sandbox') || (a === 'studio-sandbox' && b === 'default');
-      bridge.setWidgetState((prev) => {
+      const rolledFeiyinState = bridge.setWidgetState((prev) => {
         const cur = prev && typeof prev === 'object' ? prev : {};
         const snaps =
           cur.floorSnapshots && typeof cur.floorSnapshots === 'object'
@@ -1475,11 +1752,66 @@ export default {
           lastRollbackFloor: targetFloor,
         };
       });
+      syncFeiyinStateToParallelFloor(resolveFeiyinParallelFloorState(null, null, bridge), rolledFeiyinState);
     },
   },
 
   mount(rootEl, bridge, ctx) {
     let liveCtx = ctx && typeof ctx === 'object' ? ctx : {};
+    let lastHydratedPfSig = '';
+    let rootResizeObserver = null;
+
+    const hydrateFromParallelFloor = () => {
+      const pf = resolveFeiyinParallelFloorState(rootEl, liveCtx, bridge);
+      if (!pf || typeof pf !== 'object') return;
+      const pfSnap = pf?.qiyun?.widgets?.[WIDGET_ID];
+      const pfSig = `${String(pf.chatId || 'default')}::${Number(pf.floorIdx ?? -1)}::${Number(pf.swipeId ?? 0)}::${Number(pf.qiyunSourceFloorIdx ?? -1)}`;
+      if (!pfSnap || typeof pfSnap !== 'object' || Array.isArray(pfSnap)) return;
+      if (pfSig === lastHydratedPfSig) return;
+      lastHydratedPfSig = pfSig;
+      try {
+        bridge.setWidgetState((prev) => ({
+          ...(prev && typeof prev === 'object' ? prev : {}),
+          seededVersion: pfSnap.seededVersion || prev?.seededVersion || 'v1',
+          contracts:
+            pfSnap.contracts && typeof pfSnap.contracts === 'object'
+              ? JSON.parse(JSON.stringify(pfSnap.contracts))
+              : prev?.contracts || {},
+          heroState:
+            pfSnap.heroState && typeof pfSnap.heroState === 'object'
+              ? JSON.parse(JSON.stringify(pfSnap.heroState))
+              : prev?.heroState || { crests: [] },
+          bloodlineTargets: Array.isArray(pfSnap.bloodlineTargets)
+            ? JSON.parse(JSON.stringify(pfSnap.bloodlineTargets))
+            : prev?.bloodlineTargets || [],
+          lastKnownChatId: pfSnap.lastKnownChatId || prev?.lastKnownChatId,
+          lastKnownFloor: pfSnap.lastKnownFloor ?? prev?.lastKnownFloor,
+        }));
+      } catch (err) {
+        console.warn('[feiyin-lingqi] hydrateFromParallelFloor failed:', err);
+      }
+    };
+
+    const applyNarrowWidthClasses = (width) => {
+      if (!rootWrap) return;
+      const w = Number(width || rootEl?.clientWidth || 0);
+      if (!w) return;
+      rootWrap.classList.toggle('is-narrow-320', w <= 330);
+      rootWrap.classList.toggle('is-narrow-260', w <= 270);
+    };
+
+    const attachResizeObserver = () => {
+      if (rootResizeObserver || typeof ResizeObserver !== 'function' || !rootEl) return;
+      try {
+        rootResizeObserver = new ResizeObserver((entries) => {
+          const rectW = entries?.[0]?.contentRect?.width || rootEl.clientWidth || 0;
+          applyNarrowWidthClasses(rectW);
+        });
+        rootResizeObserver.observe(rootEl);
+      } catch (err) {
+        console.warn('[feiyin-lingqi] ResizeObserver attach failed:', err);
+      }
+    };
 
     const getSide = () => String(liveCtx?.side || bridge?.side || 'char');
     const getTargetCharName = () =>
@@ -2048,6 +2380,7 @@ export default {
         const name = String(rec.targetName || k.replace(/^char::/, '')).trim();
         if (!name || name === heroName) continue;
         const target = resolveTargetEntry(stat, name);
+        if (isPetOrUnknownFeiyinEntity(stat, name, target?.data)) continue;
         if (target && !target.isFemale) continue;
         nodeMap.set(name, {
           targetName: name,
@@ -2068,6 +2401,7 @@ export default {
           if (!name || name.startsWith('$') || name === heroName || nodeMap.has(name)) continue;
           const entry = unwrap(rawVal);
           if (!entry || typeof entry !== 'object') continue;
+          if (isPetOrUnknownFeiyinEntity(stat, name, entry)) continue;
           if (!isFemaleEntity(entry?.性别, entry, bucketKey === '道侣')) continue;
           const probeText = [
             unwrap(entry.印记),
@@ -2129,7 +2463,7 @@ export default {
     };
 
     const saveWithRollbackSnapshot = (mutator) => {
-      bridge.setWidgetState((prev) => {
+      const saved = bridge.setWidgetState((prev) => {
         const cur = prev && typeof prev === 'object' ? prev : {};
         const { chatId, floorNum } = resolveLiveChatAndFloor(cur);
         const snaps =
@@ -2172,6 +2506,7 @@ export default {
         }
         return next;
       });
+      syncFeiyinStateToParallelFloor(resolveFeiyinParallelFloorState(rootEl, liveCtx, bridge), saved);
     };
 
     const dispatchAction = async (record, forceImmediate = false) => {
@@ -2921,6 +3256,16 @@ export default {
       if (side === 'char') {
         const charName = getTargetCharName();
         const target = resolveTargetEntry(stat, charName);
+        if (
+          liveCtx?.isSpiritPet ||
+          isPetOrUnknownFeiyinEntity(stat, charName, target?.data) ||
+          (target && !target.isFemale && !(heroIsFemale && fortunes.hasPainter))
+        ) {
+          rootWrap.innerHTML = '';
+          rootWrap.hidden = true;
+          return;
+        }
+        rootWrap.hidden = false;
         const key = `char::${charName}`;
         const rec = state.contracts[key] || {
           targetName: charName,
@@ -3144,6 +3489,7 @@ export default {
           ${loveJuicePanelHtml}
         `;
       } else {
+        rootWrap.hidden = false;
         // ===== User 右栏视图：女主总枢（淫纹诅咒 + 自身契纹/爱液作画 + 淫纹共鸣 + 血脉污染）/ 男主仅血脉污染 =====
         const heroCrests = Array.isArray(state.heroState?.crests) ? state.heroState.crests : [];
         const loveOrgasms = Number(state.heroState?.consecutiveOrgasms || 0);
@@ -3420,6 +3766,7 @@ export default {
       if (blNameEl) blNameEl.addEventListener('input', (e) => { bloodlineDraftName = e.target.value; });
       const blRoleEl = rootWrap.querySelector('[data-fylq-bl="role"]');
       if (blRoleEl) blRoleEl.addEventListener('input', (e) => { bloodlineDraftRole = e.target.value; });
+      applyNarrowWidthClasses(rootEl?.clientWidth || 0);
     };
 
     // ===== 4. 统一委托点击事件处理 =====
@@ -3778,20 +4125,35 @@ export default {
       }
     };
 
+    hydrateFromParallelFloor();
     rootEl.addEventListener('click', onRootClick);
+    attachResizeObserver();
     render();
+    const cleanup = () => {
+      rootEl.removeEventListener('click', onRootClick);
+      if (rootResizeObserver) {
+        try {
+          rootResizeObserver.disconnect();
+        } catch (err) {
+          console.warn('[feiyin-lingqi] ResizeObserver disconnect failed:', err);
+        }
+        rootResizeObserver = null;
+      }
+      delete rootEl.__fylqUpdate;
+      delete rootEl.__fylqRender;
+      delete rootEl.__fylqCleanup;
+    };
     rootEl.__fylqRender = render;
+    rootEl.__fylqCleanup = cleanup;
     rootEl.__fylqUpdate = (nextBridge, nextCtx) => {
       if (nextBridge) bridge = nextBridge;
       if (nextCtx && typeof nextCtx === 'object') liveCtx = nextCtx;
+      hydrateFromParallelFloor();
+      attachResizeObserver();
       render();
     };
 
-    return () => {
-      rootEl.removeEventListener('click', onRootClick);
-      delete rootEl.__fylqUpdate;
-      delete rootEl.__fylqRender;
-    };
+    return cleanup;
   },
 
   update(rootEl, nextBridge, nextCtx) {
@@ -3799,6 +4161,12 @@ export default {
       rootEl.__fylqUpdate(nextBridge, nextCtx);
     } else if (typeof rootEl?.__fylqRender === 'function') {
       rootEl.__fylqRender();
+    }
+  },
+
+  unmount(rootEl) {
+    if (typeof rootEl?.__fylqCleanup === 'function') {
+      rootEl.__fylqCleanup();
     }
   },
 };

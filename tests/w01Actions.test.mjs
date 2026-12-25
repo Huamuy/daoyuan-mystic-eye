@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createStHostAdapter } from '../core/stHostAdapter.js';
 import * as registry from '../modules/l2WidgetRegistry.js';
-import { rollbackPersistedWidgetsInChat, applyHostFloorRollback } from '../modules/l2FloorRollback.js';
 import widget from '../modules/l2Widgets/tianming-zaohua-tai.js';
 
 const id = widget.id;
@@ -136,7 +135,7 @@ test('W01 空来源通用结算拒绝，未来档与跨楼令牌拒写',async t=
   assert.equal((await b.commitLingxiLocal({token:b.getLingxiScope(),kind:'form',next:{schemaVersion:4}})).ok,false);
 });
 
-test('W01 17 层真实版本日志，同楼双写、停用后回退、超窗冻结',async t=>{
+test('W01 17 层真实版本日志，同楼双写、停用后回退、超窗只读保护',async t=>{
   const h=fixture(t,{schemaVersion:4,syncYujianEnabled:false});
   const change=async value=>{
     const b=h.bridge();
@@ -148,16 +147,14 @@ test('W01 17 层真实版本日志，同楼双写、停用后回退、超窗冻�
     await change(i%2===1);
     if(i===2)await change(false);
   }
-  const current=h.read();
-  const opts={chatId:'w01',widgetId:id,latestHostFloor:17};
-  assert.equal(applyHostFloorRollback(current,{...opts,targetFloor:1}).readonly,true);
-  assert.equal(applyHostFloorRollback(current,{...opts,targetFloor:5,reason:'browse-history'}).viewOnly,true);
-  const rollback=applyHostFloorRollback(current,{...opts,targetFloor:2,reason:'swipe'});
-  assert.equal(rollback.revertedFloors.length,16);
-  assert.equal(rollback.state.syncYujianEnabled,true);
+  const beforeOutWin=structuredClone(h.read());
+  assert.equal(h.host.handleFloorRollback({chatId:'w01',messageId:1,reason:'delete'}).readonly,true);
+  assert.deepEqual(h.read(),beforeOutWin);
+  assert.equal(h.host.handleFloorRollback({chatId:'w01',messageId:5,reason:'browse-history'}).readonly,true);
+  assert.deepEqual(h.read(),beforeOutWin);
   registry.setL2WidgetEnabled(id,false);
-  const result=rollbackPersistedWidgetsInChat(h.ctx,{...opts,targetFloor:2,reason:'delete'});
-  assert.deepEqual(result.rolledBackIds,[id]);
+  const result=h.host.handleFloorRollback({chatId:'w01',messageId:2,reason:'delete'});
+  assert.ok(!result.readonly);
   assert.equal(h.read().syncYujianEnabled,true);
 });
 

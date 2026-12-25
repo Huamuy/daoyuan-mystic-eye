@@ -1,16 +1,232 @@
 // W01 alone is always present. Its inventory is the authorized view, never a synthetic settlement source.
-import { commitVersionedWidgetState, serializeResourceScope, assertValidWidgetState } from './l2StatePersistence.js';
 import {
   adoptVerifiedWidgetBucket,
-  getHostPartitionId,
+  awaitCapturedHostSave,
   readRealStWidgetBucketFromDisk,
   resolveHostRecord,
+  runWithHostSaveCapture,
   sessionKeyOf,
 } from './l2HostStoreCoordinator.js';
-import { isWidgetRollbackFrozen, recordFloorMutation } from './l2FloorRollback.js';
 import { isQiyunItemSuppressed } from './fortuneUiRegistry.js';
 import { sourceStat } from './fortuneView.js';
 import { safeVal } from '../core/vwd.js';
+import { warnOnce } from '../core/runtimeGuards.js';
+
+const SUPPORTED_V2_VERSION = 2;
+const ROLLBACK_WINDOW_FLOORS = 16;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const lingxiResourceLocks = new Map();
+const lingxiStateLocks = new Map();
+
+function cleanStr(val, fallback = '') {
+  if (val === undefined || val === null) return fallback;
+  return String(val).trim();
+}
+
+async function withSerialLock(lockMap, key, fn) {
+  const prev = lockMap.get(key) || Promise.resolve();
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const tail = prev.then(() => gate, () => gate);
+  lockMap.set(key, tail);
+  await prev.catch(() => { warnOnce('前置串行锁异常已隔离'); });
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (lockMap.get(key) === tail) lockMap.delete(key);
+  }
+}
+
+function serializeResourceScope(chatId, resourceScope, fn) {
+  return withSerialLock(lingxiResourceLocks, JSON.stringify([cleanStr(chatId, 'default'), cleanStr(resourceScope, 'stat_data')]), fn);
+}
+
+function assertValidWidgetState(candidate) {
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+    return { ok: false, reason: '组件状态必须为普通对象' };
+  }
+  const ancestors = new Set();
+  function walk(node, depth, path) {
+    if (depth > 24) return `对象层级超过上限（${path}）`;
+    if (node === null || node === undefined) return '';
+    const t = typeof node;
+    if (t === 'boolean') return '';
+    if (t === 'number') return Number.isFinite(node) ? '' : `包含非有限数值（${path}）`;
+    if (t === 'string') return node.length <= 200_000 ? '' : `字符串超出长度上限（${path}）`;
+    if (t !== 'object') return `包含不可序列化的类型 ${t}（${path}）`;
+    if (ancestors.has(node)) return `检测到循环引用（${path}）`;
+    if (!Array.isArray(node)) {
+      const proto = Object.getPrototypeOf(node);
+      if (proto !== Object.prototype && proto !== null) return `包含非普通对象实例（${path}）`;
+    }
+    ancestors.add(node);
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i += 1) {
+        const err = walk(node[i], depth + 1, `${path}[${i}]`);
+        if (err) { ancestors.delete(node); return err; }
+      }
+    } else {
+      for (const k of Object.keys(node)) {
+        if (FORBIDDEN_KEYS.has(k)) { ancestors.delete(node); return `包含非法键名 ${k}（${path}）`; }
+        const err = walk(node[k], depth + 1, `${path}.${k}`);
+        if (err) { ancestors.delete(node); return err; }
+      }
+    }
+    ancestors.delete(node);
+    return '';
+  }
+  const walkErr = walk(candidate, 0, 'root');
+  if (walkErr) return { ok: false, reason: walkErr };
+  const ledger = candidate.v2?.actionLedger;
+  if (ledger && typeof ledger === 'object') {
+    for (const field of ['active', 'receipts']) {
+      if (!Array.isArray(ledger[field])) continue;
+      const seen = new Set();
+      for (const item of ledger[field]) {
+        const aid = cleanStr(item?.actionId);
+        if (!aid) return { ok: false, reason: `账本 ${field} 含空动作编号` };
+        if (seen.has(aid)) return { ok: false, reason: `账本 ${field} 含重复动作编号：${aid}` };
+        seen.add(aid);
+      }
+    }
+  }
+  try {
+    const json = JSON.stringify(candidate);
+    if (typeof json !== 'string' || json.length > 2_000_000) return { ok: false, reason: '状态体积超过安全上限' };
+    return { ok: true, safe: JSON.parse(json) };
+  } catch (err) {
+    return { ok: false, reason: `JSON 往返校验失败：${err?.message || '未知异常'}` };
+  }
+}
+
+function recordFloorMutationLocal(state, { chatId = 'default', widgetId = '', floor, swipeId = 0, actionId = '', sourceIds = [], beforeState = {}, summary = '' } = {}) {
+  const floorNum = Number(floor);
+  if (!Number.isInteger(floorNum) || floorNum < 0) throw new Error(`无效的楼层序号：${String(floor)}`);
+  const base = state && typeof state === 'object' ? JSON.parse(JSON.stringify(state)) : {};
+  const v2 = base.v2 && typeof base.v2 === 'object' ? { ...base.v2 } : { version: 2, rev: 0 };
+  const prevJournal = v2.floorJournal && typeof v2.floorJournal === 'object'
+    ? JSON.parse(JSON.stringify(v2.floorJournal))
+    : { version: 2, chatId: cleanStr(chatId, 'default'), widgetId: cleanStr(widgetId), latestFloor: floorNum, earliestRecordedFloor: floorNum, entries: {} };
+  const key = String(floorNum);
+  const swipeStr = cleanStr(swipeId, '0');
+  const op = { actionId: cleanStr(actionId), swipeId: swipeStr, sourceIds: Array.isArray(sourceIds) ? sourceIds.map((s) => cleanStr(s)).filter(Boolean) : [], summary: cleanStr(summary), recordedAt: Date.now() };
+  const existing = prevJournal.entries[key];
+  if (existing && cleanStr(existing.swipeId, '0') === swipeStr) {
+    existing.operations = [...(Array.isArray(existing.operations) ? existing.operations : []), op];
+  } else {
+    const stripped = beforeState && typeof beforeState === 'object' ? JSON.parse(JSON.stringify(beforeState)) : {};
+    if (stripped.v2 && typeof stripped.v2 === 'object') {
+      const { floorJournal: _fj, actionLedger: _al, ...restV2 } = stripped.v2;
+      if (Object.keys(restV2).length > 0) stripped.v2 = restV2;
+      else delete stripped.v2;
+    }
+    prevJournal.entries[key] = { floor: floorNum, swipeId: swipeStr, preState: stripped, operations: [op], backupRef: `backup://${cleanStr(chatId, 'default')}/${cleanStr(widgetId)}/floor-${floorNum}` };
+  }
+  prevJournal.latestFloor = Math.max(Number(prevJournal.latestFloor ?? floorNum), floorNum);
+  prevJournal.earliestRecordedFloor = Math.min(Number(prevJournal.earliestRecordedFloor ?? floorNum), floorNum);
+  const minKeep = prevJournal.latestFloor - (ROLLBACK_WINDOW_FLOORS - 1);
+  for (const k of Object.keys(prevJournal.entries)) {
+    if (Number(k) < minKeep) delete prevJournal.entries[k];
+  }
+  v2.floorJournal = prevJournal;
+  base.v2 = v2;
+  return base;
+}
+
+async function commitVersionedWidgetStateLocal(hostStore, {
+  chatId = 'default', widgetId = '', branch = '0', floor = undefined, actionId = '', sourceIds = [],
+  expectedRev = undefined, opId = '', update, statData = null, sessionId = '', requireStrongConfirmation = false,
+} = {}) {
+  const cleanWid = cleanStr(widgetId);
+  if (!cleanWid || typeof hostStore?.getWidgetState !== 'function' || typeof hostStore?.setWidgetState !== 'function') {
+    return { ok: false, reason: '缺少有效的状态读写接口' };
+  }
+  const cleanOpId = cleanStr(opId) || `op_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  return withSerialLock(lingxiStateLocks, JSON.stringify([cleanStr(chatId, 'default'), cleanWid]), async () => {
+    let rawBefore;
+    try { rawBefore = hostStore.getWidgetState(cleanWid); } catch (err) {
+      return { ok: false, readFailed: true, reason: `读取组件状态失败：${err?.message || '异常'}` };
+    }
+    const before = rawBefore && typeof rawBefore === 'object' && !Array.isArray(rawBefore) ? rawBefore : {};
+    if (before.v2?.version !== undefined && before.v2?.version !== null && Number(before.v2.version) > SUPPORTED_V2_VERSION) {
+      return { ok: false, readonly: true, version: Number(before.v2.version), reason: '存档版本高于当前支持版本，仅限只读' };
+    }
+    if (before.v2?.rollbackReadonly === true) {
+      return { ok: false, readonly: true, rollbackFrozen: true, reason: '该组件已触发只读保护，禁止继续写入' };
+    }
+    const beforeValidation = assertValidWidgetState(before);
+    if (!beforeValidation.ok) {
+      return { ok: false, readonly: true, validationFailed: true, reason: beforeValidation.reason };
+    }
+    const beforeRev = Number.isFinite(Number(before.v2?.rev)) ? Number(before.v2.rev) : 0;
+    const beforeLastOpId = cleanStr(before.v2?.lastOpId);
+    const beforeStable = stableJson(before);
+    if (expectedRev !== undefined && expectedRev !== null && beforeRev !== Number(expectedRev)) {
+      return { ok: false, conflict: true, currentRev: beforeRev, expectedRev: Number(expectedRev), reason: '状态版本冲突，请重读后再试' };
+    }
+    const clonedBefore = beforeValidation.safe;
+    const hasMigratedV2 = Boolean(clonedBefore.v2 && typeof clonedBefore.v2 === 'object' && (Number(clonedBefore.v2.version) >= SUPPORTED_V2_VERSION || clonedBefore.v2.preMigrationBackup));
+    const baseV2 = hasMigratedV2
+      ? { ...clonedBefore.v2 }
+      : {
+          ...(clonedBefore.v2 && typeof clonedBefore.v2 === 'object' ? clonedBefore.v2 : {}),
+          version: SUPPORTED_V2_VERSION,
+          rev: beforeRev,
+          preMigrationBackup: { chatId: cleanStr(chatId, 'default'), widgetId: cleanWid, legacyVersion: clonedBefore.version ?? 1, branch: cleanStr(branch, '0'), backedUpAt: Date.now(), raw: JSON.parse(JSON.stringify(clonedBefore)) },
+        };
+    let updatedV2;
+    try {
+      updatedV2 = update(JSON.parse(JSON.stringify(baseV2)), JSON.parse(JSON.stringify(clonedBefore)));
+    } catch (err) {
+      return { ok: false, reason: `状态构造异常：${err?.message || '未知异常'}` };
+    }
+    if (!updatedV2 || typeof updatedV2 !== 'object' || Array.isArray(updatedV2)) {
+      return { ok: false, validationFailed: true, reason: '更新函数必须返回普通 v2 状态对象' };
+    }
+    const nextRev = beforeRev + 1;
+    const mergedV2 = { ...baseV2, ...updatedV2, version: SUPPORTED_V2_VERSION, rev: nextRev, lastOpId: cleanOpId };
+    if (baseV2.preMigrationBackup && !mergedV2.preMigrationBackup) mergedV2.preMigrationBackup = baseV2.preMigrationBackup;
+    let candidate = { ...clonedBefore, v2: mergedV2 };
+    if (floor !== undefined && floor !== null && String(floor).trim() !== '') {
+      const floorNum = Number(floor);
+      if (Number.isInteger(floorNum) && floorNum >= 0) {
+        candidate = recordFloorMutationLocal(candidate, { chatId, widgetId: cleanWid, floor: floorNum, swipeId: cleanStr(branch, '0'), actionId: cleanStr(actionId), sourceIds: Array.isArray(sourceIds) ? sourceIds : [], beforeState: clonedBefore, summary: cleanOpId });
+      }
+    }
+    const checked = assertValidWidgetState(candidate);
+    if (!checked.ok) return { ok: false, validationFailed: true, reason: checked.reason };
+    let boundaryConflict = false;
+    const captureInfo = runWithHostSaveCapture(hostStore, {
+      widgetId: cleanWid, statData: statData || null, sessionId: cleanStr(sessionId), opId: cleanOpId,
+      writeFn: () => hostStore.setWidgetState(cleanWid, (liveCurrent) => {
+        const liveObj = liveCurrent && typeof liveCurrent === 'object' && !Array.isArray(liveCurrent) ? liveCurrent : {};
+        const liveRev = Number.isFinite(Number(liveObj.v2?.rev)) ? Number(liveObj.v2.rev) : 0;
+        if (liveRev !== beforeRev || cleanStr(liveObj.v2?.lastOpId) !== beforeLastOpId || stableJson(liveObj) !== beforeStable) {
+          boundaryConflict = true;
+          return liveCurrent;
+        }
+        return checked.safe;
+      }),
+    });
+    if (boundaryConflict) return { ok: false, conflict: true, reason: '写入边界发生并发变更，已放弃覆盖' };
+    const saveAck = await awaitCapturedHostSave(captureInfo, { expectedChatId: cleanStr(chatId, 'default'), requireStrongConfirmation: Boolean(requireStrongConfirmation) });
+    if (!saveAck.ok) {
+      return { ok: false, saveFailed: true, deferred: Boolean(saveAck.deferred), chatChanged: Boolean(saveAck.chatChanged), needsReview: !saveAck.deferred && !saveAck.chatChanged, persistenceStatus: saveAck.persistenceStatus, reason: saveAck.reason };
+    }
+    let readback;
+    try { readback = hostStore.getWidgetState(cleanWid); } catch (err) {
+      return { ok: false, readbackMismatch: true, needsReview: true, reason: `状态读回异常：${err?.message || '未知异常'}` };
+    }
+    if (Number(readback?.v2?.rev) !== nextRev || cleanStr(readback?.v2?.lastOpId) !== cleanOpId || stableJson(readback?.v2) !== stableJson(checked.safe.v2)) {
+      return { ok: false, readbackMismatch: true, needsReview: true, reason: '状态读回校验不一致，已转入待核对' };
+    }
+    return {
+      ok: true, backedUp: !hasMigratedV2, rev: nextRev, opId: cleanOpId, state: readback,
+      persistenceStatus: saveAck.persistenceStatus === 'confirmed' || hostStore.hasConfirmedPersistence === true ? 'confirmed' : saveAck.persistenceStatus || 'deferred',
+    };
+  });
+}
 
 const id = 'tianming-zaohua-tai';
 const INTENT_VERSION = 2;
@@ -709,7 +925,7 @@ export function recordLingxiEcho(before, candidate, chatId, floor, swipeId, acti
     const lingxiOutboxVal = state.v2.lingxiOutbox.filter(m=>m.actionId!==actionId);
     return {...state,v2:{...state.v2,lingxiOutbox:lingxiOutboxVal}};
   };
-  return recordFloorMutation(strip(candidate), {
+  return recordFloorMutationLocal(strip(candidate), {
     chatId, widgetId:id, floor, swipeId, actionId, beforeState:strip(before), summary:'灵汐回响',
   });
 }
@@ -735,8 +951,7 @@ export function lingxiLocalBridge({ host, access, notify, mutate }) {
     const malformed = (raw.slots != null && (typeof raw.slots !== 'object' || Array.isArray(raw.slots))) ||
       (raw.actStage != null && !/^[0-5]$/.test(String(raw.actStage))) ||
       (raw.zaohuaEssence != null && (!Number.isSafeInteger(Number(raw.zaohuaEssence)) || Number(raw.zaohuaEssence)<0));
-    const frozen = isWidgetRollbackFrozen(c.chatId, id, getHostPartitionId(host, sourceStat(a.stat), sessionKeyOf(c.sessionId)));
-    const readonly = malformed || frozen || raw.v2?.rollbackReadonly === true ||
+    const readonly = malformed || raw.v2?.rollbackReadonly === true ||
       Number(raw.v2?.version) > 2 || Number(raw.schemaVersion) > 4;
     const review = raw.v2?.lingxiIntent ||
       unconfirmed.get(raw.v2?.lingxiReceipt?.actionId) ||
@@ -834,7 +1049,7 @@ export function lingxiLocalBridge({ host, access, notify, mutate }) {
             return merged.safe;
           }),
         };
-        const saved = await commitVersionedWidgetState(store, {
+        const saved = await commitVersionedWidgetStateLocal(store, {
           chatId: c.chatId, sessionId: sessionKeyOf(c.sessionId), widgetId: id, floor: c.floor, branch: c.swipe,
           expectedRev, actionId: op, opId: op + '-' + phase, requireStrongConfirmation: true,
           statData: sourceStat(start.stat), sourceIds: sources.map(s => s.id),
@@ -1081,7 +1296,7 @@ export function lingxiLocalBridge({ host, access, notify, mutate }) {
 
       let out;
       try {
-        const saved = await commitVersionedWidgetState(store, {
+        const saved = await commitVersionedWidgetStateLocal(store, {
           chatId: c.chatId, sessionId: sessionKeyOf(c.sessionId), widgetId: id, floor: c.floor, branch: c.swipe,
           expectedRev: afterDiskNow.rev, actionId: intent.actionId, opId,
           requireStrongConfirmation: true, statData: sourceStat(start.stat), sourceIds,

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>浮生命晷 · 阶段 1C 独立验证页（仅测试环境）</title>
+  <title>浮生命晷 · 平行楼层变量与轻剧本协议验证页（仅测试环境）</title>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -15,7 +15,7 @@
       padding: 10px 14px; border-bottom: 1px solid #2b4442; background: #0f1c1d;
     }
     .toolbar label { display: flex; align-items: center; gap: 6px; font-size: 13px; }
-    .toolbar select, .toolbar button {
+    .toolbar button {
       min-height: 34px; padding: 4px 10px; border-radius: 6px;
       border: 1px solid #496e68; background: #142627; color: #f0e4c8; cursor: pointer;
     }
@@ -33,253 +33,111 @@
 </head>
 <body>
   <div class="toolbar">
-    <label>预设场景
-      <select id="presetSelect">
-        <option value="blank">空白局（仅 01 常驻）</option>
-        <option value="female_granted" selected>女主已授权（队列 + 撤销/重试/待核对）</option>
-        <option value="male_readonly">男主只读名录（04 禁写）</option>
-        <option value="revoked">撤权失效（隐藏项零计数）</option>
-        <option value="rollback17">17 层阶梯回档（0→16→27→18→1）</option>
-        <option value="full20_hud">满队列 20 条真实 HUD 容器压测（557px 滚轮+页签）</option>
-      </select>
-    </label>
-    <label>主题
-      <select id="themeSelect">
-        <option value="pine-gold">青黛鎏金 (pine-gold)</option>
-        <option value="obsidian-gold">玄墨暗金 (obsidian-gold)</option>
-        <option value="jade-celestial">瑶池青玉 (jade-celestial)</option>
-        <option value="crimson-lotus">合欢绛紫 (crimson-lotus)</option>
-      </select>
-    </label>
-    <label>内部宽度
-      <select id="widthSelect">
-        <option value="960">桌面宽屏 (960px)</option>
-        <option value="520">桌面半栏 (520px)</option>
-        <option value="293">窄屏 (293px)</option>
-        <option value="255">极限窄屏 (255px)</option>
-        <option value="239">超窄内宽 (239px)</option>
-      </select>
-    </label>
-    <label>内部样板
-      <select id="tplSelect">
-        <option value="A">A · 玉盘</option>
-        <option value="B">B · 传讯</option>
-        <option value="C">C · 契书</option>
-        <option value="D">D · 灵契</option>
-      </select>
-    </label>
-    <button id="btnReset" type="button">重置测试数据</button>
-    <button id="btnStepRollback" type="button">执行 17→16 层回档验算</button>
-    <button id="btnMeasure" type="button">复测溢出与主区占比</button>
+    <button id="btnRunSelfCheck" type="button">运行平行楼层与 XML 协议自检</button>
+    <button id="btnThemeCycle" type="button">切换主题预览</button>
+    <button id="btnWidthCycle" type="button">切换宽度（239/255/293/520/960）</button>
   </div>
   <div class="stage-wrap">
-    <div id="frame" class="viewport-frame" style="width:960px;height:620px;"></div>
-    <pre id="metrics" class="metrics">正在载入真实生产模块…</pre>
+    <div id="frame" class="viewport-frame" style="width:960px;height:420px;"></div>
+    <pre id="metrics" class="metrics">正在载入核心模块…</pre>
   </div>
 
   <script type="module">
     import { HUD_LAYOUT_CSS } from '../modules/hudLayoutStyles.js';
-    import { createL2TemplateShell, renderL2ActionBar } from '../modules/l2ActionBar.js';
     import {
-      ACTION_STATUSES,
-      beginAttempt,
-      cancelAction,
-      createLedgerState,
-      discardDraft,
-      enqueueLedgerAction,
-      failAttempt,
-      getActiveQueue,
-      markNeedsReview,
-      retryLedgerAction,
-      resolveNeedsReview,
-      setDraft,
-    } from '../modules/l2ActionLedger.js';
-    import { applyHostFloorRollback, recordFloorMutation } from '../modules/l2FloorRollback.js';
+      PARALLEL_LINGXI_KEY,
+      PARALLEL_QIYUN_KEY,
+      applyGentlePatch,
+      createDefaultLingxiState,
+      createDefaultQiyunState,
+      readParallelFloorState,
+    } from '../core/parallelFloorStore.js';
+    import { parseXmlPlaybookFromText } from '../core/xmlPlaybookProtocol.js';
 
-    const THEME_VARS = {
-      'pine-gold': '--nyp-bg1:#12211e;--nyp-bg2:#192c28;--nyp-border:rgba(198,174,126,0.38);--nyp-head-scrim-rgb:18, 33, 30;--nyp-card:rgba(14,28,26,0.72);--nyp-gold:#e6cb94;--nyp-jade:#7fd1c7;--nyp-ivory:#EEF2EC;--nyp-accent:#d4b574;',
-      'obsidian-gold': '--nyp-bg1:#13141d;--nyp-bg2:#1c1a28;--nyp-border:rgba(229,195,137,0.34);--nyp-head-scrim-rgb:19, 20, 29;--nyp-card:rgba(19,20,29,0.72);--nyp-gold:#edd09d;--nyp-jade:#7fd1c7;--nyp-ivory:#EEF2EC;--nyp-accent:#e5c389;',
-      'jade-celestial': '--nyp-bg1:#10181d;--nyp-bg2:#152229;--nyp-border:rgba(127,209,199,0.34);--nyp-head-scrim-rgb:16, 24, 29;--nyp-card:rgba(16,24,29,0.72);--nyp-gold:#b8efe7;--nyp-jade:#8be8dc;--nyp-ivory:#EEF2EC;--nyp-accent:#7fd1c7;',
-      'crimson-lotus': '--nyp-bg1:#1a121c;--nyp-bg2:#251729;--nyp-border:rgba(242,141,168,0.34);--nyp-head-scrim-rgb:26, 18, 28;--nyp-card:rgba(26,18,28,0.72);--nyp-gold:#f7c6d4;--nyp-jade:#7fd1c7;--nyp-ivory:#EEF2EC;--nyp-accent:#f28da8;',
-    };
+    const THEMES = [
+      ['pine-gold', '--nyp-bg1:#12211e;--nyp-bg2:#192c28;--nyp-border:rgba(198,174,126,0.38);--nyp-head-scrim-rgb:18, 33, 30;--nyp-card:rgba(14,28,26,0.72);--nyp-gold:#e6cb94;--nyp-jade:#7fd1c7;--nyp-ivory:#EEF2EC;--nyp-accent:#d4b574;'],
+      ['obsidian-gold', '--nyp-bg1:#13141d;--nyp-bg2:#1c1a28;--nyp-border:rgba(229,195,137,0.34);--nyp-head-scrim-rgb:19, 20, 29;--nyp-card:rgba(19,20,29,0.72);--nyp-gold:#edd09d;--nyp-jade:#7fd1c7;--nyp-ivory:#EEF2EC;--nyp-accent:#e5c389;'],
+      ['jade-celestial', '--nyp-bg1:#10181d;--nyp-bg2:#152229;--nyp-border:rgba(127,209,199,0.34);--nyp-head-scrim-rgb:16, 24, 29;--nyp-card:rgba(16,24,29,0.72);--nyp-gold:#b8efe7;--nyp-jade:#8be8dc;--nyp-ivory:#EEF2EC;--nyp-accent:#7fd1c7;'],
+      ['crimson-lotus', '--nyp-bg1:#1a121c;--nyp-bg2:#251729;--nyp-border:rgba(242,141,168,0.34);--nyp-head-scrim-rgb:26, 18, 28;--nyp-card:rgba(26,18,28,0.72);--nyp-gold:#f7c6d4;--nyp-jade:#7fd1c7;--nyp-ivory:#EEF2EC;--nyp-accent:#f28da8;'],
+    ];
+    const WIDTHS = [960, 520, 293, 255, 239];
+    let themeIdx = 0;
+    let widthIdx = 0;
 
     const frame = document.getElementById('frame');
     const metricsEl = document.getElementById('metrics');
     const shadow = frame.attachShadow({ mode: 'open' });
-    let ledger = createLedgerState();
-    let rollbackSummary = '';
 
-    function seedPreset(preset) {
-      ledger = createLedgerState();
-      rollbackSummary = '';
-      if (preset === 'female_granted') {
-        const a1 = enqueueLedgerAction(ledger, { chatId: 'sim', widgetId: 'xiuzhen-chat-group', side: 'user', kind: 'chat.send', record: { text: '待发送：群内发帖 A' } });
-        ledger = a1.state;
-        const a2 = enqueueLedgerAction(ledger, { chatId: 'sim', widgetId: 'xiuzhen-chat-group', side: 'user', kind: 'chat.send', record: { text: '待发送：群内发帖 B' } });
-        ledger = a2.state;
-        const att = beginAttempt(ledger, { chatId: 'sim', widgetId: 'xiuzhen-chat-group', actionIds: [a2.action.actionId], channel: 'extra-api' });
-        ledger = failAttempt(att.state, att.attempt.requestId, { reason: '模拟超时' }).state;
-        const a3 = enqueueLedgerAction(ledger, { chatId: 'sim', widgetId: 'tianming-zaohua-tai', side: 'user', kind: 'zaohua.enhance', record: { text: '写后断线：需核对结果' } });
-        ledger = markNeedsReview(a3.state, { actionId: a3.action.actionId, reason: '模拟保存失败' }).state;
-        ledger = setDraft(ledger, {
-          chatId: 'sim', widgetId: 'xiuzhen-chat-group', side: 'user',
-          kind: 'chat.send', input: { text: '草稿：向群内道友问询灵药行情' },
-          preview: { conditions: ['已持主气运'], cost: '0 灵石', scope: '主角侧' },
-        }).state;
-      } else if (preset === 'rollback17') {
-        runRollbackLadder();
-      } else if (preset === 'full20_hud') {
-        for (let i = 1; i <= 20; i += 1) {
-          const res = enqueueLedgerAction(ledger, {
-            chatId: 'sim',
-            widgetId: 'xiuzhen-chat-group',
-            side: 'user',
-            kind: 'chat.send',
-            record: { text: `满队列压测条目 #${i}` },
-          });
-          if (res.ok) ledger = res.state;
-        }
-      }
-      render();
-    }
-
-    function runRollbackLadder() {
-      let s = { counter: 0 };
-      for (let f = 1; f <= 16; f += 1) {
-        s = recordFloorMutation({ ...s, counter: s.counter + 1 }, { chatId: 'sim', widgetId: 'sim', floor: f, swipeId: 0, beforeState: { counter: s.counter } });
-      }
-      s = recordFloorMutation({ ...s, counter: s.counter + 1 }, { chatId: 'sim', widgetId: 'sim', floor: 17, swipeId: 0, beforeState: { counter: 16 } });
-      s = recordFloorMutation({ ...s, counter: s.counter + 10 }, { chatId: 'sim', widgetId: 'sim', floor: 17, swipeId: 0, beforeState: { counter: 17 } });
-      const at27 = s.counter;
-      const swiped = applyHostFloorRollback(s, { chatId: 'sim', widgetId: 'sim', targetFloor: 17, swipeId: 1, latestHostFloor: 17, reason: 'swipe' });
-      s = recordFloorMutation({ ...swiped.state, counter: swiped.state.counter + 2 }, { chatId: 'sim', widgetId: 'sim', floor: 17, swipeId: 1, beforeState: { counter: swiped.state.counter } });
-      const at18 = s.counter;
-      const outWin = applyHostFloorRollback(s, { chatId: 'sim', widgetId: 'sim', targetFloor: 1, latestHostFloor: 17, reason: 'delete' });
-      const del2 = applyHostFloorRollback(s, { chatId: 'sim', widgetId: 'sim', targetFloor: 2, latestHostFloor: 17, reason: 'delete' });
-      rollbackSummary = `阶梯验算: 0→16→${at27}→${at18}→${del2.state.counter} | 删1楼超窗只读=${outWin.readonly} (${outWin.backupPath})`;
-    }
-
-    function collectSimItems() {
-      const items = [];
-      for (const d of Object.values(ledger.drafts)) {
-        items.push({ kind: 'draft', draftId: d.draftId, widgetId: d.widgetId, widgetTitle: d.widgetId, status: ACTION_STATUSES.DRAFT, statusLabel: '草稿', summary: d.input?.text || '草稿', cost: d.preview?.cost || '', conditions: d.preview?.conditions || [], scope: d.preview?.scope || '' });
-      }
-      for (const wid of ['xiuzhen-chat-group', 'tianming-zaohua-tai']) {
-        for (const a of getActiveQueue(ledger, 'sim', wid)) {
-          items.push({ kind: 'action', actionId: a.actionId, widgetId: wid, widgetTitle: wid, status: a.status, statusLabel: { queued: '待发送', sending: '发送中', retryable: '可重试', settling: '待结算', needs_review: '待核对' }[a.status] || a.status, summary: a.record?.text || a.kind, lastError: a.lastError || '' });
-        }
-      }
-      return items;
+    function runSelfCheck() {
+      const sampleXml = [
+        '<dy_scene>',
+        '<lingxi mood="轻快" form="qingling">道主安好，本层气运已随楼层入账。</lingxi>',
+        '<qiyun_fx name="重瞳者" target="主角">洞见灵气走向</qiyun_fx>',
+        '</dy_scene>',
+        '<dy_patch>[{"op":"delta","path":"/bond","value":12},{"op":"add","path":"/qiyun/widgets/daoqu-yudie","value":{"scanCount":1}}]</dy_patch>',
+      ].join('\n');
+      const parsed = parseXmlPlaybookFromText(sampleXml);
+      const patched = applyGentlePatch(
+        { lingxi: createDefaultLingxiState(), qiyun: createDefaultQiyunState() },
+        parsed.dyPatch?.ops || [],
+        { root: 'both' }
+      );
+      const chat = [
+        { mes: 'floor 0', swipe_id: 0, variables: [{ [PARALLEL_LINGXI_KEY]: patched.lingxi, [PARALLEL_QIYUN_KEY]: patched.qiyun }] },
+        { mes: 'floor 1 blank', swipe_id: 0, variables: [{}] },
+      ];
+      const inherited = readParallelFloorState({ chat, floorIdx: 1, swipeId: 0 });
+      return {
+        sceneFound: Boolean(parsed.dyScene?.found),
+        patchFound: Boolean(parsed.dyPatch?.found),
+        appliedCount: patched.appliedCount,
+        inheritedBond: inherited.lingxi.bond,
+        inheritedWidget: inherited.qiyun.widgets['daoqu-yudie'] || null,
+      };
     }
 
     function render() {
-      const width = Number(document.getElementById('widthSelect').value);
-      const theme = document.getElementById('themeSelect').value;
-      const tplCode = document.getElementById('tplSelect').value;
+      const [themeName, themeVars] = THEMES[themeIdx];
+      const width = WIDTHS[widthIdx];
       const isMobile = width <= 430;
       frame.style.width = `${width}px`;
+      const check = runSelfCheck();
 
       shadow.innerHTML = '';
       const style = document.createElement('style');
-      style.textContent = `:host { display:block; height:100%; ${THEME_VARS[theme]} } ${HUD_LAYOUT_CSS}`;
+      style.textContent = `:host { display:block; height:100%; ${themeVars} } ${HUD_LAYOUT_CSS}`;
       shadow.appendChild(style);
 
       const wrap = document.createElement('div');
       wrap.className = `nyp-wrap ${isMobile ? 'is-mobile-mode' : 'is-desktop-mode'}`;
-      wrap.style.cssText = 'height:100%;padding:8px;box-sizing:border-box;display:flex;flex-direction:column;';
+      wrap.style.cssText = 'height:100%;padding:10px;box-sizing:border-box;display:flex;flex-direction:column;';
 
-      const preset = document.getElementById('presetSelect').value;
-      const bar = renderL2ActionBar(document, collectSimItems(), {
-        onCancel: (item) => { const r = cancelAction(ledger, { chatId: 'sim', widgetId: item.widgetId, actionId: item.actionId }); if (r.ok) { ledger = r.state; render(); } },
-        onRetry: (item) => { const r = retryLedgerAction(ledger, { chatId: 'sim', widgetId: item.widgetId, actionId: item.actionId, channel: 'extra-api' }); if (r.ok) { ledger = r.state; render(); } },
-        onReview: (item, spec) => { const r = resolveNeedsReview(ledger, { actionId: item.actionId, ...(spec || { resolution: 'discard', summary: '人工核对并释放' }) }); if (r.ok) { ledger = r.state; render(); } },
-        onDiscardDraft: (item) => { const r = discardDraft(ledger, { chatId: 'sim', widgetId: item.widgetId, side: 'user' }); if (r.ok) { ledger = r.state; render(); } },
-      });
-
-      if (preset === 'full20_hud') {
-        // Exact real-HUD `.nyp-layer-l2` flex container (`height: 557px; overflow: hidden`) with tabs below actionbar!
-        frame.style.height = '557px';
-        const l2Pane = document.createElement('div');
-        l2Pane.className = 'nyp-layer-l2 is-right-l2 is-active';
-        l2Pane.style.cssText = 'display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden;';
-        if (bar) l2Pane.appendChild(bar);
-        const tabBar = document.createElement('div');
-        tabBar.style.cssText = 'display:flex;gap:6px;padding:6px 0;flex:0 0 auto;';
-        for (const label of ['气运录', '造化台', '聊天群']) {
-          const tab = document.createElement('button');
-          tab.type = 'button';
-          tab.dataset.userL2Tab = label;
-          tab.className = 'nyp-l2-action-btn';
-          tab.textContent = label;
-          tabBar.appendChild(tab);
-        }
-        const widgetBody = document.createElement('div');
-        widgetBody.style.cssText = 'flex:1 1 auto;min-height:0;overflow-y:auto;padding:8px;border:1px solid var(--nyp-border);border-radius:8px;';
-        widgetBody.textContent = '正式 L2 组件主区（满 20 条待办时，顶部动作栏限高独立滚动，下方页签与主区必须始终可见可点）';
-        l2Pane.append(tabBar, widgetBody);
-        wrap.appendChild(l2Pane);
-        shadow.appendChild(wrap);
-        measure();
-        return;
-      }
-      frame.style.height = '620px';
-
-      const bodyContent = document.createElement('div');
-      if (bar) bodyContent.appendChild(bar);
-      for (let i = 1; i <= 8; i += 1) {
-        const p = document.createElement('p');
-        p.textContent = rollbackSummary && i === 1 ? rollbackSummary : `主阅读与操作示例条目 #${i}（检验单滚动区、换行与触控可达性）`;
-        p.style.margin = '0 0 8px';
-        bodyContent.appendChild(p);
-      }
-
-      const foot = document.createElement('div');
-      foot.style.cssText = 'display:flex;gap:8px;width:100%;align-items:center;justify-content:space-between;';
-      const hint = document.createElement('span');
-      hint.textContent = `宽度 ${width}px · 主题 ${theme}`;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'nyp-l2-action-btn is-primary';
-      btn.textContent = '示例主操作';
-      foot.append(hint, btn);
-
-      const shell = createL2TemplateShell(document, {
-        variant: tplCode,
-        title: `样板 ${tplCode} 验证视图`,
-        meta: isMobile ? '窄屏单列' : '桌面态',
-        bodyNode: bodyContent,
-        footerNode: foot,
-      });
-      wrap.appendChild(shell.root);
+      const card = document.createElement('div');
+      card.className = 'nyp-l2-tpl';
+      const head = document.createElement('header');
+      head.className = 'nyp-l2-tpl-head';
+      head.textContent = `浮生命晷 · 轻核心验证 (${themeName} · ${width}px)`;
+      const body = document.createElement('div');
+      body.className = 'nyp-l2-tpl-body';
+      body.textContent = `dy_scene=${check.sceneFound} · dy_patch=${check.patchFound} · applied=${check.appliedCount} · inheritedBond=${check.inheritedBond} · widgets=${JSON.stringify(check.inheritedWidget)}`;
+      const foot = document.createElement('footer');
+      foot.className = 'nyp-l2-tpl-foot';
+      foot.textContent = '平行楼层变量 (dy_lingxi / dy_qiyun) · 零旧 1C 重账本依赖';
+      card.append(head, body, foot);
+      wrap.appendChild(card);
       shadow.appendChild(wrap);
-      measure();
-    }
 
-    function measure() {
-      const wrap = shadow.querySelector('.nyp-wrap');
-      const tpl = shadow.querySelector('.nyp-l2-tpl');
-      const body = shadow.querySelector('.nyp-l2-tpl-body');
-      const bar = shadow.querySelector('.nyp-l2-actionbar');
-      const overflowPx = Math.max(0, (wrap?.scrollWidth || 0) - (wrap?.clientWidth || 0));
-      const ratio = tpl?.clientHeight ? ((body?.clientHeight || 0) / tpl.clientHeight) * 100 : 100;
-      const bf = tpl ? getComputedStyle(tpl).backdropFilter : bar ? getComputedStyle(bar).backdropFilter : 'none';
-      const barInfo = bar ? ` | barH=${Math.round(bar.getBoundingClientRect().height)}px barOverflowY=${getComputedStyle(bar).overflowY}` : '';
+      const overflowPx = Math.max(0, wrap.scrollWidth - wrap.clientWidth);
       metricsEl.textContent = [
-        `preset=${document.getElementById('presetSelect').value} | width=${frame.clientWidth}px | overflow=${overflowPx}px (<=1px: ${overflowPx <= 1})${barInfo}`,
-        `primaryBodyRatio=${ratio.toFixed(1)}% (>=70%: ${ratio >= 70}) | backdropFilter=${bf}`,
-        rollbackSummary || '（点击“执行 17→16 层回档验算”可随时复算）',
+        `theme=${themeName} | width=${width}px | overflow=${overflowPx}px (<=1px: ${overflowPx <= 1})`,
+        `selfCheck=${JSON.stringify(check)}`,
       ].join('\n');
     }
 
-    document.getElementById('presetSelect').addEventListener('change', (e) => seedPreset(e.target.value));
-    document.getElementById('themeSelect').addEventListener('change', render);
-    document.getElementById('widthSelect').addEventListener('change', render);
-    document.getElementById('tplSelect').addEventListener('change', render);
-    document.getElementById('btnReset').addEventListener('click', () => seedPreset(document.getElementById('presetSelect').value));
-    document.getElementById('btnStepRollback').addEventListener('click', () => { runRollbackLadder(); render(); });
-    document.getElementById('btnMeasure').addEventListener('click', measure);
-
-    seedPreset('female_granted');
+    document.getElementById('btnRunSelfCheck').addEventListener('click', render);
+    document.getElementById('btnThemeCycle').addEventListener('click', () => { themeIdx = (themeIdx + 1) % THEMES.length; render(); });
+    document.getElementById('btnWidthCycle').addEventListener('click', () => { widthIdx = (widthIdx + 1) % WIDTHS.length; render(); });
+    render();
   </script>
 </body>
 </html>

@@ -55,7 +55,7 @@ const LINGXI_ROOT_KEYS = new Set([
   'fateLedger',
   'floorScene',
 ]);
-const QIYUN_ROOT_KEYS = new Set(['schemaVersion', 'trackers', 'floorScene']);
+const QIYUN_ROOT_KEYS = new Set(['schemaVersion', 'trackers', 'widgets', 'floorScene']);
 
 const floorWriteQueues = new Map();
 const statParallelStateMap = new WeakMap();
@@ -245,6 +245,7 @@ export function createDefaultQiyunState() {
   return {
     schemaVersion: 1,
     trackers: {},
+    widgets: {},
     floorScene: {
       qiyunFx: [],
       charStates: [],
@@ -328,6 +329,18 @@ export function conformQiyunState(raw) {
     raw.trackers && typeof raw.trackers === 'object' && !Array.isArray(raw.trackers)
       ? sanitizeJsonSafe(raw.trackers)
       : {};
+  const rawWidgets =
+    raw.widgets && typeof raw.widgets === 'object' && !Array.isArray(raw.widgets)
+      ? sanitizeJsonSafe(raw.widgets)
+      : {};
+  const widgets = {};
+  if (isPlainObject(rawWidgets)) {
+    for (const [widgetId, entry] of Object.entries(rawWidgets)) {
+      if (isPlainObject(entry)) {
+        widgets[widgetId] = entry;
+      }
+    }
+  }
   const rawScene =
     raw.floorScene && typeof raw.floorScene === 'object' && !Array.isArray(raw.floorScene)
       ? raw.floorScene
@@ -336,6 +349,7 @@ export function conformQiyunState(raw) {
   return {
     schemaVersion: 1,
     trackers: isPlainObject(rawTrackers) ? rawTrackers : {},
+    widgets,
     floorScene: {
       qiyunFx: sanitizeQiyunFxList(rawScene.qiyunFx),
       charStates: sanitizeCharStatesList(rawScene.charStates),
@@ -747,7 +761,7 @@ function resolveDomainAndTokens(tokens, rootMode) {
   if (LINGXI_ROOT_KEYS.has(first)) {
     return { domain: 'lingxi', tokens };
   }
-  if (first === 'trackers') {
+  if (first === 'trackers' || first === 'widgets') {
     return { domain: 'qiyun', tokens };
   }
   return null;
@@ -888,6 +902,31 @@ function coerceValueForPath(domain, tokens, rawValue) {
   if (tokens[0] === 'schemaVersion') {
     return { ok: false, reason: 'schemaVersion is read-only' };
   }
+  if (tokens[0] === 'widgets') {
+    if (tokens.length === 1) {
+      if (!rawValue || typeof rawValue !== 'object' || Array.isArray(rawValue)) {
+        return { ok: false, reason: 'widgets requires a plain object dictionary' };
+      }
+      const safeDict = sanitizeJsonSafe(rawValue);
+      const out = {};
+      if (isPlainObject(safeDict)) {
+        for (const [wid, val] of Object.entries(safeDict)) {
+          if (isPlainObject(val)) out[wid] = val;
+        }
+      }
+      return { ok: true, value: out };
+    }
+    if (tokens.length === 2) {
+      if (!rawValue || typeof rawValue !== 'object' || Array.isArray(rawValue)) {
+        return { ok: false, reason: `widget bucket "${tokens[1]}" requires a plain object` };
+      }
+      const safeEntry = sanitizeJsonSafe(rawValue);
+      if (!isPlainObject(safeEntry)) {
+        return { ok: false, reason: `widget bucket "${tokens[1]}" requires a plain object` };
+      }
+      return { ok: true, value: safeEntry };
+    }
+  }
   if (tokens[0] === 'floorScene') {
     if (tokens.length === 2 && tokens[1] === 'qiyunFx') {
       if (!Array.isArray(rawValue)) return { ok: false, reason: 'qiyunFx requires an array' };
@@ -930,7 +969,7 @@ function resolveParent(targetRoot, domain, tokens, { createTrackerParents = fals
     }
 
     if (!Object.hasOwn(cursor, seg) || cursor[seg] === null || cursor[seg] === undefined) {
-      if (createTrackerParents && domain === 'qiyun' && tokens[0] === 'trackers') {
+      if (createTrackerParents && domain === 'qiyun' && (tokens[0] === 'trackers' || tokens[0] === 'widgets')) {
         cursor[seg] = {};
       } else {
         return null;
@@ -1151,7 +1190,7 @@ export function applyGentlePatch(state, ops, { root = 'both' } = {}) {
       }
       // Remove first, then write to target (RFC 6902 semantics); verify target parent exists first
       const preTargetLoc = resolveParent(domainRoot, domain, tokens, { createTrackerParents: false });
-      if (!preTargetLoc && !(domain === 'qiyun' && tokens[0] === 'trackers')) {
+      if (!preTargetLoc && !(domain === 'qiyun' && (tokens[0] === 'trackers' || tokens[0] === 'widgets'))) {
         skip(index, rawOp, `move target parent not found "${rawOp.path}"`);
         continue;
       }

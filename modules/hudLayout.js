@@ -14,7 +14,6 @@ import { bindHudTabs } from './hudTabs.js';
 import { releaseHudSheet } from './hudSheet.js';
 import { bindOrbitPortraits } from './hudPortraits.js';
 import { warmDetails } from './hudWarmup.js';
-import { bindL2ActionStatusBar } from './l2ActionBar.js';
 import { bindLingxiWhisperDrawer } from './nypRefinedKit.js';
 import { mountEmbeddedFateWorkbenchPane, openFateWorkbenchModal } from './fateWorkbenchModal.js';
 
@@ -499,7 +498,6 @@ export function bindHudLayout(wrap, fullTitle, options) {
       const pane = wrap.querySelector(side === 'left' ? '.is-left-l2' : '.is-right-l2');
       if (side === 'left') bindOrbitPortraits(pane, signal);
       if (side === 'right') bindFortunePanel(pane, options, signal);
-      bindL2ActionStatusBar(pane, side, options, signal);
       tabs.register(pane);
       // Reuse the original click handler for both pointer and keyboard.
       pane.querySelectorAll('.nyp-orbit-quote, .nyp-orbit-quote-only').forEach(quote => {

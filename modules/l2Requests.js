@@ -8,6 +8,7 @@ import {
   bindExtraReply,
   filterDaoquReply,
   getL2Widget,
+  getReplyCommitSlot,
   invalidateFortuneActions,
   invalidateHostAdapterActions,
   isWidgetAttemptLive,
@@ -18,8 +19,7 @@ import {
 } from './l2WidgetRegistry.js';
 import { restrictedWidget } from './l2WidgetAccess.js';
 import { isDaoqu } from './daoquScan.js';
-import { listOnly, matchesActionTargets } from './l2ScopedState.js';
-import { resolveHostFloorPosition, rollbackPersistedWidgetsInChat } from './l2FloorRollback.js';
+import { listOnly, matchesActionTargets, rollbackStatePatch } from './l2ScopedState.js';
 import {
   bindStatDataToHost,
   destroyHostAdapterCapabilities,
@@ -28,7 +28,6 @@ import {
   setPendingImmediateRequest,
   suppressDebouncedMetadataSaveForCurrentTick,
 } from './l2HostStoreCoordinator.js';
-import { getReplyCommitSlot } from './l2ReplyCommitCoordinator.js';
 import { safeVal } from '../core/vwd.js';
 import {
   MAX_WHISPER_HISTORY,
@@ -53,6 +52,229 @@ import {
 } from '../core/promptManager.js';
 
 const LINGXI_PARALLEL_WIDGET_IDS = new Set(['tianming-zaohua-tai', 'lingxi', 'dy_lingxi']);
+const L2_WIDGET_META_KEY = 'daoyuan_l2_widgets_v1';
+const FLOOR_ROLLBACK_WINDOW = 16;
+
+function cleanRollbackStr(val, fallback = '') {
+  if (val === undefined || val === null) return fallback;
+  return String(val).trim();
+}
+
+function cloneRollbackPlain(val) {
+  if (val === null || val === undefined || typeof val !== 'object') return val;
+  return JSON.parse(JSON.stringify(val));
+}
+
+function resolveHostFloorPositionLocal(ctx, meta = {}, activeChatId = '') {
+  const expectedChat = cleanRollbackStr(activeChatId || ctx?.chatId || ctx?.characterId, 'default');
+  const incomingChat = cleanRollbackStr(meta?.chatId, expectedChat);
+  if (incomingChat !== expectedChat) {
+    return { ok: false, crossChat: true, readonly: true, reason: '回滚事件不属于当前活跃聊天' };
+  }
+  const rawMsgId = meta?.messageId;
+  const chatArr = Array.isArray(ctx?.chat) ? ctx.chat : [];
+  const latestHostFloor = chatArr.length > 0 ? chatArr.length - 1 : -1;
+  if (typeof rawMsgId === 'string' && rawMsgId.trim().toLowerCase() === 'latest') {
+    return { ok: false, unresolvable: true, readonly: true, reason: '禁止将 latest 作为破坏性回滚楼层' };
+  }
+  if (rawMsgId !== undefined && rawMsgId !== null && String(rawMsgId).trim() !== '') {
+    const num = Number(rawMsgId);
+    if (Number.isInteger(num) && num >= 0 && String(rawMsgId).trim() === String(num)) {
+      return { ok: true, floorIndex: num, latestHostFloor: Math.max(latestHostFloor, num), resolvedFrom: 'numeric' };
+    }
+    const needle = String(rawMsgId).trim();
+    const matches = [];
+    for (let i = 0; i < chatArr.length; i += 1) {
+      const msg = chatArr[i];
+      if (!msg || typeof msg !== 'object') continue;
+      if (
+        String(msg.id ?? '') === needle ||
+        String(msg.mesId ?? '') === needle ||
+        String(msg.uid ?? '') === needle ||
+        String(msg.extra?.id ?? '') === needle ||
+        String(msg.send_date ?? '') === needle
+      ) {
+        matches.push(i);
+      }
+    }
+    if (matches.length === 1) {
+      return { ok: true, floorIndex: matches[0], latestHostFloor: Math.max(latestHostFloor, matches[0]), resolvedFrom: 'host-order' };
+    }
+    return { ok: false, unresolvable: true, readonly: true, reason: '无法唯一定位回滚楼层序号' };
+  }
+  return { ok: false, unresolvable: true, readonly: true, reason: '缺少可验证的楼层序号' };
+}
+
+function rollbackSingleWidgetPersistedState(wid, raw, { chatId, targetFloor, swipeId, latestHostFloor, reason }) {
+  const cleanReason = cleanRollbackStr(reason, 'delete');
+  if (cleanReason === 'browse-history' || cleanReason === 'view-history') {
+    return { ok: true, rolledBack: false };
+  }
+  const target = Number(targetFloor);
+  if (!Number.isInteger(target) || target < 0) return { ok: false, readonly: true };
+
+  // W03 floorSnapshots rollback (including disabled/unloaded widgets)
+  if (wid === 'daoqu-yudie' && raw.floorSnapshots && !raw.v2?.floorJournal) {
+    const prefix = `${chatId}::`;
+    const floors = Object.keys(raw.floorSnapshots || {})
+      .filter((k) => k.startsWith(prefix) && /^(0|[1-9]\d*)$/.test(k.slice(prefix.length)) && !raw.floorSnapshots[k]?.rolledBack)
+      .map((k) => Number(k.slice(prefix.length)))
+      .sort((a, b) => a - b);
+    const affected = floors.filter((n) => n >= target);
+    if (!affected.length) return { ok: true, rolledBack: false };
+    const effectiveLatest = Math.max(Number(latestHostFloor), floors.at(-1) ?? -1);
+    if (effectiveLatest - target + 1 > FLOOR_ROLLBACK_WINDOW) {
+      return { ok: false, outOfWindow: true, readonly: true };
+    }
+    const first = raw.floorSnapshots[prefix + affected[0]];
+    if (
+      (raw.v2?.version != null && Number(raw.v2.version) !== 2) ||
+      raw.v2?.rollbackReadonly ||
+      !first?.reports ||
+      typeof first.reports !== 'object' ||
+      Array.isArray(first.reports)
+    ) {
+      return { ok: false, readonly: true };
+    }
+    const state = rollbackStatePatch('L2-03', (next) => {
+      for (const f of affected) delete next.floorSnapshots[prefix + f];
+      next.reports = cloneRollbackPlain(first.reports);
+      next.scanning = false;
+      next.lastScanStatus = `已随楼层 #${target} 回滚 ${affected.length} 层道躯玉牒快照`;
+      return next;
+    })(raw);
+    if (state.v2) {
+      state.v2.rev = (Number(raw.v2.rev) || 0) + 1;
+      state.v2.lastOpId = `rollback::floor-${target}`;
+    }
+    return { ok: true, rolledBack: true, state };
+  }
+
+  // Legacy floorJournal rollback (e.g. W01 echo / local mutations on disabled widgets)
+  const journal = raw.v2?.floorJournal;
+  if (journal && typeof journal === 'object') {
+    const journalLatest = Number.isFinite(Number(journal.latestFloor)) ? Number(journal.latestFloor) : -1;
+    const effectiveLatest = Math.max(Number(latestHostFloor), journalLatest);
+    if (effectiveLatest >= target && effectiveLatest - target + 1 > FLOOR_ROLLBACK_WINDOW) {
+      return { ok: false, outOfWindow: true, readonly: true };
+    }
+    const entries = journal.entries && typeof journal.entries === 'object' ? journal.entries : {};
+    const affected = Object.keys(entries)
+      .map(Number)
+      .filter((f) => Number.isInteger(f) && f >= target)
+      .sort((a, b) => b - a);
+    if (!affected.length) return { ok: true, rolledBack: false };
+    const earliest = affected[affected.length - 1];
+    const anchor = entries[String(earliest)];
+    if (!anchor?.preState || typeof anchor.preState !== 'object') {
+      return { ok: false, readonly: true };
+    }
+    const next = {};
+    for (const [k, v] of Object.entries(anchor.preState)) {
+      if (k === 'v2') continue;
+      next[k] = cloneRollbackPlain(v);
+    }
+    const nextJournal = cloneRollbackPlain(journal);
+    const removedActionIds = new Set();
+    for (const f of affected) {
+      for (const op of Array.isArray(nextJournal.entries[String(f)]?.operations) ? nextJournal.entries[String(f)].operations : []) {
+        if (op?.actionId) removedActionIds.add(op.actionId);
+      }
+      delete nextJournal.entries[String(f)];
+    }
+    const remFloors = Object.keys(nextJournal.entries).map(Number).filter(Number.isInteger);
+    nextJournal.latestFloor = remFloors.length > 0 ? Math.max(...remFloors) : Math.max(0, target - 1);
+    const restoredV2 = anchor.preState.v2 && typeof anchor.preState.v2 === 'object' ? cloneRollbackPlain(anchor.preState.v2) : {};
+    restoredV2.version = raw.v2?.version ?? restoredV2.version ?? 2;
+    restoredV2.rev = (Number.isFinite(Number(raw.v2?.rev)) ? Number(raw.v2.rev) : 0) + 1;
+    restoredV2.lastOpId = `rollback::floor-${target}`;
+    if (raw.v2?.preMigrationBackup) restoredV2.preMigrationBackup = cloneRollbackPlain(raw.v2.preMigrationBackup);
+    restoredV2.floorJournal = nextJournal;
+    if (raw.v2?.actionLedger && typeof raw.v2.actionLedger === 'object') {
+      const prunedLedger = cloneRollbackPlain(raw.v2.actionLedger);
+      if (Array.isArray(prunedLedger.receipts)) {
+        prunedLedger.receipts = prunedLedger.receipts.filter((r) => {
+          if (removedActionIds.has(r?.actionId)) return false;
+          const rf = Number(r?.floor);
+          return !Number.isInteger(rf) || rf < target;
+        });
+      }
+      if (Array.isArray(prunedLedger.active)) {
+        prunedLedger.active = prunedLedger.active.filter((a) => {
+          if (removedActionIds.has(a?.actionId)) return false;
+          const af = Number(a?.messageId);
+          return !Number.isInteger(af) || af < target;
+        });
+      }
+      restoredV2.actionLedger = prunedLedger;
+    }
+    next.v2 = restoredV2;
+    return { ok: true, rolledBack: true, swipeId: cleanRollbackStr(swipeId, '0'), state: next };
+  }
+
+  // Prune actionLedger records from rolled-back floors if present
+  if (raw.v2?.actionLedger && typeof raw.v2.actionLedger === 'object') {
+    const nextCopy = cloneRollbackPlain(raw);
+    let changed = false;
+    if (Array.isArray(nextCopy.v2.actionLedger.receipts)) {
+      const prevLen = nextCopy.v2.actionLedger.receipts.length;
+      nextCopy.v2.actionLedger.receipts = nextCopy.v2.actionLedger.receipts.filter((r) => {
+        const rf = Number(r?.floor);
+        return !Number.isInteger(rf) || rf < target;
+      });
+      if (nextCopy.v2.actionLedger.receipts.length !== prevLen) changed = true;
+    }
+    if (Array.isArray(nextCopy.v2.actionLedger.active)) {
+      const prevLen = nextCopy.v2.actionLedger.active.length;
+      nextCopy.v2.actionLedger.active = nextCopy.v2.actionLedger.active.filter((a) => {
+        const af = Number(a?.messageId);
+        return !Number.isInteger(af) || af < target;
+      });
+      if (nextCopy.v2.actionLedger.active.length !== prevLen) changed = true;
+    }
+    if (changed) return { ok: true, rolledBack: true, state: nextCopy };
+  }
+
+  return { ok: true, rolledBack: false };
+}
+
+function rollbackPersistedWidgetsInChatLocal(ctx, { chatId = 'default', targetFloor, swipeId = 0, latestHostFloor = -1, reason = 'delete' } = {}) {
+  const bucket = ctx?.chatMetadata?.[L2_WIDGET_META_KEY];
+  if (!bucket || typeof bucket !== 'object') {
+    return { ok: true, outOfWindow: false, readonly: false, rolledBackIds: [] };
+  }
+  const staged = [];
+  let hasReadonly = false;
+  let hasOutOfWindow = false;
+  for (const wid of Object.keys(bucket)) {
+    const raw = bucket[wid];
+    if (!raw || typeof raw !== 'object') continue;
+    const res = rollbackSingleWidgetPersistedState(wid, raw, { chatId, targetFloor, swipeId, latestHostFloor, reason });
+    if (!res.ok) {
+      hasReadonly = true;
+      if (res.outOfWindow) hasOutOfWindow = true;
+      continue;
+    }
+    if (res.rolledBack) staged.push({ wid, state: res.state });
+  }
+  if (hasReadonly) {
+    return { ok: false, outOfWindow: hasOutOfWindow, readonly: true, rolledBackIds: [] };
+  }
+  const rolledBackIds = [];
+  for (const { wid, state } of staged) {
+    bucket[wid] = state;
+    rolledBackIds.push(wid);
+  }
+  if (rolledBackIds.length > 0) {
+    try {
+      if (typeof ctx?.saveMetadataDebounced === 'function') ctx.saveMetadataDebounced();
+      else if (typeof ctx?.saveMetadata === 'function') ctx.saveMetadata();
+    } catch (err) {
+      console.warn('[l2Requests] rollback metadata save warning:', err);
+    }
+  }
+  return { ok: true, outOfWindow: false, readonly: false, rolledBackIds };
+}
 
 /**
  * Clean bypass predicate for blocking `needs_review` modal on Lingxi parallel-floor operations,
@@ -877,16 +1099,15 @@ export function createHostFortuneAccess(hostCaps = {}) {
       if (hostRecord.destroyed || ['browse-history','view-history'].includes(cleanMeta.reason)) return false;
       invalidateImmediateLingxiTokens(activeChatId);
       clearInFlightLingxiWhisper(activeChatId);
-      const pos = resolveHostFloorPosition(ctx, cleanMeta, activeChatId);
+      const pos = resolveHostFloorPositionLocal(ctx, cleanMeta, activeChatId);
       if (!pos.ok) return false;
       cleanMeta.messageId = pos.floorIndex;
-      const persistedRes = rollbackPersistedWidgetsInChat(ctx, {
+      const persistedRes = rollbackPersistedWidgetsInChatLocal(ctx, {
         chatId: activeChatId,
         targetFloor: pos.floorIndex,
         swipeId: cleanMeta.swipeId ?? 0,
         latestHostFloor: pos.latestHostFloor,
         reason: cleanMeta.reason || 'delete',
-        scopeKey: hostRecord.hostId,
       });
       if (persistedRes.outOfWindow || persistedRes.readonly) return false;
       return true;

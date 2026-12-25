@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createStHostAdapter } from '../core/stHostAdapter.js';
 import * as R from '../modules/l2WidgetRegistry.js';
-import { rollbackPersistedWidgetsInChat } from '../modules/l2FloorRollback.js';
 import widget from '../modules/l2Widgets/tianming-zaohua-tai.js';
 
 const WIDGET_ID = widget.id;
@@ -717,10 +716,10 @@ test('W01 旧版 lingxiIntent、同名来源/压制/跨档变更与第39层回�
   const rr = hr.coldReload();
   assert.equal((await reconcileWithScope(rr, rr.getLingxiScope())).ok, true);
   for (let i = 0; i < 2; i++) {
-    const rb = rollbackPersistedWidgetsInChat(hr.ctx, {
-      chatId: 'f39-rb', targetFloor: 39, latestHostFloor: 39, reason: 'delete',
+    const rb = hr.getHost().handleFloorRollback({
+      chatId: 'f39-rb', messageId: 39, reason: 'delete',
     });
-    assert.equal(rb.ok, true);
+    assert.ok(!rb.readonly);
     assert.equal(hr.readWidget().zaohuaEssence, 0);
     assert.equal(hr.readWidget().slots?.slot_2?.fortuneName || '', '');
   }

@@ -771,6 +771,122 @@ const isFortuneInactiveOrSuppressed = (item) => {
   return false;
 };
 
+const WIDGET_ID = 'xiuzhen-chat-group';
+
+const isDisallowedRosterEntity = (stat, name, info) => {
+  const cleanName = String(name || '').trim();
+  if (!cleanName || cleanName.startsWith('$')) return true;
+  if (/^(?:身份不明|未知|神秘人|无名氏?|\?+|？+)$/.test(cleanName)) return true;
+  const petBucket = unwrapMvuVal(stat?.灵宠);
+  if (petBucket && typeof petBucket === 'object' && Object.prototype.hasOwnProperty.call(petBucket, cleanName)) {
+    return true;
+  }
+  if (info && typeof info === 'object') {
+    const race = String(unwrapMvuVal(info.种族) || '').trim();
+    const role = String(unwrapMvuVal(info.身份) || unwrapMvuVal(info.关系) || unwrapMvuVal(info.头衔) || '').trim();
+    if (/(?:灵宠|灵兽|妖兽|异兽|神兽|凶兽|仙禽|灵禽|兽族|妖宠|宠物)/.test(`${race} ${role}`)) {
+      return true;
+    }
+    if (/^(?:身份不明|未知身份)$/.test(role) || /身份不明/.test(role)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const resolveParallelFloorState = (rootEl, ctx, bridge) => {
+  try {
+    const fromWrap =
+      rootEl?.closest?.('.nyp-wrap')?.__nypGetParallelFloorState?.() ||
+      rootEl?.getRootNode?.()?.querySelector?.('.nyp-wrap')?.__nypGetParallelFloorState?.() ||
+      null;
+    if (fromWrap && typeof fromWrap === 'object') return fromWrap;
+  } catch (err) {
+    console.warn('[xiuzhen-chat-group] __nypGetParallelFloorState failed:', err);
+  }
+  try {
+    const fromHostDeps = ctx?.hostDeps?.getFateState?.()?.parallelFloorState;
+    if (fromHostDeps && typeof fromHostDeps === 'object') return fromHostDeps;
+  } catch (err) {
+    console.warn('[xiuzhen-chat-group] hostDeps.getFateState failed:', err);
+  }
+  if (ctx?.fateState?.parallelFloorState && typeof ctx.fateState.parallelFloorState === 'object') {
+    return ctx.fateState.parallelFloorState;
+  }
+  try {
+    const fromBridge = bridge?.getFateState?.()?.parallelFloorState;
+    if (fromBridge && typeof fromBridge === 'object') return fromBridge;
+  } catch (err) {
+    console.warn('[xiuzhen-chat-group] bridge.getFateState failed:', err);
+  }
+  return null;
+};
+
+const pickXzcgParallelSnapshot = (st) => {
+  if (!st || typeof st !== 'object') return null;
+  try {
+    return JSON.parse(
+      JSON.stringify({
+        initialized: Boolean(st.initialized),
+        isRealHostSeed: Boolean(st.isRealHostSeed),
+        activeChannel: String(st.activeChannel || 'chat'),
+        sendModePref: String(st.sendModePref || 'auto'),
+        bufferOnly: Boolean(st.bufferOnly),
+        points: Number.isFinite(Number(st.points)) ? Number(st.points) : 0,
+        lastSignInTime: String(st.lastSignInTime || ''),
+        unreadCount: Number.isFinite(Number(st.unreadCount)) ? Math.max(0, Number(st.unreadCount)) : 0,
+        memberCount: Number.isFinite(Number(st.memberCount)) ? Number(st.memberCount) : 128,
+        messages: Array.isArray(st.messages) ? st.messages.slice(-40) : [],
+        bounties: Array.isArray(st.bounties) ? st.bounties.slice(-8) : [],
+        dynamicMembers: Array.isArray(st.dynamicMembers) ? st.dynamicMembers.slice(-24) : [],
+        inboxLogs: Array.isArray(st.inboxLogs) ? st.inboxLogs.slice(0, 24) : [],
+        lastKnownChatId: String(st.lastKnownChatId || ''),
+        lastKnownFloor: Number.isFinite(Number(st.lastKnownFloor)) ? Number(st.lastKnownFloor) : 0,
+      })
+    );
+  } catch (err) {
+    console.warn('[xiuzhen-chat-group] pickXzcgParallelSnapshot failed:', err);
+    return null;
+  }
+};
+
+const syncXzcgStateToParallelFloor = (pf, st) => {
+  if (!pf || typeof pf !== 'object') return;
+  const snapshot = pickXzcgParallelSnapshot(st);
+  if (!snapshot) return;
+  try {
+    if (!pf.qiyun || typeof pf.qiyun !== 'object') {
+      pf.qiyun = { schemaVersion: 1, trackers: {}, widgets: {}, floorScene: { qiyunFx: [], charStates: [] } };
+    }
+    if (!pf.qiyun.widgets || typeof pf.qiyun.widgets !== 'object' || Array.isArray(pf.qiyun.widgets)) {
+      pf.qiyun.widgets = {};
+    }
+    pf.qiyun.widgets[WIDGET_ID] = snapshot;
+  } catch (err) {
+    console.warn('[xiuzhen-chat-group] local pf.qiyun.widgets update failed:', err);
+  }
+  if (typeof pf.ingestReplyXmlAndPatch === 'function') {
+    try {
+      const pending = pf.ingestReplyXmlAndPatch(
+        {
+          dyPatch: {
+            found: true,
+            ops: [{ op: 'add', path: `/qiyun/widgets/${WIDGET_ID}`, value: snapshot }],
+          },
+        },
+        { channel: 'ui-action', force: true }
+      );
+      if (pending && typeof pending.catch === 'function') {
+        pending.catch((err) => {
+          console.warn('[xiuzhen-chat-group] parallel floor patch sync failed:', err);
+        });
+      }
+    } catch (err) {
+      console.warn('[xiuzhen-chat-group] parallel floor patch sync threw:', err);
+    }
+  }
+};
+
 const resolveGroupSealText = (stat) => {
   const qy = unwrapMvuVal(stat?.主角?.气运);
   if (qy && typeof qy === 'object') {
@@ -821,28 +937,115 @@ export default {
       overflow: hidden;
     }
 
-    /* Mobile: strictly disable backdrop-filter on widget submodal mask for smooth performance */
+    /* Mobile: strictly disable backdrop-filter on widget submodal mask & all layers for smooth performance */
+    .nyp-wrap.is-mobile-mode ~ .nyp-widget-submodal-mask[data-widget-submodal="xiuzhen-chat-group"],
+    .nyp-wrap.is-mobile-mode ~ .nyp-widget-submodal-mask[data-widget-submodal="xiuzhen-chat-group-bigscreen"],
+    .is-mobile-mode .nyp-widget-submodal-mask[data-widget-submodal="xiuzhen-chat-group"],
+    .is-mobile-mode .nyp-widget-submodal-mask[data-widget-submodal="xiuzhen-chat-group-bigscreen"],
+    .is-mobile-mode .dyw-xzcg,
+    .is-mobile-mode .dyw-xzcg *,
+    .dyw-xzcg.is-mobile-mode,
+    .dyw-xzcg.is-mobile-mode *,
+    .is-mobile-mode .dyw-xzcg-modal,
+    .is-mobile-mode .dyw-xzcg-modal * {
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+    }
     .nyp-wrap.is-mobile-mode ~ .nyp-widget-submodal-mask[data-widget-submodal="xiuzhen-chat-group"],
     .nyp-wrap.is-mobile-mode ~ .nyp-widget-submodal-mask[data-widget-submodal="xiuzhen-chat-group-bigscreen"],
     .is-mobile-mode .nyp-widget-submodal-mask[data-widget-submodal="xiuzhen-chat-group"],
     .is-mobile-mode .nyp-widget-submodal-mask[data-widget-submodal="xiuzhen-chat-group-bigscreen"] {
-      backdrop-filter: none;
-      -webkit-backdrop-filter: none;
-      background: rgba(4, 10, 9, 0.86);
+      background: rgba(4, 10, 9, 0.88);
     }
 
-    /* Root container (inherits host --nyp-* theme tokens across all 4 light/dark themes) */
+    /* Ornate Gilded WebKit Scrollbars (champagne-gold finials & recessed jade rail) */
+    .dyw-xzcg,
+    .dyw-xzcg *,
+    .dyw-xzcg-modal,
+    .dyw-xzcg-modal * {
+      scrollbar-width: auto;
+    }
+    .dyw-xzcg::-webkit-scrollbar,
+    .dyw-xzcg *::-webkit-scrollbar,
+    .dyw-xzcg-modal::-webkit-scrollbar,
+    .dyw-xzcg-modal *::-webkit-scrollbar {
+      width: 12px;
+      height: 12px;
+      background: transparent;
+    }
+    .dyw-xzcg::-webkit-scrollbar-track,
+    .dyw-xzcg *::-webkit-scrollbar-track,
+    .dyw-xzcg-modal::-webkit-scrollbar-track,
+    .dyw-xzcg-modal *::-webkit-scrollbar-track {
+      background: rgba(8, 18, 16, 0.72);
+      border: 1px solid rgba(214, 186, 128, 0.28);
+      border-radius: 999px;
+      margin: 2px 0;
+    }
+    .dyw-xzcg::-webkit-scrollbar-thumb,
+    .dyw-xzcg *::-webkit-scrollbar-thumb,
+    .dyw-xzcg-modal::-webkit-scrollbar-thumb,
+    .dyw-xzcg-modal *::-webkit-scrollbar-thumb {
+      background: linear-gradient(180deg, #e8cb8e 0%, #c69f59 100%);
+      border-radius: 999px;
+      border: 2px solid transparent;
+      background-clip: content-box;
+      min-height: 28px;
+    }
+    .dyw-xzcg::-webkit-scrollbar-thumb:hover,
+    .dyw-xzcg *::-webkit-scrollbar-thumb:hover,
+    .dyw-xzcg-modal::-webkit-scrollbar-thumb:hover,
+    .dyw-xzcg-modal *::-webkit-scrollbar-thumb:hover {
+      background: linear-gradient(180deg, #f5deb0 0%, #d9b26a 100%);
+      border: 2px solid transparent;
+      background-clip: content-box;
+    }
+    .dyw-xzcg::-webkit-scrollbar-button:single-button:vertical:decrement,
+    .dyw-xzcg *::-webkit-scrollbar-button:single-button:vertical:decrement,
+    .dyw-xzcg-modal::-webkit-scrollbar-button:single-button:vertical:decrement,
+    .dyw-xzcg-modal *::-webkit-scrollbar-button:single-button:vertical:decrement {
+      display: block;
+      height: 12px;
+      width: 12px;
+      background-color: transparent;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M6 2.2 L10.6 9.5 H1.4 Z' fill='%23c8ad75'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: center;
+      background-size: 9px 7px;
+    }
+    .dyw-xzcg::-webkit-scrollbar-button:single-button:vertical:increment,
+    .dyw-xzcg *::-webkit-scrollbar-button:single-button:vertical:increment,
+    .dyw-xzcg-modal::-webkit-scrollbar-button:single-button:vertical:increment,
+    .dyw-xzcg-modal *::-webkit-scrollbar-button:single-button:vertical:increment {
+      display: block;
+      height: 12px;
+      width: 12px;
+      background-color: transparent;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M1.4 2.5 H10.6 L6 9.8 Z' fill='%23c8ad75'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: center;
+      background-size: 9px 7px;
+    }
+    .dyw-xzcg::-webkit-scrollbar-corner,
+    .dyw-xzcg *::-webkit-scrollbar-corner,
+    .dyw-xzcg-modal::-webkit-scrollbar-corner,
+    .dyw-xzcg-modal *::-webkit-scrollbar-corner {
+      background: transparent;
+    }
+
+    /* Root container (harmonized with --nyp-* 4 themes & Stage 3 astrolabe aesthetic) */
     .dyw-xzcg {
       width: 100%;
       max-width: 100%;
       display: flex;
       flex-direction: column;
       gap: 8px;
-      padding: 8px;
+      padding: 9px;
       border-radius: 10px;
-      border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.28));
-      background: linear-gradient(180deg, var(--nyp-bg1, rgba(13, 31, 29, 0.96)) 0%, var(--nyp-bg2, rgba(8, 20, 19, 0.98)) 100%);
-      color: var(--nyp-ivory, var(--nyp-text-main, #ebe6dd));
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e2c285) 38%, var(--nyp-border, rgba(226, 194, 133, 0.28)));
+      background: linear-gradient(168deg, color-mix(in srgb, var(--nyp-bg1, #0d1f1d) 94%, transparent) 0%, color-mix(in srgb, var(--nyp-bg2, #081413) 98%, transparent) 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 243, 212, 0.08);
+      color: var(--nyp-ivory, var(--nyp-ink, #ebe6dd));
       font-size: 12.5px;
       line-height: 1.5;
       overflow-x: hidden;
@@ -853,30 +1056,37 @@ export default {
       padding: 0;
       border: none;
       background: transparent;
+      box-shadow: none;
       gap: 10px;
     }
 
-    /* Top Header Plaque */
+    /* Top Header Plaque (harmonized with L1 topbar jade/dark surface) */
     .dyw-xzcg-header {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
       flex-wrap: wrap;
-      padding-bottom: 6px;
-      border-bottom: 1px solid var(--nyp-topbar-border, rgba(226, 194, 133, 0.18));
+      padding: 7px 9px;
+      border-radius: 8px;
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e2c285) 34%, transparent);
+      background: linear-gradient(160deg, var(--nyp-l1-topbar-jade, color-mix(in srgb, var(--nyp-bg1, #132a26) 92%, transparent)) 0%, var(--nyp-l1-topbar-dark, color-mix(in srgb, var(--nyp-bg2, #091614) 96%, transparent)) 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 243, 212, 0.1);
     }
     .dyw-xzcg-brand {
       display: flex;
       align-items: center;
       gap: 6px;
       flex-wrap: wrap;
+      min-width: 0;
     }
     .dyw-xzcg-title {
+      font-family: "Noto Serif SC", "Songti SC", serif;
       font-size: 15px;
       font-weight: 700;
       color: var(--nyp-gold, #f6e3ba);
       letter-spacing: 0.04em;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
     }
     .dyw-xzcg-seal {
       display: inline-flex;
@@ -941,14 +1151,14 @@ export default {
       font-size: 12px;
     }
 
-    /* Channel Tabs: Desktop 5-tab underline bar vs Mobile capsule bar */
+    /* Channel Tabs: Desktop 5-tab gilded bar vs Mobile capsule bar */
     .dyw-xzcg-tabs-desktop {
       display: flex;
       align-items: center;
-      gap: 4px;
+      gap: 5px;
       flex-wrap: wrap;
-      border-bottom: 1px solid var(--nyp-topbar-border, rgba(226, 194, 133, 0.2));
-      padding-bottom: 4px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid color-mix(in srgb, var(--nyp-gold, #e2c285) 24%, transparent);
     }
     .is-mobile-mode .dyw-xzcg-tabs-desktop {
       display: none;
@@ -958,26 +1168,30 @@ export default {
       display: inline-flex;
       align-items: center;
       gap: 4px;
-      padding: 5px 8px;
+      padding: 5px 9px;
       min-height: 32px;
-      border: 1px solid transparent;
-      border-bottom: 2px solid transparent;
-      border-radius: 6px 6px 0 0;
-      background: transparent;
-      color: var(--nyp-muted, #b4c4be);
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e2c285) 32%, transparent);
+      border-radius: 7px;
+      background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-bg1, #0f211e) 90%, transparent), color-mix(in srgb, var(--nyp-bg2, #071210) 94%, transparent));
+      box-shadow: inset 0 1px 0 rgba(255, 243, 212, 0.08);
+      color: var(--nyp-ink-2, #c3d4cf);
       font-size: 12px;
       font-weight: 600;
       cursor: pointer;
-      transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+      transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
     }
     .dyw-xzcg-tab-desk:hover {
-      color: var(--nyp-gold, #f5e2ba);
-      background: var(--nyp-topbar-bg, rgba(226, 194, 133, 0.08));
+      color: #fff7e2;
+      border-color: color-mix(in srgb, var(--nyp-gold, #e2c285) 70%, transparent);
+      filter: brightness(1.06);
     }
     .dyw-xzcg-tab-desk.is-active {
-      color: var(--nyp-gold, #f8e5bd);
-      background: var(--nyp-topbar-bg, rgba(226, 194, 133, 0.14));
-      border-bottom-color: var(--nyp-accent, var(--nyp-gold, #e6c17a));
+      border-color: var(--nyp-gold, #e6c68a);
+      background: linear-gradient(160deg, color-mix(in srgb, var(--nyp-gold, #e2c285) 30%, var(--nyp-bg1, #132a25)), color-mix(in srgb, var(--nyp-bg2, #081513) 94%, transparent));
+      color: #fff7e2 !important;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
+      box-shadow: 0 0 10px color-mix(in srgb, var(--nyp-gold, #e2c285) 26%, transparent), inset 0 1px 0 rgba(255, 247, 226, 0.28);
+      font-weight: 700;
     }
 
     .dyw-xzcg-tabs-mobile {
@@ -995,27 +1209,31 @@ export default {
       gap: 4px;
       flex-wrap: wrap;
       padding: 4px;
-      border-radius: 22px;
-      border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.36));
-      background: var(--nyp-card, rgba(7, 17, 16, 0.85));
+      border-radius: 12px;
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e2c285) 36%, transparent);
+      background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-bg1, #0f211e) 92%, transparent), color-mix(in srgb, var(--nyp-bg2, #071210) 96%, transparent));
       width: 100%;
     }
     .dyw-xzcg-capsule-btn {
-      flex: 1 1 72px;
+      flex: 1 1 64px;
       min-height: 36px;
-      padding: 4px 10px;
-      border: none;
-      border-radius: 18px;
-      background: transparent;
-      color: var(--nyp-muted, #c9d7d2);
+      padding: 4px 8px;
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e2c285) 24%, transparent);
+      border-radius: 9px;
+      background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-bg1, #102421) 88%, transparent), color-mix(in srgb, var(--nyp-bg2, #081412) 94%, transparent));
+      color: var(--nyp-ink-2, #cddbd6);
       font-size: 12.5px;
       font-weight: 600;
       cursor: pointer;
-      transition: background-color 0.15s ease, color 0.15s ease;
+      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
     }
     .dyw-xzcg-capsule-btn.is-active {
-      background: linear-gradient(180deg, #ecd096 0%, #c99d56 100%);
-      color: #1f160c;
+      border-color: var(--nyp-gold, #e6c68a);
+      background: linear-gradient(160deg, color-mix(in srgb, var(--nyp-gold, #e2c285) 34%, var(--nyp-bg1, #18322c)), color-mix(in srgb, var(--nyp-bg2, #0a1815) 92%, transparent));
+      color: #fff7e2 !important;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
+      box-shadow: 0 0 10px color-mix(in srgb, var(--nyp-gold, #e2c285) 24%, transparent), inset 0 1px 0 rgba(255, 247, 226, 0.28);
+      font-weight: 700;
     }
     .dyw-xzcg-mob-subrow {
       display: flex;
@@ -1356,18 +1574,21 @@ export default {
       gap: 5px;
       min-height: 36px;
       padding: 5px 10px;
-      border-radius: 18px;
-      border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.36));
-      background: var(--nyp-card, rgba(15, 34, 31, 0.9));
-      color: var(--nyp-gold, #f4e4c2);
+      border-radius: 9px;
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e2c285) 42%, transparent);
+      background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-bg1, #122824) 92%, transparent), color-mix(in srgb, var(--nyp-bg2, #081513) 96%, transparent));
+      box-shadow: inset 0 1px 0 rgba(255, 243, 212, 0.1);
+      color: #f6e7c4;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.82);
       font-size: 12px;
       font-weight: 600;
       cursor: pointer;
-      transition: background-color 0.15s ease, border-color 0.15s ease;
+      transition: background 0.15s ease, border-color 0.15s ease, filter 0.15s ease;
     }
     .dyw-xzcg-tool-btn:hover {
-      background: var(--nyp-topbar-bg, rgba(226, 194, 133, 0.18));
-      border-color: var(--nyp-accent, rgba(226, 194, 133, 0.62));
+      border-color: var(--nyp-gold, #e8ca8e);
+      color: #fff7e2;
+      filter: brightness(1.08);
     }
     .is-mobile-mode .dyw-xzcg-tool-btn {
       min-height: 40px;
@@ -1457,8 +1678,10 @@ export default {
       cursor: pointer;
     }
     .dyw-xzcg-lotus-btn.is-active {
-      border-color: var(--nyp-accent, #f3d28e);
-      background: var(--nyp-topbar-bg, rgba(226, 194, 133, 0.22));
+      border-color: var(--nyp-gold, #f3d28e);
+      background: linear-gradient(160deg, color-mix(in srgb, var(--nyp-gold, #e2c285) 32%, var(--nyp-bg1, #1d3c36)), color-mix(in srgb, var(--nyp-bg2, #0d201d) 94%, transparent));
+      color: #fff7e2 !important;
+      box-shadow: 0 0 10px color-mix(in srgb, var(--nyp-gold, #e2c285) 26%, transparent);
     }
     .is-mobile-mode .dyw-xzcg-lotus-btn {
       flex: 0 0 40px;
@@ -1491,9 +1714,11 @@ export default {
       min-height: 38px;
       padding: 6px 14px;
       border-radius: 19px;
-      border: 1px solid #f7e4b6;
-      background: linear-gradient(180deg, #ecd094 0%, #c89a4d 100%);
-      color: #21160b;
+      border: 1px solid var(--nyp-gold, #ebd094);
+      background: linear-gradient(160deg, color-mix(in srgb, var(--nyp-gold, #e2c285) 38%, var(--nyp-bg1, #2c2415)), color-mix(in srgb, var(--nyp-bg2, #18130a) 92%, transparent));
+      box-shadow: inset 0 1px 0 rgba(255, 247, 226, 0.28);
+      color: #fff7e2;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
       font-size: 12.5px;
       font-weight: 700;
       display: inline-flex;
@@ -1614,26 +1839,38 @@ export default {
       min-height: 34px;
       padding: 5px 11px;
       border-radius: 7px;
-      border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.36));
-      background: var(--nyp-topbar-bg, rgba(226, 194, 133, 0.14));
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e2c285) 38%, transparent);
+      background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-bg1, #112522) 90%, transparent), color-mix(in srgb, var(--nyp-bg2, #071311) 95%, transparent));
+      box-shadow: inset 0 1px 0 rgba(255, 243, 212, 0.09);
       color: var(--nyp-gold, #f6e6c2);
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
       font-size: 12px;
       font-weight: 600;
       cursor: pointer;
+      white-space: normal;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+      text-align: center;
     }
-    .dyw-xzcg-btn:hover {
-      border-color: var(--nyp-accent, rgba(226, 194, 133, 0.6));
-      filter: brightness(1.06);
+    .dyw-xzcg-btn:hover:not(:disabled) {
+      border-color: var(--nyp-gold, #e8ca8e);
+      color: #fff7e2;
+      filter: brightness(1.07);
     }
     .dyw-xzcg-btn.is-jade {
-      border-color: var(--nyp-jade, rgba(90, 210, 186, 0.44));
-      background: var(--nyp-card, rgba(90, 210, 186, 0.14));
-      color: var(--nyp-jade, #cbf7ee);
+      border-color: color-mix(in srgb, var(--nyp-jade, #5ad2ba) 52%, transparent);
+      background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-jade, #5ad2ba) 20%, var(--nyp-bg1, #0e2622)), color-mix(in srgb, var(--nyp-bg2, #071513) 95%, transparent));
+      color: #e6fff8;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.88);
     }
-    .dyw-xzcg-btn.is-gold {
-      border-color: #f4dfae;
-      background: linear-gradient(180deg, #ebd094 0%, #c6984d 100%);
-      color: #21160b;
+    .dyw-xzcg-btn.is-gold,
+    .dyw-xzcg-btn.is-active {
+      border-color: var(--nyp-gold, #ebd094);
+      background: linear-gradient(160deg, color-mix(in srgb, var(--nyp-gold, #e2c285) 34%, var(--nyp-bg1, #262013)), color-mix(in srgb, var(--nyp-bg2, #110e08) 94%, transparent));
+      box-shadow: 0 0 10px color-mix(in srgb, var(--nyp-gold, #e2c285) 24%, transparent), inset 0 1px 0 rgba(255, 247, 226, 0.28);
+      color: #fff7e2 !important;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
+      font-weight: 700;
     }
     .dyw-xzcg-btn:disabled {
       opacity: 0.45;
@@ -1721,20 +1958,164 @@ export default {
       color: var(--nyp-muted, #b4c8c1);
       font-weight: 600;
     }
-    .dyw-xzcg-select,
     .dyw-xzcg-field-input {
       width: 100%;
       min-height: 36px;
       padding: 6px 10px;
       border-radius: 7px;
-      border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.3));
-      background: var(--nyp-card, rgba(7, 16, 15, 0.92));
-      color: var(--nyp-ivory, var(--nyp-text-main, #f2eadb));
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e2c285) 36%, transparent);
+      background: color-mix(in srgb, var(--nyp-bg2, #07100f) 94%, transparent);
+      color: var(--nyp-ivory, var(--nyp-ink, #f2eadb));
       font-size: 12.5px;
       outline: none;
       user-select: text;
       -webkit-user-select: text;
       pointer-events: auto;
+    }
+    .dyw-xzcg-field-input:focus {
+      border-color: var(--nyp-gold, #e6c68a);
+    }
+
+    /* Accessible Custom Jade Dropdown (Zero native select elements) */
+    .dyw-xzcg-cselect {
+      position: relative;
+      width: 100%;
+      min-width: 0;
+    }
+    .dyw-xzcg-cselect-btn {
+      width: 100%;
+      min-height: 36px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e2c285) 38%, transparent);
+      background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-bg1, #102421) 92%, transparent), color-mix(in srgb, var(--nyp-bg2, #071311) 96%, transparent));
+      box-shadow: inset 0 1px 0 rgba(255, 243, 212, 0.08);
+      color: var(--nyp-ivory, var(--nyp-ink, #f2eadb));
+      font-size: 12.5px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      text-align: left;
+      cursor: pointer;
+    }
+    .dyw-xzcg-cselect-btn:hover:not(:disabled),
+    .dyw-xzcg-cselect-btn.is-open {
+      border-color: var(--nyp-gold, #e8ca8e);
+      color: #fff7e2;
+    }
+    .dyw-xzcg-cselect-btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    .dyw-xzcg-cselect-lbl {
+      flex: 1 1 auto;
+      min-width: 0;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+      line-height: 1.35;
+    }
+    .dyw-xzcg-cselect-caret {
+      flex: 0 0 auto;
+      color: var(--nyp-gold, #e6cb94);
+      font-size: 12px;
+      line-height: 1;
+    }
+    .dyw-xzcg-cselect-list {
+      display: none;
+      margin-top: 4px;
+      max-height: 196px;
+      overflow-y: auto;
+      overflow-x: hidden;
+      border-radius: 8px;
+      border: 1px solid var(--nyp-gold, #e6cb94);
+      background: linear-gradient(180deg, color-mix(in srgb, var(--nyp-bg1, #12211e) 96%, transparent) 0%, color-mix(in srgb, var(--nyp-bg2, #081210) 98%, transparent) 100%);
+      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.72);
+      padding: 4px;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .dyw-xzcg-cselect-list.is-open {
+      display: flex;
+    }
+    .dyw-xzcg-cselect-opt {
+      width: 100%;
+      min-height: 32px;
+      padding: 6px 9px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--nyp-ivory, var(--nyp-ink, #eef2ec));
+      font-size: 12px;
+      font-weight: 500;
+      text-align: left;
+      cursor: pointer;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+    }
+    .dyw-xzcg-cselect-opt:hover {
+      background: color-mix(in srgb, var(--nyp-gold, #e2c285) 14%, transparent);
+      color: #fff7e2;
+    }
+    .dyw-xzcg-cselect-opt.is-selected {
+      border-color: var(--nyp-gold, #e6c68a);
+      background: color-mix(in srgb, var(--nyp-jade, #7fd1c7) 18%, color-mix(in srgb, var(--nyp-bg1, #122823) 90%, transparent));
+      color: #fff7e2 !important;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+      font-weight: 700;
+    }
+
+    /* ResizeObserver Narrow-Container Guards (239 / 255 / 293 / 320px zero overflow) */
+    .dyw-xzcg.is-narrow-320 {
+      padding: 7px;
+      gap: 6px;
+    }
+    .dyw-xzcg.is-narrow-320 .dyw-xzcg-header {
+      padding: 6px 7px;
+    }
+    .dyw-xzcg.is-narrow-320 .dyw-xzcg-packet-card,
+    .dyw-xzcg.is-narrow-320 .dyw-xzcg-treasure-card {
+      padding: 8px 9px;
+      gap: 7px;
+    }
+    .dyw-xzcg.is-narrow-260 {
+      padding: 6px;
+    }
+    .dyw-xzcg.is-narrow-260 .dyw-xzcg-avatar {
+      flex: 0 0 30px;
+      width: 30px;
+      height: 30px;
+      font-size: 12.5px;
+    }
+    .dyw-xzcg.is-narrow-260 .dyw-xzcg-msg {
+      gap: 6px;
+    }
+    .dyw-xzcg.is-narrow-260 .dyw-xzcg-packet-art,
+    .dyw-xzcg.is-narrow-260 .dyw-xzcg-treasure-art {
+      flex: 0 0 44px;
+      width: 44px;
+      height: 44px;
+    }
+    .dyw-xzcg.is-narrow-260 .dyw-xzcg-packet-body,
+    .dyw-xzcg.is-narrow-260 .dyw-xzcg-treasure-body {
+      flex: 1 1 100px;
+    }
+    .dyw-xzcg.is-narrow-260 .dyw-xzcg-input {
+      flex: 1 1 96px;
+      padding: 6px 9px;
+    }
+    .dyw-xzcg.is-narrow-260 .dyw-xzcg-send-btn {
+      padding: 6px 10px;
+    }
+    .dyw-xzcg.is-narrow-260 .dyw-xzcg-tool-btn,
+    .dyw-xzcg.is-narrow-260 .dyw-xzcg-switch-btn,
+    .dyw-xzcg.is-narrow-260 .dyw-xzcg-btn {
+      padding: 5px 8px;
+    }
+    .dyw-xzcg.is-narrow-260 .dyw-xzcg-capsule-btn {
+      flex: 1 1 52px;
+      padding: 4px 6px;
     }
     .dyw-xzcg-stones-mini {
       display: grid;
@@ -1771,8 +2152,245 @@ export default {
   },
 
   mount(rootEl, initialBridge, initialCtx) {
-    let bridge = initialBridge;
+    let rawBridge = initialBridge;
     let liveCtx = initialCtx && typeof initialCtx === 'object' ? initialCtx : {};
+    let lastHydratedPfSig = '';
+    let isHydratingFromPf = false;
+    let rootResizeObserver = null;
+    const subPanelAbortCtrls = new Set();
+
+    const syncLiveParallelFloor = (nextState) => {
+      if (isHydratingFromPf) return;
+      const pf = resolveParallelFloorState(rootEl, liveCtx, rawBridge);
+      if (pf) {
+        syncXzcgStateToParallelFloor(pf, nextState);
+      }
+    };
+
+    const makeBridgeProxy = (b) => {
+      if (!b || typeof b !== 'object') return b;
+      return new Proxy(b, {
+        get(target, prop, receiver) {
+          if (prop === 'setWidgetState') {
+            return (updater) => {
+              const res = target.setWidgetState(updater);
+              syncLiveParallelFloor(res);
+              return res;
+            };
+          }
+          const val = Reflect.get(target, prop, receiver);
+          return typeof val === 'function' ? val.bind(target) : val;
+        },
+      });
+    };
+
+    let bridge = makeBridgeProxy(rawBridge);
+
+    const hydrateFromParallelFloor = () => {
+      const pf = resolveParallelFloorState(rootEl, liveCtx, rawBridge);
+      if (!pf || typeof pf !== 'object') return;
+      const pfSnap = pf?.qiyun?.widgets?.[WIDGET_ID];
+      const pfSig = `${String(pf.chatId || 'default')}::${Number(pf.floorIdx ?? -1)}::${Number(pf.swipeId ?? 0)}::${Number(pf.qiyunSourceFloorIdx ?? -1)}`;
+      if (!pfSnap || typeof pfSnap !== 'object' || Array.isArray(pfSnap)) return;
+      if (pfSig === lastHydratedPfSig) return;
+      lastHydratedPfSig = pfSig;
+      isHydratingFromPf = true;
+      try {
+        rawBridge.setWidgetState((prev) => ({
+          ...(prev && typeof prev === 'object' ? prev : {}),
+          ...clonePlainData(pfSnap),
+          initialized: true,
+        }));
+      } catch (err) {
+        console.warn('[xiuzhen-chat-group] hydrateFromParallelFloor failed:', err);
+      } finally {
+        isHydratingFromPf = false;
+      }
+    };
+
+    const applyNarrowWidthClasses = (width) => {
+      const host = rootEl?.querySelector?.('.dyw-xzcg');
+      if (!host) return;
+      const w = Number(width || rootEl?.clientWidth || 0);
+      if (!w) return;
+      host.classList.toggle('is-narrow-320', w <= 330);
+      host.classList.toggle('is-narrow-260', w <= 270);
+    };
+
+    const attachResizeObserver = () => {
+      if (rootResizeObserver || typeof ResizeObserver !== 'function' || !rootEl) return;
+      try {
+        rootResizeObserver = new ResizeObserver((entries) => {
+          const rectW = entries?.[0]?.contentRect?.width || rootEl.clientWidth || 0;
+          applyNarrowWidthClasses(rectW);
+        });
+        rootResizeObserver.observe(rootEl);
+      } catch (err) {
+        console.warn('[xiuzhen-chat-group] ResizeObserver attach failed:', err);
+      }
+    };
+
+    const createXzcgCustomSelect = (docRef, opts = {}) => {
+      const options = (Array.isArray(opts.options) ? opts.options : []).map((o) =>
+        o && typeof o === 'object'
+          ? { value: String(o.value ?? ''), label: String(o.label ?? o.value ?? '') }
+          : { value: String(o ?? ''), label: String(o ?? '') }
+      );
+      let currentValue =
+        opts.value !== undefined && opts.value !== null
+          ? String(opts.value)
+          : options[0]?.value ?? '';
+      let isOpen = false;
+      const isDisabled = Boolean(opts.disabled);
+      const onChange = typeof opts.onChange === 'function' ? opts.onChange : null;
+
+      const ctrl = new AbortController();
+      const { signal } = ctrl;
+      subPanelAbortCtrls.add(ctrl);
+
+      const wrap = docRef.createElement('div');
+      wrap.className = 'dyw-xzcg-cselect';
+      if (opts.fieldName) wrap.setAttribute('data-cselect-field', opts.fieldName);
+
+      const hiddenInput = docRef.createElement('input');
+      hiddenInput.type = 'hidden';
+      if (opts.fieldName) hiddenInput.setAttribute('data-f', opts.fieldName);
+      hiddenInput.value = currentValue;
+
+      const btn = docRef.createElement('button');
+      btn.type = 'button';
+      btn.className = 'dyw-xzcg-cselect-btn';
+      btn.setAttribute('aria-haspopup', 'listbox');
+      btn.setAttribute('aria-expanded', 'false');
+      btn.setAttribute('aria-label', String(opts.ariaLabel || '下拉选择'));
+      btn.disabled = isDisabled;
+
+      const list = docRef.createElement('div');
+      list.className = 'dyw-xzcg-cselect-list';
+      list.setAttribute('role', 'listbox');
+      list.setAttribute('aria-label', String(opts.ariaLabel || '下拉选择'));
+
+      wrap.append(hiddenInput, btn, list);
+
+      const renderCtrl = () => {
+        const active = options.find((o) => o.value === currentValue) || options[0] || null;
+        if (active && active.value !== currentValue) {
+          currentValue = active.value;
+          hiddenInput.value = currentValue;
+        }
+        btn.classList.toggle('is-open', isOpen);
+        btn.setAttribute('aria-expanded', String(isOpen));
+        btn.innerHTML = `<span class="dyw-xzcg-cselect-lbl">${esc(active ? active.label : '请选择')}</span><span class="dyw-xzcg-cselect-caret" aria-hidden="true">${isOpen ? '▲' : '▼'}</span>`;
+        list.classList.toggle('is-open', isOpen);
+        list.innerHTML = options
+          .map((o) => {
+            const selected = o.value === currentValue;
+            return `<button type="button" class="dyw-xzcg-cselect-opt${selected ? ' is-selected' : ''}" role="option" aria-selected="${selected ? 'true' : 'false'}" data-opt-val="${esc(o.value)}">${esc(o.label)}</button>`;
+          })
+          .join('');
+      };
+
+      const setOpen = (nextOpen, focusBtn = false) => {
+        if (isDisabled && nextOpen) return;
+        isOpen = Boolean(nextOpen);
+        renderCtrl();
+        if (!isOpen && focusBtn) btn.focus?.();
+      };
+
+      const pickValue = (nextVal) => {
+        const strVal = String(nextVal ?? '');
+        const changed = strVal !== currentValue;
+        currentValue = strVal;
+        hiddenInput.value = currentValue;
+        isOpen = false;
+        renderCtrl();
+        if (changed && onChange) onChange(currentValue);
+      };
+
+      btn.addEventListener(
+        'click',
+        (ev) => {
+          ev.stopPropagation();
+          setOpen(!isOpen);
+        },
+        { signal }
+      );
+
+      list.addEventListener(
+        'click',
+        (ev) => {
+          const optBtn = ev.target?.closest?.('[data-opt-val]');
+          if (!optBtn) return;
+          ev.stopPropagation();
+          pickValue(optBtn.getAttribute('data-opt-val') ?? '');
+          btn.focus?.();
+        },
+        { signal }
+      );
+
+      wrap.addEventListener(
+        'keydown',
+        (ev) => {
+          if (ev.isComposing || ev.keyCode === 229) {
+            ev.stopPropagation();
+            return;
+          }
+          if (ev.key === 'Escape') {
+            if (isOpen) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              setOpen(false, true);
+            }
+            return;
+          }
+          ev.stopPropagation();
+          if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+            ev.preventDefault();
+            if (!options.length) return;
+            const idx = Math.max(0, options.findIndex((o) => o.value === currentValue));
+            const nextIdx = (idx + (ev.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+            if (!isOpen) setOpen(true);
+            else pickValue(options[nextIdx].value);
+          }
+        },
+        { signal }
+      );
+
+      const outsideTarget = opts.eventRoot || docRef;
+      outsideTarget.addEventListener(
+        'pointerdown',
+        (ev) => {
+          if (!isOpen) return;
+          const path = typeof ev.composedPath === 'function' ? ev.composedPath() : null;
+          if (path ? path.includes(wrap) : wrap.contains(ev.target)) return;
+          setOpen(false, false);
+        },
+        { capture: true, signal }
+      );
+
+      renderCtrl();
+      return {
+        el: wrap,
+        getValue: () => currentValue,
+        destroy: () => {
+          ctrl.abort();
+          subPanelAbortCtrls.delete(ctrl);
+        },
+      };
+    };
+
+    const disposeSubPanelDropdowns = () => {
+      for (const ctrl of Array.from(subPanelAbortCtrls)) {
+        try {
+          ctrl.abort();
+        } catch (err) {
+          console.warn('[xiuzhen-chat-group] subpanel dropdown cleanup failed:', err);
+        }
+        subPanelAbortCtrls.delete(ctrl);
+      }
+    };
+
+    hydrateFromParallelFloor();
     const STONE_KEYS = ['下品灵石', '中品灵石', '上品灵石', '极品灵石', '仙灵石'];
     const inFlightOps = new Set();
     const withOpLock = async (lockKey, fn) => {
@@ -2085,7 +2703,8 @@ export default {
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
 
     const unwrapVal = unwrapMvuVal;
 
@@ -2287,6 +2906,7 @@ export default {
           if (!name || name.startsWith('$')) continue;
           const info = unwrapVal(raw);
           if (!info || typeof info !== 'object') continue;
+          if (isDisallowedRosterEntity(stat, name, info)) continue;
           if (list.some((x) => x.name === name)) continue;
           const resolved = bridge.resolvePortrait?.(name, { statData: stat }) || {};
           list.push({
@@ -2454,7 +3074,7 @@ export default {
       const active = rootNode && 'activeElement' in rootNode ? rootNode.activeElement : null;
       if (!active || !containerEl.contains(active)) return false;
       const tag = String(active.tagName || '').toUpperCase();
-      return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
+      return tag === 'INPUT' || tag === 'TEXTAREA';
     };
 
     const isolateFormControls = (scopeEl) => {
@@ -2463,22 +3083,30 @@ export default {
         scopeEl._dywXzcgKeyDelegated = true;
         ['keydown', 'keyup', 'keypress'].forEach((evtName) => {
           scopeEl.addEventListener(evtName, (ev) => {
+            if (ev.isComposing || ev.keyCode === 229) {
+              ev.stopPropagation();
+              return;
+            }
             if (ev.key === 'Escape') return;
             const origin = (typeof ev.composedPath === 'function' ? ev.composedPath()[0] : null) || ev.target;
             const tag = String(origin?.tagName || '').toUpperCase();
-            if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || origin?.isContentEditable) {
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || origin?.isContentEditable) {
               ev.stopPropagation();
             }
           });
         });
       }
       scopeEl
-        .querySelectorAll('.dyw-xzcg-input, .dyw-xzcg-field-input, .dyw-xzcg-select, input, select, textarea')
+        .querySelectorAll('.dyw-xzcg-input, .dyw-xzcg-field-input, input, textarea')
         .forEach((ctrl) => {
           if (ctrl._dywXzcgKeyIsolated) return;
           ctrl._dywXzcgKeyIsolated = true;
           ['keydown', 'keyup', 'keypress'].forEach((evtName) => {
             ctrl.addEventListener(evtName, (ev) => {
+              if (ev.isComposing || ev.keyCode === 229) {
+                ev.stopPropagation();
+                return;
+              }
               if (ev.key === 'Escape') return;
               ev.stopPropagation();
             });
@@ -3346,6 +3974,9 @@ export default {
 
     // Build reusable sub-panel DOM (used BOTH in narrow-view openSubModal AND Big-Screen right inner drawer!)
     const renderSubPanelContent = (containerEl, panelSpec, onDone) => {
+      disposeSubPanelDropdowns();
+      const docRef = containerEl?.ownerDocument || document;
+      const eventRoot = containerEl?.getRootNode?.() || docRef;
       const stat = readLiveStatDataCompat(bridge);
       const st = ensureState();
       const bag = unwrapVal(stat?.主角?.储物袋) || {};
@@ -3370,29 +4001,15 @@ export default {
           <div class="dyw-xzcg-modal">
             <div class="dyw-xzcg-field">
               <span class="dyw-xzcg-label">红包类型</span>
-              <select class="dyw-xzcg-select" data-f="mode">
-                <option value="lucky" ${defaultMode === 'lucky' ? 'selected' : ''}>拼手气群红包（全群可抢）</option>
-                <option value="exclusive" ${defaultMode === 'exclusive' ? 'selected' : ''}>专属定向灵包（指定道友）</option>
-              </select>
+              <div data-slot-select="mode"></div>
             </div>
             <div class="dyw-xzcg-field" data-target-wrap="1" style="${defaultMode === 'exclusive' ? '' : 'display:none;'}">
               <span class="dyw-xzcg-label">指定接收道友</span>
-              <select class="dyw-xzcg-select" data-f="target">
-                ${members
-                  .map(
-                    (m) =>
-                      `<option value="${esc(m.name)}" ${m.name === presetTarget ? 'selected' : ''}>${esc(m.name)}（${esc(m.title)}）</option>`
-                  )
-                  .join('')}
-              </select>
+              <div data-slot-select="target"></div>
             </div>
             <div class="dyw-xzcg-field">
               <span class="dyw-xzcg-label">选择扣减资产（五阶灵石 / 储物袋灵物）</span>
-              <select class="dyw-xzcg-select" data-f="item">
-                ${itemOptions
-                  .map((k) => `<option value="${esc(k)}">${esc(k)}（当前 ${getBagQty(stat, k)}）</option>`)
-                  .join('')}
-              </select>
+              <div data-slot-select="item"></div>
             </div>
             <div class="dyw-xzcg-field">
               <span class="dyw-xzcg-label">发放数量</span>
@@ -3409,27 +4026,61 @@ export default {
           </div>
         `;
 
-        const modeSel = containerEl.querySelector('[data-f="mode"]');
         const targetWrap = containerEl.querySelector('[data-target-wrap="1"]');
-        modeSel?.addEventListener('change', () => {
-          if (targetWrap) {
-            targetWrap.style.display = modeSel.value === 'exclusive' ? '' : 'none';
-          }
+        const modeCtrl = createXzcgCustomSelect(docRef, {
+          fieldName: 'mode',
+          ariaLabel: '红包类型',
+          eventRoot,
+          value: defaultMode,
+          options: [
+            { value: 'lucky', label: '拼手气群红包（全群可抢）' },
+            { value: 'exclusive', label: '专属定向灵包（指定道友）' },
+          ],
+          onChange: (nextMode) => {
+            if (targetWrap) {
+              targetWrap.style.display = nextMode === 'exclusive' ? '' : 'none';
+            }
+          },
         });
+        const targetCtrl = createXzcgCustomSelect(docRef, {
+          fieldName: 'target',
+          ariaLabel: '指定接收道友',
+          eventRoot,
+          value: presetTarget || members[0]?.name || '',
+          options: members.map((m) => ({ value: m.name, label: `${m.name}（${m.title}）` })),
+        });
+        const itemCtrl = createXzcgCustomSelect(docRef, {
+          fieldName: 'item',
+          ariaLabel: '选择扣减资产',
+          eventRoot,
+          value: itemOptions[0] || '下品灵石',
+          options: itemOptions.map((k) => ({ value: k, label: `${k}（当前 ${getBagQty(stat, k)}）` })),
+        });
+
+        containerEl.querySelector('[data-slot-select="mode"]')?.appendChild(modeCtrl.el);
+        containerEl.querySelector('[data-slot-select="target"]')?.appendChild(targetCtrl.el);
+        containerEl.querySelector('[data-slot-select="item"]')?.appendChild(itemCtrl.el);
+
         isolateFormControls(containerEl);
-        containerEl.querySelector('[data-cancel="1"]')?.addEventListener('click', () => onDone());
+        containerEl.querySelector('[data-cancel="1"]')?.addEventListener('click', () => {
+          disposeSubPanelDropdowns();
+          onDone();
+        });
         containerEl.querySelector('[data-submit="1"]')?.addEventListener('click', async () => {
           if (isWaitingImmediateReply()) {
             bridge.notify('info', '诸天群友正在神念传音，请稍候...');
             return;
           }
-          const mode = containerEl.querySelector('[data-f="mode"]')?.value || 'lucky';
-          const targetName = containerEl.querySelector('[data-f="target"]')?.value || '';
-          const itemKey = containerEl.querySelector('[data-f="item"]')?.value || '';
+          const mode = modeCtrl.getValue() || 'lucky';
+          const targetName = targetCtrl.getValue() || '';
+          const itemKey = itemCtrl.getValue() || '';
           const qty = containerEl.querySelector('[data-f="qty"]')?.value || '0';
           const title = containerEl.querySelector('[data-f="title"]')?.value || '';
           const ok = await handleCreateRedPacket({ title, mode, targetName, itemKey, qty });
-          if (ok) onDone();
+          if (ok) {
+            disposeSubPanelDropdowns();
+            onDone();
+          }
         });
         return;
       }
@@ -3450,24 +4101,11 @@ export default {
           <div class="dyw-xzcg-modal">
             <div class="dyw-xzcg-field">
               <span class="dyw-xzcg-label">从主角真实随身资产挑选晒宝</span>
-              <select class="dyw-xzcg-select" data-f="choice">
-                ${
-                  choices.length > 0
-                    ? choices
-                        .map(
-                          (c, idx) =>
-                            `<option value="${idx}">[${esc(c.category)}] ${esc(c.name)}</option>`
-                        )
-                        .join('')
-                    : '<option value="-1">当前无随身器物/功法/灵物</option>'
-                }
-              </select>
+              <div data-slot-select="choice"></div>
             </div>
             <div class="dyw-xzcg-field">
               <span class="dyw-xzcg-label">期望估价参考（灵石阶位）</span>
-              <select class="dyw-xzcg-select" data-f="stone">
-                ${STONE_KEYS.map((s) => `<option value="${esc(s)}" ${s === '中品灵石' ? 'selected' : ''}>${esc(s)}</option>`).join('')}
-              </select>
+              <div data-slot-select="stone"></div>
             </div>
             <div class="dyw-xzcg-field">
               <span class="dyw-xzcg-label">参考估价数量（0 为纯鉴宝不售）</span>
@@ -3484,17 +4122,42 @@ export default {
           </div>
         `;
 
+        const choiceCtrl = createXzcgCustomSelect(docRef, {
+          fieldName: 'choice',
+          ariaLabel: '挑选随身晒宝资产',
+          eventRoot,
+          value: choices.length > 0 ? '0' : '-1',
+          disabled: choices.length === 0,
+          options:
+            choices.length > 0
+              ? choices.map((c, idx) => ({ value: String(idx), label: `[${c.category}] ${c.name}` }))
+              : [{ value: '-1', label: '当前无随身器物/功法/灵物' }],
+        });
+        const stoneCtrl = createXzcgCustomSelect(docRef, {
+          fieldName: 'stone',
+          ariaLabel: '期望估价灵石阶位',
+          eventRoot,
+          value: '中品灵石',
+          options: STONE_KEYS.map((s) => ({ value: s, label: s })),
+        });
+
+        containerEl.querySelector('[data-slot-select="choice"]')?.appendChild(choiceCtrl.el);
+        containerEl.querySelector('[data-slot-select="stone"]')?.appendChild(stoneCtrl.el);
+
         isolateFormControls(containerEl);
-        containerEl.querySelector('[data-cancel="1"]')?.addEventListener('click', () => onDone());
+        containerEl.querySelector('[data-cancel="1"]')?.addEventListener('click', () => {
+          disposeSubPanelDropdowns();
+          onDone();
+        });
         containerEl.querySelector('[data-submit="1"]')?.addEventListener('click', async () => {
           if (isWaitingImmediateReply()) {
             bridge.notify('info', '诸天群友正在神念传音，请稍候...');
             return;
           }
-          const idx = Number(containerEl.querySelector('[data-f="choice"]')?.value ?? -1);
+          const idx = Number(choiceCtrl.getValue() ?? -1);
           const pick = choices[idx];
           if (!pick) return;
-          const askPriceStone = containerEl.querySelector('[data-f="stone"]')?.value || '中品灵石';
+          const askPriceStone = stoneCtrl.getValue() || '中品灵石';
           const askPriceQty = containerEl.querySelector('[data-f="price"]')?.value || '0';
           const note = containerEl.querySelector('[data-f="note"]')?.value || '';
           const ok = await handleShowcaseTreasure({
@@ -3504,7 +4167,10 @@ export default {
             askPriceQty,
             note,
           });
-          if (ok) onDone();
+          if (ok) {
+            disposeSubPanelDropdowns();
+            onDone();
+          }
         });
         return;
       }
@@ -4323,6 +4989,7 @@ export default {
         </div>
       `;
 
+      applyNarrowWidthClasses(rootEl?.clientWidth || 0);
       bindCommonInteractions(rootEl);
     };
 
@@ -4845,18 +5512,33 @@ export default {
     };
 
     ensureRuntimeListenersBound();
+    attachResizeObserver();
     renderInlineView();
     rootEl._dywXzcgRender = passiveUpdateViews;
     rootEl._dywXzcgUpdate = (nextBridge, nextCtx) => {
-      if (nextBridge) bridge = nextBridge;
+      if (nextBridge) {
+        rawBridge = nextBridge;
+        bridge = makeBridgeProxy(rawBridge);
+      }
       if (nextCtx && typeof nextCtx === 'object') liveCtx = nextCtx;
+      hydrateFromParallelFloor();
       ensureRuntimeListenersBound();
+      attachResizeObserver();
       passiveUpdateViews();
     };
     rootEl._dywXzcgCleanup = () => {
       clearAwaitingTimer();
+      disposeSubPanelDropdowns();
       cleanupBigScreenListeners();
       unbindRuntimeListeners();
+      if (rootResizeObserver) {
+        try {
+          rootResizeObserver.disconnect();
+        } catch (err) {
+          console.warn('[xiuzhen-chat-group] ResizeObserver disconnect failed:', err);
+        }
+        rootResizeObserver = null;
+      }
     };
   },
 
@@ -4907,8 +5589,10 @@ export default {
       const worldTime = String(unwrapMvuVal(stat?.世界?.当前时间) || '未知历法');
       const worldLoc = String(unwrapMvuVal(stat?.世界?.当前地点) || '').trim();
 
-      const companionNames = Object.keys(unwrapMvuVal(stat?.道侣) || {})
-        .filter((k) => k && !k.startsWith('$'))
+      const daoLvMap = unwrapMvuVal(stat?.道侣) || {};
+      const companionNames = Object.entries(daoLvMap)
+        .filter(([k, v]) => !isDisallowedRosterEntity(stat, k, unwrapMvuVal(v)))
+        .map(([k]) => k)
         .slice(0, 6);
       const dynMembers = (Array.isArray(st.dynamicMembers) ? st.dynamicMembers : [])
         .filter((m) => m && m.name)
@@ -5250,7 +5934,7 @@ export default {
       let appliedClaimCount = 0;
       let addedBountyCount = 0;
 
-      bridge.setWidgetState((prev) => {
+      const savedState = bridge.setWidgetState((prev) => {
         const curMsgs = Array.isArray(prev?.messages) ? [...prev.messages] : [];
         if (payload && Array.isArray(payload.packetClaims) && payload.packetClaims.length > 0) {
           for (const cl of payload.packetClaims) {
@@ -5377,6 +6061,7 @@ export default {
           inboxLogs: nextLogs.slice(0, 24),
         };
       });
+      syncXzcgStateToParallelFloor(resolveParallelFloorState(null, null, bridge), savedState);
 
       const effectiveChanges = newMessages.length + appliedClaimCount + addedBountyCount;
       if (effectiveChanges > 0) {
@@ -5502,7 +6187,7 @@ export default {
       }
 
       // Delete all consumed snapshots & revert widget state immediately
-      bridge.setWidgetState((prev) => {
+      const rolledState = bridge.setWidgetState((prev) => {
         const nextSnapshots = {
           ...(prev?.floorSnapshots && typeof prev.floorSnapshots === 'object'
             ? prev.floorSnapshots
@@ -5568,6 +6253,7 @@ export default {
           inboxLogs: nextLogs.slice(0, 24),
         };
       });
+      syncXzcgStateToParallelFloor(resolveParallelFloorState(null, null, bridge), rolledState);
 
       const hasStatChanges =
         Object.keys(aggBagDeltas).length > 0 || removeArtifacts.size > 0 || removeArts.size > 0;

@@ -69,42 +69,6 @@ import {
   scanCandidate, scanMembers, scanPromptView, scanSubject, stageReports,
 } from './daoquScan.js';
 import { bindBridgeAccess, compatibleTakeover, coveredBy, releaseCoverage, trackWidgetCoverage } from './l2Coverage.js';
-export { ACTION_STATUSES } from './l2ActionLedger.js';
-import {
-  ACTION_STATUSES,
-  ACTIVE_QUEUE_STATUSES,
-  MAX_ACTIONS_PER_QUEUE,
-  MAX_RECEIPTS_PER_QUEUE,
-  beginAttempt,
-  cancelAction as cancelLedgerAction,
-  canonicalIntentKey,
-  confirmSettled,
-  createLedgerState,
-  discardDraft as discardLedgerDraft,
-  discardDraftsMatching,
-  draftKey as ledgerDraftKey,
-  enqueueLedgerAction,
-  failAttempt,
-  getActionById,
-  getActiveQueue,
-  getAllActiveActionsForWidget,
-  getAttemptById,
-  getDraft as getLedgerDraft,
-  getReceiptByActionId,
-  hydratePersistedLedger,
-  invalidateLedgerActions,
-  listReceipts,
-  markMainChatSkipped,
-  markNeedsReview,
-  markSettling,
-  pruneReceiptsFromFloor,
-  queueKey as ledgerQueueKey,
-  retryLedgerAction,
-  revertPreDebitSettling,
-  serializePersistedLedger,
-  setDraft as setLedgerDraft,
-  resolveNeedsReview,
-} from './l2ActionLedger.js';
 import {
   awaitCapturedHostSave,
   getHostByStatData,
@@ -118,43 +82,1226 @@ import {
   adoptVerifiedWidgetBucket,
   sessionKeyOf,
 } from './l2HostStoreCoordinator.js';
-import {
-  armCrossBridgeSuccessSuppression,
-  attachReplyCommitPromise,
-  bindReplyCommitSlot,
-  buildBridgeScopeKey,
-  buildWidgetPartitionKey,
-  clearAllReplyCommitCoordinatorState,
-  clearCrossBridgeSuccessSuppression,
-  clearSharedOptimisticMsg,
-  clearUnconfirmedReplySnapshot,
-  consumeCrossBridgeSuccessSuppression,
-  consumeSharedOptimisticMsg,
-  getReplyCommitSlot,
-  getUnconfirmedReplySnapshot,
-  peekSharedOptimisticMsg,
-  recordSharedOptimisticMsg,
-  releaseReplyCommitSlot,
-  storeUnconfirmedReplySnapshot,
-  waitForReplyCommitSlot,
-} from './l2ReplyCommitCoordinator.js';
-import {
-  SUPPORTED_V2_VERSION,
-  assertValidWidgetState,
-  commitVersionedWidgetState,
-  executeCrashSafeSettlement,
-  validateHostStatBoundary,
-} from './l2StatePersistence.js';
-import {
-  clearWidgetRollbackFrozen,
-  isWidgetRollbackFrozen,
-} from './l2FloorRollback.js';
-import {
-  bindLedgerCoordinator,
-  selectWidgetReplyPayload,
-  validateV2ReplyEnvelope,
-} from './l2ReplyValidator.js';
 import { warnOnce } from '../core/runtimeGuards.js';
+
+// ---------------------------------------------------------------------------
+// Lightweight Self-Contained Runtime Primitives (Stage 4 — zero obsolete 1C imports)
+// ---------------------------------------------------------------------------
+
+export const ACTION_STATUSES = Object.freeze({
+  DRAFT: 'draft',
+  QUEUED: 'queued',
+  SENDING: 'sending',
+  RETRYABLE: 'retryable',
+  SETTLING: 'settling',
+  NEEDS_REVIEW: 'needs_review',
+  SETTLED: 'settled',
+  INVALIDATED: 'invalidated',
+});
+
+const ACTIVE_QUEUE_STATUSES = new Set([
+  ACTION_STATUSES.QUEUED,
+  ACTION_STATUSES.SENDING,
+  ACTION_STATUSES.RETRYABLE,
+  ACTION_STATUSES.SETTLING,
+  ACTION_STATUSES.NEEDS_REVIEW,
+]);
+const SENDABLE_STATUSES = new Set([ACTION_STATUSES.QUEUED, ACTION_STATUSES.RETRYABLE]);
+const TERMINAL_STATUSES = new Set([ACTION_STATUSES.SETTLED, ACTION_STATUSES.INVALIDATED]);
+const MAX_ACTIONS_PER_QUEUE = 20;
+const MAX_RECEIPTS_PER_QUEUE = 120;
+const SUPPORTED_V2_VERSION = 2;
+const ROLLBACK_WINDOW_FLOORS = 16;
+const REPLY_BAG_PRIORITY = ['l2Widgets', 'userSystems', 'ext_panels'];
+const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_FORTUNE_PRIVATE_KEYS = new Set([
+  'widgetId', 'panelId', 'requestId', 'actionId', 'catalogId', 'codex', '图鉴', 'ledger', 'actionLedger',
+]);
+const REGULAR_BOUNDED_VITALS = new Set(['生命', '灵力', '精血', '修为', '神识', '道心']);
+
+function _cleanStr(val, fallback = '') {
+  if (val === undefined || val === null) return fallback;
+  const s = String(val).trim();
+  return s || fallback;
+}
+
+function _cloneSafe(value) {
+  if (value === null || value === undefined || typeof value !== 'object') return value;
+  return JSON.parse(JSON.stringify(value));
+}
+
+function _stableJson(value) {
+  if (value === null || value === undefined) return 'null';
+  if (typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(_stableJson).join(',')}]`;
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${_stableJson(value[k])}`).join(',')}}`;
+}
+
+// Zero global rollback freeze lockout
+function isWidgetRollbackFrozen() {
+  return false;
+}
+function clearWidgetRollbackFrozen() {}
+
+// Transient in-memory request/draft queue engine
+function ledgerQueueKey(chatId, widgetId) {
+  return JSON.stringify([_cleanStr(chatId, 'default'), _cleanStr(widgetId)]);
+}
+
+function ledgerDraftKey(chatId, widgetId, side = 'user', targetRef = '', scopeKey = '') {
+  const cleanScope = _cleanStr(scopeKey);
+  return cleanScope
+    ? JSON.stringify([_cleanStr(chatId, 'default'), _cleanStr(widgetId), _cleanStr(side, 'user'), _cleanStr(targetRef), cleanScope])
+    : JSON.stringify([_cleanStr(chatId, 'default'), _cleanStr(widgetId), _cleanStr(side, 'user'), _cleanStr(targetRef)]);
+}
+
+function canonicalIntentKey(spec = {}) {
+  const sourceIds = Array.isArray(spec.sourceIds)
+    ? [...new Set(spec.sourceIds.map((s) => _cleanStr(s)).filter(Boolean))].sort()
+    : [];
+  const input = spec.input !== undefined ? spec.input : spec.payload ?? null;
+  return _stableJson({
+    chatId: _cleanStr(spec.chatId, 'default'),
+    widgetId: _cleanStr(spec.widgetId),
+    targetRef: _cleanStr(spec.targetRef),
+    feature: _cleanStr(spec.feature),
+    kind: _cleanStr(spec.kind),
+    sourceIds,
+    input,
+  });
+}
+
+function createLedgerState() {
+  return {
+    queues: {},
+    drafts: {},
+    actionsById: {},
+    attemptsById: {},
+    receiptsByActionId: {},
+    receiptOrder: {},
+    seq: { action: 0, request: 0, revision: 0 },
+  };
+}
+
+function _withActionUpdated(state, action, patch) {
+  const nextRev = state.seq.revision + 1;
+  const updated = { ...action, ...patch, revision: nextRev, updatedAt: Date.now() };
+  const qk = ledgerQueueKey(updated.chatId, updated.widgetId);
+  const prevIds = Array.isArray(state.queues[qk]) ? state.queues[qk] : [];
+  const nextIds = ACTIVE_QUEUE_STATUSES.has(updated.status)
+    ? (prevIds.includes(updated.actionId) ? prevIds : [...prevIds, updated.actionId])
+    : prevIds.filter((id) => id !== updated.actionId);
+  const nextQueues = { ...state.queues };
+  if (nextIds.length > 0) nextQueues[qk] = nextIds;
+  else delete nextQueues[qk];
+  return {
+    state: {
+      ...state,
+      queues: nextQueues,
+      actionsById: { ...state.actionsById, [updated.actionId]: updated },
+      seq: { ...state.seq, revision: nextRev },
+    },
+    action: updated,
+  };
+}
+
+function setLedgerDraft(state, spec = {}) {
+  const chatId = _cleanStr(spec.chatId, 'default');
+  const widgetId = _cleanStr(spec.widgetId);
+  if (!widgetId) return { ok: false, state, reason: '缺少组件标识' };
+  const side = _cleanStr(spec.side, 'user');
+  const targetRef = _cleanStr(spec.targetRef);
+  const scopeKey = _cleanStr(spec.scopeKey);
+  const dk = ledgerDraftKey(chatId, widgetId, side, targetRef, scopeKey);
+  const draft = {
+    draftId: dk,
+    status: ACTION_STATUSES.DRAFT,
+    chatId,
+    widgetId,
+    side,
+    targetRef,
+    scopeKey,
+    targetName: _cleanStr(spec.targetName),
+    feature: _cleanStr(spec.feature),
+    sourceIds: Array.isArray(spec.sourceIds) ? spec.sourceIds.map((s) => _cleanStr(s)).filter(Boolean) : [],
+    kind: _cleanStr(spec.kind),
+    input: spec.input !== undefined ? _cloneSafe(spec.input) : null,
+    preview: {
+      conditions: Array.isArray(spec.preview?.conditions) ? spec.preview.conditions.map(String) : [],
+      cost: spec.preview?.cost !== undefined ? String(spec.preview.cost) : '',
+      scope: spec.preview?.scope !== undefined ? String(spec.preview.scope) : '',
+      effects: Array.isArray(spec.preview?.effects) ? spec.preview.effects.map(String) : [],
+    },
+    updatedAt: Date.now(),
+  };
+  return { ok: true, draft: _cloneSafe(draft), state: { ...state, drafts: { ...state.drafts, [dk]: draft } } };
+}
+
+function getLedgerDraft(state, { chatId = 'default', widgetId = '', side = 'user', targetRef = '', scopeKey = '' } = {}) {
+  const hit = state?.drafts?.[ledgerDraftKey(chatId, widgetId, side, targetRef, scopeKey)];
+  return hit ? _cloneSafe(hit) : null;
+}
+
+function discardLedgerDraft(state, { chatId = 'default', widgetId = '', side = 'user', targetRef = '', scopeKey = '' } = {}) {
+  const dk = ledgerDraftKey(chatId, widgetId, side, targetRef, scopeKey);
+  if (!state?.drafts || !Object.hasOwn(state.drafts, dk)) return { ok: true, existed: false, state };
+  const nextDrafts = { ...state.drafts };
+  delete nextDrafts[dk];
+  return { ok: true, existed: true, state: { ...state, drafts: nextDrafts } };
+}
+
+function discardDraftsMatching(state, predicate) {
+  if (!state?.drafts || typeof predicate !== 'function') return { state, discardedCount: 0 };
+  let discardedCount = 0;
+  const nextDrafts = {};
+  for (const [k, draft] of Object.entries(state.drafts)) {
+    if (predicate(draft)) discardedCount += 1;
+    else nextDrafts[k] = draft;
+  }
+  return discardedCount ? { state: { ...state, drafts: nextDrafts }, discardedCount } : { state, discardedCount: 0 };
+}
+
+function getActiveQueue(state, chatId, widgetId) {
+  const ids = state?.queues?.[ledgerQueueKey(chatId, widgetId)] || [];
+  return ids.map((id) => state.actionsById[id]).filter((a) => a && ACTIVE_QUEUE_STATUSES.has(a.status)).map(_cloneSafe);
+}
+
+function getAllActiveActionsForWidget(state, widgetId, chatId = null) {
+  const cleanWid = _cleanStr(widgetId);
+  if (!cleanWid || !state?.queues) return [];
+  if (chatId !== null && chatId !== undefined) return getActiveQueue(state, chatId, cleanWid);
+  const out = [];
+  for (const [qk, ids] of Object.entries(state.queues)) {
+    if (JSON.parse(qk)[1] !== cleanWid) continue;
+    for (const id of ids) {
+      const action = state.actionsById[id];
+      if (action && ACTIVE_QUEUE_STATUSES.has(action.status)) out.push(_cloneSafe(action));
+    }
+  }
+  return out;
+}
+
+function getActionById(state, actionId) {
+  const hit = state?.actionsById?.[_cleanStr(actionId)];
+  return hit ? _cloneSafe(hit) : null;
+}
+
+function getAttemptById(state, requestId) {
+  const hit = state?.attemptsById?.[_cleanStr(requestId)];
+  return hit ? _cloneSafe(hit) : null;
+}
+
+function getReceiptByActionId(state, actionId) {
+  const hit = state?.receiptsByActionId?.[_cleanStr(actionId)];
+  return hit ? _cloneSafe(hit) : null;
+}
+
+function listReceipts(state, chatId, widgetId) {
+  const ids = state?.receiptOrder?.[ledgerQueueKey(chatId, widgetId)] || [];
+  return ids.map((id) => state.receiptsByActionId[id]).filter(Boolean).map(_cloneSafe);
+}
+
+function enqueueLedgerAction(state, spec = {}) {
+  const chatId = _cleanStr(spec.chatId, 'default');
+  const widgetId = _cleanStr(spec.widgetId);
+  if (!widgetId) return { ok: false, state, reason: '缺少组件标识' };
+  const qk = ledgerQueueKey(chatId, widgetId);
+  const scopeKey = _cleanStr(spec.scopeKey);
+  const existingIds = Array.isArray(state.queues[qk]) ? state.queues[qk] : [];
+  const activeCount = existingIds.filter((id) => {
+    const a = state.actionsById[id];
+    return a && ACTIVE_QUEUE_STATUSES.has(a.status) && (!scopeKey || !a.scopeKey || a.scopeKey === scopeKey);
+  }).length;
+  if (activeCount >= MAX_ACTIONS_PER_QUEUE) {
+    return { ok: false, overflow: true, limit: MAX_ACTIONS_PER_QUEUE, count: activeCount, reason: '待办已满，请先处理已有操作', state };
+  }
+  const nextActionSeq = state.seq.action + 1;
+  const nextRevision = state.seq.revision + 1;
+  const now = Date.now();
+  const actionId = _cleanStr(spec.actionId) || `act_${now}_${nextActionSeq.toString(36)}`;
+  if (state.actionsById[actionId]) return { ok: false, duplicateId: true, reason: '动作编号冲突', state };
+  const side = _cleanStr(spec.side, 'user');
+  const targetRef = _cleanStr(spec.targetRef);
+  const sourceIds = Array.isArray(spec.sourceIds) ? [...new Set(spec.sourceIds.map((s) => _cleanStr(s)).filter(Boolean))] : [];
+  const rawRecord = spec.record && typeof spec.record === 'object' ? _cloneSafe(spec.record) : {};
+  const action = {
+    actionId, id: actionId, widgetId, chatId, scopeKey,
+    messageId: _cleanStr(spec.messageId, 'latest'),
+    swipeId: _cleanStr(spec.swipeId, '0'),
+    side, targetRef,
+    targetName: _cleanStr(spec.targetName),
+    feature: _cleanStr(spec.feature || rawRecord.feature),
+    sourceIds,
+    kind: _cleanStr(spec.kind || rawRecord.kind),
+    input: spec.input !== undefined ? _cloneSafe(spec.input) : rawRecord.input !== undefined ? _cloneSafe(rawRecord.input) : null,
+    status: ACTION_STATUSES.QUEUED,
+    revision: nextRevision, createdAt: now, updatedAt: now,
+    attemptIds: [],
+    attemptCount: Number.isFinite(Number(spec.attemptCount)) ? Number(spec.attemptCount) : 0,
+    hasExternalAttempt: Boolean(spec.hasExternalAttempt),
+    allowedChannel: _cleanStr(spec.allowedChannel),
+    messageRefs: Array.isArray(spec.messageRefs) ? spec.messageRefs.map((m) => _cleanStr(m)).filter(Boolean) : [],
+    activeRequestId: '', lastError: '', externalWriteRisk: false,
+    intentKey: _cleanStr(spec.intentKey) || canonicalIntentKey({ ...spec, chatId, widgetId, targetRef, sourceIds }),
+    record: { ...rawRecord, id: actionId, actionId, widgetId, timestamp: now },
+  };
+  const dk = ledgerDraftKey(chatId, widgetId, side, targetRef, scopeKey);
+  const nextDrafts = Object.hasOwn(state.drafts, dk) ? { ...state.drafts } : state.drafts;
+  if (Object.hasOwn(nextDrafts, dk)) delete nextDrafts[dk];
+  return {
+    ok: true,
+    action: _cloneSafe(action),
+    state: {
+      ...state,
+      drafts: nextDrafts,
+      queues: { ...state.queues, [qk]: [...existingIds, actionId] },
+      actionsById: { ...state.actionsById, [actionId]: action },
+      seq: { ...state.seq, action: nextActionSeq, revision: nextRevision },
+    },
+  };
+}
+
+function cancelLedgerAction(state, { chatId = 'default', widgetId = '', actionId = '', reason = 'user-cancelled' } = {}) {
+  const action = state?.actionsById?.[_cleanStr(actionId)];
+  if (!action) return { ok: false, state, reason: '未找到对应待办动作' };
+  if (widgetId && action.widgetId !== _cleanStr(widgetId)) return { ok: false, state, reason: '动作不属于当前组件' };
+  if (chatId && action.chatId !== _cleanStr(chatId, 'default')) return { ok: false, state, reason: '动作不属于当前聊天' };
+  if (action.status === ACTION_STATUSES.SENDING || action.status === ACTION_STATUSES.SETTLING) {
+    return { ok: false, inFlight: true, state, reason: '动作正在处理中，无法直接撤销' };
+  }
+  if (action.status === ACTION_STATUSES.NEEDS_REVIEW) {
+    return { ok: false, needsReview: true, state, reason: '动作处于待核对状态，请先核对结果' };
+  }
+  if (TERMINAL_STATUSES.has(action.status)) return { ok: false, terminal: true, state, reason: '动作已结束' };
+  const res = _withActionUpdated(state, action, { status: ACTION_STATUSES.INVALIDATED, activeRequestId: '', lastError: _cleanStr(reason, 'user-cancelled') });
+  return { ok: true, state: res.state, action: _cloneSafe(res.action) };
+}
+
+function beginAttempt(state, params = {}) {
+  const chatId = _cleanStr(params.chatId, 'default');
+  const widgetId = _cleanStr(params.widgetId);
+  const uniqueIds = [...new Set((Array.isArray(params.actionIds) ? params.actionIds : []).map((id) => _cleanStr(id)).filter(Boolean))];
+  if (!widgetId || !uniqueIds.length) return { ok: false, state, reason: '缺少待发送动作' };
+  const allowRetry = params.allowRetry === true;
+  const actions = [];
+  for (const id of uniqueIds) {
+    const action = state.actionsById[id];
+    if (!action || action.widgetId !== widgetId || action.chatId !== chatId) return { ok: false, state, reason: `动作不可用：${id}` };
+    if (action.status === ACTION_STATUSES.SENDING || action.status === ACTION_STATUSES.SETTLING) return { ok: false, alreadySending: true, actionId: id, state, reason: '该动作已在发送或结算中' };
+    if (action.status === ACTION_STATUSES.NEEDS_REVIEW) return { ok: false, needsReview: true, actionId: id, state, reason: '该动作需先核对，禁止自动重发' };
+    if (TERMINAL_STATUSES.has(action.status)) return { ok: false, terminal: true, actionId: id, state, reason: '该动作已结束或已失效' };
+    if (action.status === ACTION_STATUSES.RETRYABLE && !allowRetry) return { ok: false, needsExplicitRetry: true, actionId: id, state, reason: '请通过明确重试发起下一次尝试' };
+    if (!SENDABLE_STATUSES.has(action.status)) return { ok: false, state, reason: `动作状态不允许发送：${action.status}` };
+    actions.push(action);
+  }
+  const nextReqSeq = state.seq.request + 1;
+  const now = Date.now();
+  let requestId = _cleanStr(params.requestId) || `req_${now}_${nextReqSeq.toString(36)}`;
+  const networkRequestId = _cleanStr(params.networkRequestId) || requestId;
+  const existingAtt = state.attemptsById[requestId];
+  if (existingAtt && (existingAtt.widgetId !== widgetId || existingAtt.chatId !== chatId)) requestId = `${requestId}::${widgetId}`;
+  const channel = _cleanStr(params.channel, 'main-chat');
+  const attempt = {
+    requestId, networkRequestId, actionIds: uniqueIds, widgetId, chatId, channel,
+    injected: params.injected !== undefined ? Boolean(params.injected) : true,
+    generation: Number.isFinite(Number(params.generation)) ? Number(params.generation) : 0,
+    originFloor: _cleanStr(params.originFloor, 'latest'),
+    originSwipe: params.originSwipe !== undefined ? _cleanStr(params.originSwipe, '0') : '',
+    expectedReplyFloor: _cleanStr(params.expectedReplyFloor),
+    contextSnapshot: params.contextSnapshot ? _cloneSafe(params.contextSnapshot) : null,
+    status: 'sending', createdAt: now, endedAt: 0, reason: '',
+  };
+  let nextState = { ...state, attemptsById: { ...state.attemptsById, [requestId]: attempt }, seq: { ...state.seq, request: nextReqSeq } };
+  for (const action of actions) {
+    if (action.activeRequestId && nextState.attemptsById[action.activeRequestId]?.status === 'sending') {
+      const oldAtt = nextState.attemptsById[action.activeRequestId];
+      nextState = { ...nextState, attemptsById: { ...nextState.attemptsById, [oldAtt.requestId]: { ...oldAtt, status: 'invalidated', endedAt: now, reason: 'superseded-by-retry' } } };
+    }
+    nextState = _withActionUpdated(nextState, action, {
+      status: ACTION_STATUSES.SENDING, activeRequestId: requestId,
+      attemptIds: [...(action.attemptIds || []), requestId],
+      attemptCount: (Number(action.attemptCount) || 0) + 1,
+      hasExternalAttempt: Boolean(action.hasExternalAttempt || channel !== 'local-settlement'),
+      allowedChannel: channel || action.allowedChannel, lastError: '',
+    }).state;
+  }
+  return { ok: true, state: nextState, attempt: _cloneSafe(attempt) };
+}
+
+function failAttempt(state, requestId, { reason = 'request-failed', aborted = false, externalWriteRisk = false } = {}) {
+  const cleanReqId = _cleanStr(requestId);
+  const attempt = state?.attemptsById?.[cleanReqId];
+  if (!attempt) return { ok: false, state, reason: '未找到对应请求尝试' };
+  const nextAttempt = { ...attempt, status: aborted ? 'aborted' : 'failed', endedAt: Date.now(), reason: _cleanStr(reason, aborted ? 'aborted' : 'request-failed') };
+  let nextState = { ...state, attemptsById: { ...state.attemptsById, [cleanReqId]: nextAttempt } };
+  const transitionedIds = [];
+  for (const actionId of attempt.actionIds) {
+    const action = nextState.actionsById[actionId];
+    if (!action || action.activeRequestId !== cleanReqId || TERMINAL_STATUSES.has(action.status)) continue;
+    const risk = Boolean(externalWriteRisk || action.externalWriteRisk || action.status === ACTION_STATUSES.SETTLING);
+    nextState = _withActionUpdated(nextState, action, { status: risk ? ACTION_STATUSES.NEEDS_REVIEW : ACTION_STATUSES.RETRYABLE, activeRequestId: '', externalWriteRisk: risk, lastError: nextAttempt.reason }).state;
+    transitionedIds.push(actionId);
+  }
+  return { ok: true, state: nextState, attempt: _cloneSafe(nextAttempt), transitionedIds };
+}
+
+function markMainChatSkipped(state, actionId, reason) {
+  const action = state.actionsById[actionId];
+  if (!action || action.allowedChannel !== 'main-chat' || action.externalWriteRisk) return state;
+  if (action.status === ACTION_STATUSES.QUEUED && !action.hasExternalAttempt) {
+    return _withActionUpdated(state, action, { status: ACTION_STATUSES.RETRYABLE, lastError: reason }).state;
+  }
+  const attempt = state.attemptsById[action.activeRequestId];
+  if (action.status === ACTION_STATUSES.SENDING && attempt?.channel === 'main-chat' && attempt.status === 'sending' && attempt.injected === false && attempt.actionIds.length === 1) {
+    return failAttempt(state, attempt.requestId, { reason }).state;
+  }
+  return state;
+}
+
+function retryLedgerAction(state, params = {}) {
+  const cleanId = _cleanStr(params.actionId);
+  const action = state?.actionsById?.[cleanId];
+  if (!action) return { ok: false, state, reason: '未找到对应动作' };
+  if (action.status !== ACTION_STATUSES.RETRYABLE) {
+    return { ok: false, state, status: action.status, reason: action.status === ACTION_STATUSES.NEEDS_REVIEW ? '动作处于待核对状态，禁止自动重试' : '动作当前状态不可重试' };
+  }
+  return beginAttempt(state, { ...params, chatId: params.chatId ?? action.chatId, widgetId: params.widgetId ?? action.widgetId, actionIds: [cleanId], allowRetry: true });
+}
+
+function markSettling(state, { chatId, widgetId, actionId, requestId, externalWriteRisk = false, payloadSummary = '' } = {}) {
+  const cleanId = _cleanStr(actionId);
+  const cleanReqId = _cleanStr(requestId);
+  const action = state?.actionsById?.[cleanId];
+  if (!action) return { ok: false, state, reason: '未知动作编号' };
+  if (chatId && action.chatId !== _cleanStr(chatId, 'default')) return { ok: false, state, reason: '聊天上下文不匹配' };
+  if (widgetId && action.widgetId !== _cleanStr(widgetId)) return { ok: false, state, reason: '组件不匹配' };
+  if (state.receiptsByActionId[cleanId] || action.status === ACTION_STATUSES.SETTLED) return { ok: false, duplicateReceipt: true, state, reason: '该动作已有结算回执' };
+  if (action.status === ACTION_STATUSES.INVALIDATED) return { ok: false, invalidated: true, state, reason: '动作已失效，拒收迟到回包' };
+  if (action.status !== ACTION_STATUSES.SENDING) return { ok: false, state, reason: `动作不在发送中（当前：${action.status}）` };
+  if (!cleanReqId || action.activeRequestId !== cleanReqId) return { ok: false, staleAttempt: true, state, reason: '回包尝试号已过期或与当前尝试不符' };
+  const attempt = state.attemptsById[cleanReqId];
+  if (!attempt || attempt.status !== 'sending' || !attempt.actionIds.includes(cleanId)) return { ok: false, staleAttempt: true, state, reason: '尝试记录已失效' };
+  const upd = _withActionUpdated(state, action, { status: ACTION_STATUSES.SETTLING, externalWriteRisk: Boolean(externalWriteRisk || action.externalWriteRisk), payloadSummary: _cleanStr(payloadSummary) });
+  return { ok: true, state: upd.state, action: _cloneSafe(upd.action) };
+}
+
+function revertPreDebitSettling(state, { actionId, restoreStatus = ACTION_STATUSES.SENDING } = {}) {
+  const action = state?.actionsById?.[_cleanStr(actionId)];
+  if (!action || action.status !== ACTION_STATUSES.SETTLING) return { ok: false, state };
+  const upd = _withActionUpdated(state, action, { status: restoreStatus, externalWriteRisk: false });
+  return { ok: true, state: upd.state, action: _cloneSafe(upd.action) };
+}
+
+function confirmSettled(state, params = {}) {
+  const cleanId = _cleanStr(params.actionId);
+  const cleanReqId = _cleanStr(params.requestId);
+  const action = state?.actionsById?.[cleanId];
+  if (!action) return { ok: false, state, reason: '未知动作编号' };
+  if (state.receiptsByActionId[cleanId] || action.status === ACTION_STATUSES.SETTLED) {
+    return { ok: false, duplicateReceipt: true, receipt: _cloneSafe(state.receiptsByActionId[cleanId]), state, reason: '该动作已结算' };
+  }
+  if (action.status !== ACTION_STATUSES.SETTLING) return { ok: false, state, reason: `动作未进入待结算态（当前：${action.status}）` };
+  if (cleanReqId && action.activeRequestId && action.activeRequestId !== cleanReqId) return { ok: false, staleAttempt: true, state, reason: '结算尝试号不匹配' };
+  const evidence = params.readbackEvidence;
+  if (!evidence || evidence.verified !== true) return { ok: false, missingReadback: true, state, reason: '缺少读回一致证据，不能确认结算' };
+  const now = Date.now();
+  const receipt = {
+    actionId: cleanId, requestId: cleanReqId || action.activeRequestId, widgetId: action.widgetId, chatId: action.chatId,
+    floor: _cleanStr(params.floor, action.messageId), swipeId: _cleanStr(params.swipeId, action.swipeId),
+    side: action.side, targetRef: action.targetRef, summary: _cleanStr(params.summary),
+    readbackEvidence: _cloneSafe(evidence), stateRevision: params.stateRevision ?? action.revision + 1, settledAt: now,
+  };
+  const upd = _withActionUpdated(state, action, { status: ACTION_STATUSES.SETTLED, activeRequestId: '', externalWriteRisk: false, lastError: '' });
+  let nextState = upd.state;
+  const qk = ledgerQueueKey(action.chatId, action.widgetId);
+  const nextReceiptIds = [...(Array.isArray(nextState.receiptOrder[qk]) ? nextState.receiptOrder[qk] : []), cleanId].slice(-MAX_RECEIPTS_PER_QUEUE);
+  let nextAttempts = nextState.attemptsById;
+  const attId = receipt.requestId;
+  if (attId && nextAttempts[attId]?.status === 'sending') {
+    const att = nextAttempts[attId];
+    const stillOpen = att.actionIds.some((aid) => {
+      const a = nextState.actionsById[aid];
+      return a && a.activeRequestId === attId && (a.status === ACTION_STATUSES.SENDING || a.status === ACTION_STATUSES.SETTLING);
+    });
+    if (!stillOpen) nextAttempts = { ...nextAttempts, [attId]: { ...att, status: 'succeeded', endedAt: now } };
+  }
+  nextState = {
+    ...nextState,
+    attemptsById: nextAttempts,
+    receiptsByActionId: { ...nextState.receiptsByActionId, [cleanId]: receipt },
+    receiptOrder: { ...nextState.receiptOrder, [qk]: nextReceiptIds },
+  };
+  return { ok: true, state: nextState, action: _cloneSafe(upd.action), receipt: _cloneSafe(receipt) };
+}
+
+function markNeedsReview(state, { actionId, requestId = '', reason = 'uncertain-write', externalWriteRisk = true, evidence = null } = {}) {
+  const cleanId = _cleanStr(actionId);
+  const action = state?.actionsById?.[cleanId];
+  if (!action) return { ok: false, state, reason: '未知动作编号' };
+  if (action.status === ACTION_STATUSES.SETTLED) return { ok: false, state, reason: '动作已结算' };
+  const upd = _withActionUpdated(state, action, {
+    status: ACTION_STATUSES.NEEDS_REVIEW, activeRequestId: '',
+    externalWriteRisk: Boolean(externalWriteRisk), lastError: _cleanStr(reason, 'uncertain-write'),
+    reviewEvidence: evidence ? _cloneSafe(evidence) : null,
+  });
+  let nextState = upd.state;
+  const attId = _cleanStr(requestId || action.activeRequestId);
+  if (attId && nextState.attemptsById[attId]?.status === 'sending') {
+    nextState = { ...nextState, attemptsById: { ...nextState.attemptsById, [attId]: { ...nextState.attemptsById[attId], status: 'failed', endedAt: Date.now(), reason: _cleanStr(reason, 'uncertain-write') } } };
+  }
+  return { ok: true, state: nextState, action: _cloneSafe(upd.action) };
+}
+
+function resolveNeedsReview(state, { actionId, resolution = 'discard', summary = '', floor = '', swipeId = '', readbackEvidence = null, stateRevision = null } = {}) {
+  const cleanId = _cleanStr(actionId);
+  const action = state?.actionsById?.[cleanId];
+  if (!action || action.status !== ACTION_STATUSES.NEEDS_REVIEW) return { ok: false, state, reason: '动作不在待核对状态' };
+  if (resolution === 'confirm_settled') {
+    if (!readbackEvidence || readbackEvidence.verified !== true) return { ok: false, missingReadback: true, state, reason: '核对确认需要读回证据' };
+    const settlingStep = _withActionUpdated(state, action, { status: ACTION_STATUSES.SETTLING, activeRequestId: action.attemptIds?.at(-1) || '' });
+    return confirmSettled(settlingStep.state, { actionId: cleanId, requestId: settlingStep.action.activeRequestId, floor: floor || action.messageId, swipeId: swipeId || action.swipeId, summary: summary || '已人工核对确认到账', readbackEvidence, stateRevision });
+  }
+  const upd = _withActionUpdated(state, action, { status: ACTION_STATUSES.INVALIDATED, activeRequestId: '', externalWriteRisk: false, lastError: _cleanStr(summary, 'reviewed-discarded') });
+  return { ok: true, state: upd.state, action: _cloneSafe(upd.action) };
+}
+
+function invalidateLedgerActions(state, predicate, reason = 'context-invalidated') {
+  if (typeof predicate !== 'function') return { state, invalidatedIds: [], needsReviewIds: [], discardedDrafts: 0 };
+  let nextState = state;
+  const invalidatedIds = [];
+  const needsReviewIds = [];
+  const now = Date.now();
+  const cleanReason = _cleanStr(reason, 'context-invalidated');
+  for (const ids of Object.values(state.queues)) {
+    for (const id of ids) {
+      const action = nextState.actionsById[id];
+      if (!action || !ACTIVE_QUEUE_STATUSES.has(action.status) || !predicate(action)) continue;
+      const attId = action.activeRequestId;
+      if (attId && nextState.attemptsById[attId]?.status === 'sending') {
+        const attObj = nextState.attemptsById[attId];
+        const hasOtherSending = (attObj.actionIds || []).some((otherId) => otherId !== id && nextState.actionsById[otherId]?.status === ACTION_STATUSES.SENDING && !predicate(nextState.actionsById[otherId]));
+        if (!hasOtherSending) {
+          nextState = { ...nextState, attemptsById: { ...nextState.attemptsById, [attId]: { ...attObj, status: 'invalidated', endedAt: now, reason: cleanReason } } };
+        }
+      }
+      if (action.status === ACTION_STATUSES.SETTLING || action.status === ACTION_STATUSES.NEEDS_REVIEW || action.externalWriteRisk) {
+        nextState = _withActionUpdated(nextState, action, { status: ACTION_STATUSES.NEEDS_REVIEW, activeRequestId: '', externalWriteRisk: true, lastError: cleanReason }).state;
+        needsReviewIds.push(id);
+      } else {
+        nextState = _withActionUpdated(nextState, action, { status: ACTION_STATUSES.INVALIDATED, activeRequestId: '', lastError: cleanReason }).state;
+        invalidatedIds.push(id);
+      }
+    }
+  }
+  const draftRes = discardDraftsMatching(nextState, predicate);
+  return { state: draftRes.state, invalidatedIds, needsReviewIds, discardedDrafts: draftRes.discardedCount };
+}
+
+function serializePersistedLedger(state, chatId, widgetId) {
+  const isRestricted = restrictedWidget(widgetId);
+  const active = getActiveQueue(state, chatId, widgetId).map((a) => ({
+    actionId: a.actionId, widgetId: a.widgetId, chatId: a.chatId, messageId: a.messageId, swipeId: a.swipeId, side: a.side,
+    targetRef: isRestricted ? '' : a.targetRef, feature: a.feature, sourceIds: [...(a.sourceIds || [])], kind: a.kind, status: a.status, revision: a.revision,
+    attemptCount: Number.isFinite(Number(a.attemptCount)) ? Number(a.attemptCount) : (Array.isArray(a.attemptIds) ? a.attemptIds.length : 0),
+    hasExternalAttempt: Boolean(a.hasExternalAttempt || (Array.isArray(a.attemptIds) && a.attemptIds.length > 0)),
+    allowedChannel: _cleanStr(a.allowedChannel),
+    ...(Array.isArray(a.messageRefs) && a.messageRefs.length > 0 ? { messageRefs: [...a.messageRefs] } : {}),
+    externalWriteRisk: Boolean(a.externalWriteRisk || a.status === ACTION_STATUSES.SETTLING || a.status === ACTION_STATUSES.NEEDS_REVIEW),
+    lastError: a.lastError || '',
+  }));
+  const receipts = listReceipts(state, chatId, widgetId).map((r) => ({
+    actionId: r.actionId, requestId: r.requestId, floor: r.floor, swipeId: r.swipeId, side: r.side,
+    targetRef: isRestricted ? '' : r.targetRef, summary: isRestricted ? '' : r.summary, stateRevision: r.stateRevision, settledAt: r.settledAt,
+  }));
+  return { version: 2, chatId: _cleanStr(chatId, 'default'), widgetId: _cleanStr(widgetId), active, receipts };
+}
+
+function hydratePersistedLedger(state, persisted, { chatId, widgetId } = {}) {
+  if (!persisted || typeof persisted !== 'object') return state;
+  const cleanChat = _cleanStr(chatId ?? persisted.chatId, 'default');
+  const cleanWid = _cleanStr(widgetId ?? persisted.widgetId);
+  if (!cleanWid) return state;
+  let nextState = state;
+  const qk = ledgerQueueKey(cleanChat, cleanWid);
+  const restoredReceiptIds = [];
+  const nextReceipts = { ...nextState.receiptsByActionId };
+  for (const r of Array.isArray(persisted.receipts) ? persisted.receipts : []) {
+    const aid = _cleanStr(r?.actionId);
+    if (!aid) continue;
+    nextReceipts[aid] = {
+      actionId: aid, requestId: _cleanStr(r.requestId), widgetId: cleanWid, chatId: cleanChat,
+      floor: _cleanStr(r.floor), swipeId: _cleanStr(r.swipeId, '0'), side: _cleanStr(r.side, 'user'),
+      targetRef: _cleanStr(r.targetRef), summary: _cleanStr(r.summary),
+      readbackEvidence: { verified: true, restoredFromPersist: true },
+      stateRevision: Number.isFinite(Number(r.stateRevision)) ? Number(r.stateRevision) : 0,
+      settledAt: Number.isFinite(Number(r.settledAt)) ? Number(r.settledAt) : 0,
+    };
+    restoredReceiptIds.push(aid);
+  }
+  if (restoredReceiptIds.length > 0) {
+    nextState = { ...nextState, receiptsByActionId: nextReceipts, receiptOrder: { ...nextState.receiptOrder, [qk]: restoredReceiptIds.slice(-MAX_RECEIPTS_PER_QUEUE) } };
+  }
+  for (const item of Array.isArray(persisted.active) ? persisted.active : []) {
+    const aid = _cleanStr(item?.actionId);
+    if (!aid || nextState.actionsById[aid] || nextState.receiptsByActionId[aid]) continue;
+    const needsReview = item.status === ACTION_STATUSES.SENDING || item.status === ACTION_STATUSES.SETTLING || item.status === ACTION_STATUSES.NEEDS_REVIEW || item.externalWriteRisk === true;
+    const restoredStatus = needsReview ? ACTION_STATUSES.NEEDS_REVIEW : item.status === ACTION_STATUSES.RETRYABLE ? ACTION_STATUSES.RETRYABLE : ACTION_STATUSES.QUEUED;
+    const res = enqueueLedgerAction(nextState, {
+      actionId: aid, chatId: cleanChat, widgetId: cleanWid, messageId: _cleanStr(item.messageId, 'latest'), swipeId: _cleanStr(item.swipeId, '0'),
+      side: _cleanStr(item.side, 'user'), targetRef: _cleanStr(item.targetRef), feature: _cleanStr(item.feature),
+      sourceIds: Array.isArray(item.sourceIds) ? item.sourceIds : [], kind: _cleanStr(item.kind),
+      attemptCount: Number.isFinite(Number(item.attemptCount)) ? Number(item.attemptCount) : (needsReview || restoredStatus === ACTION_STATUSES.RETRYABLE ? 1 : 0),
+      hasExternalAttempt: Boolean(item.hasExternalAttempt || needsReview || restoredStatus === ACTION_STATUSES.RETRYABLE),
+      allowedChannel: _cleanStr(item.allowedChannel), messageRefs: Array.isArray(item.messageRefs) ? item.messageRefs : [],
+    });
+    if (res.ok) {
+      nextState = res.state;
+      if (restoredStatus !== ACTION_STATUSES.QUEUED) {
+        nextState = _withActionUpdated(nextState, nextState.actionsById[aid], { status: restoredStatus, externalWriteRisk: needsReview, lastError: _cleanStr(item.lastError || (needsReview ? '重启后需核对上次写入结果' : '')) }).state;
+      }
+    }
+  }
+  return nextState;
+}
+
+function pruneReceiptsFromFloor(state, { chatId = 'default', targetFloor, widgetId = '' } = {}) {
+  const floorNum = Number(targetFloor);
+  if (!Number.isInteger(floorNum) || floorNum < 0) return { state, removedIds: [] };
+  const cleanChat = _cleanStr(chatId, 'default');
+  const cleanWid = _cleanStr(widgetId);
+  const removedIds = [];
+  const nextReceipts = { ...state.receiptsByActionId };
+  for (const [aid, r] of Object.entries(state.receiptsByActionId || {})) {
+    if (!r || _cleanStr(r.chatId, 'default') !== cleanChat) continue;
+    if (cleanWid && _cleanStr(r.widgetId) !== cleanWid) continue;
+    const rf = Number(r.floor);
+    if (Number.isInteger(rf) && rf >= floorNum) { delete nextReceipts[aid]; removedIds.push(aid); }
+  }
+  if (!removedIds.length) return { state, removedIds: [] };
+  const removedSet = new Set(removedIds);
+  const nextOrder = {};
+  for (const [qk, list] of Object.entries(state.receiptOrder || {})) {
+    const filtered = (Array.isArray(list) ? list : []).filter((id) => !removedSet.has(id));
+    if (filtered.length > 0) nextOrder[qk] = filtered;
+  }
+  return { state: { ...state, receiptsByActionId: nextReceipts, receiptOrder: nextOrder }, removedIds };
+}
+
+// In-memory reply commit coordination & optimistic msg helpers
+const _sharedOptimisticByScope = new Map();
+const _sharedSuppressionByScope = new Map();
+const _sharedSuppressionByWidget = new Map();
+const _replyCommitSlotsByReqId = new Map();
+const _unconfirmedResultsByActionId = new Map();
+let _coordSeq = 0;
+
+function _pruneByExpiry(map, now = Date.now()) {
+  for (const [k, v] of map.entries()) {
+    if (!v || (Number.isFinite(v.expiresAt) && v.expiresAt <= now)) map.delete(k);
+  }
+}
+
+function buildBridgeScopeKey({ hostPartition = '', chatId = 'default', swipeId = '0', widgetId = '' } = {}) {
+  return JSON.stringify([_cleanStr(hostPartition), _cleanStr(chatId, 'default'), _cleanStr(swipeId, '0'), _cleanStr(widgetId)]);
+}
+
+function buildWidgetPartitionKey({ hostPartition = '', widgetId = '' } = {}) {
+  return JSON.stringify([_cleanStr(hostPartition), _cleanStr(widgetId)]);
+}
+
+function recordSharedOptimisticMsg(scopeKey, { msgId = '', text = '' } = {}) {
+  const cleanScope = _cleanStr(scopeKey);
+  const cleanMsgId = _cleanStr(msgId);
+  if (!cleanScope || !cleanMsgId) return null;
+  const now = Date.now();
+  _pruneByExpiry(_sharedOptimisticByScope, now);
+  _coordSeq += 1;
+  const entry = { opToken: `opt_${now}_${_coordSeq}`, msgId: cleanMsgId, text: String(text || ''), ts: now, expiresAt: now + 20_000 };
+  _sharedOptimisticByScope.set(cleanScope, entry);
+  return entry;
+}
+
+function peekSharedOptimisticMsg(scopeKey) {
+  const cleanScope = _cleanStr(scopeKey);
+  if (!cleanScope) return null;
+  const entry = _sharedOptimisticByScope.get(cleanScope);
+  if (!entry || entry.expiresAt <= Date.now()) { _sharedOptimisticByScope.delete(cleanScope); return null; }
+  return entry;
+}
+
+function consumeSharedOptimisticMsg(scopeKey) {
+  const entry = peekSharedOptimisticMsg(scopeKey);
+  if (entry) _sharedOptimisticByScope.delete(_cleanStr(scopeKey));
+  return entry;
+}
+
+function clearSharedOptimisticMsg(scopeKey) {
+  const cleanScope = _cleanStr(scopeKey);
+  if (cleanScope) _sharedOptimisticByScope.delete(cleanScope);
+}
+
+function armCrossBridgeSuccessSuppression(scopeKey, { reason = '', messagePattern = null, count = 1, ttlMs = 6_000, fallbackPartitionKey = '' } = {}) {
+  const cleanScope = _cleanStr(scopeKey);
+  const cleanFallback = _cleanStr(fallbackPartitionKey);
+  if (!cleanScope && !cleanFallback) return null;
+  const now = Date.now();
+  _pruneByExpiry(_sharedSuppressionByScope, now);
+  _pruneByExpiry(_sharedSuppressionByWidget, now);
+  _coordSeq += 1;
+  const entry = {
+    token: `sup_${now}_${_coordSeq}`, scopeKey: cleanScope, fallbackKey: cleanFallback,
+    reason: _cleanStr(reason), messagePattern: messagePattern instanceof RegExp ? messagePattern : null,
+    remaining: Math.max(1, Math.floor(Number(count) || 1)), createdAt: now, expiresAt: now + Math.max(500, Number(ttlMs) || 6_000),
+  };
+  if (cleanScope) _sharedSuppressionByScope.set(cleanScope, entry);
+  if (cleanFallback) _sharedSuppressionByWidget.set(cleanFallback, entry);
+  return entry;
+}
+
+function consumeCrossBridgeSuccessSuppression(scopeKey, message = '', fallbackPartitionKey = '') {
+  const cleanScope = _cleanStr(scopeKey);
+  const cleanFallback = _cleanStr(fallbackPartitionKey);
+  const entry = (cleanScope ? _sharedSuppressionByScope.get(cleanScope) : null) || (cleanFallback ? _sharedSuppressionByWidget.get(cleanFallback) : null);
+  if (!entry) return false;
+  const delBoth = () => {
+    if (entry.scopeKey && _sharedSuppressionByScope.get(entry.scopeKey) === entry) _sharedSuppressionByScope.delete(entry.scopeKey);
+    if (entry.fallbackKey && _sharedSuppressionByWidget.get(entry.fallbackKey) === entry) _sharedSuppressionByWidget.delete(entry.fallbackKey);
+  };
+  if (entry.expiresAt <= Date.now() || entry.remaining <= 0) { delBoth(); return false; }
+  if (entry.messagePattern && !entry.messagePattern.test(String(message || ''))) return false;
+  entry.remaining -= 1;
+  if (entry.remaining <= 0) delBoth();
+  return true;
+}
+
+function clearCrossBridgeSuccessSuppression(scopeKey, fallbackPartitionKey = '') {
+  const cleanScope = _cleanStr(scopeKey);
+  const cleanFallback = _cleanStr(fallbackPartitionKey);
+  if (cleanScope) {
+    const entry = _sharedSuppressionByScope.get(cleanScope);
+    _sharedSuppressionByScope.delete(cleanScope);
+    if (entry?.fallbackKey && _sharedSuppressionByWidget.get(entry.fallbackKey) === entry) _sharedSuppressionByWidget.delete(entry.fallbackKey);
+  }
+  if (cleanFallback) {
+    const entry = _sharedSuppressionByWidget.get(cleanFallback);
+    _sharedSuppressionByWidget.delete(cleanFallback);
+    if (entry?.scopeKey && _sharedSuppressionByScope.get(entry.scopeKey) === entry) _sharedSuppressionByScope.delete(entry.scopeKey);
+  }
+}
+
+function bindReplyCommitSlot({ requestId = '', actionId = '', widgetId = '', chatId = 'default', sessionId = '', hostPartition = '', originFloor = 'latest', originSwipe = '0', store = null, statData = null } = {}) {
+  const cleanReq = _cleanStr(requestId);
+  const cleanWid = _cleanStr(widgetId);
+  if (!cleanReq || !cleanWid) return null;
+  const now = Date.now();
+  for (const [k, v] of _replyCommitSlotsByReqId.entries()) {
+    if (!v || now - (v.createdAt || 0) > 90_000) _replyCommitSlotsByReqId.delete(k);
+  }
+  const slot = { requestId: cleanReq, actionId: _cleanStr(actionId), widgetId: cleanWid, chatId: _cleanStr(chatId, 'default'), sessionId: _cleanStr(sessionId), hostPartition: _cleanStr(hostPartition), originFloor: _cleanStr(originFloor, 'latest'), originSwipe: _cleanStr(originSwipe, '0'), store, statData, captured: false, commitPromise: null, createdAt: now };
+  _replyCommitSlotsByReqId.set(cleanReq, slot);
+  return slot;
+}
+
+export function getReplyCommitSlot(requestId, widgetId = '') {
+  const cleanReq = _cleanStr(requestId);
+  if (!cleanReq) return null;
+  const slot = _replyCommitSlotsByReqId.get(cleanReq) || null;
+  if (!slot) return null;
+  if (widgetId && slot.widgetId !== _cleanStr(widgetId)) return null;
+  return slot;
+}
+
+function attachReplyCommitPromise(requestId, widgetId, commitPromise) {
+  const slot = getReplyCommitSlot(requestId, widgetId);
+  if (!slot) return false;
+  slot.captured = true;
+  slot.commitPromise = Promise.resolve(commitPromise);
+  return true;
+}
+
+function releaseReplyCommitSlot(requestId) {
+  const cleanReq = _cleanStr(requestId);
+  if (cleanReq) _replyCommitSlotsByReqId.delete(cleanReq);
+}
+
+async function waitForReplyCommitSlot(requestId, widgetId, { timeoutMs = 15_000 } = {}) {
+  const cleanReq = _cleanStr(requestId);
+  const slot = getReplyCommitSlot(cleanReq, widgetId);
+  if (!slot) return { ok: false, unconfirmed: true, missingSlot: true, reason: '缺少结果提交承诺槽，请核对' };
+  try {
+    if (!slot.captured || !slot.commitPromise) return { ok: false, unconfirmed: true, unmatched: true, reason: '模型已返回但未捕获可确认的匹配结果提交，请核对' };
+    let timer = null;
+    try {
+      const outcome = await Promise.race([
+        slot.commitPromise,
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve({ ok: false, unconfirmed: true, timedOut: true, reason: '等待回包落盘确认超时，请核对' }), Math.max(500, Number(timeoutMs) || 15_000));
+          if (typeof timer?.unref === 'function') timer.unref();
+        }),
+      ]);
+      return outcome && typeof outcome === 'object' ? outcome : { ok: false, unconfirmed: true, reason: '回包提交返回无效结果，请核对' };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  } finally {
+    _replyCommitSlotsByReqId.delete(cleanReq);
+  }
+}
+
+function storeUnconfirmedReplySnapshot(actionId, snapshot) {
+  const cleanAid = _cleanStr(actionId);
+  if (!cleanAid || !snapshot || typeof snapshot !== 'object') return false;
+  _unconfirmedResultsByActionId.delete(cleanAid);
+  _unconfirmedResultsByActionId.set(cleanAid, { ...snapshot, actionId: cleanAid, cachedAt: Date.now() });
+  while (_unconfirmedResultsByActionId.size > 32) {
+    const oldest = _unconfirmedResultsByActionId.keys().next().value;
+    if (oldest) _unconfirmedResultsByActionId.delete(oldest);
+    else break;
+  }
+  return true;
+}
+
+function getUnconfirmedReplySnapshot(actionId, expectedScope = null) {
+  const entry = _unconfirmedResultsByActionId.get(_cleanStr(actionId)) || null;
+  if (!entry) return null;
+  if (expectedScope && typeof expectedScope === 'object') {
+    if (expectedScope.widgetId && entry.widgetId !== _cleanStr(expectedScope.widgetId)) return null;
+    if (expectedScope.chatId && entry.chatId !== _cleanStr(expectedScope.chatId, 'default')) return null;
+    if (expectedScope.hostPartition && entry.hostPartition && entry.hostPartition !== _cleanStr(expectedScope.hostPartition)) return null;
+    if (expectedScope.sessionId && entry.sessionId && entry.sessionId !== _cleanStr(expectedScope.sessionId)) return null;
+    if (expectedScope.swipeId !== undefined && expectedScope.swipeId !== '' && entry.originSwipe !== '' && String(entry.originSwipe) !== String(expectedScope.swipeId)) return null;
+  }
+  return entry;
+}
+
+function clearUnconfirmedReplySnapshot(actionId) {
+  const cleanAid = _cleanStr(actionId);
+  if (cleanAid) _unconfirmedResultsByActionId.delete(cleanAid);
+}
+
+function clearAllReplyCommitCoordinatorState() {
+  _sharedOptimisticByScope.clear();
+  _sharedSuppressionByScope.clear();
+  _sharedSuppressionByWidget.clear();
+  _replyCommitSlotsByReqId.clear();
+  _unconfirmedResultsByActionId.clear();
+}
+
+// Reply bag selection (l2Widgets > userSystems > ext_panels) & v2 envelope validator
+function bindLedgerCoordinator() {}
+
+function selectWidgetReplyPayload(parsedSidecar, widgetId) {
+  const cleanWid = _cleanStr(widgetId);
+  if (!parsedSidecar || typeof parsedSidecar !== 'object' || !cleanWid) {
+    return { found: false, valid: false, isV2: false, sourceBag: '', payload: undefined, reason: '' };
+  }
+  for (const bagName of REPLY_BAG_PRIORITY) {
+    const bag = parsedSidecar[bagName];
+    if (!bag || typeof bag !== 'object' || Array.isArray(bag) || !Object.hasOwn(bag, cleanWid)) continue;
+    const payload = bag[cleanWid];
+    if (payload === null || payload === undefined || typeof payload !== 'object' || Array.isArray(payload)) {
+      return { found: true, valid: false, isV2: false, sourceBag: bagName, payload, reason: `${bagName}.${cleanWid} 载荷非合法对象` };
+    }
+    if (Object.hasOwn(payload, 'v')) {
+      if (payload.v !== 2 || !Array.isArray(payload.items)) {
+        return { found: true, valid: false, isV2: true, sourceBag: bagName, payload, reason: `${bagName}.${cleanWid} v2 协议版本或 items 字段非法` };
+      }
+      return { found: true, valid: true, isV2: true, sourceBag: bagName, payload, reason: '' };
+    }
+    return { found: true, valid: true, isV2: false, sourceBag: bagName, payload, reason: '' };
+  }
+  return { found: false, valid: false, isV2: false, sourceBag: '', payload: undefined, reason: '' };
+}
+
+function validateV2ReplyEnvelope(payload, opts = {}) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { ok: false, accepted: [], rejected: [], reason: '回包不是有效对象' };
+  if (payload.v !== 2 || !Array.isArray(payload.items)) return { ok: false, accepted: [], rejected: [], reason: 'v2 回包格式无效' };
+  const maxSummaryLen = Number.isFinite(Number(opts.maxSummaryLen)) ? Math.max(16, Math.floor(Number(opts.maxSummaryLen))) : 280;
+  const expectedMap = opts.expectedActions instanceof Map ? opts.expectedActions : opts.expectedActions && typeof opts.expectedActions === 'object' ? new Map(Object.entries(opts.expectedActions)) : null;
+  const hasTargetFilter = opts.currentTargetRef !== undefined && opts.currentTargetRef !== null;
+  const currentTargetRef = hasTargetFilter ? _cleanStr(opts.currentTargetRef) : '';
+  const incomingReqId = _cleanStr(opts.requestId);
+  const accepted = [];
+  const rejected = [];
+  const seenActionIds = new Set();
+  for (let idx = 0; idx < payload.items.length; idx += 1) {
+    const raw = payload.items[idx];
+    if (!Array.isArray(raw) || raw.length !== 4 || raw.some((x) => typeof x !== 'string')) {
+      rejected.push({ index: idx, raw, reason: '元组格式非法' });
+      continue;
+    }
+    const [rawActionId, rawKind, rawChoiceId, rawSummary] = raw;
+    const actionId = rawActionId.trim();
+    const kind = rawKind.trim();
+    const choiceId = rawChoiceId.trim();
+    if (!actionId || !kind || rawSummary.length > maxSummaryLen || seenActionIds.has(actionId)) {
+      rejected.push({ index: idx, actionId, reason: '元组内容校验未通过' });
+      continue;
+    }
+    seenActionIds.add(actionId);
+    if (expectedMap) {
+      const expected = expectedMap.get(actionId);
+      if (!expected || (expected.kind && expected.kind !== kind) ||
+          (Array.isArray(expected.allowedChoices) && expected.allowedChoices.length > 0 && !expected.allowedChoices.includes(choiceId)) ||
+          (hasTargetFilter && expected.targetRef !== undefined && _cleanStr(expected.targetRef) !== currentTargetRef) ||
+          (incomingReqId && expected.activeRequestId && _cleanStr(expected.activeRequestId) !== incomingReqId)) {
+        rejected.push({ index: idx, actionId, reason: '动作上下文不匹配' });
+        continue;
+      }
+    }
+    accepted.push({ actionId, kind, choiceId, summary: rawSummary, plainTextOnly: true });
+  }
+  return { ok: true, accepted, rejected };
+}
+
+// Lightweight state validation, MVU boundary check & serialized persistence
+const _stateLockChains = new Map();
+const _resourceLockChains = new Map();
+
+async function _withSerialLock(lockMap, key, fn) {
+  const prev = lockMap.get(key) || Promise.resolve();
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const tail = prev.then(() => gate, () => gate);
+  lockMap.set(key, tail);
+  await prev.catch(() => { warnOnce('前置串行锁异常已隔离'); });
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (lockMap.get(key) === tail) lockMap.delete(key);
+  }
+}
+
+function assertValidWidgetState(candidate) {
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+    return { ok: false, reason: '组件状态必须为普通对象' };
+  }
+  const ancestors = new Set();
+  function walk(node, depth, path) {
+    if (depth > 24) return `对象层级超过上限（${path}）`;
+    if (node === null || node === undefined) return '';
+    const t = typeof node;
+    if (t === 'boolean') return '';
+    if (t === 'number') return Number.isFinite(node) ? '' : `包含非有限数值（${path}）`;
+    if (t === 'string') return node.length <= 200_000 ? '' : `字符串超出长度上限（${path}）`;
+    if (t !== 'object') return `包含不可序列化的类型 ${t}（${path}）`;
+    if (ancestors.has(node)) return `检测到循环引用（${path}）`;
+    if (!Array.isArray(node)) {
+      const proto = Object.getPrototypeOf(node);
+      if (proto !== Object.prototype && proto !== null) return `包含非普通对象实例（${path}）`;
+    }
+    ancestors.add(node);
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i += 1) {
+        const err = walk(node[i], depth + 1, `${path}[${i}]`);
+        if (err) { ancestors.delete(node); return err; }
+      }
+    } else {
+      for (const k of Object.keys(node)) {
+        if (FORBIDDEN_OBJECT_KEYS.has(k)) { ancestors.delete(node); return `包含非法键名 ${k}（${path}）`; }
+        const err = walk(node[k], depth + 1, `${path}.${k}`);
+        if (err) { ancestors.delete(node); return err; }
+      }
+    }
+    ancestors.delete(node);
+    return '';
+  }
+  const walkErr = walk(candidate, 0, 'root');
+  if (walkErr) return { ok: false, reason: walkErr };
+  const ledger = candidate.v2?.actionLedger;
+  if (ledger && typeof ledger === 'object') {
+    for (const field of ['active', 'receipts']) {
+      if (!Array.isArray(ledger[field])) continue;
+      const seen = new Set();
+      for (const item of ledger[field]) {
+        const aid = _cleanStr(item?.actionId);
+        if (!aid) return { ok: false, reason: `账本 ${field} 含空动作编号` };
+        if (seen.has(aid)) return { ok: false, reason: `账本 ${field} 含重复动作编号：${aid}` };
+        seen.add(aid);
+      }
+    }
+  }
+  try {
+    const json = JSON.stringify(candidate);
+    if (typeof json !== 'string' || json.length > 2_000_000) return { ok: false, reason: '状态体积超过安全上限' };
+    return { ok: true, safe: JSON.parse(json) };
+  } catch (err) {
+    return { ok: false, reason: `JSON 往返校验失败：${err?.message || '未知异常'}` };
+  }
+}
+
+function _isVwdTuple(val) {
+  return Array.isArray(val) && val.length === 2 && typeof val[1] === 'string';
+}
+
+function validateHostStatBoundary(beforeStat, afterStat, opts = {}) {
+  if (!afterStat || typeof afterStat !== 'object') return { ok: false, reason: '目标 stat_data 非法' };
+  const beforeWorld = safeVal(beforeStat?.世界);
+  const afterWorld = safeVal(afterStat?.世界);
+  if (beforeWorld && afterWorld) {
+    if (beforeWorld.当前时间 !== undefined && JSON.stringify(safeVal(beforeWorld.当前时间)) !== JSON.stringify(safeVal(afterWorld.当前时间))) {
+      return { ok: false, reason: '插件禁止推进世界时钟' };
+    }
+    if (_isVwdTuple(beforeWorld.当前时间) && !_isVwdTuple(afterWorld.当前时间)) {
+      return { ok: false, reason: '破坏了世界时间的 VWD 元组包装' };
+    }
+  }
+  if (beforeStat?.战斗 !== undefined && JSON.stringify(beforeStat.战斗) !== JSON.stringify(afterStat.战斗)) {
+    return { ok: false, reason: '插件禁止反转或篡改战斗结果' };
+  }
+  const beforeHero = safeVal(beforeStat?.主角);
+  const afterHero = safeVal(afterStat?.主角);
+  if (beforeHero && afterHero) {
+    if (!opts.allowRealmChange && beforeHero.境界 !== undefined && JSON.stringify(safeVal(beforeHero.境界)) !== JSON.stringify(safeVal(afterHero.境界))) {
+      return { ok: false, reason: '插件禁止自行判定破境' };
+    }
+    const vitalExceptions = new Set(Array.isArray(opts.allowVitalExceptions) ? opts.allowVitalExceptions : []);
+    for (const vital of REGULAR_BOUNDED_VITALS) {
+      if (_isVwdTuple(beforeHero[vital]) && afterHero[vital] !== undefined && !_isVwdTuple(afterHero[vital])) {
+        return { ok: false, reason: `破坏了主角.${vital} 的 VWD 元组包装` };
+      }
+      if (afterHero[vital] !== undefined && !vitalExceptions.has(vital)) {
+        const num = Number(safeVal(afterHero[vital]));
+        if (Number.isFinite(num) && (num > 100 || num < 0)) {
+          return { ok: false, reason: `主角.${vital} 超出常规 0–100 上限（实得 ${num}）` };
+        }
+      }
+    }
+    const afterFortunes = safeVal(afterHero.气运);
+    if (afterFortunes && typeof afterFortunes === 'object' && !Array.isArray(afterFortunes)) {
+      for (const [fName, fVal] of Object.entries(afterFortunes)) {
+        if (fName.startsWith('$')) continue;
+        const unwrapped = safeVal(fVal);
+        if (!unwrapped || typeof unwrapped !== 'object' || Array.isArray(unwrapped)) continue;
+        for (const key of Object.keys(unwrapped)) {
+          if (FORBIDDEN_FORTUNE_PRIVATE_KEYS.has(key)) {
+            return { ok: false, reason: `禁止将私有字段 ${key} 写入角色卡气运「${fName}」` };
+          }
+        }
+      }
+    }
+  }
+  if (beforeStat?.$meta !== undefined && afterStat?.$meta === undefined) {
+    return { ok: false, reason: '丢失了根级 $meta 元数据' };
+  }
+  return { ok: true };
+}
+
+function _recordFloorMutation(state, { chatId = 'default', widgetId = '', floor, swipeId = 0, actionId = '', sourceIds = [], beforeState = {}, summary = '' } = {}) {
+  const floorNum = Number(floor);
+  if (!Number.isInteger(floorNum) || floorNum < 0) return state;
+  const base = state && typeof state === 'object' ? _cloneSafe(state) : {};
+  const v2 = base.v2 && typeof base.v2 === 'object' ? { ...base.v2 } : { version: 2, rev: 0 };
+  const prevJournal = v2.floorJournal && typeof v2.floorJournal === 'object'
+    ? _cloneSafe(v2.floorJournal)
+    : { version: 2, chatId: _cleanStr(chatId, 'default'), widgetId: _cleanStr(widgetId), latestFloor: floorNum, earliestRecordedFloor: floorNum, entries: {} };
+  const key = String(floorNum);
+  const swipeStr = _cleanStr(swipeId, '0');
+  const op = { actionId: _cleanStr(actionId), swipeId: swipeStr, sourceIds: Array.isArray(sourceIds) ? sourceIds.map((s) => _cleanStr(s)).filter(Boolean) : [], summary: _cleanStr(summary), recordedAt: Date.now() };
+  const existing = prevJournal.entries[key];
+  if (existing && _cleanStr(existing.swipeId, '0') === swipeStr) {
+    existing.operations = [...(Array.isArray(existing.operations) ? existing.operations : []), op];
+  } else {
+    const stripped = beforeState && typeof beforeState === 'object' ? _cloneSafe(beforeState) : {};
+    if (stripped.v2 && typeof stripped.v2 === 'object') {
+      const { floorJournal: _fj, actionLedger: _al, ...restV2 } = stripped.v2;
+      if (Object.keys(restV2).length > 0) stripped.v2 = restV2;
+      else delete stripped.v2;
+    }
+    prevJournal.entries[key] = { floor: floorNum, swipeId: swipeStr, preState: stripped, operations: [op], backupRef: `backup://${_cleanStr(chatId, 'default')}/${_cleanStr(widgetId)}/floor-${floorNum}` };
+  }
+  prevJournal.latestFloor = Math.max(Number(prevJournal.latestFloor ?? floorNum), floorNum);
+  prevJournal.earliestRecordedFloor = Math.min(Number(prevJournal.earliestRecordedFloor ?? floorNum), floorNum);
+  const minKeep = prevJournal.latestFloor - (ROLLBACK_WINDOW_FLOORS - 1);
+  for (const k of Object.keys(prevJournal.entries)) {
+    if (Number(k) < minKeep) delete prevJournal.entries[k];
+  }
+  v2.floorJournal = prevJournal;
+  base.v2 = v2;
+  return base;
+}
+
+async function commitVersionedWidgetState(hostStore, {
+  chatId = 'default', widgetId = '', branch = '0', floor = undefined, actionId = '', sourceIds = [],
+  recordFloorJournal = true, expectedRev = undefined, opId = '', update,
+  scopePrior = null, scopeV2 = null, mergeV2 = null, projectResult = null,
+  statData = null, sessionId = '', requireStrongConfirmation = false,
+} = {}) {
+  const cleanWid = _cleanStr(widgetId);
+  if (!cleanWid || typeof hostStore?.getWidgetState !== 'function' || typeof hostStore?.setWidgetState !== 'function') {
+    return { ok: false, reason: '缺少有效的状态读写接口' };
+  }
+  if (typeof update !== 'function') return { ok: false, reason: '缺少状态更新函数' };
+  const cleanOpId = _cleanStr(opId) || `op_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  return _withSerialLock(_stateLockChains, JSON.stringify([_cleanStr(chatId, 'default'), cleanWid]), async () => {
+    let rawBefore;
+    try { rawBefore = hostStore.getWidgetState(cleanWid); } catch (err) {
+      return { ok: false, readFailed: true, reason: `读取组件状态失败：${err?.message || '异常'}` };
+    }
+    const before = rawBefore && typeof rawBefore === 'object' && !Array.isArray(rawBefore) ? rawBefore : {};
+    if (before.v2?.version !== undefined && before.v2?.version !== null && Number(before.v2.version) > SUPPORTED_V2_VERSION) {
+      return { ok: false, readonly: true, version: Number(before.v2.version), reason: '存档版本高于当前支持版本，仅限只读' };
+    }
+    if (before.v2?.rollbackReadonly === true) {
+      return { ok: false, readonly: true, rollbackFrozen: true, reason: '该组件已触发只读保护，禁止继续写入' };
+    }
+    const beforeValidation = assertValidWidgetState(before);
+    if (!beforeValidation.ok) return { ok: false, readonly: true, validationFailed: true, reason: beforeValidation.reason };
+    const beforeRev = Number.isFinite(Number(before.v2?.rev)) ? Number(before.v2.rev) : 0;
+    const beforeLastOpId = _cleanStr(before.v2?.lastOpId);
+    const beforeStable = _stableJson(before);
+    if (expectedRev !== undefined && expectedRev !== null && beforeRev !== Number(expectedRev)) {
+      return { ok: false, conflict: true, currentRev: beforeRev, expectedRev: Number(expectedRev), reason: '状态版本冲突，请重读后再试' };
+    }
+    const clonedBefore = beforeValidation.safe;
+    const hasMigratedV2 = Boolean(clonedBefore.v2 && typeof clonedBefore.v2 === 'object' && (Number(clonedBefore.v2.version) >= SUPPORTED_V2_VERSION || clonedBefore.v2.preMigrationBackup));
+    const baseV2 = hasMigratedV2
+      ? { ...clonedBefore.v2 }
+      : {
+          ...(clonedBefore.v2 && typeof clonedBefore.v2 === 'object' ? clonedBefore.v2 : {}),
+          version: SUPPORTED_V2_VERSION, rev: beforeRev,
+          preMigrationBackup: { chatId: _cleanStr(chatId, 'default'), widgetId: cleanWid, legacyVersion: clonedBefore.version ?? 1, branch: _cleanStr(branch, '0'), backedUpAt: Date.now(), raw: _cloneSafe(clonedBefore) },
+        };
+    const v2Input = typeof scopeV2 === 'function' ? scopeV2(_cloneSafe(baseV2)) : _cloneSafe(baseV2);
+    const priorInput = typeof scopePrior === 'function' ? scopePrior(_cloneSafe(clonedBefore)) : _cloneSafe(clonedBefore);
+    let updatedV2;
+    try { updatedV2 = update(v2Input, priorInput); } catch (err) {
+      return { ok: false, reason: `状态构造异常：${err?.message || '未知异常'}` };
+    }
+    if (!updatedV2 || typeof updatedV2 !== 'object' || Array.isArray(updatedV2)) {
+      return { ok: false, validationFailed: true, reason: '更新函数必须返回普通 v2 状态对象' };
+    }
+    const nextRev = beforeRev + 1;
+    const rawMergedV2 = typeof mergeV2 === 'function' ? mergeV2(baseV2, updatedV2) : { ...baseV2, ...updatedV2 };
+    const mergedV2 = { ...rawMergedV2, version: SUPPORTED_V2_VERSION, rev: nextRev, lastOpId: cleanOpId };
+    if (baseV2.preMigrationBackup && !mergedV2.preMigrationBackup) mergedV2.preMigrationBackup = baseV2.preMigrationBackup;
+    let candidate = { ...clonedBefore, v2: mergedV2 };
+    if (recordFloorJournal !== false && floor !== undefined && floor !== null && String(floor).trim() !== '') {
+      const floorNum = Number(floor);
+      if (Number.isInteger(floorNum) && floorNum >= 0) {
+        candidate = _recordFloorMutation(candidate, { chatId, widgetId: cleanWid, floor: floorNum, swipeId: _cleanStr(branch, '0'), actionId: _cleanStr(actionId), sourceIds: Array.isArray(sourceIds) ? sourceIds : [], beforeState: clonedBefore, summary: cleanOpId });
+      }
+    }
+    const checked = assertValidWidgetState(candidate);
+    if (!checked.ok) return { ok: false, validationFailed: true, reason: checked.reason };
+    let boundaryConflict = false;
+    const captureInfo = runWithHostSaveCapture(hostStore, {
+      widgetId: cleanWid, statData: statData || null, sessionId: _cleanStr(sessionId), opId: cleanOpId,
+      writeFn: () => hostStore.setWidgetState(cleanWid, (liveCurrent) => {
+        const liveObj = liveCurrent && typeof liveCurrent === 'object' && !Array.isArray(liveCurrent) ? liveCurrent : {};
+        const liveRev = Number.isFinite(Number(liveObj.v2?.rev)) ? Number(liveObj.v2.rev) : 0;
+        if (liveRev !== beforeRev || _cleanStr(liveObj.v2?.lastOpId) !== beforeLastOpId || _stableJson(liveObj) !== beforeStable) {
+          boundaryConflict = true;
+          return liveCurrent;
+        }
+        return checked.safe;
+      }),
+    });
+    if (boundaryConflict) return { ok: false, conflict: true, reason: '写入边界发生并发变更，已放弃覆盖' };
+    const saveAck = await awaitCapturedHostSave(captureInfo, { expectedChatId: _cleanStr(chatId, 'default'), requireStrongConfirmation: Boolean(requireStrongConfirmation) });
+    if (!saveAck.ok) {
+      return { ok: false, saveFailed: true, deferred: Boolean(saveAck.deferred), chatChanged: Boolean(saveAck.chatChanged), needsReview: !saveAck.deferred && !saveAck.chatChanged, persistenceStatus: saveAck.persistenceStatus, reason: saveAck.reason };
+    }
+    let readback;
+    try { readback = hostStore.getWidgetState(cleanWid); } catch (err) {
+      return { ok: false, readbackMismatch: true, needsReview: true, reason: `状态读回异常：${err?.message || '未知异常'}` };
+    }
+    if (Number(readback?.v2?.rev) !== nextRev || _cleanStr(readback?.v2?.lastOpId) !== cleanOpId || _stableJson(readback?.v2) !== _stableJson(checked.safe.v2)) {
+      return { ok: false, readbackMismatch: true, needsReview: true, reason: '状态读回校验不一致，已转入待核对' };
+    }
+    const resultState = typeof projectResult === 'function' ? projectResult(readback) : readback;
+    return {
+      ok: true, backedUp: !hasMigratedV2, rev: nextRev, opId: cleanOpId, state: resultState,
+      persistenceStatus: saveAck.persistenceStatus === 'confirmed' || hostStore.hasConfirmedPersistence === true ? 'confirmed' : saveAck.persistenceStatus || 'deferred',
+    };
+  });
+}
+
+async function executeCrashSafeSettlement({
+  chatId = 'default', widgetId = '', actionId = '', requestId = '', floor = 'latest', swipeId = '0',
+  side = 'user', targetRef = '', resourceScope = 'stat_data', ruleDefined = false, sourceIds = [], summary = '',
+  getStatData, hostStore, checkBalance, applyResourceWrite, verifyResourceReadback,
+  verifyBeforeIntent, verifyBeforeDebit, onSettledInLock, onNeedsReviewInLock, sessionId = '', requireStrongConfirmation,
+} = {}) {
+  const cleanWid = _cleanStr(widgetId);
+  const cleanAid = _cleanStr(actionId);
+  const cleanReqId = _cleanStr(requestId);
+  const cleanSources = Array.isArray(sourceIds) ? [...new Set(sourceIds.map((s) => _cleanStr(s)).filter(Boolean))] : [];
+  const effectiveStrong = requireStrongConfirmation !== undefined ? Boolean(requireStrongConfirmation) : Boolean(resolveHostRecord(hostStore, null, sessionId));
+  if (!ruleDefined) return { ok: false, quoteOnly: true, reason: '缺少完整确定性收支规则，停在报价状态' };
+  if (!cleanWid || !cleanAid || !cleanSources.length) return { ok: false, reason: '缺少必要动作标识或有效来源' };
+  return _withSerialLock(_resourceLockChains, JSON.stringify([_cleanStr(chatId, 'default'), _cleanStr(resourceScope, 'stat_data')]), async () => {
+    const curState = hostStore.getWidgetState(cleanWid) || {};
+    const curLedger = curState.v2?.actionLedger || { version: 2, active: [], receipts: [] };
+    const existingReceipt = Array.isArray(curLedger.receipts) ? curLedger.receipts.find((r) => _cleanStr(r?.actionId) === cleanAid) : null;
+    if (existingReceipt) return { ok: true, alreadySettled: true, receipt: existingReceipt };
+    const existingActive = Array.isArray(curLedger.active) ? curLedger.active.find((a) => _cleanStr(a?.actionId) === cleanAid) : null;
+    if (existingActive && (existingActive.externalWriteRisk || existingActive.status === ACTION_STATUSES.NEEDS_REVIEW || existingActive.status === ACTION_STATUSES.SETTLING)) {
+      return { ok: false, needsReview: true, reason: '检测到上次未确认的写入意图，已冻结为待核对' };
+    }
+    if (typeof verifyBeforeIntent === 'function') {
+      const preCheck = verifyBeforeIntent();
+      if (!preCheck || preCheck.ok !== true) return { ok: false, blocked: true, staleAttempt: Boolean(preCheck?.staleAttempt), reason: preCheck?.reason || '结算前置归属校验未通过' };
+    }
+    const liveStat = typeof getStatData === 'function' ? getStatData() : {};
+    if (typeof checkBalance === 'function' && checkBalance(liveStat) !== true) return { ok: false, insufficientBalance: true, reason: '资源余额或前置条件不足' };
+    const curRev = Number.isFinite(Number(curState.v2?.rev)) ? Number(curState.v2.rev) : 0;
+    const phase1 = await commitVersionedWidgetState(hostStore, {
+      chatId, widgetId: cleanWid, branch: swipeId, floor, actionId: cleanAid, sourceIds: cleanSources,
+      expectedRev: curRev, opId: `intent::${cleanAid}::${cleanReqId || '0'}`, statData: liveStat, sessionId, requireStrongConfirmation: effectiveStrong,
+      update: (v2) => {
+        const ledger = v2.actionLedger && typeof v2.actionLedger === 'object'
+          ? { version: 2, chatId: _cleanStr(chatId, 'default'), widgetId: cleanWid, active: Array.isArray(v2.actionLedger.active) ? [...v2.actionLedger.active] : [], receipts: Array.isArray(v2.actionLedger.receipts) ? [...v2.actionLedger.receipts] : [] }
+          : { version: 2, chatId: _cleanStr(chatId, 'default'), widgetId: cleanWid, active: [], receipts: [] };
+        ledger.active = ledger.active.filter((a) => _cleanStr(a?.actionId) !== cleanAid);
+        ledger.active.push({ actionId: cleanAid, widgetId: cleanWid, chatId: _cleanStr(chatId, 'default'), messageId: _cleanStr(floor, 'latest'), swipeId: _cleanStr(swipeId, '0'), side: _cleanStr(side, 'user'), targetRef: _cleanStr(targetRef), sourceIds: cleanSources, status: ACTION_STATUSES.SETTLING, externalWriteRisk: true });
+        return { ...v2, actionLedger: ledger };
+      },
+    });
+    if (!phase1.ok) return { ok: false, needsReview: Boolean(phase1.needsReview), reason: phase1.reason };
+    if (typeof verifyBeforeDebit === 'function') {
+      const debitCheck = verifyBeforeDebit({ phase1Rev: phase1.rev });
+      if (!debitCheck || debitCheck.ok !== true) {
+        return { ok: false, abortedBeforeDebit: true, reason: debitCheck?.reason || '扣费前上下文已失效，已安全中止' };
+      }
+    }
+    const freshStat = typeof getStatData === 'function' ? getStatData() : liveStat;
+    let writeRes;
+    try { writeRes = await applyResourceWrite(freshStat); } catch (err) {
+      onNeedsReviewInLock?.(err?.message || '资源写入中断');
+      return { ok: false, needsReview: true, reason: `资源写入中断，已转待核对：${err?.message || '未知异常'}` };
+    }
+    if (!writeRes || writeRes.ok !== true) {
+      if (writeRes?.abortedBeforeDebit === true) return { ok: false, settled: false, abortedBeforeDebit: true, reason: writeRes?.reason || '已中止扣减' };
+      onNeedsReviewInLock?.(writeRes?.reason || '资源写入未确认');
+      return { ok: false, needsReview: true, reason: writeRes?.reason || '资源写入未确认，已转待核对' };
+    }
+    const postStat = typeof getStatData === 'function' ? getStatData() : null;
+    if (typeof verifyResourceReadback !== 'function' || !postStat || verifyResourceReadback(postStat) !== true) {
+      onNeedsReviewInLock?.('MVU 权威读回校验不一致');
+      return { ok: false, needsReview: true, reason: 'MVU 权威读回校验不一致，已转待核对' };
+    }
+    const receipt = { actionId: cleanAid, requestId: cleanReqId, floor: _cleanStr(floor, 'latest'), swipeId: _cleanStr(swipeId, '0'), side: _cleanStr(side, 'user'), targetRef: _cleanStr(targetRef), summary: _cleanStr(summary), stateRevision: phase1.rev + 1, settledAt: Date.now() };
+    const phase3 = await commitVersionedWidgetState(hostStore, {
+      chatId, widgetId: cleanWid, branch: swipeId, floor, actionId: cleanAid, sourceIds: cleanSources,
+      expectedRev: phase1.rev, opId: `receipt::${cleanAid}::${cleanReqId || '0'}`, statData: postStat, sessionId, requireStrongConfirmation: effectiveStrong,
+      update: (v2) => {
+        const ledger = v2.actionLedger && typeof v2.actionLedger === 'object'
+          ? { ...v2.actionLedger, active: (Array.isArray(v2.actionLedger.active) ? v2.actionLedger.active : []).filter((a) => _cleanStr(a?.actionId) !== cleanAid), receipts: [...(Array.isArray(v2.actionLedger.receipts) ? v2.actionLedger.receipts : []), receipt].slice(-MAX_RECEIPTS_PER_QUEUE) }
+          : { version: 2, chatId: _cleanStr(chatId, 'default'), widgetId: cleanWid, active: [], receipts: [receipt] };
+        return { ...v2, actionLedger: ledger };
+      },
+    });
+    if (!phase3.ok) {
+      onNeedsReviewInLock?.(phase3.reason || '回执持久化未确认');
+      return { ok: false, settled: false, needsReview: true, resourceWritten: true, reason: `回执持久化未确认：${phase3.reason || '保存失败'}` };
+    }
+    onSettledInLock?.(receipt, phase3.rev);
+    return { ok: true, settled: true, receipt, rev: phase3.rev, persistenceStatus: phase3.persistenceStatus, statData: postStat };
+  });
+}
 
 export const L2_WIDGET_METADATA_KEY = 'daoyuan_l2_widgets_v1';
 export const VALID_L2_WIDGET_SIDES = ['user', 'char', 'both'];

@@ -69,6 +69,7 @@ test('1. Constants, defaults, and gentle state conformance', () => {
   assert.deepEqual(defQiyun, {
     schemaVersion: 1,
     trackers: {},
+    widgets: {},
     floorScene: { qiyunFx: [], charStates: [] },
   });
 
@@ -738,4 +739,80 @@ test('10. bindParallelFloorStateToStat & getParallelFloorStateForStat WeakMap he
   // Unbind via null
   assert.equal(bindParallelFloorStateToStat(statA, null), false);
   assert.equal(getParallelFloorStateForStat(statA), null);
+});
+
+test('11. dy_qiyun.widgets dictionary: sanitizeJsonSafe conformance, upward inheritance across blank floors, and /qiyun/widgets/<widgetId> gentle patch', () => {
+  const conformed = conformQiyunState({
+    widgets: {
+      'daoqu-yudie': { reports: { 'char::云舒': { sensitivityScore: 88 } }, __proto__: { polluted: true } },
+      'bad-primitive': 'ignore-me',
+      'bad-array': [1, 2, 3],
+    },
+  });
+  assert.deepEqual(conformed.widgets, {
+    'daoqu-yudie': { reports: { 'char::云舒': { sensitivityScore: 88 } } },
+  });
+  assert.equal(({}).polluted, undefined);
+
+  // Upward inheritance across blank floors + swipe isolation
+  const chat = [
+    { mes: 'f0', swipe_id: 0, variables: [{}] },
+    {
+      mes: 'f1',
+      swipe_id: 0,
+      variables: [
+        {
+          [PARALLEL_QIYUN_KEY]: {
+            trackers: { eyeCooldown: 1 },
+            widgets: {
+              'daoqu-yudie': { reports: { 'char::云舒': { sensitivityScore: 91 } }, scanCount: 2 },
+              'xiuzhen-chat-group': { messages: [{ id: 'm1', text: '道友安好' }] },
+            },
+            floorScene: {
+              qiyunFx: [{ name: '重瞳者', text: '旧层特效' }],
+              charStates: [],
+            },
+          },
+        },
+        {}, // swipe 1 empty
+      ],
+    },
+    { mes: 'f2 blank', swipe_id: 0, variables: [{}] },
+    { mes: 'f3 blank', swipe_id: 0, variables: [{}] },
+  ];
+
+  const inherited = readParallelFloorState({ chat, floorIdx: 3, swipeId: 0 });
+  assert.equal(inherited.qiyunSourceFloorIdx, 1);
+  assert.deepEqual(inherited.qiyun.widgets['daoqu-yudie'], {
+    reports: { 'char::云舒': { sensitivityScore: 91 } },
+    scanCount: 2,
+  });
+  assert.equal(inherited.qiyun.widgets['xiuzhen-chat-group'].messages[0].text, '道友安好');
+  // Per-floor scene cleared on blank floor while persistent widgets stay intact
+  assert.deepEqual(inherited.qiyun.floorScene, { qiyunFx: [], charStates: [] });
+
+  // Swipe 1 on floor 1 must NOT leak swipe 0's widgets
+  const swipe1 = readParallelFloorState({ chat, floorIdx: 1, swipeId: 1 });
+  assert.deepEqual(swipe1.qiyun.widgets, {});
+
+  // Gentle patch via /qiyun/widgets/daoqu-yudie (replace whole bucket, nested add, delta, invalid non-object skip)
+  const patched = applyGentlePatch(
+    { lingxi: createDefaultLingxiState(), qiyun: inherited.qiyun },
+    [
+      { op: 'add', path: '/qiyun/widgets/daoqu-yudie/reports/char::苏璃', value: { sensitivityScore: 76 } },
+      { op: 'delta', path: '/qiyun/widgets/daoqu-yudie/scanCount', value: '1' },
+      { op: 'add', path: '/qiyun/widgets/feiyin-lingqi', value: { contracts: { 'char::云舒': { seal: '绯印' } } } },
+      { op: 'add', path: '/qiyun/widgets/bad-widget', value: 'not-an-object' }, // skipped
+    ],
+    { root: 'both' }
+  );
+  assert.equal(patched.appliedCount, 3);
+  assert.equal(patched.skippedOps.length, 1);
+  assert.equal(patched.qiyun.widgets['daoqu-yudie'].reports['char::云舒'].sensitivityScore, 91);
+  assert.equal(patched.qiyun.widgets['daoqu-yudie'].reports['char::苏璃'].sensitivityScore, 76);
+  assert.equal(patched.qiyun.widgets['daoqu-yudie'].scanCount, 3);
+  assert.deepEqual(patched.qiyun.widgets['feiyin-lingqi'], {
+    contracts: { 'char::云舒': { seal: '绯印' } },
+  });
+  assert.equal(Object.hasOwn(patched.qiyun.widgets, 'bad-widget'), false);
 });

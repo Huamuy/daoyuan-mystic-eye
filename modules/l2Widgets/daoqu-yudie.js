@@ -28,6 +28,241 @@ function isFemale(rawGender, rawObj, isDaoLv = false) {
   return !/灵宠|灵兽|妖兽|异兽|神兽|凶兽|仙禽|灵禽|兽族|妖宠/.test(species);
 }
 
+const DQYD_WIDGET_ID = 'daoqu-yudie';
+
+function unwrapMvuVal(v) {
+  return Array.isArray(v) && v.length === 2 && typeof v[1] === 'string' ? v[0] : v;
+}
+
+function collectDisallowedPetNames(statData) {
+  const pets = new Set();
+  const petBucket = unwrapMvuVal(statData?.灵宠);
+  if (petBucket && typeof petBucket === 'object') {
+    for (const pk of Object.keys(petBucket)) {
+      if (pk && !pk.startsWith('$')) pets.add(pk.trim());
+    }
+  }
+  return pets;
+}
+
+function isEligibleFemaleKeyInStat(targetKey, statData) {
+  const key = String(targetKey || '').trim();
+  if (!key || !statData || typeof statData !== 'object') return false;
+  if (key.startsWith('user::')) {
+    const hero = unwrapMvuVal(statData?.主角) || {};
+    const heroName = String(unwrapMvuVal(hero?.姓名) || '主角').trim();
+    const targetName = key.slice(6).trim();
+    return Boolean(targetName && targetName === heroName && isFemale(hero?.性别, hero, false));
+  }
+  if (!key.startsWith('char::')) return false;
+  const name = key.slice(6).trim();
+  if (!name) return false;
+  const pets = collectDisallowedPetNames(statData);
+  if (pets.has(name)) return false;
+  for (const bucketKey of ['道侣', '人物']) {
+    const bucket = unwrapMvuVal(statData?.[bucketKey]);
+    if (!bucket || typeof bucket !== 'object') continue;
+    if (!Object.prototype.hasOwnProperty.call(bucket, name)) continue;
+    const obj = unwrapMvuVal(bucket[name]);
+    if (obj && typeof obj === 'object' && isFemale(obj?.性别, obj, bucketKey === '道侣')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resolveParallelFloorState(targetCtx, targetBridge, targetRootEl = null) {
+  const candidates = [];
+  if (targetRootEl) {
+    try {
+      const wrap =
+        targetRootEl.closest?.('.nyp-wrap') ||
+        targetRootEl.getRootNode?.()?.querySelector?.('.nyp-wrap') ||
+        null;
+      if (typeof wrap?.__nypGetParallelFloorState === 'function') {
+        const fromWrap = wrap.__nypGetParallelFloorState();
+        if (fromWrap && typeof fromWrap === 'object') candidates.push(fromWrap);
+      }
+    } catch (err) {
+      console.warn('[daoqu-yudie] __nypGetParallelFloorState failed:', err);
+    }
+  }
+  try {
+    const fromHostDeps = targetCtx?.hostDeps?.getFateState?.()?.parallelFloorState;
+    if (fromHostDeps && typeof fromHostDeps === 'object') candidates.push(fromHostDeps);
+  } catch (err) {
+    console.warn('[daoqu-yudie] resolveParallelFloorState hostDeps failed:', err);
+  }
+  const fromCtx = targetCtx?.fateState?.parallelFloorState;
+  if (fromCtx && typeof fromCtx === 'object') candidates.push(fromCtx);
+  try {
+    const fromBridge = targetBridge?.getFateState?.()?.parallelFloorState;
+    if (fromBridge && typeof fromBridge === 'object') candidates.push(fromBridge);
+  } catch (err) {
+    console.warn('[daoqu-yudie] resolveParallelFloorState bridge failed:', err);
+  }
+  const live = candidates.find(
+    (pf) => pf && typeof pf === 'object' && typeof pf.ingestReplyXmlAndPatch === 'function'
+  );
+  return live || candidates[0] || null;
+}
+
+function getParallelFloorIdentity(pf) {
+  if (!pf || typeof pf !== 'object') return '';
+  const chatId = String(pf.chatId || 'default');
+  const floorIdx = pf.floorIdx !== undefined && pf.floorIdx !== null ? String(pf.floorIdx) : '';
+  const swipeId = pf.swipeId !== undefined && pf.swipeId !== null ? String(pf.swipeId) : '0';
+  return `${chatId}::${floorIdx}::${swipeId}`;
+}
+
+function filterAuthorizedPfReports(rawReports, statData, allowedKeysSet = null) {
+  const out = {};
+  if (!rawReports || typeof rawReports !== 'object' || Array.isArray(rawReports)) return out;
+  for (const [k, rec] of Object.entries(rawReports)) {
+    if (!k || k.startsWith('$') || !rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
+    if (rec.isSandboxSeed) continue;
+    if (!isEligibleFemaleKeyInStat(k, statData)) continue;
+    if (allowedKeysSet && !allowedKeysSet.has(k)) continue;
+    out[k] = rec;
+  }
+  return out;
+}
+
+function getAuthorizedAccessKeySet(bridgeState, targetBridge) {
+  if (typeof targetBridge?.getScanTargets !== 'function') return null;
+  const allowed = new Set();
+  try {
+    const scanRows = targetBridge.getScanTargets();
+    if (Array.isArray(scanRows)) {
+      for (const row of scanRows) {
+        if (row?.key) allowed.add(String(row.key).trim());
+      }
+    }
+  } catch (err) {
+    console.warn('[daoqu-yudie] getScanTargets failed during pf filter:', err);
+  }
+  const bReports = bridgeState?.reports;
+  if (bReports && typeof bReports === 'object') {
+    for (const k of Object.keys(bReports)) {
+      if (k && !k.startsWith('$')) allowed.add(k);
+    }
+  }
+  return allowed;
+}
+
+function buildAuthorizedPfSnapshot(rawState, statData, targetBridge, syncStamp = Date.now()) {
+  const bridgeState = targetBridge?.getWidgetState?.() || rawState || {};
+  const sourceState = rawState && typeof rawState === 'object' ? rawState : bridgeState;
+  const allowedKeys = getAuthorizedAccessKeySet(bridgeState, targetBridge);
+  const reports = filterAuthorizedPfReports(sourceState?.reports, statData, allowedKeys);
+  const clearedKeys = {};
+  if (sourceState?.clearedKeys && typeof sourceState.clearedKeys === 'object') {
+    for (const [k, v] of Object.entries(sourceState.clearedKeys)) {
+      if (!v || !isEligibleFemaleKeyInStat(k, statData)) continue;
+      if (allowedKeys && !allowedKeys.has(k)) continue;
+      clearedKeys[k] = true;
+    }
+  }
+  const rawActive = String(sourceState?.activeTargetKey || '').trim();
+  const activeTargetKey =
+    rawActive &&
+    isEligibleFemaleKeyInStat(rawActive, statData) &&
+    (!allowedKeys || allowedKeys.has(rawActive))
+      ? rawActive
+      : '';
+  return {
+    reports,
+    activeTargetKey,
+    clearedKeys,
+    syncStamp: Number.isFinite(Number(syncStamp)) ? Number(syncStamp) : Date.now(),
+  };
+}
+
+function syncWidgetStateToParallelFloor(pf, snapshot) {
+  if (!pf || typeof pf !== 'object') return null;
+  let safeSnap = null;
+  try {
+    safeSnap = JSON.parse(JSON.stringify(snapshot || {}));
+  } catch (err) {
+    console.warn('[daoqu-yudie] parallel floor snapshot serialize failed:', err);
+    return null;
+  }
+  try {
+    if (pf.qiyun && typeof pf.qiyun === 'object') {
+      if (!pf.qiyun.widgets || typeof pf.qiyun.widgets !== 'object') {
+        pf.qiyun.widgets = {};
+      }
+      pf.qiyun.widgets[DQYD_WIDGET_ID] = safeSnap;
+    }
+  } catch (err) {
+    console.warn('[daoqu-yudie] parallel floor memory mirror skipped:', err);
+  }
+  if (typeof pf.ingestReplyXmlAndPatch !== 'function') return null;
+  try {
+    return Promise.resolve(
+      pf.ingestReplyXmlAndPatch(
+        {
+          dyPatch: {
+            found: true,
+            ops: [
+              {
+                op: 'add',
+                path: `/qiyun/widgets/${DQYD_WIDGET_ID}`,
+                value: safeSnap,
+              },
+            ],
+          },
+        },
+        { channel: 'ui-action', force: true }
+      )
+    ).catch((err) => {
+      console.warn('[daoqu-yudie] parallel floor patch sync failed:', err);
+      return null;
+    });
+  } catch (err) {
+    console.warn('[daoqu-yudie] parallel floor patch invoke failed:', err);
+    return null;
+  }
+}
+
+function hydrateStateWithParallelFloor(rawBridgeState, pf, statData, targetBridge, preferPf = false) {
+  const base = rawBridgeState && typeof rawBridgeState === 'object' ? rawBridgeState : {};
+  const pfWidget = pf?.qiyun?.widgets?.[DQYD_WIDGET_ID];
+  if (!pfWidget || typeof pfWidget !== 'object' || Array.isArray(pfWidget)) {
+    return base;
+  }
+  const bridgeStamp = Number(base.pfSyncStamp || 0);
+  const pfStamp = Number(pfWidget.syncStamp || 0);
+  if (!preferPf && bridgeStamp > pfStamp && bridgeStamp > 0) {
+    return base;
+  }
+  const allowedKeys = getAuthorizedAccessKeySet(base, targetBridge);
+  const pfReports = filterAuthorizedPfReports(pfWidget.reports, statData, allowedKeys);
+  const pfCleared = {};
+  if (pfWidget.clearedKeys && typeof pfWidget.clearedKeys === 'object') {
+    for (const [k, v] of Object.entries(pfWidget.clearedKeys)) {
+      if (!v || !isEligibleFemaleKeyInStat(k, statData)) continue;
+      if (allowedKeys && !allowedKeys.has(k)) continue;
+      pfCleared[k] = true;
+    }
+  }
+  const hasPfReportsField = Boolean(pfWidget.reports && typeof pfWidget.reports === 'object');
+  return {
+    ...base,
+    reports: hasPfReportsField ? pfReports : base.reports || {},
+    clearedKeys:
+      pfWidget.clearedKeys && typeof pfWidget.clearedKeys === 'object'
+        ? pfCleared
+        : base.clearedKeys || {},
+    activeTargetKey:
+      pfWidget.activeTargetKey &&
+      isEligibleFemaleKeyInStat(pfWidget.activeTargetKey, statData) &&
+      (!allowedKeys || allowedKeys.has(pfWidget.activeTargetKey))
+        ? pfWidget.activeTargetKey
+        : base.activeTargetKey || '',
+  };
+}
+
 export default {
   id: 'daoqu-yudie',
   version: '1.0.8',
@@ -105,7 +340,98 @@ export default {
       max-width: 100%;
     }
 
-    /* 桌面端宽幅玉牒子模态框尺寸（显式双端类，零裸 @media） */
+    /* 鎏金细轨自定义滚动条（仅用标准 auto 与 WebKit 轨道纹理，全链路无白底） */
+    .dyw-dqyd,
+    .dyw-dqyd *,
+    .dyw-dqyd-modal,
+    .dyw-dqyd-modal *,
+    .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"] .nyp-widget-submodal-body,
+    .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"] .nyp-widget-submodal-body * {
+      scrollbar-width: auto;
+    }
+    .dyw-dqyd::-webkit-scrollbar,
+    .dyw-dqyd *::-webkit-scrollbar,
+    .dyw-dqyd-modal::-webkit-scrollbar,
+    .dyw-dqyd-modal *::-webkit-scrollbar,
+    .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"] .nyp-widget-submodal-body::-webkit-scrollbar,
+    .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"] .nyp-widget-submodal-body *::-webkit-scrollbar {
+      width: 12px;
+      height: 12px;
+      background: transparent;
+    }
+    .dyw-dqyd::-webkit-scrollbar-track,
+    .dyw-dqyd *::-webkit-scrollbar-track,
+    .dyw-dqyd-modal::-webkit-scrollbar-track,
+    .dyw-dqyd-modal *::-webkit-scrollbar-track,
+    .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"] .nyp-widget-submodal-body::-webkit-scrollbar-track,
+    .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"] .nyp-widget-submodal-body *::-webkit-scrollbar-track {
+      background: rgba(8, 18, 16, 0.72);
+      border: 1px solid rgba(214, 186, 128, 0.28);
+      border-radius: 999px;
+      margin: 2px 0;
+    }
+    .dyw-dqyd::-webkit-scrollbar-thumb,
+    .dyw-dqyd *::-webkit-scrollbar-thumb,
+    .dyw-dqyd-modal::-webkit-scrollbar-thumb,
+    .dyw-dqyd-modal *::-webkit-scrollbar-thumb,
+    .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"] .nyp-widget-submodal-body::-webkit-scrollbar-thumb,
+    .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"] .nyp-widget-submodal-body *::-webkit-scrollbar-thumb {
+      background: linear-gradient(180deg, #e8cb8e 0%, #c69f59 100%);
+      border-radius: 999px;
+      border: 2px solid transparent;
+      background-clip: content-box;
+      min-height: 28px;
+    }
+    .dyw-dqyd::-webkit-scrollbar-thumb:hover,
+    .dyw-dqyd *::-webkit-scrollbar-thumb:hover,
+    .dyw-dqyd-modal::-webkit-scrollbar-thumb:hover,
+    .dyw-dqyd-modal *::-webkit-scrollbar-thumb:hover,
+    .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"] .nyp-widget-submodal-body::-webkit-scrollbar-thumb:hover,
+    .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"] .nyp-widget-submodal-body *::-webkit-scrollbar-thumb:hover {
+      background: linear-gradient(180deg, #f5deb0 0%, #d9b26a 100%);
+      border: 2px solid transparent;
+      background-clip: content-box;
+    }
+    .dyw-dqyd::-webkit-scrollbar-button:single-button:vertical:decrement,
+    .dyw-dqyd *::-webkit-scrollbar-button:single-button:vertical:decrement,
+    .dyw-dqyd-modal::-webkit-scrollbar-button:single-button:vertical:decrement,
+    .dyw-dqyd-modal *::-webkit-scrollbar-button:single-button:vertical:decrement,
+    .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"] .nyp-widget-submodal-body::-webkit-scrollbar-button:single-button:vertical:decrement,
+    .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"] .nyp-widget-submodal-body *::-webkit-scrollbar-button:single-button:vertical:decrement {
+      display: block;
+      height: 12px;
+      width: 12px;
+      background-color: transparent;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M6 2.2 L10.6 9.5 H1.4 Z' fill='%23c8ad75'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: center;
+      background-size: 9px 7px;
+    }
+    .dyw-dqyd::-webkit-scrollbar-button:single-button:vertical:increment,
+    .dyw-dqyd *::-webkit-scrollbar-button:single-button:vertical:increment,
+    .dyw-dqyd-modal::-webkit-scrollbar-button:single-button:vertical:increment,
+    .dyw-dqyd-modal *::-webkit-scrollbar-button:single-button:vertical:increment,
+    .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"] .nyp-widget-submodal-body::-webkit-scrollbar-button:single-button:vertical:increment,
+    .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"] .nyp-widget-submodal-body *::-webkit-scrollbar-button:single-button:vertical:increment {
+      display: block;
+      height: 12px;
+      width: 12px;
+      background-color: transparent;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M1.4 2.5 H10.6 L6 9.8 Z' fill='%23c8ad75'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: center;
+      background-size: 9px 7px;
+    }
+    .dyw-dqyd::-webkit-scrollbar-corner,
+    .dyw-dqyd *::-webkit-scrollbar-corner,
+    .dyw-dqyd-modal::-webkit-scrollbar-corner,
+    .dyw-dqyd-modal *::-webkit-scrollbar-corner,
+    .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"] .nyp-widget-submodal-body::-webkit-scrollbar-corner,
+    .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"] .nyp-widget-submodal-body *::-webkit-scrollbar-corner {
+      background: transparent;
+    }
+
+    /* 桌面端宽幅玉牒子模态框尺寸（显式双端类，零裸媒体查询） */
     .nyp-wrap.is-desktop-mode ~ .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"] .nyp-widget-submodal-card,
     .is-desktop-mode .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"] .nyp-widget-submodal-card,
     .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"][data-dqyd-mode="desktop"] .nyp-widget-submodal-card {
@@ -125,10 +451,18 @@ export default {
     /* 移动端全层级禁用 backdrop-filter，保证流畅滚动与 6/6 护栏合规 */
     .nyp-wrap.is-mobile-mode ~ .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"],
     .is-mobile-mode .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"],
+    .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"][data-dqyd-mode="mobile"],
+    .is-mobile-mode .dyw-dqyd,
+    .is-mobile-mode .dyw-dqyd *,
+    .dyw-dqyd.is-mobile-mode,
+    .dyw-dqyd.is-mobile-mode * {
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+    }
+    .nyp-wrap.is-mobile-mode ~ .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"],
+    .is-mobile-mode .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"],
     .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"][data-dqyd-mode="mobile"] {
-      backdrop-filter: none;
-      -webkit-backdrop-filter: none;
-      background: rgba(6, 12, 11, 0.86);
+      background: rgba(6, 12, 11, 0.88);
     }
     .nyp-wrap.is-mobile-mode ~ .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"] .nyp-widget-submodal-card,
     .is-mobile-mode .nyp-widget-submodal-mask[data-widget-submodal="daoqu-yudie"] .nyp-widget-submodal-card,
@@ -137,17 +471,20 @@ export default {
       max-height: 92%;
     }
 
-    /* 主容器：全面继承宿主 --nyp-* 四套深浅主题令牌，零横向溢出 */
+    /* 主容器：全面继承宿主 --nyp-* 四套主题令牌 + 9-slice 鎏金玉框，零横向溢出 */
     .dyw-dqyd {
+      position: relative;
+      isolation: isolate;
       width: 100%;
       max-width: 100%;
       display: flex;
       flex-direction: column;
       gap: 10px;
-      padding: 10px;
+      padding: 11px;
       border-radius: 10px;
-      border: 1px solid var(--nyp-border, rgba(198, 174, 126, 0.34));
-      background: linear-gradient(168deg, var(--nyp-bg1, #12211e) 0%, var(--nyp-bg2, #192c28) 100%);
+      border: 1px solid var(--nyp-border, rgba(198, 174, 126, 0.38));
+      background: linear-gradient(168deg, var(--nyp-bg2, #192c28) 0%, var(--nyp-bg1, #12211e) 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 243, 212, 0.12), 0 6px 18px rgba(0, 0, 0, 0.28);
       color: var(--nyp-ivory, #eef2ec);
       font-size: 12.5px;
       line-height: 1.55;
@@ -155,10 +492,35 @@ export default {
       word-break: break-word;
       overflow-wrap: anywhere;
     }
+    .dyw-dqyd:not(.is-modal-host)::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      border-radius: inherit;
+      border-style: solid;
+      border-color: transparent;
+      border-width: 14px 18px;
+      border-image-source: var(--nyp-img-astro-9slice);
+      border-image-slice: 46.97% 47.67%;
+      border-image-repeat: stretch;
+      filter: var(--nyp-tex-filter, none);
+      opacity: 0.42;
+    }
+    .dyw-dqyd:not(.is-modal-host) > * {
+      position: relative;
+      z-index: 1;
+    }
+    .dyw-dqyd.is-ultra-narrow {
+      padding: 8px;
+      gap: 8px;
+    }
     .dyw-dqyd.is-modal-host {
       padding: 0;
       border: none;
       background: transparent;
+      box-shadow: none;
       gap: 12px;
     }
 
@@ -171,13 +533,13 @@ export default {
       gap: 8px;
       flex-wrap: wrap;
       padding-bottom: 8px;
-      border-bottom: 1px solid var(--nyp-topbar-border, rgba(198, 174, 126, 0.22));
+      border-bottom: 1px solid color-mix(in srgb, var(--nyp-gold, #e6cb94) 26%, transparent);
     }
     .dyw-dqyd-title-wrap {
       display: flex;
       flex-direction: column;
       gap: 2px;
-      flex: 1 1 140px;
+      flex: 1 1 130px;
       min-width: 0;
     }
     .dyw-dqyd-title {
@@ -187,6 +549,7 @@ export default {
       color: var(--nyp-gold, #e6cb94);
       letter-spacing: 0.04em;
       line-height: 1.3;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.72);
       word-break: break-word;
       overflow-wrap: anywhere;
     }
@@ -206,19 +569,24 @@ export default {
       max-width: 100%;
     }
 
-    /* 按钮统一自适应折行、高可读与触控热区 */
+    /* 按钮统一精雕玉底纹理、高对比明金文字与自适应折行 */
     .dyw-dqyd-btn {
+      position: relative;
+      z-index: 0;
+      isolation: isolate;
       cursor: pointer;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 4px;
       min-height: 32px;
-      padding: 4px 10px;
+      padding: 4px 11px;
       border-radius: 7px;
-      border: 1px solid var(--nyp-border, rgba(198, 174, 126, 0.34));
-      background: var(--nyp-card, rgba(15, 29, 26, 0.76));
-      color: var(--nyp-ivory, #eef2ec);
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e6cb94) 40%, var(--nyp-border, rgba(198, 174, 126, 0.38)));
+      background: linear-gradient(168deg, color-mix(in srgb, var(--nyp-bg2, #192c28) 92%, var(--nyp-gold, #e6cb94) 8%) 0%, color-mix(in srgb, var(--nyp-bg1, #0d1b18) 96%, transparent) 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 243, 212, 0.14), 0 2px 6px rgba(0, 0, 0, 0.24);
+      color: #f6ecd4;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.88);
       font-size: 12px;
       font-weight: 600;
       line-height: 1.25;
@@ -227,33 +595,66 @@ export default {
       word-break: break-word;
       overflow-wrap: anywhere;
       flex: 0 1 auto;
+      overflow: hidden;
       touch-action: manipulation;
-      transition: border-color 160ms ease-out, color 160ms ease-out, background 160ms ease-out;
+      transition: border-color 160ms ease-out, color 160ms ease-out, background 160ms ease-out, filter 160ms ease-out;
     }
-    .dyw-dqyd-btn:hover:not([disabled]) {
+    .dyw-dqyd-btn::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      border-style: solid;
+      border-color: transparent;
+      border-width: 0 10px;
+      border-image-source: var(--nyp-l1-topbar-dark);
+      border-image-slice: 0 46 0 46 fill;
+      border-image-repeat: stretch;
+      filter: var(--nyp-tex-filter, none);
+      opacity: 0.72;
+      pointer-events: none;
+    }
+    .dyw-dqyd-btn:hover:not([disabled]),
+    .dyw-dqyd-btn:focus-visible:not([disabled]) {
       border-color: var(--nyp-gold, #e6cb94);
-      color: var(--nyp-gold, #e6cb94);
-      background: var(--nyp-topbar-bg, rgba(198, 174, 126, 0.14));
+      color: #fff7e2 !important;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.94);
+      filter: brightness(1.08);
     }
     .dyw-dqyd-btn.is-primary {
-      border-color: var(--nyp-gold, #e6cb94);
-      background: var(--nyp-topbar-bg, rgba(198, 174, 126, 0.16));
-      color: var(--nyp-gold, #e6cb94);
+      border-color: color-mix(in srgb, var(--nyp-gold, #e6cb94) 76%, transparent);
+      background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-gold, #e6cb94) 24%, var(--nyp-bg2, #192c28)) 0%, color-mix(in srgb, var(--nyp-bg1, #0d1b18) 94%, transparent) 100%);
+      color: #fff7e2 !important;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.94);
+      box-shadow: inset 0 1px 0 rgba(255, 247, 226, 0.24), 0 0 10px color-mix(in srgb, var(--nyp-gold, #e6cb94) 22%, transparent);
+    }
+    .dyw-dqyd-btn.is-primary::before {
+      border-image-source: var(--nyp-l1-topbar-jade);
+      opacity: 0.84;
     }
     .dyw-dqyd-btn.is-jade {
-      border-color: var(--nyp-jade, #5ad2ba);
-      color: var(--nyp-jade, #5ad2ba);
+      border-color: color-mix(in srgb, var(--nyp-jade, #5ad2ba) 64%, transparent);
+      background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-jade, #5ad2ba) 18%, var(--nyp-bg2, #192c28)) 0%, color-mix(in srgb, var(--nyp-bg1, #0d1b18) 94%, transparent) 100%);
+      color: #eefef9 !important;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
+    }
+    .dyw-dqyd-btn.is-jade::before {
+      border-image-source: var(--nyp-l1-topbar-jade);
+      opacity: 0.78;
     }
     .dyw-dqyd-btn[disabled] {
       opacity: 0.48;
       cursor: default;
+    }
+    .dyw-dqyd.is-ultra-narrow .dyw-dqyd-btn {
+      padding: 4px 8px;
     }
     .is-mobile-mode .dyw-dqyd-btn {
       min-height: 40px;
       padding: 6px 12px;
     }
 
-    /* 在场众女快切条（可交互按钮组，自适应折行零横向溢出） */
+    /* 在场众女快切条（精雕玉底 + 激活明金高亮，零横向溢出） */
     .dyw-dqyd-roster {
       width: 100%;
       display: flex;
@@ -264,6 +665,9 @@ export default {
       padding-bottom: 2px;
     }
     .dyw-dqyd-roster-btn {
+      position: relative;
+      z-index: 0;
+      isolation: isolate;
       cursor: pointer;
       display: inline-flex;
       align-items: center;
@@ -272,9 +676,11 @@ export default {
       min-height: 30px;
       padding: 4px 10px;
       border-radius: 7px;
-      border: 1px solid var(--nyp-topbar-border, rgba(198, 174, 126, 0.24));
-      background: var(--nyp-card, rgba(15, 29, 26, 0.64));
-      color: var(--nyp-muted, #9eb5b0);
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e6cb94) 30%, transparent);
+      background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-bg2, #182b27) 88%, transparent) 0%, color-mix(in srgb, var(--nyp-bg1, #0d1a18) 94%, transparent) 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 243, 212, 0.08);
+      color: var(--nyp-ivory, #eef2ec);
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
       font-size: 12px;
       font-weight: 600;
       white-space: normal;
@@ -282,17 +688,41 @@ export default {
       word-break: break-word;
       overflow-wrap: anywhere;
       flex: 0 1 auto;
+      overflow: hidden;
       touch-action: manipulation;
-      transition: border-color 150ms ease-out, color 150ms ease-out, background 150ms ease-out;
+      transition: border-color 150ms ease-out, color 150ms ease-out, background 150ms ease-out, box-shadow 150ms ease-out;
+    }
+    .dyw-dqyd-roster-btn::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      border-style: solid;
+      border-color: transparent;
+      border-width: 0 9px;
+      border-image-source: var(--nyp-l1-topbar-dark);
+      border-image-slice: 0 46 0 46 fill;
+      border-image-repeat: stretch;
+      filter: var(--nyp-tex-filter, none);
+      opacity: 0.62;
+      pointer-events: none;
     }
     .dyw-dqyd-roster-btn:hover {
-      color: var(--nyp-ivory, #eef2ec);
-      border-color: var(--nyp-border, rgba(198, 174, 126, 0.48));
+      color: #fff7e2 !important;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
+      border-color: color-mix(in srgb, var(--nyp-gold, #e6cb94) 68%, transparent);
     }
     .dyw-dqyd-roster-btn.is-active {
       border-color: var(--nyp-gold, #e6cb94);
-      background: var(--nyp-topbar-bg, rgba(198, 174, 126, 0.16));
-      color: var(--nyp-gold, #e6cb94);
+      background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-gold, #e6cb94) 26%, var(--nyp-bg2, #192c28)) 0%, color-mix(in srgb, var(--nyp-bg1, #0d1a18) 94%, transparent) 100%);
+      color: #fff7e2 !important;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
+      box-shadow: 0 0 10px color-mix(in srgb, var(--nyp-gold, #e6cb94) 26%, transparent), inset 0 1px 0 rgba(255, 247, 226, 0.24);
+      font-weight: 700;
+    }
+    .dyw-dqyd-roster-btn.is-active::before {
+      border-image-source: var(--nyp-l1-topbar-jade);
+      opacity: 0.86;
     }
     .is-mobile-mode .dyw-dqyd-roster-btn {
       min-height: 38px;
@@ -316,8 +746,9 @@ export default {
       min-height: 34px;
       padding: 5px 10px;
       border-radius: 7px;
-      border: 1px solid var(--nyp-topbar-border, rgba(198, 174, 126, 0.28));
-      background: var(--nyp-card, rgba(10, 20, 18, 0.72));
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e6cb94) 32%, transparent);
+      background: linear-gradient(180deg, color-mix(in srgb, var(--nyp-bg1, #0b1614) 94%, #000 6%) 0%, color-mix(in srgb, var(--nyp-bg2, #152522) 88%, transparent) 100%);
+      box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.38);
       color: var(--nyp-ivory, #eef2ec);
       font-size: 12px;
       font-family: inherit;
@@ -325,16 +756,17 @@ export default {
     }
     .dyw-dqyd-focus-inp::placeholder {
       color: var(--nyp-muted, #9eb5b0);
-      opacity: 0.78;
+      opacity: 0.82;
     }
     .dyw-dqyd-focus-inp:focus {
       border-color: var(--nyp-gold, #e6cb94);
+      box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.4), 0 0 0 2px color-mix(in srgb, var(--nyp-gold, #e6cb94) 18%, transparent);
     }
     .is-mobile-mode .dyw-dqyd-focus-inp {
       min-height: 40px;
     }
 
-    /* 总览铭牌：单层平面结构 + 细描边（无厚左边框、无卡片套娃） */
+    /* 总览铭牌：单层平面结构 + 细金描边 */
     .dyw-dqyd-plaque {
       width: 100%;
       display: flex;
@@ -342,9 +774,13 @@ export default {
       gap: 8px;
       padding: 10px 12px;
       border-radius: 9px;
-      border: 1px solid var(--nyp-border, rgba(198, 174, 126, 0.3));
-      background: var(--nyp-card, rgba(14, 27, 25, 0.72));
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e6cb94) 34%, var(--nyp-border, rgba(198, 174, 126, 0.3)));
+      background: linear-gradient(168deg, color-mix(in srgb, var(--nyp-bg2, #192c28) 86%, transparent) 0%, color-mix(in srgb, var(--nyp-bg1, #0e1c1a) 94%, transparent) 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 243, 212, 0.1);
       overflow-x: hidden;
+    }
+    .dyw-dqyd.is-ultra-narrow .dyw-dqyd-plaque {
+      padding: 8px 9px;
     }
     .dyw-dqyd-plaque-top {
       width: 100%;
@@ -359,6 +795,7 @@ export default {
       font-size: 15px;
       font-weight: 700;
       color: var(--nyp-gold, #e6cb94);
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.72);
       word-break: break-word;
       overflow-wrap: anywhere;
     }
@@ -391,14 +828,18 @@ export default {
       opacity: 0.45;
     }
 
-    /* 核心四维数值网格（自适应弹性列数 + 等宽数字对齐） */
+    /* 核心四维数值网格（自适应弹性列数 + 主题精调徽牌 + 等宽数字对齐） */
     .dyw-dqyd-kpi-grid {
       width: 100%;
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 108px), 1fr));
-      gap: 8px;
-      padding-top: 6px;
-      border-top: 1px solid var(--nyp-topbar-border, rgba(198, 174, 126, 0.18));
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 96px), 1fr));
+      gap: 7px;
+      padding-top: 7px;
+      border-top: 1px solid color-mix(in srgb, var(--nyp-gold, #e6cb94) 22%, transparent);
+    }
+    .dyw-dqyd.is-ultra-narrow .dyw-dqyd-kpi-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
     }
     .nyp-wrap.is-desktop-mode ~ .nyp-widget-submodal-mask .dyw-dqyd.is-modal-host .dyw-dqyd-kpi-grid,
     .is-desktop-mode .dyw-dqyd.is-modal-host .dyw-dqyd-kpi-grid,
@@ -410,8 +851,10 @@ export default {
       flex-direction: column;
       gap: 2px;
       padding: 6px 8px;
-      border-radius: 6px;
-      background: var(--nyp-topbar-bg, rgba(198, 174, 126, 0.08));
+      border-radius: 7px;
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e6cb94) 22%, transparent);
+      background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-bg1, #0c1816) 86%, var(--nyp-gold, #e6cb94) 6%) 0%, color-mix(in srgb, var(--nyp-bg2, #162623) 76%, transparent) 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 243, 212, 0.08);
       overflow-x: hidden;
     }
     .dyw-dqyd-kpi-lbl {
@@ -450,8 +893,8 @@ export default {
       flex-wrap: wrap;
       padding: 7px 10px;
       border-radius: 7px;
-      border: 1px solid var(--nyp-border, rgba(242, 141, 168, 0.36));
-      background: var(--nyp-topbar-bg, rgba(242, 141, 168, 0.1));
+      border: 1px solid color-mix(in srgb, var(--nyp-lust, #f28da8) 44%, transparent);
+      background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-lust, #f28da8) 14%, var(--nyp-bg2, #192c28)) 0%, color-mix(in srgb, var(--nyp-bg1, #0d1a18) 92%, transparent) 100%);
       font-size: 12.5px;
     }
     .dyw-dqyd-preg-title {
@@ -464,16 +907,17 @@ export default {
       font-variant-numeric: tabular-nums;
     }
 
-    /* 窄栏 4 子标签分段控制器（弹性网格防极窄栏溢出，宽屏模态下展开为 4 列） */
+    /* 窄栏 4 子标签分段控制器（精雕玉底 + 明金高对比激活态，防极窄栏溢出） */
     .dyw-dqyd-tabs {
       width: 100%;
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 84px), 1fr));
-      gap: 4px;
-      padding: 4px;
-      border-radius: 8px;
-      border: 1px solid var(--nyp-topbar-border, rgba(198, 174, 126, 0.24));
-      background: var(--nyp-card, rgba(10, 20, 18, 0.65));
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 5px;
+      padding: 5px;
+      border-radius: 9px;
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e6cb94) 28%, transparent);
+      background: color-mix(in srgb, var(--nyp-bg1, #0c1715) 86%, transparent);
+      box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.34);
       overflow-x: hidden;
     }
     .nyp-wrap.is-desktop-mode ~ .nyp-widget-submodal-mask .dyw-dqyd.is-modal-host .dyw-dqyd-tabs,
@@ -482,14 +926,18 @@ export default {
       grid-template-columns: repeat(4, minmax(0, 1fr));
     }
     .dyw-dqyd-tab {
+      position: relative;
+      z-index: 0;
+      isolation: isolate;
       cursor: pointer;
       min-width: 0;
       min-height: 32px;
-      padding: 4px 6px;
+      padding: 4px 7px;
       border-radius: 6px;
-      border: 1px solid transparent;
-      background: transparent;
-      color: var(--nyp-muted, #9eb5b0);
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e6cb94) 22%, transparent);
+      background: linear-gradient(168deg, color-mix(in srgb, var(--nyp-bg2, #172925) 88%, transparent) 0%, color-mix(in srgb, var(--nyp-bg1, #0c1715) 94%, transparent) 100%);
+      color: var(--nyp-ivory, #eef2ec);
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
       font-size: 12px;
       font-weight: 600;
       line-height: 1.25;
@@ -497,16 +945,41 @@ export default {
       text-align: center;
       word-break: break-word;
       overflow-wrap: anywhere;
+      overflow: hidden;
       touch-action: manipulation;
-      transition: background 150ms ease-out, color 150ms ease-out, border-color 150ms ease-out;
+      transition: background 150ms ease-out, color 150ms ease-out, border-color 150ms ease-out, box-shadow 150ms ease-out;
+    }
+    .dyw-dqyd-tab::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      border-style: solid;
+      border-color: transparent;
+      border-width: 0 9px;
+      border-image-source: var(--nyp-l1-topbar-dark);
+      border-image-slice: 0 46 0 46 fill;
+      border-image-repeat: stretch;
+      filter: var(--nyp-tex-filter, none);
+      opacity: 0.62;
+      pointer-events: none;
     }
     .dyw-dqyd-tab:hover {
-      color: var(--nyp-ivory, #eef2ec);
+      border-color: color-mix(in srgb, var(--nyp-gold, #e6cb94) 64%, transparent);
+      color: #fff7e2 !important;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
     }
     .dyw-dqyd-tab.is-active {
       border-color: var(--nyp-gold, #e6cb94);
-      background: var(--nyp-topbar-bg, rgba(198, 174, 126, 0.16));
-      color: var(--nyp-gold, #e6cb94);
+      background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-gold, #e6cb94) 28%, var(--nyp-bg2, #192c28)) 0%, color-mix(in srgb, var(--nyp-bg1, #0d1a18) 94%, transparent) 100%);
+      color: #fff7e2 !important;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
+      box-shadow: 0 0 10px color-mix(in srgb, var(--nyp-gold, #e6cb94) 28%, transparent), inset 0 1px 0 rgba(255, 247, 226, 0.24);
+      font-weight: 700;
+    }
+    .dyw-dqyd-tab.is-active::before {
+      border-image-source: var(--nyp-l1-topbar-jade);
+      opacity: 0.88;
     }
     .is-mobile-mode .dyw-dqyd-tab {
       min-height: 40px;
@@ -531,8 +1004,9 @@ export default {
       gap: 10px;
       padding: 8px 10px;
       border-radius: 8px;
-      border: 1px solid var(--nyp-topbar-border, rgba(198, 174, 126, 0.24));
-      background: var(--nyp-card, rgba(14, 27, 25, 0.68));
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e6cb94) 28%, transparent);
+      background: linear-gradient(168deg, color-mix(in srgb, var(--nyp-bg2, #192c28) 84%, transparent) 0%, color-mix(in srgb, var(--nyp-bg1, #0e1c1a) 94%, transparent) 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 243, 212, 0.08);
       overflow-x: hidden;
     }
     .dyw-dqyd-hl-emblem {
@@ -543,8 +1017,8 @@ export default {
       align-items: center;
       justify-content: center;
       border-radius: 8px;
-      border: 1px solid rgba(217, 72, 130, 0.42);
-      background: rgba(18, 12, 22, 0.88);
+      border: 1px solid color-mix(in srgb, var(--nyp-lust, #f28da8) 48%, transparent);
+      background: color-mix(in srgb, var(--nyp-bg1, #0c1816) 86%, var(--nyp-lust, #f28da8) 14%);
       color: var(--nyp-gold, #e6cb94);
       overflow: hidden;
     }
@@ -587,25 +1061,39 @@ export default {
       flex-wrap: wrap;
     }
     .dyw-dqyd-filter-btn {
+      position: relative;
+      z-index: 0;
+      isolation: isolate;
       cursor: pointer;
       min-height: 28px;
       padding: 3px 9px;
       border-radius: 6px;
-      border: 1px solid var(--nyp-topbar-border, rgba(198, 174, 126, 0.24));
-      background: transparent;
-      color: var(--nyp-muted, #9eb5b0);
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e6cb94) 28%, transparent);
+      background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-bg2, #182b27) 86%, transparent) 0%, color-mix(in srgb, var(--nyp-bg1, #0d1a18) 94%, transparent) 100%);
+      color: var(--nyp-ivory, #eef2ec);
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
       font-size: 12px;
       font-weight: 600;
       white-space: normal;
       text-align: center;
       word-break: break-word;
       overflow-wrap: anywhere;
+      overflow: hidden;
       touch-action: manipulation;
+      transition: border-color 150ms ease-out, color 150ms ease-out, background 150ms ease-out;
+    }
+    .dyw-dqyd-filter-btn:hover {
+      border-color: color-mix(in srgb, var(--nyp-gold, #e6cb94) 68%, transparent);
+      color: #fff7e2 !important;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
     }
     .dyw-dqyd-filter-btn.is-active {
       border-color: var(--nyp-jade, #5ad2ba);
-      background: var(--nyp-topbar-bg, rgba(90, 210, 186, 0.12));
-      color: var(--nyp-jade, #5ad2ba);
+      background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-jade, #5ad2ba) 24%, var(--nyp-bg2, #192c28)) 0%, color-mix(in srgb, var(--nyp-bg1, #0d1a18) 94%, transparent) 100%);
+      color: #fff7e2 !important;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.94);
+      box-shadow: 0 0 8px color-mix(in srgb, var(--nyp-jade, #5ad2ba) 26%, transparent), inset 0 1px 0 rgba(255, 247, 226, 0.2);
+      font-weight: 700;
     }
     .is-mobile-mode .dyw-dqyd-filter-btn {
       min-height: 36px;
@@ -618,8 +1106,9 @@ export default {
       flex-direction: column;
       gap: 0;
       border-radius: 9px;
-      border: 1px solid var(--nyp-topbar-border, rgba(198, 174, 126, 0.24));
-      background: var(--nyp-card, rgba(14, 27, 25, 0.68));
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e6cb94) 28%, transparent);
+      background: linear-gradient(168deg, color-mix(in srgb, var(--nyp-bg2, #192c28) 84%, transparent) 0%, color-mix(in srgb, var(--nyp-bg1, #0e1c1a) 94%, transparent) 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 243, 212, 0.08);
       overflow: hidden;
     }
     .dyw-dqyd-part-row {
@@ -628,8 +1117,11 @@ export default {
       flex-direction: column;
       gap: 6px;
       padding: 9px 11px;
-      border-bottom: 1px solid var(--nyp-topbar-border, rgba(198, 174, 126, 0.14));
+      border-bottom: 1px solid color-mix(in srgb, var(--nyp-gold, #e6cb94) 16%, transparent);
       overflow-x: hidden;
+    }
+    .dyw-dqyd.is-ultra-narrow .dyw-dqyd-part-row {
+      padding: 8px 9px;
     }
     .dyw-dqyd-part-row:last-child {
       border-bottom: none;
@@ -638,16 +1130,16 @@ export default {
       width: 100%;
       display: flex;
       align-items: flex-start;
-      gap: 10px;
+      gap: 9px;
     }
     .dyw-dqyd-part-thumb {
-      flex: 0 0 48px;
-      width: 48px;
-      height: 48px;
+      flex: 0 0 46px;
+      width: 46px;
+      height: 46px;
       padding: 0;
       border-radius: 8px;
-      border: 1px solid var(--nyp-topbar-border, rgba(198, 174, 126, 0.36));
-      background: rgba(18, 12, 22, 0.88);
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e6cb94) 38%, transparent);
+      background: color-mix(in srgb, var(--nyp-bg1, #0c1816) 86%, var(--nyp-lust, #f28da8) 14%);
       color: var(--nyp-gold, #e6cb94);
       display: inline-flex;
       align-items: center;
@@ -658,31 +1150,33 @@ export default {
       transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), border-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
     }
     .dyw-dqyd-part-thumb:hover {
-      border-color: rgba(242, 141, 168, 0.72);
+      border-color: var(--nyp-lust, #f28da8);
     }
     .dyw-dqyd-part-thumb.is-mid {
-      border-color: rgba(230, 203, 148, 0.56);
+      border-color: color-mix(in srgb, var(--nyp-gold, #e6cb94) 64%, transparent);
     }
     .dyw-dqyd-part-thumb.is-high {
-      border-color: rgba(242, 141, 168, 0.66);
+      border-color: color-mix(in srgb, var(--nyp-lust, #f28da8) 72%, transparent);
     }
     .dyw-dqyd-part-thumb.is-expanded {
       border-color: var(--nyp-lust, #f28da8);
     }
     .dyw-dqyd-part-thumb .dyw-dqyd-part-img {
-      width: 40px;
-      height: 40px;
+      width: 38px;
+      height: 38px;
       object-fit: contain;
       display: block;
     }
-    .is-mobile-mode .dyw-dqyd-part-thumb {
-      flex: 0 0 44px;
-      width: 44px;
-      height: 44px;
+    .is-mobile-mode .dyw-dqyd-part-thumb,
+    .dyw-dqyd.is-ultra-narrow .dyw-dqyd-part-thumb {
+      flex: 0 0 42px;
+      width: 42px;
+      height: 42px;
     }
-    .is-mobile-mode .dyw-dqyd-part-thumb .dyw-dqyd-part-img {
-      width: 38px;
-      height: 38px;
+    .is-mobile-mode .dyw-dqyd-part-thumb .dyw-dqyd-part-img,
+    .dyw-dqyd.is-ultra-narrow .dyw-dqyd-part-thumb .dyw-dqyd-part-img {
+      width: 36px;
+      height: 36px;
     }
     .dyw-dqyd-part-content {
       flex: 1 1 0%;
@@ -696,8 +1190,8 @@ export default {
       margin-top: 2px;
       padding: 10px;
       border-radius: 9px;
-      border: 1px solid rgba(217, 72, 130, 0.44);
-      background: rgba(18, 12, 22, 0.9);
+      border: 1px solid color-mix(in srgb, var(--nyp-lust, #f28da8) 48%, transparent);
+      background: color-mix(in srgb, var(--nyp-bg1, #0c1816) 88%, var(--nyp-lust, #f28da8) 12%);
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -708,8 +1202,9 @@ export default {
       touch-action: manipulation;
     }
     .dyw-dqyd-part-zoom-img {
-      width: 144px;
-      height: 144px;
+      width: min(144px, 100%);
+      height: auto;
+      aspect-ratio: 1 / 1;
       object-fit: contain;
       display: block;
     }
@@ -764,7 +1259,7 @@ export default {
       width: 100%;
       height: 5px;
       border-radius: 999px;
-      background: var(--nyp-topbar-bg, rgba(198, 174, 126, 0.16));
+      background: color-mix(in srgb, var(--nyp-gold, #e6cb94) 18%, var(--nyp-bg1, #0c1816));
       overflow: hidden;
     }
     .dyw-dqyd-bar-fill {
@@ -788,9 +1283,13 @@ export default {
       gap: 8px;
       padding: 10px 12px;
       border-radius: 9px;
-      border: 1px solid var(--nyp-topbar-border, rgba(198, 174, 126, 0.24));
-      background: var(--nyp-card, rgba(14, 27, 25, 0.68));
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e6cb94) 28%, transparent);
+      background: linear-gradient(168deg, color-mix(in srgb, var(--nyp-bg2, #192c28) 84%, transparent) 0%, color-mix(in srgb, var(--nyp-bg1, #0e1c1a) 94%, transparent) 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 243, 212, 0.08);
       overflow-x: hidden;
+    }
+    .dyw-dqyd.is-ultra-narrow .dyw-dqyd-section {
+      padding: 8px 9px;
     }
     .dyw-dqyd-sec-head {
       width: 100%;
@@ -800,7 +1299,7 @@ export default {
       gap: 6px 8px;
       flex-wrap: wrap;
       padding-bottom: 5px;
-      border-bottom: 1px solid var(--nyp-topbar-border, rgba(198, 174, 126, 0.16));
+      border-bottom: 1px solid color-mix(in srgb, var(--nyp-gold, #e6cb94) 20%, transparent);
     }
     .dyw-dqyd-sec-title {
       font-family: "Noto Serif SC", "Songti SC", serif;
@@ -827,7 +1326,7 @@ export default {
       flex-direction: column;
       gap: 3px;
       padding-bottom: 8px;
-      border-bottom: 1px solid var(--nyp-topbar-border, rgba(198, 174, 126, 0.12));
+      border-bottom: 1px solid color-mix(in srgb, var(--nyp-gold, #e6cb94) 14%, transparent);
     }
     .dyw-dqyd-item-row:last-child {
       padding-bottom: 0;
@@ -879,8 +1378,8 @@ export default {
     .dyw-dqyd-exp-grid {
       width: 100%;
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 112px), 1fr));
-      gap: 4px 12px;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 104px), 1fr));
+      gap: 4px 10px;
     }
     .dyw-dqyd-exp-cell {
       width: 100%;
@@ -890,7 +1389,7 @@ export default {
       flex-wrap: wrap;
       gap: 2px 6px;
       padding: 3px 0;
-      border-bottom: 1px dotted var(--nyp-topbar-border, rgba(198, 174, 126, 0.18));
+      border-bottom: 1px dotted color-mix(in srgb, var(--nyp-gold, #e6cb94) 22%, transparent);
       font-size: 12px;
     }
     .dyw-dqyd-exp-k {
@@ -936,10 +1435,10 @@ export default {
       align-items: center;
       justify-content: center;
       gap: 8px;
-      padding: 20px 14px;
+      padding: 18px 12px;
       border-radius: 9px;
-      border: 1px dashed var(--nyp-border, rgba(198, 174, 126, 0.34));
-      background: var(--nyp-card, rgba(14, 27, 25, 0.56));
+      border: 1px dashed color-mix(in srgb, var(--nyp-gold, #e6cb94) 38%, transparent);
+      background: linear-gradient(168deg, color-mix(in srgb, var(--nyp-bg2, #192c28) 76%, transparent) 0%, color-mix(in srgb, var(--nyp-bg1, #0d1a18) 88%, transparent) 100%);
       text-align: center;
       overflow-x: hidden;
     }
@@ -969,9 +1468,10 @@ export default {
       gap: 6px;
       flex-wrap: wrap;
       padding: 6px 9px;
-      border-radius: 7px;
-      border: 1px solid var(--nyp-border, rgba(198, 174, 126, 0.28));
-      background: var(--nyp-card, rgba(14, 27, 25, 0.64));
+      border-radius: 8px;
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e6cb94) 30%, transparent);
+      background: linear-gradient(168deg, color-mix(in srgb, var(--nyp-bg2, #192c28) 84%, transparent) 0%, color-mix(in srgb, var(--nyp-bg1, #0e1c1a) 94%, transparent) 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 243, 212, 0.08);
       overflow-x: hidden;
     }
     .dyw-dqyd-mode-badge {
@@ -981,21 +1481,25 @@ export default {
       font-size: 12px;
       font-weight: 700;
       line-height: 1.35;
-      padding: 2px 8px;
+      padding: 2px 9px;
       border-radius: 999px;
-      border: 1px solid var(--nyp-border, rgba(198, 174, 126, 0.34));
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e6cb94) 38%, transparent);
       max-width: 100%;
+      white-space: normal;
+      word-break: break-word;
       overflow-wrap: anywhere;
     }
     .dyw-dqyd-mode-badge.is-main {
-      color: var(--nyp-jade, #78d2ad);
-      background: rgba(94, 194, 152, 0.14);
-      border-color: rgba(120, 210, 173, 0.45);
+      color: #dffcf4;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.78);
+      background: color-mix(in srgb, var(--nyp-jade, #5ad2ba) 20%, var(--nyp-bg1, #0d1a18));
+      border-color: color-mix(in srgb, var(--nyp-jade, #5ad2ba) 52%, transparent);
     }
     .dyw-dqyd-mode-badge.is-extra {
-      color: var(--nyp-gold, #e6cb94);
-      background: rgba(212, 176, 106, 0.16);
-      border-color: rgba(212, 176, 106, 0.5);
+      color: #fff7e2;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.82);
+      background: color-mix(in srgb, var(--nyp-gold, #e6cb94) 22%, var(--nyp-bg1, #0d1a18));
+      border-color: color-mix(in srgb, var(--nyp-gold, #e6cb94) 56%, transparent);
     }
     .dyw-dqyd-mode-note {
       font-size: 12px;
@@ -1016,6 +1520,9 @@ export default {
       color: var(--nyp-muted, #9eb5b0);
     }
     .dyw-dqyd-tier-btn {
+      position: relative;
+      z-index: 0;
+      isolation: isolate;
       cursor: pointer;
       display: inline-flex;
       align-items: center;
@@ -1023,9 +1530,10 @@ export default {
       min-height: 26px;
       padding: 2px 8px;
       border-radius: 6px;
-      border: 1px solid var(--nyp-topbar-border, rgba(198, 174, 126, 0.28));
-      background: var(--nyp-card, rgba(10, 20, 18, 0.6));
-      color: var(--nyp-muted, #9eb5b0);
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e6cb94) 30%, transparent);
+      background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-bg2, #182b27) 88%, transparent) 0%, color-mix(in srgb, var(--nyp-bg1, #0c1715) 94%, transparent) 100%);
+      color: var(--nyp-ivory, #eef2ec);
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
       font-size: 12px;
       font-weight: 600;
       font-variant-numeric: tabular-nums;
@@ -1037,13 +1545,16 @@ export default {
       transition: border-color 150ms ease-out, color 150ms ease-out, background 150ms ease-out;
     }
     .dyw-dqyd-tier-btn:hover {
-      color: var(--nyp-ivory, #eef2ec);
+      color: #fff7e2 !important;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
       border-color: var(--nyp-gold, #e6cb94);
     }
     .dyw-dqyd-tier-btn.is-active {
-      border-color: var(--nyp-jade, #78d2ad);
-      background: rgba(94, 194, 152, 0.18);
-      color: var(--nyp-jade, #78d2ad);
+      border-color: var(--nyp-jade, #5ad2ba);
+      background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-jade, #5ad2ba) 26%, var(--nyp-bg2, #192c28)) 0%, color-mix(in srgb, var(--nyp-bg1, #0d1a18) 94%, transparent) 100%);
+      color: #fff7e2 !important;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.94);
+      font-weight: 700;
     }
     .is-mobile-mode .dyw-dqyd-tier-btn {
       min-height: 36px;
@@ -1059,17 +1570,24 @@ export default {
       gap: 8px;
       flex-wrap: wrap;
       padding: 7px 10px;
-      border-radius: 7px;
-      border: 1px solid rgba(120, 210, 173, 0.48);
-      background: rgba(94, 194, 152, 0.12);
+      border-radius: 8px;
+      border: 1px solid color-mix(in srgb, var(--nyp-jade, #5ad2ba) 48%, transparent);
+      background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-jade, #5ad2ba) 15%, var(--nyp-bg2, #192c28)) 0%, color-mix(in srgb, var(--nyp-bg1, #0d1a18) 92%, transparent) 100%);
       overflow-x: hidden;
     }
+    .dyw-dqyd-pending-ops {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      max-width: 100%;
+    }
     .dyw-dqyd-pending-text {
-      flex: 1 1 180px;
+      flex: 1 1 150px;
       min-width: 0;
       font-size: 12px;
       font-weight: 600;
-      color: var(--nyp-jade, #78d2ad);
+      color: #dffcf4;
       line-height: 1.45;
       word-break: break-word;
       overflow-wrap: anywhere;
@@ -1095,8 +1613,8 @@ export default {
       gap: 4px;
       padding: 6px 9px;
       border-radius: 7px;
-      border: 1px solid rgba(120, 210, 173, 0.3);
-      background: rgba(94, 194, 152, 0.08);
+      border: 1px solid color-mix(in srgb, var(--nyp-jade, #5ad2ba) 34%, transparent);
+      background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-jade, #5ad2ba) 10%, var(--nyp-bg2, #192c28)) 0%, color-mix(in srgb, var(--nyp-bg1, #0d1a18) 92%, transparent) 100%);
       overflow-x: hidden;
     }
     .dyw-dqyd-live-row {
@@ -1119,7 +1637,7 @@ export default {
     .dyw-dqyd-live-kicker {
       font-size: 12px;
       font-weight: 700;
-      color: var(--nyp-jade, #78d2ad);
+      color: var(--nyp-jade, #5ad2ba);
     }
 
     /* 分批微队列实时进度条与停止按钮 */
@@ -1133,17 +1651,17 @@ export default {
       gap: 8px;
       flex-wrap: wrap;
       padding: 7px 10px;
-      border-radius: 7px;
-      border: 1px solid rgba(230, 203, 148, 0.5);
-      background: rgba(212, 176, 106, 0.14);
+      border-radius: 8px;
+      border: 1px solid color-mix(in srgb, var(--nyp-gold, #e6cb94) 52%, transparent);
+      background: linear-gradient(165deg, color-mix(in srgb, var(--nyp-gold, #e6cb94) 16%, var(--nyp-bg2, #192c28)) 0%, color-mix(in srgb, var(--nyp-bg1, #0d1a18) 92%, transparent) 100%);
       overflow-x: hidden;
     }
     .dyw-dqyd-batch-text {
-      flex: 1 1 180px;
+      flex: 1 1 150px;
       min-width: 0;
       font-size: 12px;
       font-weight: 700;
-      color: var(--nyp-gold, #e6cb94);
+      color: #fff7e2;
       font-variant-numeric: tabular-nums;
       line-height: 1.45;
       word-break: break-word;
@@ -1151,12 +1669,16 @@ export default {
     }
     .dyw-dqyd-btn.is-danger {
       border-color: rgba(235, 110, 110, 0.58);
-      background: rgba(208, 72, 72, 0.22);
-      color: #ffd0d0;
+      background: linear-gradient(165deg, rgba(168, 48, 48, 0.72) 0%, rgba(92, 24, 24, 0.88) 100%);
+      color: #fff0f0 !important;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.88);
+    }
+    .dyw-dqyd-btn.is-danger::before {
+      opacity: 0.28;
     }
     .dyw-dqyd-btn.is-danger:hover:not(:disabled) {
       border-color: rgba(245, 130, 130, 0.85);
-      background: rgba(208, 72, 72, 0.34);
+      background: linear-gradient(165deg, rgba(192, 56, 56, 0.84) 0%, rgba(112, 28, 28, 0.94) 100%);
     }
 
     /* 底部提示条 */
@@ -2059,6 +2581,7 @@ export default {
         }
         const nextHead = nextBatchQueuedTargets[0] || null;
 
+        const syncStamp = Date.now();
         return {
           ...cur,
           reports: nextReports,
@@ -2073,11 +2596,18 @@ export default {
               }
             : cur.lastRequestedTarget,
           scanning: false,
+          pfSyncStamp: syncStamp,
           lastScanStatus: `已更新 ${updatedNames.join('、')} 的道躯玉牒档案`,
         };
       });
 
       if (updatedNames.length === 0) return { ok: false, reason: '报告目标不匹配' };
+      const livePf = resolveParallelFloorState(meta, bridge, null);
+      if (livePf) {
+        const afterState = bridge.getWidgetState?.() || {};
+        const pfSnap = buildAuthorizedPfSnapshot(afterState, stat, bridge, afterState?.pfSyncStamp || Date.now());
+        void syncWidgetStateToParallelFloor(livePf, pfSnap);
+      }
       bridge.notify('success', `道躯玉牒已拓印更新：${updatedNames.join('、')}`);
 
       // 若随正文队列仍有剩余角色，按当前每轮人数档位 (1/3/6) 自动递补下一批进待办缓冲区
@@ -2209,7 +2739,9 @@ export default {
 
   getBadge(bridge, meta) {
     try {
-      const state = bridge?.getWidgetState?.() || {};
+      const stat = bridge?.getStatData?.() || {};
+      const pf = resolveParallelFloorState(meta, bridge, null);
+      const state = hydrateStateWithParallelFloor(bridge?.getWidgetState?.() || {}, pf, stat, bridge);
       const reports = state?.reports && typeof state.reports === 'object' ? state.reports : {};
       const side = String(meta?.side || bridge?.side || '').trim();
       const charName = String(
@@ -2226,7 +2758,6 @@ export default {
       }
 
       if (side === 'user') {
-        const stat = bridge?.getStatData?.() || {};
         const unwrap = (v) =>
           Array.isArray(v) && v.length === 2 && typeof v[1] === 'string' ? v[0] : v;
         const heroName = String(unwrap(stat?.主角?.姓名) || '主角').trim();
@@ -2580,12 +3111,14 @@ export default {
       const heroGender = String(unwrap(hero?.性别) || '').trim();
       const heroRealm = String(unwrap(hero?.境界) || '未知').trim();
       const heroSect = String(unwrap(hero?.宗门) || '').trim();
+      const petNames = collectDisallowedPetNames(statData);
 
       for (const bucketKey of ['道侣', '人物']) {
         const bucket = unwrap(statData?.[bucketKey]);
         if (!bucket || typeof bucket !== 'object') continue;
         for (const [name, raw] of Object.entries(bucket)) {
           if (!name || name.startsWith('$') || !raw || typeof raw !== 'object') continue;
+          if (petNames.has(name.trim())) continue;
           const obj = unwrap(raw);
           if (!isFemale(obj?.性别, obj, bucketKey === '道侣')) continue;
           const realm = String(unwrap(obj?.境界) || '未知').trim();
@@ -2742,6 +3275,58 @@ export default {
       },
       modalBodyEl: null,
       modalActiveKey: defaultTargetKey,
+      lastPfIdentity: '',
+      lastSyncedPfStamp: 0,
+      containerWidth: 0,
+    };
+
+    const getHostModeClasses = (widthOverride) => {
+      const isMob = Boolean(currentCtx?.isMobileMode ?? bridge?.isMobile);
+      const cls = [isMob ? 'is-mobile-mode' : 'is-desktop-mode'];
+      const w = Number.isFinite(widthOverride) && widthOverride > 0 ? widthOverride : localUi.containerWidth;
+      if (w > 0 && w <= 340) cls.push('is-narrow');
+      if (w > 0 && w <= 275) cls.push('is-ultra-narrow');
+      return cls.join(' ');
+    };
+
+    const syncContainerWidthClasses = (hostEl, widthPx) => {
+      if (!hostEl || !Number.isFinite(widthPx) || widthPx <= 0) return;
+      const shell = hostEl.querySelector?.('.dyw-dqyd');
+      if (!shell) return;
+      shell.classList.toggle('is-narrow', widthPx <= 340);
+      shell.classList.toggle('is-ultra-narrow', widthPx <= 275);
+    };
+
+    const getLiveParallelState = () => resolveParallelFloorState(currentCtx, bridge, rootEl);
+
+    const pushStateToParallelFloor = (nextState, statData) => {
+      const pf = getLiveParallelState();
+      if (!pf) return;
+      const stamp = Number(nextState?.pfSyncStamp || Date.now());
+      localUi.lastPfIdentity = getParallelFloorIdentity(pf);
+      localUi.lastSyncedPfStamp = stamp;
+      const snap = buildAuthorizedPfSnapshot(nextState, statData, bridge, stamp);
+      void syncWidgetStateToParallelFloor(pf, snap);
+    };
+
+    const getLiveWidgetState = (statData) => {
+      const bridgeState = bridge.getWidgetState?.() || {};
+      const pf = getLiveParallelState();
+      if (!pf) return bridgeState;
+      const pfIdentity = getParallelFloorIdentity(pf);
+      const floorChanged = Boolean(localUi.lastPfIdentity && pfIdentity && pfIdentity !== localUi.lastPfIdentity);
+      const pfWidget = pf?.qiyun?.widgets?.[DQYD_WIDGET_ID];
+      const bridgeStamp = Number(bridgeState?.pfSyncStamp || 0);
+      const pfStamp = Number(pfWidget?.syncStamp || 0);
+
+      if (!floorChanged && bridgeStamp > pfStamp && bridgeStamp > localUi.lastSyncedPfStamp) {
+        pushStateToParallelFloor(bridgeState, statData);
+        return bridgeState;
+      }
+      if (pfIdentity) {
+        localUi.lastPfIdentity = pfIdentity;
+      }
+      return hydrateStateWithParallelFloor(bridgeState, pf, statData, bridge, floorChanged);
     };
 
     const getEffectiveReport = (target, state) => {
@@ -3148,8 +3733,8 @@ export default {
 
     const submitScan = async (payload, options) => {
       const current = bridge.getPendingActions?.() || [];
-      if (current.some(item => ['sending', 'settling', 'needs_review'].includes(item.status))) {
-        bridge.notify?.('warning', '上一份扫描还在处理或待核对，请先处理原结果。');
+      if (current.some(item => ['sending', 'settling'].includes(item.status))) {
+        bridge.notify?.('warning', '上一份扫描正在处理中，请稍候完成。');
         return null;
       }
       const result = await bridge.enqueueAction(payload, options);
@@ -3262,6 +3847,27 @@ export default {
       }
       renderNarrow();
       renderWideModal();
+    };
+
+    const retryPendingScan = async () => {
+      const pending = bridge.getPendingActions?.() || [];
+      const retry = pending.find((item) => item && item.status === 'retryable');
+      if (!retry) return;
+      const isExtra = getOutputMode() === 'extra-api';
+      try {
+        const res = await bridge.retryAction?.(retry.actionId || retry.id, {
+          channel: isExtra ? 'immediate' : 'main-chat',
+          invokeTransport: isExtra,
+        });
+        if (!res?.ok) {
+          bridge.notify?.('warning', res?.reason || res?.error || '当前无法重新安排该扫描，请检查目标是否在场。');
+        }
+      } catch (err) {
+        bridge.notify?.('error', `重新安排扫描失败：${err?.message || '未知错误'}`);
+      } finally {
+        renderNarrow();
+        renderWideModal();
+      }
     };
 
     const stopBatchScan = () => {
@@ -3405,6 +4011,7 @@ export default {
         ? '每批最多 2 人分批拓印，紧凑元组省流'
         : '紧凑元组省流，日常剧情 0 输出';
       const cancelAct = isModal ? 'cancel-pending-modal' : 'cancel-pending';
+      const retryAct = isModal ? 'retry-pending-modal' : 'retry-pending';
       const stopAct = isModal ? 'stop-batch-modal' : 'stop-batch';
       const queuedList = Array.isArray(state?.queuedMainTargets) ? state.queuedMainTargets : [];
 
@@ -3427,11 +4034,11 @@ export default {
           </div>`
         : '';
 
-      const review = pendingList.some(item => item.status === 'needs_review');
       const staged = pendingList.some(item => item.awaitingMainSend);
       const sending = pendingList.some(item => !item.awaitingMainSend && ['sending', 'settling'].includes(item.status));
       const retry = pendingList.find(item => item.status === 'retryable');
-      const showPending = review || sending || staged || retry || (!isExtra && (pendingList.length > 0 || queuedList.length > 0));
+      const queuedOnly = pendingList.filter(item => item.status === 'queued');
+      const showPending = sending || staged || Boolean(retry) || (!isExtra && (queuedOnly.length > 0 || queuedList.length > 0));
       const activeSlice = queuedList.slice(0, batchSize);
       const sliceNames = activeSlice.map((t) => t?.name).filter(Boolean).join('、');
       const pendingBannerText =
@@ -3439,17 +4046,22 @@ export default {
           ? `✦ 已挂入下轮待办队列（本轮 ${activeSlice.length} 人：${esc(sliceNames)} · 总余 ${queuedList.length} 人 · 档位 ${batchSize} 人/轮）`
           : activeSlice.length > 1
             ? `✦ 已挂入下轮待办（本轮 ${activeSlice.length} 人：${esc(sliceNames)} · 档位 ${batchSize} 人/轮）· 发消息随正文破限直出`
-            : `✦ 已挂入下轮待办（${sliceNames ? `目标：${esc(sliceNames)}` : `${pendingList.length} 项`}）· 发消息随正文破限直出`;
+            : `✦ 已挂入下轮待办（${sliceNames ? `目标：${esc(sliceNames)}` : `${queuedOnly.length || pendingList.length} 项`}）· 发消息随正文破限直出`;
 
-      const statusText = review ? '扫描结果待核对。请展开「核对状态」，如有「重存原结果」可直接重存，无需再扫描。'
-        : staged ? '已安排重试，发送下一条消息时会带上本次点名。'
+      const statusText = staged ? '已安排重试，发送下一条消息时会带上本次点名。'
         : sending ? '扫描已发出，正在等待回复或保存确认。'
-        : retry ? esc(retry.lastError || '扫描未完成，档案未更新。请在待办栏查看原因并重试。')
+        : retry ? esc(retry.lastError || '上次扫描未完成，档案未更新，可直接点击重试。')
         : pendingBannerText;
+      const pendingOpsHtml = sending
+        ? ''
+        : `<div class="dyw-dqyd-pending-ops">
+            ${retry ? `<button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-act="${retryAct}" data-op="retry">重新扫描重试</button>` : ''}
+            <button type="button" class="dyw-dqyd-btn" data-dqyd-act="${cancelAct}" data-op="cancel">取消待办</button>
+          </div>`;
       const pendingHtml = showPending
         ? `<div class="dyw-dqyd-pending-bar" data-dqyd-pending-banner="1">
             <span class="dyw-dqyd-pending-text" role="status">${statusText}</span>
-            ${review || sending ? '' : `<button type="button" class="dyw-dqyd-btn" data-dqyd-act="${cancelAct}">取消待办</button>`}
+            ${pendingOpsHtml}
           </div>`
         : '';
 
@@ -3474,13 +4086,15 @@ export default {
         maskEl.setAttribute('data-dqyd-mode', isMob ? 'mobile' : 'desktop');
       }
       const stat = bridge.getStatData() || {};
-      const state = bridge.getWidgetState() || {};
+      const state = getLiveWidgetState(stat);
       const outputMode = getOutputMode();
       const isExtraMode = outputMode === 'extra-api';
       const pendingList = getPendingScanList();
       const targets = collectEligibleTargets(stat);
+      const modalWidth = bodyEl.clientWidth || 0;
+      const modalModeCls = getHostModeClasses(modalWidth);
       if (targets.length === 0) {
-        bodyEl.innerHTML = `<div class="dyw-dqyd dyw-dqyd-modal is-modal-host ${modeCls}"><div class="dyw-dqyd-empty"><span class="dyw-dqyd-empty-title">暂无可析道躯目标</span><span class="dyw-dqyd-empty-desc">当前在场暂无符合条件的女性角色。</span></div></div>`;
+        bodyEl.innerHTML = `<div class="dyw-dqyd dyw-dqyd-modal is-modal-host ${modalModeCls}"><div class="dyw-dqyd-empty"><span class="dyw-dqyd-empty-title">暂无可析道躯目标</span><span class="dyw-dqyd-empty-desc">当前在场暂无符合条件的女性角色。</span></div></div>`;
         return;
       }
       const activeTarget =
@@ -3516,7 +4130,7 @@ export default {
             <button type="button" class="dyw-dqyd-btn is-jade" data-dqyd-act="scan-single-modal"${busy ? ' disabled' : ''}>${busy ? '静默扫描中…' : '⚡ 当场静默扫'}</button>
            </div>`;
 
-      bodyEl.innerHTML = `<div class="dyw-dqyd dyw-dqyd-modal is-modal-host ${modeCls}" data-dqyd-modal-active="${esc(activeTarget.key)}" data-dqyd-output-mode="${outputMode}">
+      bodyEl.innerHTML = `<div class="dyw-dqyd dyw-dqyd-modal is-modal-host ${modalModeCls}" data-dqyd-modal-active="${esc(activeTarget.key)}" data-dqyd-output-mode="${esc(outputMode)}">
         <div class="dyw-dqyd-head">
           <div class="dyw-dqyd-title-wrap">
             <span class="dyw-dqyd-title">道躯玉牒 · 玄牝灵枢详尽全览</span>
@@ -3565,11 +4179,24 @@ export default {
       localUi.modalExpandedPartKey = '';
       let boundBodyEl = null;
       let boundClickHandler = null;
+      let modalResizeObserver = null;
       bridge.openSubModal({
         title: '道躯玉牒 · 玄牝灵枢鉴',
         render(bodyEl) {
           localUi.modalBodyEl = bodyEl;
           boundBodyEl = bodyEl;
+          if (typeof ResizeObserver === 'function') {
+            try {
+              modalResizeObserver = new ResizeObserver((entries) => {
+                const entry = entries?.[0];
+                const w = entry?.contentRect?.width || bodyEl.clientWidth || 0;
+                syncContainerWidthClasses(bodyEl, w);
+              });
+              modalResizeObserver.observe(bodyEl);
+            } catch (err) {
+              console.warn('[daoqu-yudie] modal ResizeObserver failed:', err);
+            }
+          }
           const onModalClick = (ev) => {
             const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [ev.target];
             const hit = path.find((n) => n && n.nodeType === 1 && n.getAttribute);
@@ -3600,10 +4227,14 @@ export default {
               localUi.activeTargetKey = nextKey;
               localUi.modalExpandedPartKey = '';
               localUi.expandedPartKey = '';
+              const stamp = Date.now();
+              const statNow = bridge.getStatData() || {};
               bridge.setWidgetState?.((prev) => ({
                 ...(prev && typeof prev === 'object' ? prev : {}),
                 activeTargetKey: nextKey,
+                pfSyncStamp: stamp,
               }));
+              pushStateToParallelFloor(bridge.getWidgetState?.() || {}, statNow);
               renderWideModal();
               renderNarrow();
               return;
@@ -3624,6 +4255,8 @@ export default {
               void queueScan('single', curT, targets);
             } else if (act === 'queue-batch-modal' && targets.length > 0) {
               void queueScan('batch', curT, targets);
+            } else if (act === 'retry-pending-modal') {
+              void retryPendingScan();
             } else if (act === 'cancel-pending-modal') {
               cancelPendingScans();
             }
@@ -3633,6 +4266,10 @@ export default {
           renderWideModal(true);
         },
         onClose() {
+          if (modalResizeObserver) {
+            modalResizeObserver.disconnect();
+            modalResizeObserver = null;
+          }
           if (boundBodyEl && boundClickHandler) {
             boundBodyEl.removeEventListener('click', boundClickHandler);
           }
@@ -3647,14 +4284,17 @@ export default {
 
     const renderNarrow = () => {
       const stat = bridge.getStatData() || {};
-      const state = bridge.getWidgetState() || {};
+      const state = getLiveWidgetState(stat);
       const outputMode = getOutputMode();
       const isExtraMode = outputMode === 'extra-api';
       const pendingList = getPendingScanList();
       const targets = collectEligibleTargets(stat);
+      const hostWidth = rootEl?.clientWidth || localUi.containerWidth || 0;
+      if (hostWidth > 0) localUi.containerWidth = hostWidth;
+      const modeCls = getHostModeClasses(hostWidth);
 
       if (targets.length === 0) {
-        rootEl.innerHTML = `<div class="dyw-dqyd" data-dqyd-output-mode="${outputMode}"><div class="dyw-dqyd-empty"><span class="dyw-dqyd-empty-title">暂无可解析女性道躯</span><span class="dyw-dqyd-empty-desc">当前场景内尚无符合条件的女性角色。</span></div></div>`;
+        rootEl.innerHTML = `<div class="dyw-dqyd ${modeCls}" data-dqyd-output-mode="${esc(outputMode)}"><div class="dyw-dqyd-empty"><span class="dyw-dqyd-empty-title">暂无可解析女性道躯</span><span class="dyw-dqyd-empty-desc">当前场景内尚无符合条件的女性角色。</span></div></div>`;
         return;
       }
 
@@ -3746,7 +4386,7 @@ export default {
         `;
       }
 
-      rootEl.innerHTML = `<div class="dyw-dqyd" data-dqyd-active-target="${esc(activeTarget.key)}" data-dqyd-output-mode="${outputMode}">
+      rootEl.innerHTML = `<div class="dyw-dqyd ${modeCls}" data-dqyd-active-target="${esc(activeTarget.key)}" data-dqyd-output-mode="${esc(outputMode)}">
         <div class="dyw-dqyd-head">
           <div class="dyw-dqyd-title-wrap">
             <span class="dyw-dqyd-title">道躯玉牒 · 玄牝灵枢鉴</span>
@@ -3806,10 +4446,14 @@ export default {
         const nextKey = targetBtn.getAttribute('data-dqyd-target') || '';
         localUi.activeTargetKey = nextKey;
         localUi.expandedPartKey = '';
+        const stamp = Date.now();
+        const statNow = bridge.getStatData() || {};
         bridge.setWidgetState?.((prev) => ({
           ...(prev && typeof prev === 'object' ? prev : {}),
           activeTargetKey: nextKey,
+          pfSyncStamp: stamp,
         }));
+        pushStateToParallelFloor(bridge.getWidgetState?.() || {}, statNow);
         renderNarrow();
         return;
       }
@@ -3842,6 +4486,8 @@ export default {
         void queueScan('single', curT, targets);
       } else if (act === 'queue-batch' && targets.length > 0) {
         void queueScan('batch', curT, targets);
+      } else if (act === 'retry-pending') {
+        void retryPendingScan();
       } else if (act === 'cancel-pending') {
         cancelPendingScans();
       } else if (act === 'stop-batch') {
@@ -3851,13 +4497,15 @@ export default {
       } else if (act === 'scan-batch' && targets.length > 0) {
         void triggerScan('batch', curT, targets);
       } else if (act === 'clear-current' && curT) {
+        const stamp = Date.now();
         bridge.setWidgetState((prev) => {
           const cur = prev && typeof prev === 'object' ? prev : {};
           const nextReports = { ...(cur.reports || {}) };
           delete nextReports[curT.key];
           const nextCleared = { ...(cur.clearedKeys || {}), [curT.key]: true };
-          return { ...cur, reports: nextReports, clearedKeys: nextCleared };
+          return { ...cur, reports: nextReports, clearedKeys: nextCleared, pfSyncStamp: stamp };
         });
+        pushStateToParallelFloor(bridge.getWidgetState?.() || {}, stat);
         renderNarrow();
       }
     };
@@ -3947,9 +4595,30 @@ export default {
       renderWideModal();
     };
 
+    let rootResizeObserver = null;
+    if (typeof ResizeObserver === 'function' && rootEl && typeof rootEl === 'object') {
+      try {
+        rootResizeObserver = new ResizeObserver((entries) => {
+          const entry = entries?.[0];
+          const w = entry?.contentRect?.width || rootEl.clientWidth || 0;
+          if (w > 0) {
+            localUi.containerWidth = w;
+            syncContainerWidthClasses(rootEl, w);
+          }
+        });
+        rootResizeObserver.observe(rootEl);
+      } catch (err) {
+        console.warn('[daoqu-yudie] root ResizeObserver failed:', err);
+      }
+    }
+
     renderNarrow();
 
     return () => {
+      if (rootResizeObserver) {
+        rootResizeObserver.disconnect();
+        rootResizeObserver = null;
+      }
       rootEl.removeEventListener('click', onClick);
       rootEl.removeEventListener('input', onInput);
       rootEl.removeEventListener('keydown', onKeyDown);
