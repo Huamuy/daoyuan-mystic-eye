@@ -10,6 +10,7 @@
  */
 
 import { HUD_LAYOUT_CSS } from './hudLayoutStyles.js';
+import { buildNypRefinedCss } from './nypRefinedKit.js';
 import { installHudSheet } from './hudSheet.js';
 import { NYP_L2_UI_ASSETS } from './nypL2UiAssets.js';
 import { NYP_L1_UI_ASSETS } from './nypL1UiAssets.js';
@@ -5509,6 +5510,7 @@ function composeShadowCss(palette, isLatestFloor) {
   }
 
   ${HUD_LAYOUT_CSS}
+  ${buildNypRefinedCss(palette, { isLatestFloor })}
 
   @media (prefers-reduced-motion: reduce) {
     .nyp-char-row, .nyp-char-row::after, .nyp-char-row-top, .nyp-char-row-foot, .nyp-char-foot-cta, .nyp-l1-filter-bar, .nyp-stage-bottom-cloud, .nyp-user-l1::after, .nyp-user-vname, .nyp-user-l1-summary, .nyp-user-l1-cta, .nyp-user-l1-badge-top, .nyp-layer-l1, .nyp-layer-l2, .nyp-left-l2-lower, .nyp-user-l2-tabs, .nyp-user-l2-body-wrap, .nyp-char-l2-meta, .nyp-char-l2-head-mark, .nyp-user-l2-meta, .nyp-head-art-layer, .nyp-orbit-art-bleed, .nyp-drawer-backdrop, .nyp-char-art-img, .nyp-user-l1-img, .nyp-head-art-img, .nyp-circle-avatar-btn, .nyp-circle-avatar-img, .nyp-char-detail-view, .nyp-char-l2-head, .nyp-vision-panel, .nyp-sys-panel, .nyp-flip-morph-stage, .nyp-flip-morph-img, .nyp-flip-morph-unmasked, .nyp-flip-morph, .nyp-flip-morph-ring, .nyp-widget-submodal-card, .nyp-astro-orbit-spin, .nyp-astro-corona-group, .nyp-astro-star, .nyp-orbit-rune-spin, .nyp-orbit-star, .nyp-orbit-outer-breath, .nyp-orbit-inner-breath, .nyp-orbit-inner-tip, .nyp-orbit-crown-needle { transition: none !important; animation: none !important; }

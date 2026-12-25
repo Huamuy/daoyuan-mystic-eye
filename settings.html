@@ -1,35 +1,35 @@
-<div id="dyq-ext-settings-root" class="inline-drawer dyq-settings-drawer">
+<div id="dyq-ext-settings-root" class="inline-drawer dyq-settings-drawer" style="font-size:13px;">
   <div class="inline-drawer-toggle inline-drawer-header">
     <b>◈ 浮生命晷 (v0.98)</b>
     <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
   </div>
   <div class="inline-drawer-content dyq-settings-body">
     <div class="dyq-settings-status" id="dyq-ext-live-status">
-      当前状态：待检测角色卡作用域 · 按需分片待命
+      当前状态：待检测角色卡作用域 · 按需加载待命
     </div>
 
     <label class="checkbox_label dyq-settings-row" for="dyq-ext-enabled">
       <input id="dyq-ext-enabled" type="checkbox" checked />
-      <span>启用浮生命晷悬浮窗与 S0/S1/S2 按需洞察联动</span>
+      <span>启用浮生命晷悬浮窗与灵汐/气运自动联动</span>
     </label>
 
     <label class="checkbox_label dyq-settings-row" for="dyq-ext-purifier">
       <input id="dyq-ext-purifier" type="checkbox" checked />
-      <span>非破坏式隐藏正文 &lt;MysticEyeData&gt; 协议块（保留原卡状态栏）</span>
+      <span>自动隐藏聊天正文中的插件数据标签（完整保留原卡状态栏与道渊小手机）</span>
     </label>
 
     <label class="checkbox_label dyq-settings-row" for="dyq-ext-portrait-sniff">
       <input id="dyq-ext-portrait-sniff" type="checkbox" checked />
-      <span>自动嗅探原卡/本地立绘库并优先保留 .webp 无损原图</span>
+      <span>自动识别原卡与本地立绘库并优先保留高清原图</span>
     </label>
 
     <label class="checkbox_label dyq-settings-row" for="dyq-ext-debug-force-unlock">
       <input id="dyq-ext-debug-force-unlock" type="checkbox" />
-      <span>调试强开全部二级扩展组件（仅跳过气运门控，仍遵循性别与灵宠过滤）</span>
+      <span>调试强开未解锁页签（仅跳过气运解锁门槛做界面预览，仍遵循性别与灵宠过滤）</span>
     </label>
 
     <div class="dyq-settings-field">
-      <label for="dyq-ext-theme">新中式器物主题色阶</label>
+      <label for="dyq-ext-theme">界面主题风格</label>
       <select id="dyq-ext-theme" class="text_pole">
         <option value="pine-gold">青黛鎏金（道渊松烟）</option>
         <option value="obsidian-gold">玄墨暗金（曜石古卷）</option>
@@ -39,32 +39,35 @@
     </div>
 
     <div class="dyq-settings-field">
-      <label for="dyq-ext-gender-filter">主角性别联动在场人物过滤策略（灵宠恒保留 · 性转女体自动豁免）</label>
+      <label for="dyq-ext-gender-filter">在场人物性别过滤（灵宠恒保留 · 性转女体自动豁免）</label>
       <select id="dyq-ext-gender-filter" class="text_pole">
-        <option value="male-strict-female-bi" selected>男主严格 / 女主双性同屏（v0.28 推荐）</option>
-        <option value="opposite-only">异性过滤（男主仅看女修 · 女主看男修与道侣）</option>
+        <option value="male-strict-female-bi" selected>自动联动：男主仅看女修 / 女主双性同屏（默认推荐）</option>
+        <option value="opposite-only">仅看异性与道侣（男主看女修 · 女主看男修与道侣）</option>
         <option value="female-only">仅看女修（含性转女体）</option>
         <option value="all">全性别同屏展示</option>
       </select>
     </div>
 
     <div class="dyq-settings-field">
-      <label for="dyq-ext-max-width">桌面端悬浮窗最大宽幅（手机端自动全屏自适应）</label>
+      <label for="dyq-ext-max-width">桌面端窗口最大宽度（手机端自动全屏适配）</label>
       <select id="dyq-ext-max-width" class="text_pole">
-        <option value="760">760px（紧凑双栏）</option>
-        <option value="860">860px（平衡宽幅）</option>
-        <option value="940" selected>940px（宽屏推荐）</option>
-        <option value="1020">1020px（超宽画卷）</option>
+        <option value="760">760 像素（紧凑双栏）</option>
+        <option value="860">860 像素（平衡宽幅）</option>
+        <option value="940" selected>940 像素（宽屏推荐）</option>
+        <option value="1020">1020 像素（超宽画卷）</option>
+        <option value="1200">1200 像素（大屏展开）</option>
+        <option value="1400">1400 像素（带鱼屏）</option>
+        <option value="1600">1600 像素（全幅极限）</option>
       </select>
     </div>
 
     <div class="dyq-api-box">
       <div class="dyq-api-box-head">
-        <b>🖼 主角与灵汐三态默认图床立绘（含三源 CDN 容灾兜底）</b>
+        <b>🖼 主角与灵汐三态默认立绘图床（留空自动回退官方三源图床）</b>
       </div>
 
       <div class="dyq-settings-field">
-        <label for="dyq-user-portrait-male">男性 User（乾元 / 未知性别默认）图床链接</label>
+        <label for="dyq-user-portrait-male">男性主角（默认）立绘链接</label>
         <input
           id="dyq-user-portrait-male"
           type="url"
@@ -75,7 +78,7 @@
       </div>
 
       <div class="dyq-settings-field">
-        <label for="dyq-user-portrait-female">女性 User（坤泽）图床链接</label>
+        <label for="dyq-user-portrait-female">女性主角立绘链接</label>
         <input
           id="dyq-user-portrait-female"
           type="url"
@@ -86,7 +89,7 @@
       </div>
 
       <div class="dyq-settings-field">
-        <label for="dyq-lingxi-portrait-qingling">灵汐 · 素曜司辰（清灵道躯）官方图床链接</label>
+        <label for="dyq-lingxi-portrait-qingling">灵汐 · 清灵态立绘链接</label>
         <input
           id="dyq-lingxi-portrait-qingling"
           type="url"
@@ -97,7 +100,7 @@
       </div>
 
       <div class="dyq-settings-field">
-        <label for="dyq-lingxi-portrait-feiyan">灵汐 · 红鸾乱命（绯烟媚骨）官方图床链接</label>
+        <label for="dyq-lingxi-portrait-feiyan">灵汐 · 绯焰态立绘链接</label>
         <input
           id="dyq-lingxi-portrait-feiyan"
           type="url"
@@ -108,7 +111,7 @@
       </div>
 
       <div class="dyq-settings-field">
-        <label for="dyq-lingxi-portrait-taichu">灵汐 · 紫微夺天（太初神躯）官方图床链接</label>
+        <label for="dyq-lingxi-portrait-taichu">灵汐 · 太初态立绘链接</label>
         <input
           id="dyq-lingxi-portrait-taichu"
           type="url"
@@ -120,33 +123,33 @@
 
       <div class="dyq-settings-actions">
         <button type="button" id="dyq-user-portrait-reset" class="menu_button">
-          ↺ 恢复内置主角与灵汐三态默认图床
+          ↺ 恢复默认主角与灵汐三态立绘
         </button>
       </div>
     </div>
 
     <div class="dyq-api-box">
       <div class="dyq-api-box-head">
-        <b>⚙ 道渊枢机 · 推演法阵与律令（快捷面板）</b>
+        <b>⚙ 副模型连接与剧本工坊（快捷入口）</b>
       </div>
 
       <div class="dyq-output-mode-field">
-        <span class="dyq-output-mode-lbl">天机洞察推演方式</span>
-        <div class="dyq-output-mode-seg" role="group" aria-label="天机洞察推演方式切换">
-          <button type="button" id="dyq-output-mode-main" class="dyq-output-mode-btn is-active" data-dyq-output-mode="main-chat" aria-pressed="true">✦ 随卷直出</button>
-          <button type="button" id="dyq-output-mode-extra" class="dyq-output-mode-btn" data-dyq-output-mode="extra-api" aria-pressed="false">⚡ 分神推演</button>
+        <span class="dyq-output-mode-lbl">灵汐与气运数据生成方式</span>
+        <div class="dyq-output-mode-seg" role="group" aria-label="灵汐与气运数据生成方式切换">
+          <button type="button" id="dyq-output-mode-main" class="dyq-output-mode-btn is-active" data-dyq-output-mode="main-chat" aria-pressed="true">✦ 跟随主 AI 生成</button>
+          <button type="button" id="dyq-output-mode-extra" class="dyq-output-mode-btn" data-dyq-output-mode="extra-api" aria-pressed="false">⚡ 独立副模型生成</button>
         </div>
       </div>
 
       <div class="dyq-settings-actions">
-        <button type="button" class="menu_button" data-dyq-open-hub="api">⚙ 配置推演法阵</button>
-        <button type="button" class="menu_button" data-dyq-open-hub="prompts">📜 律令与预设</button>
+        <button type="button" class="menu_button" data-dyq-open-hub="api">⚙ 配置副模型连接</button>
+        <button type="button" class="menu_button" data-dyq-open-hub="prompts">📜 剧本与气运工坊</button>
         <button type="button" class="menu_button" data-dyq-open-hub="maint">🔧 维护与扩展组件</button>
-        <button type="button" id="dyq-api-run-now" class="menu_button">✦ 立即推演当层</button>
+        <button type="button" id="dyq-api-run-now" class="menu_button">✦ 立即补全当层</button>
         <button type="button" id="dyq-api-abort" class="menu_button dyq-btn-abort is-hidden">⏹ 中止请求</button>
       </div>
       <div class="dyq-api-status-line" id="dyq-api-status-line">
-        当前「✦ 随卷直出」· 完整法阵通道、律令编排与云端扩展请在悬浮窗「⚙ 道渊枢机」设置
+        当前「跟随主 AI 生成」· 完整副模型接口、749 气运剧本工坊与云端组件请在悬浮窗「插件设置」中配置
       </div>
     </div>
 
@@ -155,13 +158,13 @@
         展开 / 收起浮生命晷
       </button>
       <button type="button" id="dyq-ext-reprocess-vars" class="menu_button">
-        ⟳ 重新处理最新楼层变量
+        ⟳ 重算本楼变量
       </button>
       <button type="button" id="dyq-ext-reset-coords" class="menu_button">
-        重置手机/电脑悬浮坐标
+        重置悬浮球与窗口位置
       </button>
       <button type="button" id="dyq-ext-rescan-portraits" class="menu_button">
-        同步 / 重扫立绘库
+        重扫立绘库
       </button>
     </div>
   </div>

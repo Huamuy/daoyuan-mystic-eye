@@ -79,7 +79,8 @@ const STONE_WEIGHTS_100 = Object.freeze({
 });
 
 function isCompanionFortuneW01(name) {
-  return COMPANION_FORTUNE_SET.has(String(name ?? '').trim());
+  const s = String(name ?? '').trim();
+  return COMPANION_FORTUNE_SET.has(s) || /^[天玖]·/.test(s);
 }
 
 function detectStatUses571(statData) {
@@ -302,6 +303,266 @@ function cloneJson(val, fallback) {
   } catch (err) {
     console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] cloneJson fallback:', err);
     return fallback;
+  }
+}
+
+function clonePressureValue(rawPressure, fallback = '正常') {
+  if (Array.isArray(rawPressure)) {
+    const cloned = cloneJson(rawPressure, null);
+    if (Array.isArray(cloned) && cloned.length > 0) return cloned;
+  }
+  if (typeof rawPressure === 'string') {
+    const trimmed = rawPressure.trim();
+    if (trimmed) return trimmed;
+  }
+  return fallback;
+}
+
+function readRawFortunePressure(statData, fortuneName) {
+  const hero = safeVal(statData?.主角);
+  const qiyun = safeVal(hero?.气运);
+  if (!qiyun || typeof qiyun !== 'object' || !fortuneName) return undefined;
+  const rawEntry = qiyun[fortuneName];
+  if (!rawEntry) return undefined;
+  if (Array.isArray(rawEntry) && rawEntry[0] && typeof rawEntry[0] === 'object') {
+    return rawEntry[0].压制状态;
+  }
+  if (typeof rawEntry === 'object') {
+    return rawEntry.压制状态;
+  }
+  return undefined;
+}
+
+const pfLedgerCache = new Map();
+const pfUiMetaCache = new Map();
+
+function getPfChatKey(pf, bridge) {
+  return String(pf?.chatId || bridge?.getLingxiScope?.()?.chatId || 'default').trim() || 'default';
+}
+
+function rememberPfLedgerEntry(chatKey, fortuneName, entry) {
+  if (!fortuneName) return;
+  let bucket = pfLedgerCache.get(chatKey);
+  if (!bucket) {
+    if (pfLedgerCache.size >= 16) pfLedgerCache.delete(pfLedgerCache.keys().next().value);
+    bucket = new Map();
+    pfLedgerCache.set(chatKey, bucket);
+  }
+  if (entry) bucket.set(fortuneName, cloneJson(entry, entry));
+  else bucket.delete(fortuneName);
+}
+
+function getPfLedgerEntry(chatKey, fortuneName) {
+  return pfLedgerCache.get(chatKey)?.get(fortuneName) || null;
+}
+
+function getPfUiMeta(chatKey) {
+  let meta = pfUiMetaCache.get(chatKey);
+  if (!meta) {
+    if (pfUiMetaCache.size >= 16) pfUiMetaCache.delete(pfUiMetaCache.keys().next().value);
+    meta = { syncYujianEnabled: null, realmOrigin: null };
+    pfUiMetaCache.set(chatKey, meta);
+  }
+  return meta;
+}
+
+function resolveFateState(ctx, bridge) {
+  if (ctx?.fateState && typeof ctx.fateState === 'object') return ctx.fateState;
+  try {
+    const fromHostDeps = ctx?.hostDeps?.getFateState?.();
+    if (fromHostDeps && typeof fromHostDeps === 'object') return fromHostDeps;
+  } catch (err) {
+    console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] ctx.hostDeps.getFateState failed:', err);
+  }
+  try {
+    const fromBridge = bridge?.getFateState?.();
+    if (fromBridge && typeof fromBridge === 'object') return fromBridge;
+  } catch (err) {
+    console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] bridge.getFateState failed:', err);
+  }
+  return null;
+}
+
+function hasLiveParallelFloorFns(pf) {
+  return Boolean(
+    pf &&
+      typeof pf === 'object' &&
+      (typeof pf.ingestReplyXmlAndPatch === 'function' ||
+        typeof pf.alignSwipeBag === 'function' ||
+        typeof pf.queueLingxiWhisper === 'function')
+  );
+}
+
+function readWrapLiveParallelFloorState(rootEl) {
+  if (!rootEl) return null;
+  try {
+    const wrap =
+      rootEl.closest?.('.nyp-wrap') ||
+      rootEl.getRootNode?.()?.querySelector?.('.nyp-wrap') ||
+      null;
+    if (typeof wrap?.__nypGetParallelFloorState === 'function') {
+      const pf = wrap.__nypGetParallelFloorState();
+      if (pf && typeof pf === 'object') return pf;
+    }
+  } catch (err) {
+    console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] __nypGetParallelFloorState failed:', err);
+  }
+  return null;
+}
+
+function resolveParallelFloorState(ctx, bridge, rootEl = null) {
+  const candidates = [];
+  const fromWrap = readWrapLiveParallelFloorState(rootEl);
+  if (fromWrap) candidates.push(fromWrap);
+  try {
+    const fromHostDeps = ctx?.hostDeps?.getFateState?.()?.parallelFloorState;
+    if (fromHostDeps && typeof fromHostDeps === 'object') candidates.push(fromHostDeps);
+  } catch (err) {
+    console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] resolveParallelFloorState hostDeps failed:', err);
+  }
+  const fromCtx = ctx?.fateState?.parallelFloorState;
+  if (fromCtx && typeof fromCtx === 'object') candidates.push(fromCtx);
+  try {
+    const fromBridge = bridge?.getFateState?.()?.parallelFloorState;
+    if (fromBridge && typeof fromBridge === 'object') candidates.push(fromBridge);
+  } catch (err) {
+    console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] resolveParallelFloorState bridge failed:', err);
+  }
+  const live = candidates.find(hasLiveParallelFloorFns);
+  return live || candidates[0] || null;
+}
+
+function isPfNeedsReviewBypassed(pf) {
+  if (!pf || typeof pf !== 'object') return false;
+  if (typeof pf.isNeedsReviewBypassed === 'function') {
+    try {
+      return Boolean(pf.isNeedsReviewBypassed(WIDGET_ID));
+    } catch (err) {
+      console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] isNeedsReviewBypassed failed:', err);
+    }
+  }
+  return pf.bypassNeedsReview === true;
+}
+
+function hydrateStateFromParallelFloor(rawState, pf, statData, bridge = null) {
+  const state = normalizeState(rawState);
+  if (!pf || typeof pf !== 'object' || !pf.lingxi || typeof pf.lingxi !== 'object') {
+    return state;
+  }
+  const lx = pf.lingxi;
+  const chatKey = getPfChatKey(pf, bridge);
+  const uiMeta = getPfUiMeta(chatKey);
+
+  if (/^[0-5]$/.test(String(lx.actStage))) {
+    state.actStage = Number(lx.actStage);
+  }
+  if (Number.isFinite(Number(lx.zaohuaEssence))) {
+    state.zaohuaEssence = Math.max(0, Math.floor(Number(lx.zaohuaEssence)));
+  }
+  if (typeof lx.firstCondenseBonusClaimed === 'boolean') {
+    state.firstCondenseBonusClaimed = lx.firstCondenseBonusClaimed;
+  }
+  const pfBondNum = Number(lx.bond);
+  if (Number.isFinite(pfBondNum) && pfBondNum > 0) {
+    state.bondLevel = Math.max(0, Math.min(100, Math.round(pfBondNum)));
+  }
+  if (Array.isArray(lx.unlockedForms)) {
+    const validForms = lx.unlockedForms.filter((f) => f === 'qingling' || f === 'feiyan' || f === 'taichu');
+    state.unlockedForms = Array.from(new Set(validForms));
+  }
+  if (lx.activeForm === 'qingling' || lx.activeForm === 'feiyan' || lx.activeForm === 'taichu') {
+    if (state.unlockedForms.includes(lx.activeForm) && (lx.activeForm !== 'qingling' || state.transmogLockedForm === 'qingling')) {
+      state.transmogLockedForm = lx.activeForm;
+    } else if (state.actStage >= 1 && state.unlockedForms.includes(lx.activeForm)) {
+      state.transmogLockedForm = lx.activeForm;
+    }
+  }
+  if (lx.slots && typeof lx.slots === 'object') {
+    const nextSlots = createEmptySlots();
+    for (const spec of SLOT_SPECS) {
+      const pfSlot = lx.slots[spec.slotId];
+      const prevSlot = state.slots[spec.slotId];
+      if (pfSlot && typeof pfSlot === 'object') {
+        const fortuneName = typeof pfSlot.fortune === 'string' ? pfSlot.fortune.trim() : '';
+        nextSlots[spec.slotId] = {
+          slotId: spec.slotId,
+          fortuneName,
+          enhanceLevel: Math.max(0, Math.min(5, Math.floor(Number(pfSlot.lv ?? prevSlot?.enhanceLevel ?? 0) || 0))),
+          equippedAtFloor: prevSlot?.equippedAtFloor || Math.max(0, Number(pf.floorIdx) || 0),
+        };
+      } else if (prevSlot) {
+        nextSlots[spec.slotId] = prevSlot;
+      }
+    }
+    state.slots = nextSlots;
+  }
+
+  // Merge in-memory prevPressure ledger for currently slotted fortunes
+  for (const spec of SLOT_SPECS) {
+    const fName = state.slots[spec.slotId]?.fortuneName;
+    if (!fName) continue;
+    const cached = getPfLedgerEntry(chatKey, fName);
+    if (cached) {
+      state.secondmentLedger[fName] = { ...(state.secondmentLedger[fName] || {}), ...cached, slotId: spec.slotId };
+    }
+  }
+
+  const floorLine = typeof lx.floorScene?.line === 'string' ? lx.floorScene.line.trim() : '';
+  if (floorLine) {
+    state.moodLine = floorLine;
+  }
+  if (typeof uiMeta.syncYujianEnabled === 'boolean') {
+    state.syncYujianEnabled = uiMeta.syncYujianEnabled;
+  }
+  if (uiMeta.realmOrigin && typeof uiMeta.realmOrigin === 'object') {
+    state.realmOrigin = { ...state.realmOrigin, ...uiMeta.realmOrigin };
+  }
+  return state;
+}
+
+function buildParallelLingxiPatchOps(state, derived, pf) {
+  const activeForm = derived?.displayForm || state.transmogLockedForm || pf?.lingxi?.activeForm || 'qingling';
+  const unlockedForms = Array.from(new Set(['qingling', ...(derived?.unlockedForms || state.unlockedForms || [])]));
+  const ops = [
+    { op: 'replace', path: '/lingxi/actStage', value: Math.max(0, Math.min(5, Number(state.actStage) || 0)) },
+    { op: 'replace', path: '/lingxi/zaohuaEssence', value: Math.max(0, Math.floor(Number(state.zaohuaEssence) || 0)) },
+    { op: 'replace', path: '/lingxi/firstCondenseBonusClaimed', value: Boolean(state.firstCondenseBonusClaimed) },
+    { op: 'replace', path: '/lingxi/activeForm', value: activeForm },
+    { op: 'replace', path: '/lingxi/unlockedForms', value: unlockedForms },
+  ];
+  for (const spec of SLOT_SPECS) {
+    const s = state.slots[spec.slotId] || { fortuneName: '', enhanceLevel: 0 };
+    ops.push({
+      op: 'replace',
+      path: `/lingxi/slots/${spec.slotId}/fortune`,
+      value: s.fortuneName ? s.fortuneName : null,
+    });
+    ops.push({
+      op: 'replace',
+      path: `/lingxi/slots/${spec.slotId}/lv`,
+      value: Math.max(0, Math.min(5, Math.floor(Number(s.enhanceLevel) || 0))),
+    });
+  }
+  return ops;
+}
+
+function syncPfLingxiInPlace(pf, state, derived) {
+  if (!pf || typeof pf !== 'object') return;
+  if (!pf.lingxi || typeof pf.lingxi !== 'object') {
+    pf.lingxi = { schemaVersion: 1, slots: {}, floorScene: { mood: '', form: '', line: '', whispers: [] } };
+  }
+  pf.lingxi.actStage = Math.max(0, Math.min(5, Number(state.actStage) || 0));
+  pf.lingxi.zaohuaEssence = Math.max(0, Math.floor(Number(state.zaohuaEssence) || 0));
+  pf.lingxi.firstCondenseBonusClaimed = Boolean(state.firstCondenseBonusClaimed);
+  pf.lingxi.activeForm = derived?.displayForm || state.transmogLockedForm || pf.lingxi.activeForm || 'qingling';
+  pf.lingxi.unlockedForms = Array.from(new Set(['qingling', ...(derived?.unlockedForms || state.unlockedForms || [])]));
+  if (!pf.lingxi.slots || typeof pf.lingxi.slots !== 'object') pf.lingxi.slots = {};
+  for (const spec of SLOT_SPECS) {
+    const s = state.slots[spec.slotId] || { fortuneName: '', enhanceLevel: 0 };
+    pf.lingxi.slots[spec.slotId] = {
+      fortune: s.fortuneName ? s.fortuneName : null,
+      lv: Math.max(0, Math.min(5, Math.floor(Number(s.enhanceLevel) || 0))),
+    };
   }
 }
 
@@ -722,12 +983,18 @@ function locateFortuneInHeroMap(heroQiyun, equippedName) {
  * 核心真实数值引擎：实时计算三态权重和、灵汐离散境界（含收紧大境界上限）、战力、助阵合击资格、
  * 双修独立通道倍率、分流神通/系统清单与存档幕数。
  */
-function computeZaohuaDerived(state, statData, bridge, borrowing = []) {
+function computeZaohuaDerived(state, statData, bridge, borrowing = [], pf = null) {
   const hero = safeVal(statData?.主角) || {};
   const heroQiyun = safeVal(hero.气运) || {};
   const isV571 = detectStatUses571(statData);
   const heroRealm = parseHeroRealmInfo(hero.境界, isV571);
   const heroStones = computeHeroSpiritStoneEquivalent(statData);
+  const bypassPf = isPfNeedsReviewBypassed(pf);
+  const mismatchedSlotIds = new Set(
+    Array.isArray(pf?.swipeDivergence?.mismatchedSlots)
+      ? pf.swipeDivergence.mismatchedSlots.map((m) => String(m?.slotId || ''))
+      : []
+  );
 
   const existingNpc = safeVal(statData?.人物?.[LINGXI_NAME]) || null;
   const isDaolv = false;
@@ -736,6 +1003,8 @@ function computeZaohuaDerived(state, statData, bridge, borrowing = []) {
     state.bondLevel,
     Number.isFinite(existingBond) ? Math.max(0, Math.min(100, Math.round(existingBond))) : 0
   );
+  const pfRawBond = Number(pf?.lingxi?.bond);
+  const displayBond = Number.isFinite(pfRawBond) && pfRawBond > 0 ? Math.round(pfRawBond) : effectiveBond;
 
   // 先核对各阵眼是否仍有有效借运。
   const rawEvaluations = [];
@@ -798,9 +1067,10 @@ function computeZaohuaDerived(state, statData, bridge, borrowing = []) {
     const uiEntry = lookupUiEntrySafe(bridge, liveName);
     const ledger = state.secondmentLedger[liveName];
     const source = sources?.find(s=>s.key===liveName);
-    const changed = sources && (!source || (ledger?.source && (!sameSource(ledger.source,source) ||
+    const changed = !bypassPf && sources && (!source || (ledger?.source && (!sameSource(ledger.source,source) ||
       ledger.slotId !== spec.slotId || (source.pressure !== SECONDED_STATUS && !borrowing.includes(liveName)))));
-    const suppressed = changed || isExternallySuppressed(qItem);
+    const swipeMismatched = bypassPf && mismatchedSlotIds.has(spec.slotId);
+    const suppressed = changed || swipeMismatched || isExternallySuppressed(qItem);
     const active = !suppressed && canon.ok;
     const fateEnhanceLv = extractFateEnhanceLvSafe(bridge, liveName, qItem, statData);
     const slotEnhanceMult = 1 + 0.18 * slotRec.enhanceLevel;
@@ -906,7 +1176,7 @@ function computeZaohuaDerived(state, statData, bridge, borrowing = []) {
     ])
   );
   const displayForm =
-    derivedAct >= 2 &&
+    (derivedAct >= 2 || (bypassPf && derivedAct >= 1)) &&
     state.transmogLockedForm &&
     unlockedForms.includes(state.transmogLockedForm)
       ? state.transmogLockedForm
@@ -1011,6 +1281,8 @@ function computeZaohuaDerived(state, statData, bridge, borrowing = []) {
     assistShortPrompt,
     isDaolv: false,
     effectiveBond,
+    displayBond,
+    mismatchedSlotIds,
     activeSpiritLines,
   };
 }
@@ -1118,11 +1390,14 @@ function buildExactV56Yujian5(derived, existingYujian) {
  */
 function normalizeV56Fortune4Keys(origItem, nextSuppressStatus) {
   const src = origItem && typeof origItem === 'object' ? origItem : {};
+  const pressureValue = Array.isArray(nextSuppressStatus)
+    ? clonePressureValue(nextSuppressStatus, '正常')
+    : String(nextSuppressStatus || '正常');
   return {
     类型: String(safeVal(src.类型) || '被动'),
     效果: String(safeVal(src.效果) || ''),
     使用状态: String(safeVal(src.使用状态) || '常驻'),
-    压制状态: String(nextSuppressStatus || '正常'),
+    压制状态: pressureValue,
   };
 }
 
@@ -1172,9 +1447,11 @@ function collectHeroCanonicalFortunes(statData, state, bridge) {
  */
 async function commitStateAndSyncMvu(bridge, nextStateRaw, opts = {}) {
   const statBefore = bridge.getStatData() || {};
+  const pf = opts.pf || null;
+  const bypassPf = isPfNeedsReviewBypassed(pf);
   const state = normalizeState(nextStateRaw);
   const previousOrigin = { ...state.realmOrigin };
-  const derived = computeZaohuaDerived(state, statBefore, bridge, opts.secondFortunes);
+  const derived = computeZaohuaDerived(state, statBefore, bridge, opts.secondFortunes, pf);
 
   // 不因读取、重算、回滚或传念补发奖励。
   state.actStage = derived.derivedAct;
@@ -1206,7 +1483,7 @@ async function commitStateAndSyncMvu(bridge, nextStateRaw, opts = {}) {
     if (!draft.主角 || typeof draft.主角 !== 'object') draft.主角 = {};
     if (!draft.主角.气运 || typeof draft.主角.气运 !== 'object') draft.主角.气运 = {};
 
-    // 1. 归还卸下气运（严格保持 v5.6 4 字段，且若已被剧情外部封印则绝不洗白）
+    // 1. 归还卸下气运（严格保持 v5.6 4 字段，精确还原借调前 prevPressure，且若已被剧情外部封印则绝不洗白）
     for (const r of restoreList) {
       const targetKey = String(r?.name || '').trim();
       if (!targetKey || !draft.主角.气运[targetKey]) continue;
@@ -1214,7 +1491,8 @@ async function commitStateAndSyncMvu(bridge, nextStateRaw, opts = {}) {
       if (!curItem || typeof curItem !== 'object') continue;
       const curSup = String(safeVal(curItem.压制状态) || '正常').trim();
       if (curSup === SECONDED_STATUS) {
-        draft.主角.气运[targetKey] = normalizeV56Fortune4Keys(curItem, r.origSuppress || '正常');
+        const restorePressure = r.prevPressure !== undefined ? r.prevPressure : (r.origSuppress || '正常');
+        draft.主角.气运[targetKey] = normalizeV56Fortune4Keys(curItem, restorePressure);
       }
     }
 
@@ -1231,7 +1509,7 @@ async function commitStateAndSyncMvu(bridge, nextStateRaw, opts = {}) {
 
     // 不因重载、重算而重新压制已被其他操作改动的气运。
     if (derived.isCondensed || derived.isDormant) {
-      const latest = computeZaohuaDerived({ ...state, realmOrigin: previousOrigin }, draft, bridge);
+      const latest = computeZaohuaDerived({ ...state, realmOrigin: previousOrigin }, draft, bridge, [], pf);
       const npc = safeVal(draft.人物?.[LINGXI_NAME]);
       const owned = !npc || (safeVal(npc.关系阶段) === '本命器灵' &&
         String(safeVal(npc.描述) || '').startsWith('主角识海本命器灵灵汐'));
@@ -1249,7 +1527,53 @@ async function commitStateAndSyncMvu(bridge, nextStateRaw, opts = {}) {
   };
   let result;
   try {
-    if (bridge.commitLingxiLocal) {
+    if (bypassPf) {
+      if (change) {
+        if (typeof bridge.mutateStatData !== 'function') {
+          result = { ok: false, reason: '当前宿主未提供原卡同步接口。' };
+        } else {
+          result = await bridge.mutateStatData(change);
+        }
+      } else {
+        result = { ok: true };
+      }
+      if (result?.ok) {
+        const chatKey = getPfChatKey(pf, bridge);
+        const uiMeta = getPfUiMeta(chatKey);
+        uiMeta.syncYujianEnabled = state.syncYujianEnabled;
+        uiMeta.realmOrigin = { ...state.realmOrigin };
+        for (const r of restoreList) {
+          if (r?.name) rememberPfLedgerEntry(chatKey, r.name, null);
+        }
+        for (const fName of secondList) {
+          if (fName && state.secondmentLedger[fName]) {
+            rememberPfLedgerEntry(chatKey, fName, state.secondmentLedger[fName]);
+          }
+        }
+        const ops = buildParallelLingxiPatchOps(state, derived, pf);
+        let patchedFloor = false;
+        if (typeof pf.ingestReplyXmlAndPatch === 'function') {
+          try {
+            const pfRes = await pf.ingestReplyXmlAndPatch(
+              { dyPatch: { found: true, ops } },
+              { channel: 'ui-action', force: true }
+            );
+            if (pfRes?.ok && pfRes.lingxi) {
+              pf.lingxi = pfRes.lingxi;
+              patchedFloor = true;
+            }
+          } catch (pfErr) {
+            console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] parallel floor patch fallback:', pfErr);
+          }
+        }
+        if (!patchedFloor) {
+          syncPfLingxiInPlace(pf, state, derived);
+          if (!pf.inheritedFromLegacy && !bridge.getLingxiScope?.()?.review && typeof bridge.setWidgetState === 'function') {
+            bridge.setWidgetState(state);
+          }
+        }
+      }
+    } else if (bridge.commitLingxiLocal) {
       result = await bridge.commitLingxiLocal({ token, next: state, change, sources, kind: opts.kind || 'sync' });
     } else if (!isRealSillyTavernHost()) {
       // Standalone component harness only.
@@ -1341,31 +1665,34 @@ function sameSource(expected, actual) {
   return expected && actual && ['key','id','poolId','use','type','effect'].every(k => expected[k] === actual[k]);
 }
 
-function confirmLocal(bridge, title, text, run, parent = null) {
+function confirmLocal(bridge, title, text, run, parent = null, pf = null) {
+  const bypassPf = isPfNeedsReviewBypassed(pf);
   const token = bridge.getLingxiScope?.();
-  const before = JSON.stringify(normalizeState(bridge.getWidgetState()));
+  const before = JSON.stringify(hydrateStateFromParallelFloor(bridge.getWidgetState(), pf, bridge.getStatData(), bridge));
   const hero = JSON.stringify(bridge.getStatData()?.主角);
   let running = false;
   const apply = async () => {
     if (running) return;
     running = true;
-    if (before !== JSON.stringify(normalizeState(bridge.getWidgetState())) ||
-        hero !== JSON.stringify(bridge.getStatData()?.主角) ||
-        (bridge.getLingxiScope && (!token || token.readonly || token.review ||
-          token.key !== bridge.getLingxiScope()?.key))) {
-      bridge.notify('warning','阵眼、余额或聊天已变化，请重新查看。');
+    const curStateStr = JSON.stringify(hydrateStateFromParallelFloor(bridge.getWidgetState(), pf, bridge.getStatData(), bridge));
+    const scopeBlocked =
+      !bypassPf &&
+      bridge.getLingxiScope &&
+      (!token || token.readonly || token.review || token.key !== bridge.getLingxiScope()?.key);
+    if (before !== curStateStr || hero !== JSON.stringify(bridge.getStatData()?.主角) || scopeBlocked) {
+      bridge.notify('warning', '阵眼、余额或聊天已变化，请重新查看。');
       bridge.closeSubModal?.();
       return;
     }
     try { await run(token); }
     finally { bridge.closeSubModal?.(); }
   };
-  if (!bridge.openSubModal && !isRealSillyTavernHost()) return apply();
+  if (!bridge.openSubModal && (!isRealSillyTavernHost() || bypassPf)) return apply();
   const render = body => {
     body.innerHTML = `<div class="dyw-tmzh-modal-body">
       <strong>${escapeHtml(title)}</strong><div class="dyw-tmzh-item-desc">${escapeHtml(text)}</div>
-      <div class="dyw-tmzh-action-row"><button class="dyw-tmzh-btn dyw-tmzh-btn-ghost" data-tmzh-cancel>取消</button>
-      <button class="dyw-tmzh-btn dyw-tmzh-btn-primary" data-tmzh-confirm>确认</button></div></div>`;
+      <div class="dyw-tmzh-action-row"><button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-ghost" data-tmzh-cancel>取消</button>
+      <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-primary" data-tmzh-confirm>确认</button></div></div>`;
     body.querySelector('[data-tmzh-cancel]').onclick = () => bridge.closeSubModal();
     body.querySelector('[data-tmzh-confirm]').onclick = async () => {
       body.querySelectorAll('button').forEach(b => { b.disabled = true; });
@@ -1383,12 +1710,14 @@ function returnSource(token, name, ledger) {
   return current;
 }
 
-function openFortunePickerModal(bridge, state, slotId, rerender) {
+function openFortunePickerModal(bridge, state, slotId, rerender, pf = null) {
+  const bypassPf = isPfNeedsReviewBypassed(pf);
   const opened = bridge.getLingxiScope?.();
   if (!derivedSlotOpen(state, slotId)) return;
   const statData = bridge.getStatData() || {};
-  const candidates = collectHeroCanonicalFortunes(statData, state, bridge)
-    .filter(c => !isCompanionFortuneW01(c.name) && opened?.sources.some(s => s.key === c.name));
+  const candidates = collectHeroCanonicalFortunes(statData, state, bridge).filter(
+    (c) => !isCompanionFortuneW01(c.name) && (bypassPf || !opened || opened.sources.some((s) => s.key === c.name))
+  );
   const slotSpec = SLOT_SPECS.find((s) => s.slotId === slotId) || SLOT_SPECS[0];
   viewMemory(bridge).slot = slotId;
   let activeFilter = 'all';
@@ -1461,7 +1790,7 @@ function openFortunePickerModal(bridge, state, slotId, rerender) {
                 .join('');
 
         modalBodyEl.innerHTML = `<div class="dyw-tmzh-modal-body">
-          <div class="dyw-tmzh-item-desc">借给灵汐后，这一运在你身上暂时停用。归还时保留阵眼的温养等级。</div>
+          <div class="dyw-tmzh-item-desc">借给灵汐后，这一运在你身上暂时停用。归还时精确还原原压制状态并保留阵眼温养等级。</div>
           <div class="dyw-tmzh-filter-row">${filterBtns}</div>
           <div class="dyw-tmzh-picker-list">${listHtml}</div>
         </div>`;
@@ -1477,21 +1806,70 @@ function openFortunePickerModal(bridge, state, slotId, rerender) {
           btn.addEventListener('click', async () => {
             const chosenName = btn.getAttribute('data-tmzh-pick') || '';
             if (!chosenName) return;
-            const latestState = normalizeState(bridge.getWidgetState());
-            const candidate = candidates.find(c => c.name === chosenName);
-            const source = opened?.sources.find(x => x.key === chosenName);
+            const liveStat = bridge.getStatData() || {};
+            const latestState = hydrateStateFromParallelFloor(bridge.getWidgetState(), pf, liveStat, bridge);
+            const candidate = candidates.find((c) => c.name === chosenName);
             const prev = latestState.slots[slotId]?.fortuneName;
-            const origin = SLOT_SPECS.find(s => latestState.slots[s.slotId].fortuneName === chosenName);
+            const origin = SLOT_SPECS.find((s) => latestState.slots[s.slotId].fortuneName === chosenName);
             const old = latestState.secondmentLedger[prev];
-            const restore = prev && returnSource(opened, prev, old);
             const existing = latestState.secondmentLedger[chosenName];
+            const rawPrevPressure = readRawFortunePressure(liveStat, chosenName);
+            const fallbackOrigSuppress = String(safeVal(candidate?.item?.压制状态) || '正常').trim() || '正常';
+            const capturedPrevPressure = clonePressureValue(rawPrevPressure, fallbackOrigSuppress);
+
+            if (bypassPf) {
+              if (!candidate || candidate.isExternallySuppressed || prev === chosenName || !derivedSlotOpen(latestState, slotId)) {
+                bridge.notify('warning', '气运来源、阵眼或压制状态已变化，请先核对原档。');
+                return;
+              }
+              const text = [
+                `「${chosenName}」移入${slotSpec.short} +${latestState.slots[slotId].enhanceLevel}，主角暂时停用此运。`,
+                origin && `${origin.short}腾空，保留 +${latestState.slots[origin.slotId].enhanceLevel}。`,
+                prev && `「${prev}」归还主角。`,
+                !latestState.firstCondenseBonusClaimed && !latestState.actStage && '首凝获得 25 灵韵。',
+              ].filter(Boolean).join('');
+              confirmLocal(bridge, '确认借运', text, async (token) => {
+                const prevRestoreEntry = prev
+                  ? {
+                      name: prev,
+                      origSuppress: old?.origSuppress || '正常',
+                      prevPressure: old?.prevPressure !== undefined ? old.prevPressure : (old?.origSuppress || '正常'),
+                    }
+                  : null;
+                if (prev) delete latestState.secondmentLedger[prev];
+                if (origin) latestState.slots[origin.slotId].fortuneName = '';
+                latestState.slots[slotId].fortuneName = chosenName;
+                latestState.secondmentLedger[chosenName] = existing
+                  ? { ...existing, slotId }
+                  : {
+                      slotId,
+                      origSuppress: fallbackOrigSuppress,
+                      prevPressure: capturedPrevPressure,
+                      origUse: String(safeVal(candidate.item?.使用状态) || '常驻'),
+                      secondedAtFloor: pf?.floorIdx ?? token?.floor ?? 0,
+                    };
+                const res = await commitStateAndSyncMvu(bridge, latestState, {
+                  token,
+                  pf,
+                  kind: 'borrow',
+                  secondFortunes: [chosenName],
+                  restoreFortunes: prevRestoreEntry ? [prevRestoreEntry] : [],
+                });
+                if (res.ok) bridge.notify('success', `「${chosenName}」已入${slotSpec.label}。`);
+                rerender();
+              }, modalBodyEl, pf);
+              return;
+            }
+
+            const source = opened?.sources.find((x) => x.key === chosenName);
+            const restore = prev && returnSource(opened, prev, old);
             const moved = origin && returnSource(opened, chosenName, existing);
             if (!candidate || candidate.isExternallySuppressed || !source || prev === chosenName ||
                 !derivedSlotOpen(latestState, slotId) || (prev && !restore) ||
                 (origin ? !moved : existing || source.pressure === SECONDED_STATUS) ||
                 JSON.stringify(state) !== JSON.stringify(latestState) ||
                 JSON.stringify(opened) !== JSON.stringify(bridge.getLingxiScope?.())) {
-              bridge.notify('warning','气运来源、阵眼或压制状态已变化，请先核对原档。');
+              bridge.notify('warning', '气运来源、阵眼或压制状态已变化，请先核对原档。');
               return;
             }
             const text = [
@@ -1500,16 +1878,26 @@ function openFortunePickerModal(bridge, state, slotId, rerender) {
               prev && `「${prev}」归还主角。`,
               !latestState.firstCondenseBonusClaimed && !latestState.actStage && '首凝获得 25 灵韵。',
             ].filter(Boolean).join('');
-            confirmLocal(bridge, '确认借运', text, async token => {
+            confirmLocal(bridge, '确认借运', text, async (token) => {
               if (prev) delete latestState.secondmentLedger[prev];
               if (origin) latestState.slots[origin.slotId].fortuneName = '';
               latestState.slots[slotId].fortuneName = chosenName;
               latestState.secondmentLedger[chosenName] = existing ? { ...existing, slotId } : {
-                slotId, source, origSuppress: source.pressure, origUse: source.use, secondedAtFloor: token.floor,
+                slotId,
+                source,
+                origSuppress: source.pressure,
+                prevPressure: capturedPrevPressure,
+                origUse: source.use,
+                secondedAtFloor: token.floor,
               };
               const res = await commitStateAndSyncMvu(bridge, latestState, {
-                token, kind:'borrow', sources:[source, restore].filter(Boolean), secondFortunes:[chosenName],
-                restoreFortunes:prev ? [{name:prev, origSuppress:old.origSuppress}] : [],
+                token,
+                kind: 'borrow',
+                sources: [source, restore].filter(Boolean),
+                secondFortunes: [chosenName],
+                restoreFortunes: prev
+                  ? [{ name: prev, origSuppress: old.origSuppress, prevPressure: old.prevPressure }]
+                  : [],
               });
               if (res.ok) bridge.notify('success', `「${chosenName}」已入${slotSpec.label}。`);
               rerender();
@@ -1523,7 +1911,7 @@ function openFortunePickerModal(bridge, state, slotId, rerender) {
   });
 }
 
-function openChronicleModal(bridge, state, derived, rerender) {
+function openChronicleModal(bridge, state, derived, rerender, pf = null) {
   bridge.openSubModal({
     title: '天命造化五幕绘卷 · 灵汐本体法则',
     render: (modalBodyEl) => {
@@ -1540,7 +1928,7 @@ function openChronicleModal(bridge, state, derived, rerender) {
       }).join('');
 
       const transmogHtml =
-        derived.derivedAct >= 2 && derived.unlockedForms.length > 0
+        (derived.derivedAct >= 2 || (isPfNeedsReviewBypassed(pf) && derived.derivedAct >= 1)) && derived.unlockedForms.length > 0
           ? `<div class="dyw-tmzh-picker-item">
               <div class="dyw-tmzh-picker-title">外观幻化锁定（已解锁形态自由切换）</div>
               <div class="dyw-tmzh-action-row">
@@ -1564,9 +1952,9 @@ function openChronicleModal(bridge, state, derived, rerender) {
       modalBodyEl.querySelectorAll('[data-tmzh-transmog]').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const val = btn.getAttribute('data-tmzh-transmog') || '';
-          const nextState = normalizeState(bridge.getWidgetState());
+          const nextState = hydrateStateFromParallelFloor(bridge.getWidgetState(), pf, bridge.getStatData(), bridge);
           nextState.transmogLockedForm = val || null;
-          const res = await commitStateAndSyncMvu(bridge, nextState, {kind:'form'});
+          const res = await commitStateAndSyncMvu(bridge, nextState, { kind: 'form', pf });
           if (!res.ok) return;
           bridge.notify('info', val ? `已将灵汐外观幻化锁定为「${FORM_META[val]?.name}」` : '已恢复按三池权重自动判定形态');
           bridge.closeSubModal();
@@ -1630,51 +2018,119 @@ function resolveLingxiPortraitPair(bridge, formId) {
   return { url: fallbackSvg, fallbackUrl: fallbackSvg, sourceLabel: '灵印兜底' };
 }
 
-function renderFateCabinHtml(bridge) {
-  let fateState = null;
-  if (typeof bridge?.getFateState === 'function') {
-    try {
-      fateState = bridge.getFateState();
-    } catch (err) {
-      console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] getFateState failed:', err);
+function openFateWorkbenchSafe(rootEl, bridge, ctx, tabKey = 'draw') {
+  const cleanTab = String(tabKey || 'draw').trim() || 'draw';
+  try {
+    const wrapFn = rootEl?.getRootNode?.()?.querySelector?.('.nyp-wrap')?.__nypOpenFateWorkbench;
+    if (typeof wrapFn === 'function') {
+      wrapFn(cleanTab);
+      return true;
     }
+  } catch (err) {
+    console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] __nypOpenFateWorkbench call failed:', err);
   }
+  try {
+    if (typeof ctx?.hostDeps?.openFateWorkbench === 'function') {
+      ctx.hostDeps.openFateWorkbench(cleanTab);
+      return true;
+    }
+  } catch (err) {
+    console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] ctx.hostDeps.openFateWorkbench call failed:', err);
+  }
+  try {
+    if (typeof bridge?.openFateWorkbench === 'function') {
+      bridge.openFateWorkbench(cleanTab);
+      return true;
+    }
+  } catch (err) {
+    console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] bridge.openFateWorkbench call failed:', err);
+  }
+  return false;
+}
+
+function renderFateCabinHtml(bridge, ctx, rootEl = null) {
+  const fateState = resolveFateState(ctx, bridge);
   const seals = Array.isArray(fateState?.pendingSeals) ? fateState.pendingSeals.length : 0;
-  const draws = Number(fateState?.availableBreakthroughDraws || 0);
-  const disabled = typeof bridge?.openFateWorkbench === 'function' ? '' : 'disabled';
-  return `<div class="nyp-fate-strip-ops" data-tmzh-fate-cabin>
-    <button type="button" class="nyp-fate-open-btn" data-fate-open="draw" ${disabled}>
-      <span class="nyp-fate-btn-main">✦ 天命造化台</span>
-      <span class="nyp-fate-btn-sub">${draws > 0 ? `破境待抽 · ${draws} 次` : '破境问道 · 乾坤淬命'}</span>
+  const draws = Math.max(0, Math.floor(Number(fateState?.availableBreakthroughDraws || 0)));
+  const hasWrapFn = typeof rootEl?.getRootNode?.()?.querySelector?.('.nyp-wrap')?.__nypOpenFateWorkbench === 'function';
+  const canOpen =
+    hasWrapFn ||
+    typeof ctx?.hostDeps?.openFateWorkbench === 'function' ||
+    typeof bridge?.openFateWorkbench === 'function';
+  const disabled = canOpen ? '' : 'disabled';
+  const statusBits = [];
+  if (draws > 0) statusBits.push(`余 ${draws} 次破境赐命`);
+  if (seals > 0) statusBits.push(`待启 ${seals} 枚红鸾心印`);
+  const subText =
+    statusBits.length > 0
+      ? `${statusBits.join(' · ')} · 点击开启完整天命造化台`
+      : '点击开启完整天命造化台 · 灵汐全程司命参谋';
+  return `<div class="dyw-tmzh-fate-plaque-wrap" data-tmzh-fate-cabin>
+    <button type="button" class="dyw-tmzh-hex-plaque" data-fate-open="draw" ${disabled} title="点击打开原版完整「✦ 天命造化台」（破境问道 / 乾坤淬命 / 红鸾心印）">
+      <span class="dyw-tmzh-hex-title">✦ 天命造化台 · 破境问道 · 乾坤淬命 · 红鸾心印</span>
+      <span class="dyw-tmzh-hex-sub">${escapeHtml(subText)}</span>
     </button>
-    ${seals ? `<button type="button" class="nyp-fate-open-btn is-seal" data-fate-open="heart-seal" ${disabled}>♡ 红鸾心印 · ${seals}</button>` : ''}
+    ${seals > 0 ? `<button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-primary dyw-tmzh-seal-shortcut" data-fate-open="heart-seal" ${disabled}>♡ 红鸾心印 · ${seals}</button>` : ''}
   </div>`;
 }
 
 // Keep navigation state only for the active chat and revision, never in the save.
 const panelMemory = new Map();
-function viewMemory(bridge) {
-  const key = bridge.getLingxiScope?.()?.key || bridge;
+function viewMemory(bridge, pf = null) {
+  const key = bridge.getLingxiScope?.()?.key || (pf?.chatId ? `pf:${pf.chatId}` : bridge);
   if (!panelMemory.has(key)) {
     if (panelMemory.size >= 12) panelMemory.delete(panelMemory.keys().next().value);
-    panelMemory.set(key,{});
+    panelMemory.set(key, {});
   }
   return panelMemory.get(key);
 }
 const scrollBindings = new WeakMap();
+const resizeBindings = new WeakMap();
+
 function rememberScroll(root, panel) {
   scrollBindings.get(root)?.();
   let el = root;
   while (el && !/auto|scroll/.test(getComputedStyle(el).overflowY)) el = el.parentElement;
   if (!el) return;
-  const save = () => { if (root.isConnected && el.clientHeight) panel.scroll=el.scrollTop; };
-  el.addEventListener('scroll',save,{passive:true});
-  if (panel.scroll) el.scrollTop=panel.scroll;
-  scrollBindings.set(root,()=>{ el.removeEventListener('scroll',save); scrollBindings.delete(root); });
+  const save = () => { if (root.isConnected && el.clientHeight) panel.scroll = el.scrollTop; };
+  el.addEventListener('scroll', save, { passive: true });
+  if (panel.scroll) el.scrollTop = panel.scroll;
+  scrollBindings.set(root, () => { el.removeEventListener('scroll', save); scrollBindings.delete(root); });
 }
 
-function safetyMessage(bridge, scope = bridge.getLingxiScope?.()) {
-  if (bridge.getLingxiScope && !scope) return '此页已失效，请重新打开当前聊天。';
+function applyContainerWidthClasses(rootEl, ctx, bridge) {
+  const shell = rootEl?.querySelector?.('.dyw-tmzh');
+  if (!shell) return;
+  const width = Math.round(rootEl.getBoundingClientRect?.().width || rootEl.clientWidth || 0);
+  const hostMobile = Boolean(
+    ctx?.isMobileMode ||
+    bridge?.isMobile ||
+    rootEl?.closest?.('.is-mobile-mode')
+  );
+  const narrow = hostMobile || (width > 0 && width <= 520);
+  const ultraNarrow = width > 0 ? width <= 300 : hostMobile;
+  shell.classList.toggle('is-narrow-container', narrow);
+  shell.classList.toggle('is-ultra-narrow', ultraNarrow);
+}
+
+function ensureResizeObserver(rootEl, ctx, bridge) {
+  applyContainerWidthClasses(rootEl, ctx, bridge);
+  resizeBindings.get(rootEl)?.();
+  if (typeof ResizeObserver !== 'function' || !rootEl) return;
+  const ro = new ResizeObserver(() => {
+    applyContainerWidthClasses(rootEl, ctx, bridge);
+  });
+  ro.observe(rootEl);
+  resizeBindings.set(rootEl, () => {
+    ro.disconnect();
+    resizeBindings.delete(rootEl);
+  });
+}
+
+function safetyMessage(bridge, scope = bridge.getLingxiScope?.(), pf = null) {
+  const bypassPf = isPfNeedsReviewBypassed(pf);
+  if (bridge.getLingxiScope && !scope && !bypassPf) return '此页已失效，请重新打开当前聊天。';
+  if (bypassPf) return '';
   if (scope?.readonly) return '存档异常、版本较新或超出回档窗口，只可查看。请核对同一聊天的备份。';
   if (scope?.review) {
     const base = `待核对 · 原有 ${scope.review.beforeEssence ?? 0} 灵韵，预计余 ${scope.review.afterEssence ?? scope.review.beforeEssence ?? 0}。`;
@@ -1685,95 +2141,275 @@ function safetyMessage(bridge, scope = bridge.getLingxiScope?.()) {
   return '';
 }
 
-function renderWhisper(state, bridge, condensed=false) {
-  const live = bridge.getPendingActions?.().filter(a => a.kind === 'zaohua-resonance') || [];
-  const logs = [...state.echoLogs.filter(e=>e && !live.some(a=>a.echoId===e.id)), ...live.map(a=>({
-    text:a.whisper || a.text, pending:true, status:a.status, channel:a.channel,
-  }))].slice(-4);
-  const history = logs.map(e=>{
-    const status = {queued:'已留待下轮', sending:'正在传念…', retryable:'传念未完成，请查看动作栏',
-      needs_review:'结果待核对，请勿重发', settling:'正在保存回响…'}[e.status];
-    const reply = e.reply || status || (e.pending ? '旧传念待核对' : '');
-    return `<div class="dyw-tmzh-item"><div class="dyw-tmzh-item-title">你 · ${escapeHtml(e.text||'')}</div>
-      <div class="dyw-tmzh-item-desc">灵汐 · ${escapeHtml(reply)}</div></div>`;
-  }).join('');
-  const draft = bridge.getDraft?.();
-  const channel = draft?.input?.channel || state.chatChannel;
-  const instant = channel === 'immediate';
-  return `<div class="dyw-tmzh-card" data-tmzh-whisper>
-    <div class="dyw-tmzh-sec-head"><span class="dyw-tmzh-sec-title">${condensed?'灵汐私语':'识海传念'}</span>
-    <span class="dyw-tmzh-sec-sub">共鸣 ${state.resonanceCount} 次</span></div>
-    ${history}
-    <div class="dyw-tmzh-channel-row">
-      <button class="dyw-tmzh-chip-btn${instant?' is-active':''}" data-tmzh-channel="immediate">即刻传念</button>
-      <button class="dyw-tmzh-chip-btn${instant?'':' is-active'}" data-tmzh-channel="main-chat">随下轮回应</button>
+function renderSwipeDivergenceBanner(pf, panel) {
+  if (!pf?.swipeDivergence?.diverged || panel?.swipeBannerDismissed) return '';
+  const mismatched = Array.isArray(pf.swipeDivergence.mismatchedSlots) ? pf.swipeDivergence.mismatchedSlots : [];
+  const detail = mismatched.length > 0
+    ? `（差异 ${mismatched.length} 项：${mismatched.map((m) => String(m?.fortuneName || m?.slotId || '')).filter(Boolean).join('、')}）`
+    : '';
+  const canAlign = typeof pf.alignSwipeBag === 'function';
+  return `<div class="dyw-tmzh-sync-banner" role="status" data-tmzh-swipe-banner>
+    <div class="dyw-tmzh-sync-text">检测到重抽分支切换，阵眼借调记录与当前气运袋存在差异${escapeHtml(detail)}</div>
+    <div class="dyw-tmzh-sync-actions">
+      <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-primary" data-tmzh-align-swipe="1" ${canAlign ? '' : 'disabled'}>一键按当前气运袋对齐状态</button>
+      <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-ghost" data-tmzh-dismiss-swipe="1">忽略</button>
     </div>
-    <div class="dyw-tmzh-item-desc" data-tmzh-cost>${instant?'发送将调用一次模型。':'随下一次主聊发出，不另行调用模型。'}</div>
-    <input class="dyw-tmzh-input" aria-label="与灵汐私语" maxlength="80" data-tmzh-resonance-input placeholder="想对灵汐说些什么？" value="${escapeHtml(draft?.input?.text||'')}">
-    <div class="dyw-tmzh-action-row">
-      <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-ghost" data-tmzh-clear>清空草稿</button>
-      <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-primary" data-tmzh-resonance-send ${live.length?'disabled':''}>${live.length?'等待回响':instant?'发送传念':'留待下轮'}</button>
-    </div></div>`;
+  </div>`;
 }
 
-function bindWhisper(rootEl, bridge, rerender) {
+function bindSwipeDivergenceBanner(rootEl, pf, bridge, panel, rerender, ctx = null) {
+  const banner = rootEl.querySelector('[data-tmzh-swipe-banner]');
+  if (!banner) return;
+  const alignBtn = banner.querySelector('[data-tmzh-align-swipe]');
+  const dismissBtn = banner.querySelector('[data-tmzh-dismiss-swipe]');
+  if (alignBtn) {
+    alignBtn.addEventListener('click', async () => {
+      const livePf = resolveParallelFloorState(ctx, bridge, rootEl) || pf;
+      if (alignBtn.disabled || typeof livePf?.alignSwipeBag !== 'function') return;
+      alignBtn.disabled = true;
+      alignBtn.textContent = '对齐中…';
+      try {
+        const res = await livePf.alignSwipeBag();
+        if (res?.ok) {
+          if (res.lingxi && livePf) livePf.lingxi = res.lingxi;
+          if (livePf?.swipeDivergence) livePf.swipeDivergence.diverged = false;
+          bridge.notify?.('success', '已按当前气运袋完成阵眼状态对齐。');
+        } else {
+          bridge.notify?.('warning', res?.reason || '对齐未完成，请稍后重试。');
+        }
+      } catch (err) {
+        bridge.notify?.('warning', `对齐失败：${err?.message || '未知异常'}`);
+      } finally {
+        if (rootEl.isConnected) rerender();
+      }
+    });
+  }
+  if (dismissBtn) {
+    dismissBtn.addEventListener('click', () => {
+      if (panel) panel.swipeBannerDismissed = true;
+      banner.remove();
+    });
+  }
+}
+
+function collectMergedWhisperLogs(state, bridge, pf) {
+  const items = [];
+  const seen = new Set();
+  const pushEntry = (entry) => {
+    if (!entry) return;
+    const text = String(entry.userText || entry.text || '').trim();
+    const reply = String(entry.reply || '').trim();
+    if (!text && !reply) return;
+    const key = `${text}::${reply}::${entry.pending ? 'p' : 'd'}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    items.push({
+      text,
+      reply,
+      pending: Boolean(entry.pending),
+      status: entry.status || '',
+      channel: entry.channel || '',
+      mood: String(entry.mood || '').trim(),
+      speaker: String(entry.speaker || '灵汐').trim() || '灵汐',
+    });
+  };
+
+  const pfWhispers = Array.isArray(pf?.lingxi?.floorScene?.whispers) ? pf.lingxi.floorScene.whispers : [];
+  for (const w of pfWhispers) {
+    if (typeof w === 'string') {
+      pushEntry({ reply: w, speaker: '灵汐' });
+    } else if (w && typeof w === 'object') {
+      pushEntry({
+        userText: w.userText || w.text || '',
+        reply: w.reply || '',
+        channel: w.channel || '',
+        mood: w.mood || '',
+        speaker: w.speaker || '灵汐',
+      });
+    }
+  }
+
+  const live = bridge.getPendingActions?.().filter((a) => a.kind === 'zaohua-resonance') || [];
+  for (const e of state.echoLogs || []) {
+    if (e && !live.some((a) => a.echoId === e.id)) {
+      pushEntry({ text: e.text, reply: e.reply, pending: e.pending, channel: e.channel });
+    }
+  }
+  for (const a of live) {
+    pushEntry({ text: a.whisper || a.text, pending: true, status: a.status, channel: a.channel });
+  }
+  return items.slice(-12);
+}
+
+function renderWhisperHistoryHtml(logs) {
+  if (!logs || logs.length === 0) {
+    return `<div class="dyw-tmzh-empty">尚未留下识海传音记录，可在左侧向灵汐传音搭话。</div>`;
+  }
+  return logs
+    .map((e) => {
+      const statusLabel = {
+        queued: '已留待下轮',
+        sending: '正在传念…',
+        retryable: '传念未完成，请查看动作栏',
+        needs_review: '结果待核对',
+        settling: '正在保存回响…',
+      }[e.status];
+      const reply = e.reply || statusLabel || (e.pending ? '等待回响…' : '');
+      const userPart = e.text
+        ? `<div class="dyw-tmzh-chat-msg is-user"><span class="dyw-tmzh-chat-role">你</span><span class="dyw-tmzh-chat-body">${escapeHtml(e.text)}</span></div>`
+        : '';
+      const lingxiPart = reply
+        ? `<div class="dyw-tmzh-chat-msg is-lingxi${e.pending ? ' is-pending' : ''}"><span class="dyw-tmzh-chat-role">${escapeHtml(e.speaker || '灵汐')}</span><span class="dyw-tmzh-chat-body">${escapeHtml(reply)}</span></div>`
+        : '';
+      return `<div class="dyw-tmzh-whisper-pair">${userPart}${lingxiPart}</div>`;
+    })
+    .join('');
+}
+
+function renderWhisper(state, bridge, condensed = false, pf = null, compact = false) {
+  const live = bridge.getPendingActions?.().filter((a) => a.kind === 'zaohua-resonance') || [];
+  const queuedPfWhisper = typeof pf?.peekLingxiWhisper === 'function' ? String(pf.peekLingxiWhisper() || '').trim() : '';
+  const draft = bridge.getDraft?.();
+  const logs = compact ? [] : collectMergedWhisperLogs(state, bridge, pf).slice(-4);
+  const historyHtml = compact ? '' : `<div class="dyw-tmzh-chat-list">${renderWhisperHistoryHtml(logs)}</div>`;
+  const queuedBar = queuedPfWhisper
+    ? `<div class="dyw-tmzh-queued-bar" data-tmzh-queued-bar>
+        <span class="dyw-tmzh-queued-text">已备随轮带出：${escapeHtml(queuedPfWhisper)}</span>
+        <button type="button" class="dyw-tmzh-chip-btn" data-tmzh-cancel-queued="1">撤回</button>
+      </div>`
+    : '';
+  const busyAttr = live.length ? 'disabled' : '';
+  return `<div class="${compact ? 'dyw-tmzh-whisper-inline' : 'dyw-tmzh-card'}" data-tmzh-whisper>
+    ${compact ? '' : `<div class="dyw-tmzh-sec-head"><span class="dyw-tmzh-sec-title">${condensed ? '灵汐私语' : '识海传念'}</span><span class="dyw-tmzh-sec-sub">共鸣 ${state.resonanceCount} 次</span></div>`}
+    ${historyHtml}
+    ${queuedBar}
+    <div class="dyw-tmzh-whisper-input-wrap">
+      <input class="dyw-tmzh-input" type="text" aria-label="在识海向灵汐传音" maxlength="120" autocomplete="off" data-tmzh-resonance-input placeholder="在识海向灵汐传音搭话…" value="${escapeHtml(draft?.input?.text || '')}">
+    </div>
+    <div class="dyw-tmzh-whisper-btns">
+      <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-ghost" data-tmzh-whisper-queue="1" ${busyAttr}>随轮带出</button>
+      <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-primary" data-tmzh-whisper-instant="1" ${busyAttr}>${live.length ? '传念中…' : '即刻回应'}</button>
+    </div>
+  </div>`;
+}
+
+function bindWhisper(rootEl, bridge, rerender, pf = null, derived = null, ctx = null) {
   const box = rootEl.querySelector('[data-tmzh-whisper]');
   if (!box) return;
-  const input = box.querySelector('input');
-  const send = box.querySelector('[data-tmzh-resonance-send]');
-  const scope = bridge.getLingxiScope?.()?.key;
-  box.dataset.viewKey = scope || '';
-  let channel = box.querySelector('.is-active').dataset.tmzhChannel;
-  const saveDraft = () => {
-    if (scope !== bridge.getLingxiScope?.()?.key || !box.isConnected) return;
-    if (input.value) bridge.setDraft?.({kind:'zaohua-resonance',input:{text:input.value,channel}});
+  const input = box.querySelector('[data-tmzh-resonance-input]');
+  const queueBtn = box.querySelector('[data-tmzh-whisper-queue]');
+  const instantBtn = box.querySelector('[data-tmzh-whisper-instant]');
+  const cancelQueuedBtn = box.querySelector('[data-tmzh-cancel-queued]');
+  const getLivePf = () => resolveParallelFloorState(ctx, bridge, rootEl) || pf;
+  const scopeKey = bridge.getLingxiScope?.()?.key || getLivePf()?.chatId || '';
+  box.dataset.viewKey = scopeKey;
+
+  let sending = false;
+  const setBusy = (flag) => {
+    sending = flag;
+    if (queueBtn) queueBtn.disabled = flag;
+    if (instantBtn) instantBtn.disabled = flag;
+    if (input) input.readOnly = flag;
+  };
+
+  const saveDraft = (channel = 'main-chat') => {
+    if ((bridge.getLingxiScope?.()?.key || getLivePf()?.chatId || '') !== scopeKey || !box.isConnected) return;
+    if (input.value) bridge.setDraft?.({ kind: 'zaohua-resonance', input: { text: input.value, channel } });
     else bridge.discardDraft?.();
   };
-  input.addEventListener('input', saveDraft);
-  box.querySelector('[data-tmzh-clear]').onclick = () => { input.value=''; saveDraft(); input.focus(); };
-  box.querySelectorAll('[data-tmzh-channel]').forEach(btn => {
-    btn.onclick = () => {
-      if (send.disabled) return;
-      channel = btn.dataset.tmzhChannel;
-      box.querySelectorAll('[data-tmzh-channel]').forEach(el=>el.classList.toggle('is-active',el===btn));
-      const instant = channel==='immediate';
-      send.textContent = instant?'发送传念':'留待下轮';
-      box.querySelector('[data-tmzh-cost]').textContent = instant?'发送将调用一次模型。':'随下一次主聊发出，不另行调用模型。';
-      saveDraft();
-    };
-  });
-  const submit = async () => {
-    const text = input.value.trim().slice(0,80);
-    if (!text || send.disabled || !box.isConnected || safetyMessage(bridge) || scope !== bridge.getLingxiScope?.()?.key) return;
-    const echoId = `echo_${Date.now()}_${Math.random().toString(36).slice(2,8)}`;
-    const instant = channel === 'immediate';
-    send.disabled = true;
-    input.readOnly = true;
-    saveDraft();
+  input.addEventListener('input', () => saveDraft());
+
+  if (cancelQueuedBtn) {
+    cancelQueuedBtn.addEventListener('click', () => {
+      const livePf = getLivePf();
+      if (typeof livePf?.clearLingxiWhisper !== 'function') return;
+      livePf.clearLingxiWhisper();
+      bridge.notify?.('info', '已撤回待带出的识海传音。');
+      rerender();
+    });
+  }
+
+  const submit = async (mode) => {
+    const livePf = getLivePf();
+    const text = input.value.trim().slice(0, 120);
+    if (!text || sending || !box.isConnected || safetyMessage(bridge, undefined, livePf)) return;
+    if ((bridge.getLingxiScope?.()?.key || livePf?.chatId || '') !== scopeKey) return;
+
+    const instant = mode === 'immediate';
+    if (!instant && livePf && typeof livePf.queueLingxiWhisper === 'function') {
+      setBusy(true);
+      try {
+        livePf.queueLingxiWhisper(text, { source: 'lingxi-widget', actStage: derived?.derivedAct ?? 0 });
+        if (bridge.getDraft?.()?.input?.text === input.value) bridge.discardDraft?.();
+        input.value = '';
+        bridge.notify?.('success', '已备妥识海传音，将随下轮主聊带出。');
+      } catch (err) {
+        bridge.notify?.('warning', `随轮传音排队失败：${err?.message || '未知异常'}`);
+      } finally {
+        setBusy(false);
+        if (box.isConnected) {
+          input.blur();
+          rerender();
+        }
+      }
+      return;
+    }
+
+    const echoId = `echo_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    setBusy(true);
+    saveDraft(instant ? 'immediate' : 'main-chat');
     try {
-      const result = await bridge.enqueueAction({echoId,kind:'zaohua-resonance',targetCharName:LINGXI_NAME,
-        text,channel}, {immediate:instant});
-      if (scope !== bridge.getLingxiScope?.()?.key) return;
+      if (typeof bridge.enqueueAction !== 'function') {
+        bridge.notify?.('warning', '当前宿主未启用即刻传念通道，请改用「随轮带出」。');
+        return;
+      }
+      const result = await bridge.enqueueAction(
+        { echoId, kind: 'zaohua-resonance', targetCharName: LINGXI_NAME, text, channel: instant ? 'immediate' : 'main-chat' },
+        { immediate: instant }
+      );
+      if ((bridge.getLingxiScope?.()?.key || getLivePf()?.chatId || '') !== scopeKey) return;
       if (result?.ok) {
         if (bridge.getDraft?.()?.input?.text === input.value) bridge.discardDraft?.();
         input.value = '';
+        const latestPf = getLivePf();
+        if (instant && latestPf && typeof latestPf.ingestReplyXmlAndPatch === 'function') {
+          const rawReply = typeof result.rawText === 'string' ? result.rawText : '';
+          const plainReply = typeof result.reply === 'string' ? result.reply.trim() : '';
+          if (rawReply && /<dy_(?:scene|patch)\b/i.test(rawReply)) {
+            await latestPf.ingestReplyXmlAndPatch(rawReply, { channel: 'extra-api', userWhisper: text });
+          } else if (plainReply) {
+            await latestPf.ingestReplyXmlAndPatch(
+              { dyScene: { found: true, lingxi: { mood: '', form: derived?.displayForm || 'qingling', line: plainReply } } },
+              { channel: 'extra-api', userWhisper: text }
+            );
+          }
+        }
       } else {
-        bridge.notify('warning',result?.needsReview?'回响待核对，请勿重发。':result?.reason || '传念未确认，草稿已保留。');
+        const msg = result?.needsReview && !isPfNeedsReviewBypassed(getLivePf())
+          ? '回响待核对，请勿重发。'
+          : (result?.reason || '传念未确认，草稿已保留。');
+        bridge.notify?.('warning', msg);
       }
     } catch (err) {
-      bridge.notify('warning',`传念结果待核对，勿重复发送。${err?.message || ''}`);
+      bridge.notify?.('warning', `传念未完成，请稍后重试。${err?.message || ''}`);
     } finally {
-      input.readOnly = false;
-      if (box.isConnected) { input.blur(); rerender(); }
+      setBusy(false);
+      if (box.isConnected) {
+        input.blur();
+        rerender();
+      }
     }
   };
-  bindProtectedInputEvents(input,()=>void submit());
-  send.onclick=submit;
+
+  bindProtectedInputEvents(input, () => void submit(typeof getLivePf()?.queueLingxiWhisper === 'function' ? 'queue' : 'immediate'));
+  if (queueBtn) queueBtn.onclick = () => void submit('queue');
+  if (instantBtn) instantBtn.onclick = () => void submit('immediate');
 }
 
-function guardView(rootEl, bridge, rerender = null) {
+function guardView(rootEl, bridge, rerender = null, pf = null) {
+  if (isPfNeedsReviewBypassed(pf)) return;
   const scope = bridge.getLingxiScope?.();
-  const msg = safetyMessage(bridge, scope);
+  const msg = safetyMessage(bridge, scope, pf);
   if (msg) {
     const el = document.createElement('div');
     el.className = 'dyw-tmzh-empty dyw-tmzh-review-box';
@@ -1878,25 +2514,45 @@ function guardView(rootEl, bridge, rerender = null) {
 }
 
 
-function renderUserSideView(rootEl, bridge, state, derived, rerender) {
+function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null, pf = null) {
+  const bypassPf = isPfNeedsReviewBypassed(pf);
   const activeMeta = derived.isCondensed ? derived.formInfo : DORMANT_FORM_META;
   const formToneKey = derived.isCondensed ? derived.displayForm : 'dormant';
   const accentVars = `--tmzh-accent:${activeMeta.accent};--tmzh-accent-soft:${activeMeta.softBg};--tmzh-accent-border:${activeMeta.border};`;
   const actMeta = ACT_CHRONICLES[derived.derivedAct] || ACT_CHRONICLES[0];
-  const realmDisplay = derived.isCondensed ? derived.realmSync.notice + derived.lingxiRealm.realmText : '识海器灵';
-  const formTagText = derived.isCondensed
-    ? `${derived.formInfo.honorific}${state.transmogLockedForm ? '·幻化' : ''}`
-    : DORMANT_FORM_META.honorific;
-  const heroTitleText = derived.isCondensed ? '灵汐 · 已凝躯' : '灵汐 · 识海相伴';
-  const emptyHint = !derived.isCondensed && !derived.isDormant
-    ? '<div class="dyw-tmzh-item-desc">得一可借之运，便可凝躯。此刻也能与灵汐传念。</div>' : '';
-  const panel = viewMemory(bridge);
-  const selected = derivedSlotOpen(state,panel.slot) ? panel.slot : 'slot_1';
+  const realmDisplay = derived.isCondensed ? derived.realmSync.notice + derived.lingxiRealm.realmText : '识海未凝躯';
+  const heroTitleText = derived.isCondensed ? `灵汐 · ${activeMeta.short}` : '灵汐 · 识海器灵';
+  const panel = viewMemory(bridge, pf);
+  const selected = derivedSlotOpen(state, panel.slot) ? panel.slot : 'slot_1';
+  const activeZtab = panel.ztab === 'scroll' ? 'scroll' : 'array';
+
+  const portraitPair = resolveLingxiPortraitPair(bridge, derived.displayForm);
+  const formPillsHtml = LINGXI_FORM_ORDER.map((fId) => {
+    const fMeta = FORM_META[fId];
+    const isUnlocked = fId === 'qingling' || derived.unlockedForms.includes(fId);
+    const isCurrent = derived.displayForm === fId && (derived.isCondensed || fId === 'qingling');
+    const canSwitch = isUnlocked && (derived.derivedAct >= 2 || (bypassPf && derived.derivedAct >= 1));
+    return `<button type="button" class="dyw-tmzh-form-pill${isCurrent ? ' is-active' : ''}" data-tmzh-switch-form="${fId}" ${canSwitch ? '' : 'disabled'} title="${escapeHtml(fMeta.name)}">${escapeHtml(fMeta.short)}</button>`;
+  }).join('');
+
+  const latestPfLine = typeof pf?.lingxi?.floorScene?.line === 'string' ? pf.lingxi.floorScene.line.trim() : '';
+  const latestSpiritQuote =
+    derived.activeSpiritLines.length > 0
+      ? derived.activeSpiritLines[derived.activeSpiritLines.length - 1]
+      : '';
+  const liveSpeechText =
+    latestPfLine ||
+    latestSpiritQuote ||
+    state.moodLine ||
+    (derived.isCondensed
+      ? activeMeta.voice
+      : '尚未借运凝躯，我正安稳待在你识海里。择一道气运入阵便可凝出形躯，此刻也能随时传音搭话。');
 
   const slotsHtml = derived.slots
     .map((s) => {
       const locked = !s.unlocked;
       const picked = s.spec.slotId === selected;
+      const swipeDiff = derived.mismatchedSlotIds?.has?.(s.spec.slotId);
       const conflict = s.status === 'changed' || s.status === 'non_canonical';
       const eq = !conflict && Boolean(s.equippedName) && s.status !== 'missing';
       const nextTier = getSlotEnhanceTiers(derived.isV571)[s.slotRec.enhanceLevel] || null;
@@ -1908,11 +2564,13 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender) {
         dcReached &&
         derived.heroStones >= (nextTier?.minStones || 0);
 
-      let metaLine = s.spec.roleHint;
+      let metaLine = `${s.spec.roleHint}`;
       if (locked) {
-        metaLine = `第 ${s.spec.unlockAct} 幕解锁`;
+        metaLine = `第 ${s.spec.unlockAct} 幕解锁 · ×${s.spec.weight.toFixed(2)}`;
+      } else if (swipeDiff) {
+        metaLine = '重抽差异 · 请点击顶部一键对齐';
       } else if (conflict) {
-        metaLine = '来源或状态已变化，暂停助阵。请核对原档。';
+        metaLine = '来源或状态已变化，暂停助阵。';
       } else if (eq) {
         const roleTxt = s.effectRole === 'system' ? '系统统御' : '神通具化';
         const lvTxt = s.fateEnhanceLv > 0 ? ` · 运+${s.fateEnhanceLv}` : '';
@@ -1937,12 +2595,12 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender) {
 
       return `<div data-slot="${s.spec.slotId}" class="dyw-tmzh-slot ${picked ? 'is-selected' : ''} ${locked ? 'is-locked' : eq ? 'is-equipped' : ''} ${s.status === 'suppressed' ? 'is-suppressed' : ''}">
         <div class="dyw-tmzh-slot-head">
-          <button type="button" class="dyw-tmzh-slot-name" data-select-slot="${s.spec.slotId}" aria-pressed="${picked}" ${locked?'disabled':''}>${escapeHtml(s.spec.short)}</button>
+          <button type="button" class="dyw-tmzh-slot-name" data-select-slot="${s.spec.slotId}" aria-pressed="${picked}" ${locked ? 'disabled' : ''}>${escapeHtml(s.spec.short)} <span class="dyw-tmzh-slot-weight">×${s.spec.weight.toFixed(2)}</span></button>
           <span class="dyw-tmzh-slot-lv">+${s.slotRec.enhanceLevel}</span>
         </div>
         <div class="dyw-tmzh-slot-fortune ${eq ? '' : 'is-empty'}">${escapeHtml(conflict ? '待核对' : eq ? s.liveName : '虚位以待')}</div>
-        <div class="dyw-tmzh-slot-meta">${escapeHtml(metaLine)}${nextTier && !locked ? '<br>温养需 ' + nextTier.essenceCost + ' 灵韵' : ''}</div>
-        <div class="dyw-tmzh-slot-btns" ${picked?'':'hidden'}>${btnsHtml}</div>
+        <div class="dyw-tmzh-slot-meta">${escapeHtml(metaLine)}${nextTier && !locked ? ` · 温养需 ${nextTier.essenceCost} 灵韵` : ''}</div>
+        <div class="dyw-tmzh-slot-btns" ${picked ? '' : 'hidden'}>${btnsHtml}</div>
       </div>`;
     })
     .join('');
@@ -1963,118 +2621,202 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender) {
     </div>`;
   }).join('');
 
+  const actsTimelineHtml = ACT_CHRONICLES.map((item) => {
+    const isCur = item.act === derived.derivedAct;
+    const isReached = derived.derivedAct >= item.act;
+    return `<div class="dyw-tmzh-act-step${isCur ? ' is-current' : isReached ? ' is-reached' : ''}">
+      <span class="dyw-tmzh-act-num">第${item.act}幕</span>
+      <span class="dyw-tmzh-act-name">${escapeHtml(item.short.replace(/^第[0-5]幕·/, ''))}</span>
+    </div>`;
+  }).join('');
+
+  const mergedWhispers = collectMergedWhisperLogs(state, bridge, pf);
+  const swipeBannerHtml = renderSwipeDivergenceBanner(pf, panel);
   const viewCharBtnHtml = derived.isCondensed
-    ? '<button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-ghost" data-tmzh-jump-lingxi="1">看灵汐</button>'
-    : '<button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-ghost" data-tmzh-go-echo>识海传念</button>';
-
-  const latestSpiritQuote =
-    derived.activeSpiritLines.length > 0
-      ? derived.activeSpiritLines[derived.activeSpiritLines.length - 1]
-      : '';
-  const liveMoodText = String(latestSpiritQuote || state.moodLine || '').trim();
-  const liveMoodHtml = liveMoodText
-    ? `<div class="dyw-tmzh-mood-bar"><span class="dyw-tmzh-mood-tag">灵汐心语</span><span class="dyw-tmzh-mood-text">${escapeHtml(liveMoodText)}</span></div>`
+    ? '<button type="button" class="dyw-tmzh-chip-btn" data-tmzh-jump-lingxi="1">看灵汐</button>'
     : '';
-  rootEl.innerHTML = `<div class="dyw-tmzh" style="${accentVars}" data-tmzh-side="user" data-tmzh-act="${derived.derivedAct}" data-tmzh-form="${formToneKey}">
-    ${renderFateCabinHtml(bridge)}
 
-    <div class="dyw-tmzh-card dyw-tmzh-hero">
-      <div class="dyw-tmzh-hero-top">
-        <div class="dyw-tmzh-emblem-box is-form-${formToneKey}">${renderFormEmblemSvg(derived.displayForm, 30)}</div>
-        <div class="dyw-tmzh-hero-meta">
-          <div class="dyw-tmzh-title-row">
-            <span class="dyw-tmzh-name">${escapeHtml(heroTitleText)}</span>
-            <span class="dyw-tmzh-form-tag is-form-${formToneKey}">${escapeHtml(formTagText)}</span>
+  rootEl.innerHTML = `<div class="dyw-tmzh" style="${accentVars}" data-tmzh-side="user" data-tmzh-act="${derived.derivedAct}" data-tmzh-form="${formToneKey}">
+    ${swipeBannerHtml}
+    <div class="dyw-tmzh-home-grid">
+      <div class="dyw-tmzh-companion-card${!derived.isCondensed ? ' is-act-zero' : ''}" data-tmzh-companion-card>
+        <img class="dyw-tmzh-art-img" src="${escapeHtml(portraitPair.url)}" data-tmzh-portrait-form="${escapeHtml(derived.displayForm)}" data-fallback-src="${escapeHtml(portraitPair.fallbackUrl)}" alt="本命器灵灵汐" />
+        <div class="dyw-tmzh-art-grad"></div>
+        <div class="dyw-tmzh-companion-top">
+          <div class="dyw-tmzh-form-pills" role="group" aria-label="灵汐形态切换">${formPillsHtml}</div>
+          <span class="dyw-tmzh-act-badge">${escapeHtml(actMeta.short)}</span>
+        </div>
+        <div class="dyw-tmzh-companion-bottom">
+          <div class="dyw-tmzh-companion-head">
+            <div class="dyw-tmzh-emblem-box is-form-${formToneKey}" data-tmzh-bind-form="${escapeHtml(derived.displayForm)}" title="点击预览或绑定灵汐立绘">${renderFormEmblemSvg(derived.displayForm, 28)}</div>
+            <div class="dyw-tmzh-hero-meta">
+              <div class="dyw-tmzh-title-row">
+                <span class="dyw-tmzh-name">${escapeHtml(heroTitleText)}</span>
+                ${viewCharBtnHtml}
+              </div>
+              <div class="dyw-tmzh-realm-line">羁绊 ${derived.displayBond} · ${escapeHtml(realmDisplay)} · 灵韵 ${state.zaohuaEssence}</div>
+            </div>
           </div>
-          <div class="dyw-tmzh-epigraph">「${escapeHtml(activeMeta.epigraph)}」</div>
-          <div class="dyw-tmzh-realm-line">${escapeHtml(realmDisplay)} · ${escapeHtml(actMeta.short)}</div>
+          <div class="dyw-tmzh-speech-bubble" data-tmzh-speech-bubble>
+            <span class="dyw-tmzh-speech-tag">【灵汐】</span>${escapeHtml(liveSpeechText)}
+          </div>
+          ${renderWhisper(state, bridge, derived.isCondensed, pf, true)}
         </div>
       </div>
-      ${emptyHint}
-      <div class="dyw-tmzh-action-row">
-        <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-primary" data-tmzh-quick-equip="1">${derived.isCondensed ? '继续择运' : '择运凝躯'}</button>
-        ${viewCharBtnHtml}
+
+      <div class="dyw-tmzh-main-col">
+        ${renderFateCabinHtml(bridge, ctx, rootEl)}
+
+        <div class="dyw-tmzh-subtabs" role="tablist" aria-label="寸阴灵阙分页">
+          <button type="button" class="dyw-tmzh-ztab-btn${activeZtab === 'array' ? ' is-active' : ''}" role="tab" aria-selected="${activeZtab === 'array'}" data-tmzh-ztab="array">
+            <span class="dyw-tmzh-ztab-title">壹 · 造化六阵眼</span>
+            <span class="dyw-tmzh-ztab-sub">已借 ${derived.activeSlots.length}/${derived.slots.filter((s) => s.unlocked).length} · 4+2 借运温养</span>
+          </button>
+          <button type="button" class="dyw-tmzh-ztab-btn${activeZtab === 'scroll' ? ' is-active' : ''}" role="tab" aria-selected="${activeZtab === 'scroll'}" data-tmzh-ztab="scroll">
+            <span class="dyw-tmzh-ztab-title">贰 · 灵汐五幕心卷</span>
+            <span class="dyw-tmzh-ztab-sub">0~5 幕绘卷 · 识海传音录</span>
+          </button>
+        </div>
+
+        <div class="dyw-tmzh-card dyw-tmzh-zpanel" data-tmzh-zpanel="array" ${activeZtab === 'array' ? '' : 'hidden'}>
+          <div class="dyw-tmzh-zpanel-body">
+            <div class="dyw-tmzh-sec-head">
+              <span class="dyw-tmzh-sec-title">四象二仪 · 六道造化阵眼</span>
+              <div class="dyw-tmzh-action-row">
+                <span class="dyw-tmzh-sec-sub">灵韵 ${state.zaohuaEssence} · 灵石 ${derived.heroStones}</span>
+                <button type="button" class="dyw-tmzh-btn dyw-tmzh-btn-primary" data-tmzh-quick-equip="1">${derived.isCondensed ? '继续择运' : '择运凝躯'}</button>
+              </div>
+            </div>
+            <div class="dyw-tmzh-slot-grid">${slotsHtml}</div>
+            <div class="dyw-tmzh-cost" data-slot-cost></div>
+          </div>
+          <div class="dyw-tmzh-zpanel-foot">
+            <div class="dyw-tmzh-assist-bar">${escapeHtml(derived.assistLabel)} · 战力 ${escapeHtml(String(derived.isCondensed ? derived.combatPower : '—'))} · 双修 ×${derived.dualCultivationRate.toFixed(2)}</div>
+            <div class="dyw-tmzh-weights-bar">
+              <div class="dyw-tmzh-weight-chip ${derived.naturalForm === 'qingling' && derived.isCondensed ? 'is-active' : ''}">
+                <span>素曜·清灵</span>
+                <strong>${derived.formWeights.qingling.toFixed(2)}</strong>
+              </div>
+              <div class="dyw-tmzh-weight-chip ${derived.naturalForm === 'feiyan' && derived.isCondensed ? 'is-active' : ''}">
+                <span>红鸾·绯烟</span>
+                <strong>${derived.formWeights.feiyan.toFixed(2)}</strong>
+              </div>
+              <div class="dyw-tmzh-weight-chip ${derived.naturalForm === 'taichu' && derived.isCondensed ? 'is-active' : ''}">
+                <span>紫微·太初</span>
+                <strong>${derived.formWeights.taichu.toFixed(2)}</strong>
+              </div>
+            </div>
+            <div class="dyw-tmzh-action-row dyw-tmzh-foot-ops">
+              <button type="button" class="dyw-tmzh-chip-btn" data-tmzh-chronicle="1">绘卷与幻化</button>
+              <button type="button" class="dyw-tmzh-chip-btn" data-tmzh-toggle-yujian="1">玉简同步 · ${state.syncYujianEnabled ? '开' : '关'}</button>
+              <button type="button" class="dyw-tmzh-chip-btn" data-tmzh-bind-form="${escapeHtml(derived.displayForm)}">立绘绑图</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="dyw-tmzh-card dyw-tmzh-zpanel" data-tmzh-zpanel="scroll" ${activeZtab === 'scroll' ? '' : 'hidden'}>
+          <div class="dyw-tmzh-zpanel-body">
+            <div class="dyw-tmzh-sec-head">
+              <span class="dyw-tmzh-sec-title">${escapeHtml(actMeta.title)}</span>
+              <span class="dyw-tmzh-sec-sub">共鸣 ${state.resonanceCount} 次</span>
+            </div>
+            <div class="dyw-tmzh-acts-strip">${actsTimelineHtml}</div>
+            <div class="dyw-tmzh-item">
+              <div class="dyw-tmzh-item-title">当前阶段指引</div>
+              <div class="dyw-tmzh-item-desc">条件：${escapeHtml(actMeta.requirement)} · 造化：${escapeHtml(actMeta.reward)}</div>
+            </div>
+            <div class="dyw-tmzh-sec-head">
+              <span class="dyw-tmzh-sec-title">识海传音记录</span>
+              <span class="dyw-tmzh-sec-sub">${mergedWhispers.length} 条</span>
+            </div>
+            <div class="dyw-tmzh-chat-list" data-tmzh-whisper-history>${renderWhisperHistoryHtml(mergedWhispers)}</div>
+          </div>
+          <div class="dyw-tmzh-zpanel-foot">
+            <details class="dyw-tmzh-portrait-fold"><summary>三态立绘与绑图</summary>
+              <div class="dyw-tmzh-portraits-strip">${portraitsStripHtml}</div>
+            </details>
+          </div>
+        </div>
       </div>
     </div>
-    <div class="dyw-tmzh-card">
-      <div class="dyw-tmzh-sec-head">
-        <span class="dyw-tmzh-sec-title">天道阵眼</span>
-        <span class="dyw-tmzh-sec-sub">已借 ${derived.activeSlots.length}/${derived.slots.filter(s => s.unlocked).length} · ${state.zaohuaEssence} 灵韵</span>
-      </div>
-      <div class="dyw-tmzh-slot-grid">${slotsHtml}</div>
-      <div class="dyw-tmzh-cost" data-slot-cost></div>
-    </div>
-    <div class="dyw-tmzh-card">
-      <div class="dyw-tmzh-sec-head"><span class="dyw-tmzh-sec-title">三态幻化</span>
-        <button type="button" class="dyw-tmzh-chip-btn" data-tmzh-chronicle="1">绘卷与幻化</button>
-      </div>
-      <div class="dyw-tmzh-item-desc">战力 <strong class="dyw-tmzh-kpi-val">${derived.isCondensed ? derived.combatPower : '—'}</strong> · 双修 ×${derived.dualCultivationRate.toFixed(2)}</div>
-      <div class="dyw-tmzh-weights-bar">
-        <div class="dyw-tmzh-weight-chip ${derived.naturalForm === 'qingling' && derived.isCondensed ? 'is-active' : ''}">
-          <span>素曜·清灵</span>
-          <strong>${derived.formWeights.qingling.toFixed(2)}</strong>
-        </div>
-        <div class="dyw-tmzh-weight-chip ${derived.naturalForm === 'feiyan' && derived.isCondensed ? 'is-active' : ''}">
-          <span>红鸾·绯烟</span>
-          <strong>${derived.formWeights.feiyan.toFixed(2)}</strong>
-        </div>
-        <div class="dyw-tmzh-weight-chip ${derived.naturalForm === 'taichu' && derived.isCondensed ? 'is-active' : ''}">
-          <span>紫微·太初</span>
-          <strong>${derived.formWeights.taichu.toFixed(2)}</strong>
-        </div>
-      </div>
-      <details class="dyw-tmzh-portrait-fold"><summary>三态立绘与绑图</summary>
-        <div class="dyw-tmzh-portraits-strip">${portraitsStripHtml}</div>
-      </details>
-      <button type="button" class="dyw-tmzh-chip-btn" data-tmzh-toggle-yujian="1">玉简同步 · ${state.syncYujianEnabled ? '开' : '关'}</button>
-    </div>
-    ${derived.isCondensed ? '' : liveMoodHtml + renderWhisper(state,bridge)}
   </div>`;
 
+  applyContainerWidthClasses(rootEl, ctx, bridge);
 
-  const select = id => {
-    panel.slot=id;
-    rootEl.querySelectorAll('[data-slot]').forEach(el=>{
-      const active=el.dataset.slot===id;
-      el.classList.toggle('is-selected',active);
-      el.querySelector('[data-select-slot]').setAttribute('aria-pressed',String(active));
-      el.querySelector('.dyw-tmzh-slot-btns').hidden=!active;
+  const select = (id) => {
+    panel.slot = id;
+    rootEl.querySelectorAll('[data-slot]').forEach((el) => {
+      const active = el.dataset.slot === id;
+      el.classList.toggle('is-selected', active);
+      el.querySelector('[data-select-slot]')?.setAttribute('aria-pressed', String(active));
+      const btns = el.querySelector('.dyw-tmzh-slot-btns');
+      if (btns) btns.hidden = !active;
     });
-    const slot = derived.slots.find(s=>s.spec.slotId===id);
-    const tier = SLOT_ENHANCE_TIERS[slot.slotRec.enhanceLevel];
-    rootEl.querySelector('[data-slot-cost]').textContent =
-      `${slot.spec.short} +${slot.slotRec.enhanceLevel} · 余 ${state.zaohuaEssence} 灵韵` +
-      (tier ? ` · 温养需 ${tier.essenceCost}` : ' · 圆满');
+    const slot = derived.slots.find((s) => s.spec.slotId === id);
+    const costEl = rootEl.querySelector('[data-slot-cost]');
+    if (slot && costEl) {
+      const tier = getSlotEnhanceTiers(derived.isV571)[slot.slotRec.enhanceLevel];
+      costEl.textContent =
+        `${slot.spec.label}（×${slot.spec.weight.toFixed(2)}）+${slot.slotRec.enhanceLevel} · 余 ${state.zaohuaEssence} 灵韵` +
+        (tier ? ` · 温养需 ${tier.essenceCost}` : ' · 圆满');
+    }
   };
-  rootEl.querySelectorAll('[data-slot]').forEach(el=>el.addEventListener('click',ev=>{
-    if (ev.target.closest('.dyw-tmzh-slot-btns') || el.classList.contains('is-locked')) return;
-    select(el.dataset.slot);
-  }));
-  rootEl.querySelector('[data-tmzh-go-echo]')?.addEventListener('click',()=>{
-    const input=rootEl.querySelector('[data-tmzh-resonance-input]');
-    input?.focus();
-    input?.scrollIntoView({block:'nearest'});
-  });
+  rootEl.querySelectorAll('[data-slot]').forEach((el) =>
+    el.addEventListener('click', (ev) => {
+      if (ev.target.closest('.dyw-tmzh-slot-btns') || el.classList.contains('is-locked')) return;
+      select(el.dataset.slot);
+    })
+  );
   select(selected);
   rememberScroll(rootEl, panel);
+
+  rootEl.querySelectorAll('[data-tmzh-ztab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tab = btn.getAttribute('data-tmzh-ztab') === 'scroll' ? 'scroll' : 'array';
+      panel.ztab = tab;
+      rootEl.querySelectorAll('[data-tmzh-ztab]').forEach((b) => {
+        const on = b.getAttribute('data-tmzh-ztab') === tab;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-selected', String(on));
+      });
+      rootEl.querySelectorAll('[data-tmzh-zpanel]').forEach((p) => {
+        p.hidden = p.getAttribute('data-tmzh-zpanel') !== tab;
+      });
+    });
+  });
+
+  rootEl.querySelectorAll('[data-tmzh-switch-form]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (btn.disabled) return;
+      const formId = btn.getAttribute('data-tmzh-switch-form') || '';
+      if (!FORM_META[formId]) return;
+      const livePf = resolveParallelFloorState(ctx, bridge, rootEl) || pf;
+      const nextState = hydrateStateFromParallelFloor(bridge.getWidgetState(), livePf, bridge.getStatData(), bridge);
+      nextState.transmogLockedForm = formId;
+      const res = await commitStateAndSyncMvu(bridge, nextState, { kind: 'form', pf: livePf });
+      if (!res.ok) return;
+      bridge.notify?.('info', `灵汐已切换为「${FORM_META[formId].name}」`);
+      rerender();
+    });
+  });
 
   rootEl.querySelectorAll('[data-fate-open]').forEach((btn) => {
     btn.addEventListener('click', (ev) => {
       ev.stopPropagation();
       const tabKey = btn.getAttribute('data-fate-open') || 'draw';
-      if (typeof bridge?.openFateWorkbench === 'function') {
-        bridge.openFateWorkbench(tabKey);
-      }
+      openFateWorkbenchSafe(rootEl, bridge, ctx, tabKey);
     });
   });
 
-  // 收起时不下载立绘，展开后才交给浏览器解码。
+  // 收起时不下载缩略图，展开后才交给浏览器解码。
   const portraits = rootEl.querySelector('.dyw-tmzh-portrait-fold');
   portraits?.addEventListener('toggle', () => {
-    if (portraits.open) portraits.querySelectorAll('img[data-portrait-src]').forEach(img => {
-      img.src = img.dataset.portraitSrc;
-      delete img.dataset.portraitSrc;
-    });
+    if (portraits.open) {
+      portraits.querySelectorAll('img[data-portrait-src]').forEach((img) => {
+        img.src = img.dataset.portraitSrc;
+        delete img.dataset.portraitSrc;
+      });
+    }
   });
   rootEl.querySelectorAll('img[data-tmzh-portrait-form]').forEach((imgEl) => {
     const tried = new Set();
@@ -2085,12 +2827,11 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender) {
       tried.add(curSrc);
       const healed = tried.size <= 3 && bridge.evictDeadPortrait?.(curSrc, LINGXI_NAME, formId);
       const next = [typeof healed === 'string' ? healed : healed?.url, fallbackSrc]
-        .find(url=>url && !tried.has(url));
-      if (next) imgEl.src=next;
-      else imgEl.replaceWith(document.createTextNode('灵'));
+        .find((url) => url && !tried.has(url));
+      if (next) imgEl.src = next;
+      else if (imgEl.classList.contains('dyw-tmzh-portrait-thumb')) imgEl.replaceWith(document.createTextNode('灵'));
     });
   });
-
 
   rootEl.querySelectorAll('[data-tmzh-bind-form]').forEach((el) => {
     el.addEventListener('click', () => {
@@ -2101,101 +2842,139 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender) {
     });
   });
 
-  // 绑定事件
   rootEl.querySelector('[data-tmzh-quick-equip]')?.addEventListener('click', () => {
+    const livePf = resolveParallelFloorState(ctx, bridge, rootEl) || pf;
     const firstEmpty = derived.slots.find((s) => s.unlocked && !s.equippedName);
     const targetSlotId = firstEmpty ? firstEmpty.spec.slotId : 'slot_1';
-    openFortunePickerModal(bridge, state, targetSlotId, rerender);
+    openFortunePickerModal(bridge, state, targetSlotId, rerender, livePf);
   });
 
   rootEl.querySelector('[data-tmzh-chronicle]')?.addEventListener('click', () => {
-    openChronicleModal(bridge, state, derived, rerender);
+    const livePf = resolveParallelFloorState(ctx, bridge, rootEl) || pf;
+    openChronicleModal(bridge, state, derived, rerender, livePf);
   });
 
   rootEl.querySelector('[data-tmzh-toggle-yujian]')?.addEventListener('click', async () => {
-    const nextState = normalizeState(bridge.getWidgetState());
+    const livePf = resolveParallelFloorState(ctx, bridge, rootEl) || pf;
+    const nextState = hydrateStateFromParallelFloor(bridge.getWidgetState(), livePf, bridge.getStatData(), bridge);
     nextState.syncYujianEnabled = !nextState.syncYujianEnabled;
-    const res = await commitStateAndSyncMvu(bridge, nextState, {kind:'jade'});
+    const res = await commitStateAndSyncMvu(bridge, nextState, { kind: 'jade', pf: livePf });
     if (!res.ok) return;
-    bridge.notify('info', `灵汐玉简传讯同步已${nextState.syncYujianEnabled ? '开启' : '关闭'}`);
+    bridge.notify?.('info', `灵汐玉简传讯同步已${nextState.syncYujianEnabled ? '开启' : '关闭'}`);
     rerender();
   });
 
   rootEl.querySelector('[data-tmzh-jump-lingxi]')?.addEventListener('click', () => {
-    bridge.navigateToPeer({ side: 'char', charName: LINGXI_NAME, widgetId: WIDGET_ID });
+    bridge.navigateToPeer?.({ side: 'char', charName: LINGXI_NAME, widgetId: WIDGET_ID });
   });
 
   rootEl.querySelectorAll('[data-tmzh-equip]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      const livePf = resolveParallelFloorState(ctx, bridge, rootEl) || pf;
       const slotId = btn.getAttribute('data-tmzh-equip') || 'slot_1';
-      openFortunePickerModal(bridge, state, slotId, rerender);
+      openFortunePickerModal(bridge, state, slotId, rerender, livePf);
     });
   });
 
   rootEl.querySelectorAll('[data-tmzh-unequip]').forEach((btn) => {
     btn.addEventListener('click', async () => {
+      const livePf = resolveParallelFloorState(ctx, bridge, rootEl) || pf;
+      const liveBypassPf = isPfNeedsReviewBypassed(livePf);
       const slotId = btn.getAttribute('data-tmzh-unequip') || '';
-      const nextState = normalizeState(bridge.getWidgetState());
+      const liveStat = bridge.getStatData() || {};
+      const nextState = hydrateStateFromParallelFloor(bridge.getWidgetState(), livePf, liveStat, bridge);
       const eqName = nextState.slots[slotId]?.fortuneName || '';
       if (!eqName) return;
+      const slot = nextState.slots[slotId];
+      const label = SLOT_SPECS.find((x) => x.slotId === slotId)?.short || slotId;
+      const last = derived.activeSlots.length === 1 ? '灵汐将回到识海。' : '';
+
+      if (liveBypassPf) {
+        const chatKey = getPfChatKey(livePf, bridge);
+        const ledger = getPfLedgerEntry(chatKey, eqName) || nextState.secondmentLedger[eqName] || null;
+        const savedPrevPressure =
+          ledger?.prevPressure !== undefined ? ledger.prevPressure : (ledger?.origSuppress || '正常');
+        const origStr = typeof savedPrevPressure === 'string' ? savedPrevPressure : String(safeVal(savedPrevPressure) || '正常');
+        confirmLocal(bridge, '确认归还', `归还「${eqName}」，${label}保留 +${slot.enhanceLevel}。${last}`, async (token) => {
+          slot.fortuneName = '';
+          delete nextState.secondmentLedger[eqName];
+          const res = await commitStateAndSyncMvu(bridge, nextState, {
+            kind: 'return',
+            token,
+            pf: livePf,
+            restoreFortunes: [{ name: eqName, origSuppress: origStr, prevPressure: savedPrevPressure }],
+          });
+          if (res.ok) bridge.notify?.('success', `已归还「${eqName}」，${label}保留 +${slot.enhanceLevel}。`);
+          rerender();
+        }, null, livePf);
+        return;
+      }
+
       const ledger = nextState.secondmentLedger[eqName];
       const source = returnSource(bridge.getLingxiScope?.(), eqName, ledger);
       if (!source || ledger.slotId !== slotId) {
-        bridge.notify('warning', '借运凭据缺失或已被外部改动，未解除压制。请核对原档。');
+        bridge.notify?.('warning', '借运凭据缺失或已被外部改动，未解除压制。请核对原档。');
         return;
       }
-      const slot = nextState.slots[slotId];
-      const label = SLOT_SPECS.find(x => x.slotId === slotId).short;
-      const last = derived.activeSlots.length === 1 ? '灵汐将回到识海。' : '';
-      confirmLocal(bridge, '确认归还', `归还「${eqName}」，${label}保留 +${slot.enhanceLevel}。${last}`, async token => {
+      confirmLocal(bridge, '确认归还', `归还「${eqName}」，${label}保留 +${slot.enhanceLevel}。${last}`, async (token) => {
         slot.fortuneName = '';
         delete nextState.secondmentLedger[eqName];
         const res = await commitStateAndSyncMvu(bridge, nextState, {
-          kind:'return', token, sources:[source], restoreFortunes:[{name:eqName,origSuppress:ledger.origSuppress}],
+          kind: 'return',
+          token,
+          sources: [source],
+          restoreFortunes: [{ name: eqName, origSuppress: ledger.origSuppress, prevPressure: ledger.prevPressure }],
         });
-        if (res.ok) bridge.notify('success', `已归还「${eqName}」，${label}保留 +${slot.enhanceLevel}。`);
+        if (res.ok) bridge.notify?.('success', `已归还「${eqName}」，${label}保留 +${slot.enhanceLevel}。`);
         rerender();
       });
     });
   });
 
-  rootEl.querySelectorAll('[data-tmzh-enhance]').forEach(btn => {
+  rootEl.querySelectorAll('[data-tmzh-enhance]').forEach((btn) => {
     btn.addEventListener('click', () => {
       if (btn.disabled) return;
+      const livePf = resolveParallelFloorState(ctx, bridge, rootEl) || pf;
       const slotId = btn.dataset.tmzhEnhance;
-      const current = normalizeState(bridge.getWidgetState());
+      const liveStat = bridge.getStatData() || {};
+      const current = hydrateStateFromParallelFloor(bridge.getWidgetState(), livePf, liveStat, bridge);
       const slot = current.slots[slotId];
-      const live = computeZaohuaDerived(current, bridge.getStatData(), bridge);
+      const live = computeZaohuaDerived(current, liveStat, bridge, [], livePf);
       const tier = slot && getSlotEnhanceTiers(live.isV571)[slot.enhanceLevel];
       if (!tier || !derivedSlotOpen(current, slotId)) return;
       const dcGap = live.heroRealm.isInfinite ? 0 : (tier.minHeroDc - live.heroRealm.dc);
-      const gaps = [[tier.essenceCost - current.zaohuaEssence, '灵韵'], [dcGap, 'DC'],
-        [tier.minStones - live.heroStones, '下品灵石当量']].filter(([n]) => n > 0);
+      const gaps = [
+        [tier.essenceCost - current.zaohuaEssence, '灵韵'],
+        [dcGap, 'DC'],
+        [tier.minStones - live.heroStones, '下品灵石当量'],
+      ].filter(([n]) => n > 0);
       if (gaps.length) {
-        bridge.notify('warning', '还差 ' + gaps.map(([n, u]) => n + ' ' + u).join('、'));
+        bridge.notify?.('warning', '还差 ' + gaps.map(([n, u]) => n + ' ' + u).join('、'));
         return;
       }
-      const label = SLOT_SPECS.find(x => x.slotId === slotId).short;
+      const label = SLOT_SPECS.find((x) => x.slotId === slotId)?.short || slotId;
       const msg = `消耗 ${tier.essenceCost} 灵韵，余 ${current.zaohuaEssence - tier.essenceCost}。境界 DC ${live.heroRealm.dcDisplay}，灵石 ${live.heroStones}，均已达标，灵石不扣除。`;
-      confirmLocal(bridge, `${label} +${slot.enhanceLevel} → +${tier.nextLv}`, msg, async token => {
+      confirmLocal(bridge, `${label} +${slot.enhanceLevel} → +${tier.nextLv}`, msg, async (token) => {
         btn.disabled = true;
         current.zaohuaEssence -= tier.essenceCost;
         slot.enhanceLevel = tier.nextLv;
-        const res = await commitStateAndSyncMvu(bridge,current,{kind:'enhance',token});
-        if (res.ok) bridge.notify('success', `${label}已温养至 +${tier.nextLv}，余 ${current.zaohuaEssence} 灵韵。`);
+        const res = await commitStateAndSyncMvu(bridge, current, { kind: 'enhance', token, pf: livePf });
+        if (res.ok) bridge.notify?.('success', `${label}已温养至 +${tier.nextLv}，余 ${current.zaohuaEssence} 灵韵。`);
         rerender();
-      });
+      }, null, livePf);
     });
   });
 
-  bindWhisper(rootEl,bridge,rerender);
-  guardView(rootEl,bridge,rerender);
+  bindSwipeDivergenceBanner(rootEl, pf, bridge, panel, rerender, ctx);
+  bindWhisper(rootEl, bridge, rerender, pf, derived, ctx);
+  guardView(rootEl, bridge, rerender, pf);
 }
 
 
-function renderCharSideView(rootEl, bridge, state, derived) {
+function renderCharSideView(rootEl, bridge, state, derived, ctx = null, pf = null) {
   const activeMeta = derived.isCondensed ? derived.formInfo : DORMANT_FORM_META;
   const accentVars = `--tmzh-accent:${activeMeta.accent};--tmzh-accent-soft:${activeMeta.softBg};--tmzh-accent-border:${activeMeta.border};`;
+  const panel = viewMemory(bridge, pf);
 
   const combatHtml =
     derived.combatManifests.length === 0
@@ -2231,7 +3010,8 @@ function renderCharSideView(rootEl, bridge, state, derived) {
           .join('');
 
   const charMoodText = String(
-    state.moodLine ||
+    pf?.lingxi?.floorScene?.line ||
+      state.moodLine ||
       (derived.activeSpiritLines.length > 0
         ? derived.activeSpiritLines[derived.activeSpiritLines.length - 1]
         : '')
@@ -2242,6 +3022,7 @@ function renderCharSideView(rootEl, bridge, state, derived) {
 
   const formToneKey = derived.isCondensed ? derived.displayForm : 'dormant';
   rootEl.innerHTML = `<div class="dyw-tmzh" style="${accentVars}" data-tmzh-side="char" data-tmzh-form="${formToneKey}">
+    ${renderSwipeDivergenceBanner(pf, panel)}
     <div class="dyw-tmzh-card dyw-tmzh-hero">
       <div class="dyw-tmzh-hero-top">
         <div class="dyw-tmzh-emblem-box is-form-${formToneKey}">${renderFormEmblemSvg(derived.displayForm, 30)}</div>
@@ -2251,7 +3032,7 @@ function renderCharSideView(rootEl, bridge, state, derived) {
             <span class="dyw-tmzh-form-tag is-form-${formToneKey}">本命器灵 · ${escapeHtml(activeMeta.honorific)}</span>
           </div>
           <div class="dyw-tmzh-epigraph">「${escapeHtml(activeMeta.epigraph)}」</div>
-          <div class="dyw-tmzh-realm-line">${escapeHtml(derived.realmSync.notice + derived.lingxiRealm.realmText)} · 战力 ${derived.combatPower} · 双修 ×${derived.dualCultivationRate.toFixed(2)}</div>
+          <div class="dyw-tmzh-realm-line">${escapeHtml(derived.realmSync.notice + derived.lingxiRealm.realmText)} · 战力 ${escapeHtml(String(derived.combatPower))} · 双修 ×${derived.dualCultivationRate.toFixed(2)}</div>
         </div>
       </div>
       ${charMoodHtml}
@@ -2276,18 +3057,22 @@ function renderCharSideView(rootEl, bridge, state, derived) {
       </div>
       <div class="dyw-tmzh-list">${systemHtml}</div>
     </div>
-    ${renderWhisper(state,bridge,true)}
+    ${renderWhisper(state, bridge, true, pf, false)}
   </div>`;
-  rememberScroll(rootEl,viewMemory(bridge));
+  applyContainerWidthClasses(rootEl, ctx, bridge);
+  rememberScroll(rootEl, panel);
   const rerenderChar = () => {
-    const next=normalizeState(bridge.getWidgetState());
-    renderCharSideView(rootEl,bridge,next,computeZaohuaDerived(next,bridge.getStatData(),bridge));
+    const livePf = resolveParallelFloorState(ctx, bridge, rootEl);
+    const liveStat = bridge.getStatData() || {};
+    const next = hydrateStateFromParallelFloor(bridge.getWidgetState(), livePf, liveStat, bridge);
+    renderCharSideView(rootEl, bridge, next, computeZaohuaDerived(next, liveStat, bridge, [], livePf), ctx, livePf);
   };
-  bindWhisper(rootEl,bridge,rerenderChar);
-  guardView(rootEl,bridge,rerenderChar);
+  bindSwipeDivergenceBanner(rootEl, pf, bridge, panel, rerenderChar, ctx);
+  bindWhisper(rootEl, bridge, rerenderChar, pf, derived, ctx);
+  guardView(rootEl, bridge, rerenderChar, pf);
 
   rootEl.querySelector('[data-tmzh-back-user]')?.addEventListener('click', () => {
-    bridge.navigateToPeer({ side: 'user', widgetId: WIDGET_ID });
+    bridge.navigateToPeer?.({ side: 'user', widgetId: WIDGET_ID });
   });
 }
 
@@ -3070,6 +3855,383 @@ export default {
 }
 
 /* 桌面端显式双端布局规则（含子弹窗 .nyp-widget-submodal-mask.is-desktop-mode） */
+.dyw-tmzh-sync-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--nyp-jade, #7fd1c7) 48%, transparent);
+  background: color-mix(in srgb, var(--nyp-bg1, #132824) 92%, transparent);
+  color: var(--nyp-ink, #E6F4F0);
+  font-size: 12px;
+  line-height: 1.45;
+  min-width: 0;
+}
+.dyw-tmzh-sync-text {
+  flex: 1 1 180px;
+  min-width: 0;
+  word-break: break-word;
+}
+.dyw-tmzh-sync-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.dyw-tmzh-home-grid {
+  display: grid;
+  grid-template-columns: minmax(248px, 308px) minmax(0, 1fr);
+  align-items: stretch;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+  min-height: 510px;
+}
+
+.dyw-tmzh-companion-card {
+  position: relative;
+  border-radius: 11px;
+  overflow: hidden;
+  background: var(--nyp-bg2, #091312);
+  border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.34));
+  min-height: 510px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-width: 0;
+}
+.dyw-tmzh-art-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 14%;
+  z-index: 1;
+  transition: opacity 0.25s ease, filter 0.25s ease;
+}
+.dyw-tmzh-companion-card.is-act-zero .dyw-tmzh-art-img {
+  opacity: 0.34;
+  filter: saturate(0.45) brightness(0.84);
+}
+.dyw-tmzh-art-grad {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(7, 13, 13, 0.62) 0%, rgba(7, 13, 13, 0.16) 36%, rgba(7, 13, 13, 0.86) 68%, rgba(6, 11, 11, 0.97) 100%);
+  z-index: 2;
+}
+.dyw-tmzh-companion-top,
+.dyw-tmzh-companion-bottom {
+  position: relative;
+  z-index: 4;
+  padding: 10px 11px;
+  min-width: 0;
+}
+.dyw-tmzh-companion-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.dyw-tmzh-form-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(7, 14, 13, 0.86);
+  border: 1px solid var(--nyp-border, rgba(226, 194, 133, 0.34));
+  max-width: 100%;
+}
+.dyw-tmzh-form-pill {
+  appearance: none;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--nyp-ink-2, #B7C8C4);
+  font-size: 12px;
+  line-height: 1.25;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.dyw-tmzh-form-pill.is-active {
+  background: color-mix(in srgb, var(--tmzh-accent, #E2C285) 26%, transparent);
+  color: #FFF4D4;
+  font-weight: 700;
+}
+.dyw-tmzh-form-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.dyw-tmzh-act-badge {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(9, 19, 17, 0.9);
+  border: 1px solid var(--nyp-gold, #E2C285);
+  color: var(--nyp-gold, #F6E3B4);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.dyw-tmzh-companion-bottom {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dyw-tmzh-companion-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.dyw-tmzh-speech-bubble {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(9, 20, 18, 0.92);
+  border: 1px solid color-mix(in srgb, var(--tmzh-accent, #7FD1C7) 40%, transparent);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--nyp-ink, #EEF2EC);
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.dyw-tmzh-speech-tag {
+  font-weight: 700;
+  color: var(--nyp-gold, #F6E3B4);
+  margin-right: 4px;
+}
+.dyw-tmzh-whisper-inline {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.dyw-tmzh-whisper-input-wrap {
+  display: flex;
+  min-width: 0;
+  width: 100%;
+}
+.dyw-tmzh-whisper-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.dyw-tmzh-whisper-btns .dyw-tmzh-btn {
+  flex: 1 1 92px;
+  min-width: 0;
+}
+.dyw-tmzh-queued-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--nyp-gold, #E2C285) 42%, transparent);
+  background: rgba(12, 26, 23, 0.9);
+  font-size: 12px;
+  color: var(--nyp-gold, #F6E3B4);
+  min-width: 0;
+}
+.dyw-tmzh-queued-text {
+  flex: 1 1 120px;
+  min-width: 0;
+  word-break: break-word;
+}
+.dyw-tmzh-whisper-pair {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.dyw-tmzh-main-col {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+.dyw-tmzh-fate-plaque-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+.dyw-tmzh-hex-plaque {
+  position: relative;
+  appearance: none;
+  flex: 1 1 200px;
+  width: 100%;
+  min-width: 0;
+  min-height: 54px;
+  padding: 10px 18px;
+  border: 1px solid color-mix(in srgb, var(--nyp-gold, #E2C285) 54%, transparent);
+  border-radius: 10px;
+  background: linear-gradient(160deg, color-mix(in srgb, var(--nyp-bg1, #102420) 94%, transparent), color-mix(in srgb, var(--nyp-bg2, #071210) 96%, transparent));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 3px;
+  cursor: pointer;
+  overflow: hidden;
+  touch-action: manipulation;
+  transition: filter 150ms ease-out, border-color 150ms ease-out;
+}
+.dyw-tmzh-hex-plaque::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--nyp-img-fate-btn) center / 100% 100% no-repeat;
+  opacity: 0.92;
+  z-index: 0;
+}
+.dyw-tmzh-hex-plaque:hover:not(:disabled) {
+  filter: brightness(1.08);
+  border-color: var(--nyp-gold, #F6E3B4);
+}
+.dyw-tmzh-hex-plaque:disabled {
+  opacity: 0.56;
+  cursor: not-allowed;
+}
+.dyw-tmzh-hex-plaque > * {
+  position: relative;
+  z-index: 1;
+}
+.dyw-tmzh-hex-title {
+  font-family: "Noto Serif SC", "Songti SC", serif;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--nyp-gold, #F6E3B4);
+  letter-spacing: 0.04em;
+  text-shadow: 0 2px 5px rgba(0, 0, 0, 0.88);
+  word-break: break-word;
+}
+.dyw-tmzh-hex-sub {
+  font-size: 12px;
+  color: var(--nyp-ink-2, #C9D8D4);
+  line-height: 1.35;
+  word-break: break-word;
+}
+.dyw-tmzh-seal-shortcut {
+  flex: 0 0 auto;
+  align-self: center;
+}
+
+.dyw-tmzh-subtabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+.dyw-tmzh-ztab-btn {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--nyp-accent, #E2C285) 28%, transparent);
+  background: color-mix(in srgb, var(--nyp-bg2, #081311) 86%, transparent);
+  color: var(--nyp-ink-2, #B7C8C4);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+.dyw-tmzh-ztab-btn.is-active {
+  border-color: var(--nyp-gold, #E2C285);
+  background: linear-gradient(160deg, color-mix(in srgb, var(--nyp-accent, #E2C285) 16%, var(--nyp-bg1, #0d1f1c)), color-mix(in srgb, var(--nyp-bg2, #071210) 92%, transparent));
+  color: var(--nyp-gold, #F6E3B4);
+}
+.dyw-tmzh-ztab-title {
+  font-family: "Noto Serif SC", "Songti SC", serif;
+  font-size: 13px;
+  font-weight: 700;
+  color: inherit;
+}
+.dyw-tmzh-ztab-sub {
+  font-size: 12px;
+  color: var(--nyp-muted, #9EB5B0);
+  word-break: break-word;
+}
+
+.dyw-tmzh-zpanel {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-width: 0;
+  min-height: 0;
+}
+.dyw-tmzh-zpanel[hidden] {
+  display: none;
+}
+.dyw-tmzh-zpanel-body,
+.dyw-tmzh-zpanel-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.dyw-tmzh-slot-weight {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--nyp-muted, #9EB5B0);
+}
+.dyw-tmzh-acts-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  min-width: 0;
+}
+.dyw-tmzh-act-step {
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--nyp-accent, #E2C285) 22%, transparent);
+  background: color-mix(in srgb, var(--nyp-bg2, #081210) 80%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--nyp-muted, #9EB5B0);
+  min-width: 0;
+}
+.dyw-tmzh-act-step.is-reached {
+  border-color: color-mix(in srgb, var(--nyp-accent, #E2C285) 45%, transparent);
+  color: var(--nyp-ink, #EEF2EC);
+}
+.dyw-tmzh-act-step.is-current {
+  border-color: var(--nyp-gold, #E2C285);
+  background: color-mix(in srgb, var(--nyp-accent, #E2C285) 16%, var(--nyp-bg1, #0c1d1a));
+  color: var(--nyp-gold, #F6E3B4);
+  font-weight: 700;
+}
+.dyw-tmzh-act-num,
+.dyw-tmzh-act-name {
+  font-size: 12px;
+  word-break: break-word;
+}
+.dyw-tmzh-foot-ops {
+  justify-content: flex-start;
+}
+
 .is-desktop-mode .dyw-tmzh {
   gap: 10px;
 }
@@ -3078,13 +4240,59 @@ export default {
   gap: 9px;
 }
 
-/* 手机窄屏（255px ~ 275px 安全底线）显式双端布局规则：零 backdrop-filter / 字号 >=12px / 零横向溢出 */
+/* 手机窄屏及 <=520px 窄容器（239/255/293/320px 安全底线）：零 backdrop-filter / 字号 >=12px / 单栏防溢出 */
 .is-mobile-mode .dyw-tmzh,
+.is-mobile-mode .dyw-tmzh *,
+.nyp-widget-submodal-mask.is-mobile-mode,
+.nyp-widget-submodal-mask.is-mobile-mode * {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+.is-mobile-mode .dyw-tmzh,
+.dyw-tmzh.is-narrow-container,
 .nyp-widget-submodal-mask.is-mobile-mode .dyw-tmzh-modal-body {
   gap: 8px;
   font-size: 12px;
 }
-.is-mobile-mode .dyw-tmzh-card {
+.is-mobile-mode .dyw-tmzh-home-grid,
+.dyw-tmzh.is-narrow-container .dyw-tmzh-home-grid {
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 0;
+  gap: 9px;
+}
+.is-mobile-mode .dyw-tmzh-companion-card,
+.dyw-tmzh.is-narrow-container .dyw-tmzh-companion-card {
+  min-height: 260px;
+  height: auto;
+}
+.is-mobile-mode .dyw-tmzh-main-col,
+.dyw-tmzh.is-narrow-container .dyw-tmzh-main-col {
+  height: auto;
+}
+.is-mobile-mode .dyw-tmzh-hex-plaque,
+.dyw-tmzh.is-narrow-container .dyw-tmzh-hex-plaque {
+  padding: 9px 12px;
+}
+.is-mobile-mode .dyw-tmzh-hex-title,
+.dyw-tmzh.is-narrow-container .dyw-tmzh-hex-title {
+  font-size: 13px;
+}
+.dyw-tmzh.is-ultra-narrow .dyw-tmzh-subtabs,
+.dyw-tmzh.is-ultra-narrow .dyw-tmzh-slot-grid,
+.dyw-tmzh.is-ultra-narrow .dyw-tmzh-weights-bar {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.dyw-tmzh.is-ultra-narrow .dyw-tmzh-acts-strip {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+.dyw-tmzh.is-ultra-narrow .dyw-tmzh-portraits-strip {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+.is-mobile-mode .dyw-tmzh-card,
+.dyw-tmzh.is-narrow-container .dyw-tmzh-card {
   padding: 8px 9px;
   gap: 7px;
 }
@@ -3117,26 +4325,29 @@ export default {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
 }
-.is-mobile-mode .dyw-tmzh-slot {
-  padding: 6px;
+.is-mobile-mode .dyw-tmzh-slot,
+.dyw-tmzh.is-narrow-container .dyw-tmzh-slot {
+  padding: 7px;
   gap: 4px;
 }
 .is-mobile-mode .dyw-tmzh-btn,
+.dyw-tmzh.is-narrow-container .dyw-tmzh-btn,
 .nyp-widget-submodal-mask.is-mobile-mode .dyw-tmzh-btn {
   padding: 0 8px;
   font-size: 12px;
 }
 .is-mobile-mode .dyw-tmzh-btn-primary,
+.dyw-tmzh.is-narrow-container .dyw-tmzh-btn-primary,
 .nyp-widget-submodal-mask.is-mobile-mode .dyw-tmzh-btn-primary {
   padding: 0 11px;
   height: 32px;
   min-height: 32px;
-  max-height: 34px;
+  max-height: 36px;
 }
 .is-mobile-mode .dyw-tmzh-slot-btns .dyw-tmzh-btn {
   padding: 0 6px;
-  height: 30px;
-  min-height: 30px;
+  height: 32px;
+  min-height: 32px;
 }
 .is-mobile-mode .dyw-tmzh-form-row {
   flex-direction: column;
@@ -3160,19 +4371,14 @@ export default {
   },
 
   getBadge(bridge, ctx) {
-    const state = normalizeState(bridge.getWidgetState());
-    const derived = computeZaohuaDerived(state, bridge.getStatData() || {}, bridge);
+    const pf = resolveParallelFloorState(ctx, bridge);
+    const statData = bridge.getStatData() || {};
+    const state = hydrateStateFromParallelFloor(bridge.getWidgetState(), pf, statData, bridge);
+    const derived = computeZaohuaDerived(state, statData, bridge, [], pf);
     if (ctx?.side === 'char' || bridge.side === 'char') {
       return derived.isCondensed ? derived.formInfo.short : null;
     }
-    let fateState = null;
-    if (typeof bridge?.getFateState === 'function') {
-      try {
-        fateState = bridge.getFateState();
-      } catch (err) {
-        console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] getBadge getFateState failed:', err);
-      }
-    }
+    const fateState = resolveFateState(ctx, bridge);
     const pendingSealsCount = Array.isArray(fateState?.pendingSeals) ? fateState.pendingSeals.length : 0;
     const availDraws = Math.max(0, Number(fateState?.availableBreakthroughDraws || 0));
     if (pendingSealsCount > 0) return `心印${pendingSealsCount}`;
@@ -3181,9 +4387,10 @@ export default {
   },
 
   getLingxiMeta(bridge) {
-    const state = normalizeState(bridge?.getWidgetState?.());
+    const pf = resolveParallelFloorState(null, bridge);
     const statData = bridge?.getStatData?.() || {};
-    const derived = computeZaohuaDerived(state, statData, bridge);
+    const state = hydrateStateFromParallelFloor(bridge?.getWidgetState?.(), pf, statData, bridge);
+    const derived = computeZaohuaDerived(state, statData, bridge, [], pf);
     const activeMeta = derived.isCondensed ? derived.formInfo : DORMANT_FORM_META;
     const latestSpiritLine =
       derived.activeSpiritLines.length > 0
@@ -3200,7 +4407,7 @@ export default {
       epigraph: activeMeta.epigraph,
       realmText: derived.lingxiRealm.realmText,
       realmNotice: derived.realmSync.notice,
-      moodLine: state.moodLine || '',
+      moodLine: pf?.lingxi?.floorScene?.line || state.moodLine || '',
       latestSpiritLine,
     };
   },
@@ -3247,35 +4454,46 @@ export default {
 
   mount(rootEl, bridge, ctx) {
     const render = () => {
-      const state = normalizeState(bridge.getWidgetState());
+      const pf = resolveParallelFloorState(ctx, bridge, rootEl);
       const statData = bridge.getStatData() || {};
-      const derived = computeZaohuaDerived(state, statData, bridge);
+      const state = hydrateStateFromParallelFloor(bridge.getWidgetState(), pf, statData, bridge);
+      const derived = computeZaohuaDerived(state, statData, bridge, [], pf);
       const effectiveSide = ctx?.side || bridge.side || 'user';
       if (effectiveSide === 'char') {
-        renderCharSideView(rootEl, bridge, state, derived);
+        renderCharSideView(rootEl, bridge, state, derived, ctx, pf);
       } else {
-        renderUserSideView(rootEl, bridge, state, derived, render);
+        renderUserSideView(rootEl, bridge, state, derived, render, ctx, pf);
       }
     };
     render();
+    ensureResizeObserver(rootEl, ctx, bridge);
     return () => {
       scrollBindings.get(rootEl)?.();
+      resizeBindings.get(rootEl)?.();
       rootEl.innerHTML = '';
     };
   },
 
   update(rootEl, bridge, ctx) {
-    if (isInputFocusedInside(rootEl) && !safetyMessage(bridge) &&
-        rootEl.querySelector('[data-tmzh-whisper]')?.dataset.viewKey === (bridge.getLingxiScope?.()?.key || '')) return;
-    const state = normalizeState(bridge.getWidgetState());
+    const pf = resolveParallelFloorState(ctx, bridge, rootEl);
+    const scopeKey = bridge.getLingxiScope?.()?.key || pf?.chatId || '';
+    if (
+      isInputFocusedInside(rootEl) &&
+      !safetyMessage(bridge, undefined, pf) &&
+      rootEl.querySelector('[data-tmzh-whisper]')?.dataset.viewKey === scopeKey
+    ) {
+      return;
+    }
     const statData = bridge.getStatData() || {};
-    const derived = computeZaohuaDerived(state, statData, bridge);
+    const state = hydrateStateFromParallelFloor(bridge.getWidgetState(), pf, statData, bridge);
+    const derived = computeZaohuaDerived(state, statData, bridge, [], pf);
     const effectiveSide = ctx?.side || bridge.side || 'user';
     if (effectiveSide === 'char') {
-      renderCharSideView(rootEl, bridge, state, derived);
+      renderCharSideView(rootEl, bridge, state, derived, ctx, pf);
     } else {
-      renderUserSideView(rootEl, bridge, state, derived, () => this.update(rootEl, bridge, ctx));
+      renderUserSideView(rootEl, bridge, state, derived, () => this.update(rootEl, bridge, ctx), ctx, pf);
     }
+    ensureResizeObserver(rootEl, ctx, bridge);
   },
 
   promptSpec: {
@@ -3287,9 +4505,10 @@ export default {
     schemaHint:
       '{"essenceDelta":8,"bondDelta":2,"moodLine":"灵汐此刻真实心声(<=36字，口语自然禁客服腔)","echoReply":"灵汐直接回复主角传念(<=80字，承接上文语境与场景细节)"}',
     buildContext(bridge) {
-      const state = normalizeState(bridge.getWidgetState());
+      const pf = resolveParallelFloorState(null, bridge);
       const statData = bridge.getStatData() || {};
-      const derived = computeZaohuaDerived(state, statData, bridge);
+      const state = hydrateStateFromParallelFloor(bridge.getWidgetState(), pf, statData, bridge);
+      const derived = computeZaohuaDerived(state, statData, bridge, [], pf);
       const radar = buildLingxiSituationRadar(statData);
       const slotSummary =
         derived.activeSlots
@@ -3479,14 +4698,15 @@ export default {
      * 绝不覆盖重算产生的更高好感/亲密与玉简历史字典 `{}`
      */
     async onReconcileStatData(meta, bridge) {
-      const state = normalizeState(bridge.getWidgetState());
+      const pf = resolveParallelFloorState(null, bridge);
       const statData = bridge.getStatData() || {};
-      const derived = computeZaohuaDerived(state, statData, bridge);
+      const state = hydrateStateFromParallelFloor(bridge.getWidgetState(), pf, statData, bridge);
+      const derived = computeZaohuaDerived(state, statData, bridge, [], pf);
       if (!derived.isCondensed && Object.keys(state.secondmentLedger).length === 0) {
         return;
       }
-      if (safetyMessage(bridge)) return;
-      await commitStateAndSyncMvu(bridge, state, {kind:'sync'});
+      if (safetyMessage(bridge, undefined, pf)) return;
+      await commitStateAndSyncMvu(bridge, state, { kind: 'sync', pf });
     },
   },
 };

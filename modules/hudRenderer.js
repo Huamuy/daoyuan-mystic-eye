@@ -16,7 +16,7 @@ import {
   switchExtraApiProviderProfile,
   validateExtraApiCredentials,
 } from '../core/extraApiEngine.js';
-import { bindHudLayout, clearInactiveHud, getUnlockedL2Widgets, hudRevision, modernDcMetric, prepareHudSnapshot, renderDcSummary, spiritLinesForHud, visibleWidgetOptions } from './hudLayout.js';
+import { bindHudLayout, capturePointer, clearInactiveHud, disposeWidget, getUnlockedL2Widgets, hudRevision, modernDcMetric, prepareHudSnapshot, releasePointer, renderDcSummary, runCleanup, spiritLinesForHud, visibleWidgetOptions, warnOnce } from './hudLayout.js';
 import {
   CANONICAL_DIFFICULTIES,
   CANONICAL_MAJOR_REALMS,
@@ -30,7 +30,6 @@ import {
   isTrueFortuneName,
   parseMajorRealmInfo,
 } from '../core/fateProgressionEngine.js';
-import { capturePointer, disposeWidget, releasePointer, runCleanup, warnOnce } from '../core/runtimeGuards.js';
 import { SANDBOX_HUD_STORAGE_KEY } from '../core/legacyMigration.js';
 import { isLazyWidgetLoaded, parseL2WidgetRepoSpec } from '../core/l2WidgetLazyLoader.js';
 import {
@@ -6205,8 +6204,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
           `修炼 +${bonuses.cultivationPct || 0}%`,
         ];
 
-    if (hd.isV571) summaryMetrics[2] = modernDcMetric(hd);
-    const dcChunksHtml = renderDcSummary(hd);
+    if (hd.isV571) summaryMetrics[2] = modernDcMetric(hd); const dcChunksHtml = renderDcSummary(hd);
 
     const heroRealmShort = heroRealm.replace(/[（(][^）)]*[）)]/g, '').trim() || heroRealm;
     const heroHeadRow2Parts = [`<span class="nyp-char-l2-realm">${escapeHtml(heroRealmShort)}</span>`];

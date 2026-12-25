@@ -8,12 +8,28 @@ import { invalidateFortuneActions, getL2Widget, getL2WidgetDebugForceUnlock,
 import { makeHudBadgeDescriptor, bindHudReadView } from './hudReadView.js';
 import { liveWidgetAccess, restrictedWidget } from './l2WidgetAccess.js';
 import { orderLazyWidgetTabs } from '../core/l2WidgetLazyLoader.js';
-import { disposeWidget } from '../core/runtimeGuards.js';
+import { getParallelFloorStateForStat } from '../core/parallelFloorStore.js';
+import { capturePointer, disposeWidget, releasePointer, runCleanup, warnOnce } from '../core/runtimeGuards.js';
 import { bindHudTabs } from './hudTabs.js';
 import { releaseHudSheet } from './hudSheet.js';
 import { bindOrbitPortraits } from './hudPortraits.js';
 import { warmDetails } from './hudWarmup.js';
 import { bindL2ActionStatusBar } from './l2ActionBar.js';
+import { bindLingxiWhisperDrawer } from './nypRefinedKit.js';
+import { openFateWorkbenchModal } from './fateWorkbenchModal.js';
+
+export { capturePointer, disposeWidget, releasePointer, runCleanup, warnOnce };
+
+let settingsHubModulePromise = null;
+function loadSettingsHubModule() {
+  if (!settingsHubModulePromise) {
+    settingsHubModulePromise = import('./settingsHubPopover.js').catch((err) => {
+      settingsHubModulePromise = null;
+      throw err;
+    });
+  }
+  return settingsHubModulePromise;
+}
 
 const hudState = new WeakMap();
 const tabOrder = new WeakMap();
@@ -144,7 +160,11 @@ export function instrumentData(opts) {
 }
 
 export function spiritLinesForHud(stat, meta) {
-  const lines = Array.isArray(stat?.$器灵台词) ? stat.$器灵台词 : [];
+  const pfLine = String(getParallelFloorStateForStat(stat)?.lingxi?.floorScene?.line || '').trim();
+  const lines = Array.isArray(stat?.$器灵台词) ? stat.$器灵台词.filter(Boolean) : [];
+  if (pfLine) {
+    return lines[lines.length - 1] === pfLine ? lines : [...lines, pfLine];
+  }
   return lines.length || !meta?.moodLine ? lines : [meta.moodLine];
 }
 
@@ -317,10 +337,39 @@ export function bindHudLayout(wrap, fullTitle, options) {
   const { signal } = controller;
   const hints = bindHints(shell, row, signal);
   const fit = fitHeader(row, floor);
+
+  const isMobileBar = bar.classList.contains('is-mobile-bar');
+  const apiBtn = bar.querySelector('.nyp-api-hub-btn, .nyp-api-btn, [data-hud-act="toggle-api"]');
+  const closeBtn = bar.querySelector('[data-hud-act="minimize"]');
+  const modeBtn = bar.querySelector('.nyp-output-mode-btn');
+  const syncTopbarLabels = (width) => {
+    const ultra = Boolean(isMobileBar && width > 0 && width <= 340);
+    bar.classList.toggle('is-ultra-narrow', ultra);
+    wrap.classList.toggle('is-ultra-narrow', ultra);
+    if (apiBtn) {
+      apiBtn.setAttribute('aria-label', '插件设置');
+      apiBtn.title = '打开插件设置与剧本工坊';
+      apiBtn.textContent = ultra ? '设置' : '插件设置';
+    }
+    if (closeBtn && isMobileBar) {
+      closeBtn.textContent = ultra ? '收起' : '收起 ✕';
+    }
+    if (modeBtn && isMobileBar) {
+      const modeVal = modeBtn.getAttribute('data-output-mode') || '';
+      if (ultra) {
+        modeBtn.textContent = modeVal === 'extra-api' ? '副模' : '随AI';
+      } else {
+        modeBtn.textContent = modeVal === 'extra-api' ? '副模型' : '随主AI';
+      }
+    }
+  };
+  syncTopbarLabels(bar.clientWidth || 0);
+
   let lastWidth;
   const resize = () => {
     if (!bar.clientWidth || lastWidth === bar.clientWidth) return;
     lastWidth = bar.clientWidth;
+    syncTopbarLabels(bar.clientWidth);
     fit();
   };
   const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(resize) : null;
@@ -328,6 +377,80 @@ export function bindHudLayout(wrap, fullTitle, options) {
   else window.addEventListener('resize', resize, { signal });
   bar.ownerDocument.fonts?.addEventListener('loadingdone', fit, { signal });
   resize();
+
+  const openFate = (tabKey = 'draw') =>
+    openFateWorkbenchModal({
+      shell,
+      wrap,
+      snap: options.snap,
+      hostAdapter: options.hostAdapter,
+      refresh: options.refresh,
+      initialTab: tabKey || 'draw',
+      subModalStack: options.subModalStack,
+      closeSubModal: options.closeSubModal,
+    });
+  wrap.__nypOpenFateWorkbench = openFate;
+  wrap.__nypGetParallelFloorState = () =>
+    options.hostAdapter?.getFateState?.()?.parallelFloorState ||
+    getParallelFloorStateForStat(options.hostAdapter?.getSnapshot?.()?.statData) ||
+    options.snap?.fateState?.parallelFloorState ||
+    getParallelFloorStateForStat(options.snap?.statData) ||
+    null;
+
+  // Capture-phase intercepts route Fate Workbench & Settings Hub cleanly without modifying hudRenderer.js
+  shell.addEventListener(
+    'click',
+    (ev) => {
+      const fateTrigger = ev.target?.closest?.('[data-action="open-fate-workbench"], [data-fate-open]');
+      if (fateTrigger) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        ev.stopImmediatePropagation?.();
+        const tabKey =
+          fateTrigger.getAttribute('data-fate-open') ||
+          fateTrigger.getAttribute('data-tab') ||
+          'draw';
+        openFate(tabKey);
+        return;
+      }
+      const settingsTrigger = ev.target?.closest?.(
+        '.nyp-api-hub-btn, .nyp-api-btn, [data-hud-act="toggle-api"]'
+      );
+      if (settingsTrigger) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        ev.stopImmediatePropagation?.();
+        void loadSettingsHubModule()
+          .then((mod) => {
+            if (signal.aborted) return;
+            if (typeof mod.isSettingsHubPopoverOpen === 'function' && mod.isSettingsHubPopoverOpen(shell)) {
+              mod.closeSettingsHubPopover?.(shell);
+            } else {
+              mod.openSettingsHubPopover?.({
+                shell,
+                wrap,
+                snap: options.snap,
+                hostAdapter: options.hostAdapter,
+                refresh: options.refresh,
+              });
+            }
+          })
+          .catch((err) => {
+            console.warn('[hudLayout] failed to open settingsHubPopover:', err);
+          });
+      }
+    },
+    { capture: true, signal }
+  );
+
+  const whisperDrawer = bindLingxiWhisperDrawer({
+    shell,
+    wrap,
+    snap: options.snap,
+    hostAdapter: options.hostAdapter,
+    refresh: options.refresh,
+    signal,
+  });
 
   // SillyTavern maps left/right to swiping the latest chat reply, even if
   // another handler called preventDefault. Keep HUD navigation local.
@@ -381,6 +504,9 @@ export function bindHudLayout(wrap, fullTitle, options) {
     },
     onDestroy() {
       delete wrap.__nypSelectFortuneTarget;
+      delete wrap.__nypOpenFateWorkbench;
+      delete wrap.__nypGetParallelFloorState;
+      whisperDrawer.destroy();
       controller.abort();
       observer?.disconnect();
       tabs.destroy();
