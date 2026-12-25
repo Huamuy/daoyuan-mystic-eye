@@ -601,7 +601,7 @@ test('Stage 3 Functional: fateProgressionEngine v5.7.1 20 companion isolation, 1
     lingxiState: { actStage: 2, activeForm: 'feiyan' },
     selectedProtectedFodders: ['剑痴'],
   });
-  assert.match(warnComment.text, /寸阴灵阙|阵眼/, 'Lingxi companion strip must warn before burning seconded slot fortune');
+  assert.match(warnComment.text, /寸阴灵阙|天命造化台|阵眼/, 'Lingxi companion strip must warn before burning seconded slot fortune');
 
   const heartComment = modalMod.buildLingxiFateComment({
     activeTab: 'heart-seal',
@@ -832,4 +832,55 @@ test('Stage 3 Functional: 寸阴灵阙 0->1 condensation (11/5 keys), prevPressu
   assert.ok(w01Src.includes('造化台借调'), 'tianming-zaohua-tai.js must set 压制状态 to 造化台借调');
   assert.ok(w01Src.includes('alignSwipeBag'), 'tianming-zaohua-tai.js must wire alignSwipeBag');
   assert.ok(w01Src.includes('检测到重抽分支切换'), 'tianming-zaohua-tai.js must render gentle swipe alignment banner');
+});
+
+// ---------------------------------------------------------------------------
+// 8. Producer Penetration Audit Counter-Examples (Round 2)
+// ---------------------------------------------------------------------------
+
+test('Penetration Audit: hudRenderer.js zero <select>, zero legacy modal dead code, net -2000+ lines, plain-Chinese topbar, embedded 3-tab 灵汐·天命造化台 & bond 0..1000', async () => {
+  // 1. hudRenderer.js dead-code & <select> purge
+  const hudSrc = readRepoFile('modules/hudRenderer.js');
+  assert.deepEqual(scanNativeSelect(hudSrc), [], 'hudRenderer.js must contain ZERO native <select> elements');
+  assert.doesNotMatch(hudSrc, /内置律令栈|道渊枢机|推演法阵/, 'hudRenderer.js must not retain legacy jargon modal markup');
+  assert.doesNotMatch(hudSrc, /⚙\s*枢机|✦\s*随卷直出|⚡\s*分神推演/, 'hudRenderer.js must not retain obsolete topbar labels');
+  assert.match(hudSrc, /openSettingsHubPopover/, 'hudRenderer.js must route openApiPopover to settingsHubPopover');
+  assert.match(hudSrc, /openFateWorkbenchModal/, 'hudRenderer.js must route openFateModal to fateWorkbenchModal');
+
+  const numstatRaw = execFileSync('git', ['diff', '--numstat', 'ab3120f', '--', 'modules/hudRenderer.js'], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+  }).trim();
+  const [addedStr, deletedStr] = numstatRaw.split(/\s+/);
+  const netRemoved = Number(deletedStr || 0) - Number(addedStr || 0);
+  assert.ok(
+    netRemoved >= 2000,
+    `hudRenderer.js must be massively net-reduced (-2000+ lines vs ab3120f), got +${addedStr}/-${deletedStr} (net -${netRemoved})`,
+  );
+
+  // 2. Embedded Fate Workbench Pane export & hudLayout wiring
+  const modalMod = await import('../modules/fateWorkbenchModal.js');
+  assert.equal(typeof modalMod.mountEmbeddedFateWorkbenchPane, 'function', 'fateWorkbenchModal.js must export mountEmbeddedFateWorkbenchPane');
+  const layoutSrc = readRepoFile('modules/hudLayout.js');
+  assert.ok(layoutSrc.includes('__nypMountEmbeddedFatePane'), 'hudLayout.js must expose wrap.__nypMountEmbeddedFatePane');
+
+  // 3. L2-01 upgraded title & 3-tab embedded right pane & bond 0..1000 & yujian sync fix
+  const widgetMod = await import('../modules/l2Widgets/tianming-zaohua-tai.js');
+  assert.equal(widgetMod.default.title, '灵汐·天命造化台', 'L2-01 title must be upgraded to 灵汐·天命造化台');
+  const widgetsTsv = readRepoFile('scripts/data/widgets.tsv');
+  assert.match(widgetsTsv, /L2-01\t[^\n]*灵汐·天命造化台/, 'scripts/data/widgets.tsv L2-01 must be 灵汐·天命造化台');
+
+  const w01Src = readRepoFile('modules/l2Widgets/tianming-zaohua-tai.js');
+  assert.match(w01Src, /天命问道/, 'L2-01 must include 壹 · 天命问道 embedded tab');
+  assert.match(w01Src, /造化阵眼/, 'L2-01 must include 贰 · 造化阵眼 tab');
+  assert.match(w01Src, /灵汐心卷/, 'L2-01 must include 叁 · 灵汐心卷 tab');
+  assert.match(w01Src, /小手机玉简同步/, 'L2-01 must use plain-Chinese 小手机玉简同步 label');
+  assert.match(w01Src, /yujian_sync_off/, 'L2-01 must persist yujian sync off flag durably in storyFlags');
+  assert.match(w01Src, /倾心/, 'L2-01 must display Chinese bond tier titles for 0..1000 bond');
+
+  // 4. settingsHubPopover full route mapping (prompts/workshop/maint/api + statusMessage/isError)
+  const hubSrc = readRepoFile('modules/settingsHubPopover.js');
+  assert.match(hubSrc, /prompts/, 'settingsHubPopover.js must route initialTab="prompts" to Workshop tab');
+  assert.match(hubSrc, /maint/, 'settingsHubPopover.js must route initialTab="maint" to Maintenance section');
+  assert.match(hubSrc, /statusMessage/, 'settingsHubPopover.js must display opts.statusMessage');
 });

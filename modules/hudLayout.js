@@ -16,7 +16,7 @@ import { bindOrbitPortraits } from './hudPortraits.js';
 import { warmDetails } from './hudWarmup.js';
 import { bindL2ActionStatusBar } from './l2ActionBar.js';
 import { bindLingxiWhisperDrawer } from './nypRefinedKit.js';
-import { openFateWorkbenchModal } from './fateWorkbenchModal.js';
+import { mountEmbeddedFateWorkbenchPane, openFateWorkbenchModal } from './fateWorkbenchModal.js';
 
 export { capturePointer, disposeWidget, releasePointer, runCleanup, warnOnce };
 
@@ -348,7 +348,7 @@ export function bindHudLayout(wrap, fullTitle, options) {
     wrap.classList.toggle('is-ultra-narrow', ultra);
     if (apiBtn) {
       apiBtn.setAttribute('aria-label', '插件设置');
-      apiBtn.title = '打开插件设置与剧本工坊';
+      apiBtn.title = '打开插件设置与剧本气运工坊';
       apiBtn.textContent = ultra ? '设置' : '插件设置';
     }
     if (closeBtn && isMobileBar) {
@@ -356,7 +356,10 @@ export function bindHudLayout(wrap, fullTitle, options) {
     }
     if (modeBtn && isMobileBar) {
       const modeVal = modeBtn.getAttribute('data-output-mode') || '';
-      if (ultra) {
+      const isRunning = modeBtn.classList.contains('is-api-running');
+      if (isRunning) {
+        modeBtn.textContent = ultra ? '生成中' : '生成中…';
+      } else if (ultra) {
         modeBtn.textContent = modeVal === 'extra-api' ? '副模' : '随AI';
       } else {
         modeBtn.textContent = modeVal === 'extra-api' ? '副模型' : '随主AI';
@@ -390,6 +393,15 @@ export function bindHudLayout(wrap, fullTitle, options) {
       closeSubModal: options.closeSubModal,
     });
   wrap.__nypOpenFateWorkbench = openFate;
+  wrap.__nypMountEmbeddedFatePane = (containerEl, paneOpts = {}) =>
+    mountEmbeddedFateWorkbenchPane(containerEl, {
+      shell,
+      wrap,
+      snap: options.hostAdapter?.getSnapshot?.() || options.snap,
+      hostAdapter: options.hostAdapter,
+      refresh: options.refresh,
+      ...paneOpts,
+    });
   wrap.__nypGetParallelFloorState = () =>
     options.hostAdapter?.getFateState?.()?.parallelFloorState ||
     getParallelFloorStateForStat(options.hostAdapter?.getSnapshot?.()?.statData) ||
@@ -425,14 +437,17 @@ export function bindHudLayout(wrap, fullTitle, options) {
             if (signal.aborted) return;
             if (typeof mod.isSettingsHubPopoverOpen === 'function' && mod.isSettingsHubPopoverOpen(shell)) {
               mod.closeSettingsHubPopover?.(shell);
+              apiBtn?.classList.remove('is-open');
             } else {
               mod.openSettingsHubPopover?.({
                 shell,
                 wrap,
-                snap: options.snap,
+                snap: options.hostAdapter?.getSnapshot?.() || options.snap,
                 hostAdapter: options.hostAdapter,
                 refresh: options.refresh,
+                onResetGeometry: options.onResetGeometry,
               });
+              apiBtn?.classList.add('is-open');
             }
           })
           .catch((err) => {
@@ -505,6 +520,7 @@ export function bindHudLayout(wrap, fullTitle, options) {
     onDestroy() {
       delete wrap.__nypSelectFortuneTarget;
       delete wrap.__nypOpenFateWorkbench;
+      delete wrap.__nypMountEmbeddedFatePane;
       delete wrap.__nypGetParallelFloorState;
       whisperDrawer.destroy();
       controller.abort();

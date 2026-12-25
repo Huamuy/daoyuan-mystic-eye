@@ -423,47 +423,98 @@ export function buildNypRefinedCss(themeKey = 'pine-gold', _opts = {}) {
     -webkit-backdrop-filter: none !important;
   }
 
-  /* Desktop topbar equal-height 9-slice buttons & >=12px floor */
-  .nyp-hud-bar.is-desktop-bar .nyp-hud-btn {
+  /* Desktop topbar equal-height 9-slice buttons & >=12px floor (always show resting ornate texture & bright active contrast) */
+  .nyp-hud-bar.is-desktop-bar .nyp-hud-btn,
+  .nyp-hud-bar.is-desktop-bar .nyp-output-mode-btn,
+  .nyp-hud-bar.is-desktop-bar .nyp-api-hub-btn,
+  .nyp-hud-bar.is-desktop-bar .nyp-hud-btn[data-hud-act="minimize"] {
     position: relative;
     z-index: 0;
-    height: 27px;
-    min-height: 27px;
-    padding: 0 12px;
-    font-size: 12px;
-    line-height: 1;
+    isolation: isolate;
+    width: auto !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    height: 28px !important;
+    min-height: 28px !important;
+    max-height: 28px !important;
+    padding: 0 13px !important;
+    font-size: 12px !important;
+    line-height: 1 !important;
+    font-weight: 600;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 4px;
-    border: none;
-    background: transparent;
-    color: #fff3d8;
-    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+    border: none !important;
+    border-image: none !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    background-image: none !important;
+    color: #fff3d8 !important;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92) !important;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
-  .nyp-hud-bar.is-desktop-bar .nyp-hud-btn::before {
-    content: "";
+  .nyp-hud-bar.is-desktop-bar .nyp-hud-btn::before,
+  .nyp-hud-bar.is-desktop-bar .nyp-output-mode-btn::before,
+  .nyp-hud-bar.is-desktop-bar .nyp-api-hub-btn::before,
+  .nyp-hud-bar.is-desktop-bar .nyp-hud-btn[data-hud-act="minimize"]::before {
+    display: block !important;
+    content: "" !important;
     position: absolute;
     inset: 0;
     z-index: -1;
     border-style: solid;
     border-color: transparent;
-    border-width: 0 10px;
+    border-width: 0 11px;
     border-image-source: var(--nyp-l1-topbar-dark);
     border-image-slice: 0 46 0 46 fill;
     border-image-repeat: stretch;
     filter: var(--nyp-tex-filter);
     pointer-events: none;
   }
-  .nyp-hud-bar.is-desktop-bar .nyp-hud-btn.nyp-output-mode-btn::before,
-  .nyp-hud-bar.is-desktop-bar .nyp-hud-btn.is-api-active::before {
-    border-image-source: var(--nyp-l1-topbar-jade);
+  .nyp-hud-bar.is-desktop-bar .nyp-output-mode-btn::before,
+  .nyp-hud-bar.is-desktop-bar .nyp-hud-btn.is-api-active::before,
+  .nyp-hud-bar.is-desktop-bar .nyp-api-hub-btn.is-open::before,
+  .nyp-hud-bar.is-desktop-bar .nyp-api-hub-btn.is-active::before {
+    border-image-source: var(--nyp-l1-topbar-jade) !important;
   }
   .nyp-hud-bar.is-desktop-bar .nyp-hud-floor-tag {
-    font-size: 12px;
-    min-height: 24px;
+    position: relative;
+    z-index: 0;
+    isolation: isolate;
+    font-size: 12px !important;
+    height: 26px;
+    min-height: 26px;
+    padding: 0 8px;
+    border-style: solid;
+    border-color: transparent;
+    border-width: 0 10px;
+    border-image-source: var(--nyp-l1-topbar-jade);
+    border-image-slice: 0 46 0 46 fill;
+    border-image-repeat: stretch;
+    background: transparent !important;
+    color: #d8faf2 !important;
+    opacity: 0.94;
+    filter: var(--nyp-tex-filter);
     display: inline-flex;
     align-items: center;
+  }
+  /* High-contrast bright ivory-gold active/open/hover topbar buttons across all 4 themes (NEVER dark text on dark pill) */
+  .nyp-hud-bar .nyp-hud-btn:hover:not([disabled]),
+  .nyp-hud-bar .nyp-output-mode-btn:hover:not([disabled]),
+  .nyp-hud-bar .nyp-api-hub-btn:hover:not([disabled]),
+  .nyp-hud-bar .nyp-api-hub-btn.is-open,
+  .nyp-hud-bar .nyp-api-hub-btn.is-active,
+  .nyp-hud-bar .nyp-api-hub-btn.is-api-active,
+  .nyp-hud-bar .nyp-output-mode-btn.is-active,
+  .nyp-hud-bar .nyp-output-mode-btn.is-api-active,
+  .nyp-hud-bar .nyp-hud-btn.is-open,
+  .nyp-hud-bar .nyp-hud-btn.is-active,
+  .nyp-hud-bar .nyp-hud-btn.is-api-active {
+    color: #fff7e2 !important;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95) !important;
+    filter: brightness(1.1) drop-shadow(0 0 5px rgba(230, 203, 148, 0.48));
   }
 
   /* Mobile compact 2-row topbar (zero vertical stretching of 1600x100 desktop titleBarBg) */
@@ -510,6 +561,7 @@ export function buildNypRefinedCss(themeKey = 'pine-gold', _opts = {}) {
   .nyp-hud-bar.is-mobile-bar .nyp-hud-btn {
     position: relative;
     z-index: 0;
+    isolation: isolate;
     height: 27px;
     min-height: 27px;
     padding: 0 8px;
@@ -517,8 +569,8 @@ export function buildNypRefinedCss(themeKey = 'pine-gold', _opts = {}) {
     line-height: 1;
     border: none !important;
     background: transparent !important;
-    color: #fff3d8;
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+    color: #fff3d8 !important;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.92) !important;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -528,7 +580,8 @@ export function buildNypRefinedCss(themeKey = 'pine-gold', _opts = {}) {
     box-sizing: border-box;
   }
   .nyp-hud-bar.is-mobile-bar .nyp-hud-btn::before {
-    content: "";
+    display: block !important;
+    content: "" !important;
     position: absolute;
     inset: 0;
     z-index: -1;
@@ -542,8 +595,10 @@ export function buildNypRefinedCss(themeKey = 'pine-gold', _opts = {}) {
     pointer-events: none;
   }
   .nyp-hud-bar.is-mobile-bar .nyp-hud-btn.nyp-output-mode-btn::before,
-  .nyp-hud-bar.is-mobile-bar .nyp-hud-btn.is-api-active::before {
-    border-image-source: var(--nyp-l1-topbar-jade);
+  .nyp-hud-bar.is-mobile-bar .nyp-hud-btn.is-api-active::before,
+  .nyp-hud-bar.is-mobile-bar .nyp-api-hub-btn.is-open::before,
+  .nyp-hud-bar.is-mobile-bar .nyp-api-hub-btn.is-active::before {
+    border-image-source: var(--nyp-l1-topbar-jade) !important;
   }
   .nyp-hud-bar.is-mobile-bar .nyp-hud-row2 {
     font-size: 12px;
@@ -552,8 +607,19 @@ export function buildNypRefinedCss(themeKey = 'pine-gold', _opts = {}) {
     width: 100%;
   }
   .nyp-hud-bar.is-mobile-bar .nyp-hud-floor-tag {
+    position: relative;
+    z-index: 0;
+    isolation: isolate;
     font-size: 12px !important;
-    padding: 0 6px;
+    padding: 1px 7px;
+    border-style: solid;
+    border-color: transparent;
+    border-width: 0 8px;
+    border-image-source: var(--nyp-l1-topbar-jade);
+    border-image-slice: 0 46 0 46 fill;
+    border-image-repeat: stretch;
+    background: transparent !important;
+    color: #d8faf2 !important;
   }
 
   /* <=340px ultra-narrow mobile (239px / 255px / 293px / 320px): zero overflow, >=12px */
@@ -1227,6 +1293,253 @@ export function buildNypRefinedCss(themeKey = 'pine-gold', _opts = {}) {
     padding: 8px;
     overflow-x: hidden;
     min-width: 0;
+  }
+
+  /* L2 Tab Bar Framed Boundary (opaque jade-slate header + gilded bottom divider so scrolled body never collides) */
+  .nyp-user-tabs-shell,
+  .nyp-vision-tabs-shell {
+    position: relative;
+    z-index: 8;
+    flex: 0 0 auto !important;
+    min-height: 40px;
+    padding: 5px 10px !important;
+    margin: 0 !important;
+    background: linear-gradient(180deg, var(--nyp-bg1, #11211f) 0%, var(--nyp-bg2, #0b1715) 100%) !important;
+    border-bottom: 1px solid rgba(226, 194, 133, 0.36) !important;
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.34);
+    box-sizing: border-box;
+  }
+  .nyp-wrap.is-mobile-mode .nyp-user-tabs-shell,
+  .nyp-wrap.is-mobile-mode .nyp-vision-tabs-shell {
+    padding: 4px 7px !important;
+    min-height: 36px;
+  }
+  .nyp-user-tabs-shell .nyp-tabs-all,
+  .nyp-vision-tabs-shell .nyp-tabs-all {
+    margin-top: 0 !important;
+  }
+  .nyp-user-l2-body-wrap,
+  .nyp-user-l2-scroll {
+    padding-top: 10px;
+    box-sizing: border-box;
+  }
+  .nyp-user-l2-scroll {
+    padding-top: 2px;
+  }
+
+  /* Left-Pane (char) L1 <-> L2 Portrait FLIP Transition Polish (matches silky right-pane curve, zero hard-box flash) */
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="left"][data-flip-dir="l1-to-l2"] .nyp-flip-morph-unmasked {
+    transition: opacity 0.095s ease-in 0.185s, object-position 0.3s cubic-bezier(0.33, 1, 0.68, 1) !important;
+  }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="left"][data-flip-dir="l2-to-l1"] .nyp-flip-morph-unmasked {
+    transition: opacity 0.03s linear 0s, object-position 0.3s cubic-bezier(0.33, 1, 0.68, 1) !important;
+  }
+  .nyp-wrap.is-desktop-mode .nyp-flip-morph[data-flip-side="left"]:not([data-flip-full="1"]) .nyp-flip-morph-feathered {
+    -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.06) 10%, rgba(0, 0, 0, 0.42) 24%, rgba(0, 0, 0, 0.92) 42%, #000 54%, #000 100%) !important;
+    mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.06) 10%, rgba(0, 0, 0, 0.42) 24%, rgba(0, 0, 0, 0.92) 42%, #000 54%, #000 100%) !important;
+  }
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2 .nyp-head-art-layer,
+  .nyp-wrap.is-desktop-mode .nyp-layer-l2 .nyp-orbit-art-bleed {
+    transition: opacity 0.16s ease-out 0.24s !important;
+  }
+
+  /* Embedded Fate Workbench inside 灵汐·天命造化台 (responsive 239..960px + resting 9-slice textures + high-contrast active text) */
+  .nyp-fate-tab-compact {
+    display: none;
+  }
+  .nyp-fate-embedded-host {
+    container-type: inline-size;
+    container-name: nyp-fate-embed;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+  .nyp-fate-modal-wrap .nyp-fate-tab,
+  .nyp-fate-modal-wrap .nyp-fate-btn {
+    color: #fff3d8 !important;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+  }
+  .nyp-fate-modal-wrap .nyp-fate-tab.is-active,
+  .nyp-fate-modal-wrap .nyp-fate-tab[aria-selected="true"] {
+    color: #fff7e2 !important;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.94);
+  }
+  /* Compact embedded half-pane (<460px): horizontal full-width stele rows + sleek 1-line horizontal sub-mode pills (ZERO 1-char vertical wrapping!) */
+  .nyp-fate-embedded-host.is-compact-embed .nyp-fate-stele-desk {
+    display: none !important;
+  }
+  .nyp-fate-embedded-host.is-compact-embed .nyp-fate-stele-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 5px;
+  }
+  .nyp-fate-embedded-host.is-compact-embed .nyp-fate-stele {
+    width: 100%;
+    min-width: 0;
+    padding: 6px 10px !important;
+  }
+  .nyp-fate-embedded-host.is-compact-embed .nyp-fate-stele-mob {
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+  }
+  .nyp-fate-embedded-host.is-compact-embed .nyp-fate-stele-m-name,
+  .nyp-fate-embedded-host.is-compact-embed .nyp-fate-stele-m-rate,
+  .nyp-fate-embedded-host.is-compact-embed .nyp-fate-stele-m-state {
+    white-space: nowrap !important;
+    flex-shrink: 0;
+  }
+  .nyp-fate-embedded-host.is-compact-embed .nyp-fate-stele-m-rate {
+    flex: 1 1 auto;
+    text-align: center;
+  }
+  .nyp-fate-embedded-host.is-compact-embed .nyp-fate-stele-mob-rule {
+    display: block;
+    margin-top: 4px;
+    line-height: 1.4;
+  }
+  .nyp-fate-embedded-host.is-compact-embed .nyp-fate-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+  }
+  .nyp-fate-embedded-host.is-compact-embed .nyp-fate-tab {
+    min-width: 0;
+    min-height: 32px;
+    padding: 4px 4px !important;
+    flex-direction: row !important;
+    align-items: center;
+    justify-content: center;
+  }
+  .nyp-fate-embedded-host.is-compact-embed .nyp-fate-tab-top,
+  .nyp-fate-embedded-host.is-compact-embed .nyp-fate-tab-count {
+    display: none !important;
+  }
+  .nyp-fate-embedded-host.is-compact-embed .nyp-fate-tab-compact {
+    display: inline-flex !important;
+    align-items: center;
+    justify-content: center;
+    white-space: nowrap !important;
+    font-size: 12px !important;
+    font-weight: 700;
+    line-height: 1.2;
+  }
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-stele-desk {
+    display: none;
+  }
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-stele-mob {
+    display: flex;
+  }
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-stele-mob-rule {
+    display: block;
+  }
+  .nyp-fate-embedded-host.is-mobile-mode:not(.is-compact-embed) .nyp-fate-stele-grid,
+  .nyp-fate-embedded-host.is-mobile-mode:not(.is-compact-embed) .nyp-fate-tabs {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+  }
+  .nyp-fate-embedded-host.is-mobile-mode:not(.is-compact-embed) .nyp-fate-stele,
+  .nyp-fate-embedded-host.is-mobile-mode:not(.is-compact-embed) .nyp-fate-tab {
+    min-width: 0;
+    padding: 5px 3px;
+  }
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-tab-num,
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-tab-paren {
+    display: none;
+  }
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-tab-top {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    width: 100%;
+    min-width: 0;
+  }
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-tab-main {
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-furnace-layout {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-mob-furnace-switch {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-furnace-layout[data-mobile-pane="target"] .nyp-fate-col-fodder,
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-furnace-layout[data-mobile-pane="fodder"] .nyp-fate-col-target {
+    display: none;
+  }
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-draw-btns,
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-mutex-grid,
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-choice-grid,
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-input-row {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-input-row > * {
+    width: 100%;
+    min-width: 0;
+  }
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-core-top {
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-core-meta,
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-card,
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-list {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-path-track,
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-card-head,
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-fodder-row,
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-item-top {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .nyp-fate-embedded-host.is-mobile-mode:not(.is-compact-embed) .nyp-fate-stele-mob,
+  .nyp-fate-embedded-host.is-mobile-mode:not(.is-compact-embed) .nyp-fate-stele-m-name,
+  .nyp-fate-embedded-host.is-mobile-mode:not(.is-compact-embed) .nyp-fate-stele-m-rate,
+  .nyp-fate-embedded-host.is-mobile-mode:not(.is-compact-embed) .nyp-fate-stele-m-state,
+  .nyp-fate-embedded-host.is-mobile-mode:not(.is-compact-embed) .nyp-fate-tab,
+  .nyp-fate-embedded-host.is-mobile-mode:not(.is-compact-embed) .nyp-fate-tab-top,
+  .nyp-fate-embedded-host.is-mobile-mode:not(.is-compact-embed) .nyp-fate-tab-count,
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-card-title,
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-item-name,
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-fodder-name,
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-choice-name,
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-seal-scale-hd,
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-scale-step,
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-claim-chip,
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-seg-title,
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-seg-sub,
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-preview-line,
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-btn,
+  .nyp-fate-embedded-host.is-mobile-mode .nyp-fate-jewel-pill {
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    min-width: 0;
+    max-width: 100%;
   }
   `;
 }

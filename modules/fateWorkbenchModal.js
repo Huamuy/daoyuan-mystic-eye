@@ -1,5 +1,5 @@
 /**
- * Standalone Upgraded `✦ 天命造化台` Workbench Modal (`modules/fateWorkbenchModal.js`).
+ * Standalone & Embeddable Upgraded `✦ 天命造化台` Workbench (`modules/fateWorkbenchModal.js`).
  *
  * Preserves 100% of original `openFateProgressionModal` capabilities via `core/fateProgressionEngine.js`:
  *  - 3-tier monotonic difficulty steles (`简单 → 普通 → 困难`)
@@ -10,6 +10,7 @@
  *
  * Stage 3 Upgrades:
  *  - Embeds 「灵汐 · 造化司命相伴」 companion strip reacting to active tab, 0..5 act & 3 forms, seconded lock warning, and Heart-Seal teasing.
+ *  - Exports `mountEmbeddedFateWorkbenchPane(containerEl, opts)` for inline embedding inside `灵汐·天命造化台`.
  *  - Mirrors breakthrough `drawnRealms` and furnace `smallPity / bigPity` into `parallelFloorState.lingxi.fateLedger`
  *    and reconciles on open when a breakthrough floor was deleted/rolled back.
  *  - Responsive down to `239px` under `.is-mobile-mode`, font-size `>= 12px`, 100% `escapeHtml`, zero native select controls, zero bare media queries.
@@ -236,7 +237,7 @@ export async function syncFateLedgerToParallelFloor({ fateState, parallelFloorSt
 }
 
 /**
- * Reconciles `fateState` with floor-scoped `parallelFloorState.lingxi.fateLedger` on modal open:
+ * Reconciles `fateState` with floor-scoped `parallelFloorState.lingxi.fateLedger` on mount/open:
  * if a breakthrough floor was deleted or rolled back, `parallelFloorState.lingxi.fateLedger.drawnRealms`
  * reflects the earlier floor, allowing rolled-back realms to regain draw eligibility.
  */
@@ -252,8 +253,6 @@ export function reconcileFateLedgerWithParallelFloor({ fateState, parallelFloorS
   const curAvailable = Math.max(0, Number(fateState?.availableBreakthroughDraws) || 0);
   const curUsed = Math.max(0, Number(fateState?.usedBreakthroughDraws ?? fateState?.breakthroughUsedCount ?? 0));
 
-  // If the current floor's parallel fateLedger recorded fewer drawn realms than global chat ledger,
-  // trigger host rollback reconciliation if available and compute restored eligibility.
   if (
     Number.isInteger(parallelFloorState.floorIdx) &&
     parallelFloorState.floorIdx >= 0 &&
@@ -280,7 +279,6 @@ export function reconcileFateLedgerWithParallelFloor({ fateState, parallelFloorS
     };
   }
 
-  // Also check if furnace pity rolled back on floor delete/swipe
   const pfPity = Math.max(0, Number(pfLedger.bigPity ?? pfLedger.smallPity ?? 0));
   const curPity = Math.max(0, Number(fateState?.furnaceState?.pity) || 0);
   if (pfDrawn.length > 0 && curRealmIdx > 0 && curPity !== pfPity && pfPity < curPity) {
@@ -296,7 +294,8 @@ export function reconcileFateLedgerWithParallelFloor({ fateState, parallelFloorS
 }
 
 /**
- * Generates contextual Lingxi companion remarks for the 「灵汐 · 造化司命相伴」 strip.
+ * Generates contextual Lingxi companion remarks for the 「灵汐 · 造化司命相伴」 strip
+ * and the embedded `灵汐·天命造化台` left-pane companion bubble.
  */
 export function buildLingxiFateComment({
   activeTab = 'draw',
@@ -323,7 +322,7 @@ export function buildLingxiFateComment({
         formTag,
         form,
         text: hasSeconded
-          ? `等等主人！你挑中的「${selectedProtectedFodders.join('、')}」还借在我《寸阴灵阙》阵眼里供能呢，投入乾坤炉可就永久焚毁了，千万三思呀！`
+          ? `等等主人！你挑中的「${selectedProtectedFodders.join('、')}」还借在我阵眼里供能呢，投入乾坤炉可就永久焚毁了，千万三思呀！`
           : `小心些主人，「${selectedProtectedFodders.join('、')}」驱动着魔眼核心视界仪，真要献祭记得先想清楚后果。`,
       };
     }
@@ -390,44 +389,24 @@ export function buildLingxiFateComment({
 }
 
 /**
- * Closes any open `✦ 天命造化台` workbench modal inside `shell`.
+ * Shared Fate Workbench body controller mounted either inside the modal card body
+ * or inline inside `灵汐·天命造化台` (`mountEmbeddedFateWorkbenchPane`).
  */
-export function closeFateWorkbenchModal(shell, { closeSubModal } = {}) {
-  if (!shell) return;
-  const masks = Array.from(shell.querySelectorAll('[data-fate-workbench-modal="1"]'));
-  for (const mask of masks) {
-    const id = mask.getAttribute('data-submodal-id');
-    if (id && typeof closeSubModal === 'function') {
-      closeSubModal({ id });
-    }
-    if (typeof mask.__nypFateCleanup === 'function') {
-      try {
-        mask.__nypFateCleanup();
-      } catch (err) {
-        console.warn('[fateWorkbenchModal] cleanup failed:', err);
-      }
-    }
-    mask.remove();
-  }
-}
-
-/**
- * Opens the full upgraded `✦ 天命造化台` workbench modal inside Shadow DOM `shell`.
- */
-export function openFateWorkbenchModal({
-  shell,
-  wrap,
-  snap,
-  hostAdapter,
-  refresh,
-  initialTab = 'draw',
-  subModalStack = null,
-  closeSubModal = null,
-} = {}) {
-  if (!shell) return null;
-  const doc = shell.ownerDocument || (typeof document !== 'undefined' ? document : null);
-  if (!doc) return null;
-
+function mountFateWorkbenchBody(
+  bodyEl,
+  {
+    eventRoot = null,
+    snap = null,
+    hostAdapter = null,
+    refresh = null,
+    initialTab = 'draw',
+    showLingxiStrip = true,
+    embedded = false,
+    onTabChange = null,
+    signal = null,
+  } = {}
+) {
+  const doc = bodyEl.ownerDocument || (typeof document !== 'undefined' ? document : null);
   const validTabs = ['draw', 'strengthen', 'heart-seal'];
   let activeTab = validTabs.includes(initialTab) ? initialTab : 'draw';
   let pendingDiffUpgrade = '';
@@ -444,7 +423,12 @@ export function openFateWorkbenchModal({
   let busyAction = false;
   let realmSelectCtrl = null;
 
-  const prevFocus = doc.activeElement || shell.getRootNode?.()?.activeElement || null;
+  const localCtrl = new AbortController();
+  const bindSignal = localCtrl.signal;
+  if (signal) {
+    if (signal.aborted) localCtrl.abort();
+    else signal.addEventListener('abort', () => localCtrl.abort(), { once: true });
+  }
 
   const readLatestSnap = () => hostAdapter?.getSnapshot?.() || snap || {};
   const readLatestParallel = (curSnap) =>
@@ -452,7 +436,6 @@ export function openFateWorkbenchModal({
     getParallelFloorStateForStat(curSnap?.statData) ||
     hostAdapter?.getFateState?.()?.parallelFloorState ||
     null;
-
   const readLatestFateState = () => {
     const latestSnap = readLatestSnap();
     const fromMethod =
@@ -460,7 +443,7 @@ export function openFateWorkbenchModal({
     return fromMethod || latestSnap.fateState || null;
   };
 
-  // Reconcile on open against parallel floor ledger (recovers rolled-back breakthrough realms)
+  // Reconcile on mount/open against parallel floor ledger (recovers rolled-back breakthrough realms)
   const openSnap = readLatestSnap();
   const openFate = readLatestFateState();
   const openPf = readLatestParallel(openSnap);
@@ -473,61 +456,7 @@ export function openFateWorkbenchModal({
     resultBanner = { tone: 'ok', text: reconcileRes.note };
   }
 
-  // Close any pre-existing workbench modal first
-  closeFateWorkbenchModal(shell, { closeSubModal });
-  wrap?.__nypCancelFlip?.();
-
-  const scrollHost = shell.querySelector('.nyp-hud-scroll') || shell;
-  const isMobileNow = Boolean(
-    scrollHost.classList.contains('is-mobile-mode') || wrap?.classList?.contains('is-mobile-mode')
-  );
-
-  modalSeq += 1;
-  const modalId = `fate_wb_${modalSeq}`;
-  const titleText = '✦ 天命造化台 · 天道命格枢机';
-
-  const mask = doc.createElement('div');
-  mask.className = `nyp-widget-submodal-mask${isMobileNow ? ' is-mobile-mode' : ' is-desktop-mode'}`;
-  mask.setAttribute('data-widget-submodal', 'fate-progression');
-  mask.setAttribute('data-fate-workbench-modal', '1');
-  mask.setAttribute('data-submodal-depth', '1');
-  mask.setAttribute('data-submodal-id', modalId);
-  mask.innerHTML = `<div class="nyp-widget-submodal-card" role="dialog" aria-modal="true" aria-label="${escapeHtml(titleText)}">
-    <div class="nyp-widget-submodal-head">
-      <span class="nyp-widget-submodal-title">${escapeHtml(titleText)}</span>
-      <button type="button" class="nyp-widget-submodal-close" data-submodal-close="1" aria-label="关闭天命造化台">关闭 ✕</button>
-    </div>
-    <div class="nyp-widget-submodal-body"></div>
-  </div>`;
-
-  const bodyEl = mask.querySelector('.nyp-widget-submodal-body');
-  const modalCtrl = new AbortController();
-  const { signal } = modalCtrl;
-
-  const closeSelf = () => {
-    modalCtrl.abort();
-    realmSelectCtrl?.destroy?.();
-    realmSelectCtrl = null;
-    if (Array.isArray(subModalStack)) {
-      const idx = subModalStack.findIndex((item) => item?.id === modalId);
-      if (idx >= 0) subModalStack.splice(idx, 1);
-    }
-    mask.remove();
-    if (prevFocus && typeof prevFocus.focus === 'function') {
-      try {
-        prevFocus.focus();
-      } catch (err) {
-        console.warn('[fateWorkbenchModal] focus restore failed:', err);
-      }
-    }
-  };
-  mask.__nypFateCleanup = () => {
-    modalCtrl.abort();
-    realmSelectCtrl?.destroy?.();
-    realmSelectCtrl = null;
-  };
-
-  // Guard form controls inside Fate Modal from leaking keystrokes to ST shortcuts
+  // Guard form controls inside Fate Workbench from leaking keystrokes to ST shortcuts
   const guardInputKeyEvent = (ev) => {
     if (!ev) return;
     const t = ev.target;
@@ -538,32 +467,9 @@ export function openFateWorkbenchModal({
       ev.stopPropagation();
     }
   };
-  bodyEl.addEventListener('keydown', guardInputKeyEvent, { signal });
-  bodyEl.addEventListener('keyup', guardInputKeyEvent, { signal });
-  bodyEl.addEventListener('keypress', guardInputKeyEvent, { signal });
-
-  // Standalone Escape close when not managed by hudRenderer's Esc listener
-  const onShellKeydown = (ev) => {
-    if (ev.isComposing || ev.keyCode === 229) return;
-    if (ev.key === 'Escape' && mask.isConnected) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      ev.stopImmediatePropagation?.();
-      closeSelf();
-    }
-  };
-  shell.addEventListener('keydown', onShellKeydown, { capture: true, signal });
-
-  mask.addEventListener(
-    'click',
-    (ev) => {
-      ev.stopPropagation();
-      if (ev.target === mask || ev.target?.closest?.('[data-submodal-close="1"]')) {
-        closeSelf();
-      }
-    },
-    { signal }
-  );
+  bodyEl.addEventListener('keydown', guardInputKeyEvent, { signal: bindSignal });
+  bodyEl.addEventListener('keyup', guardInputKeyEvent, { signal: bindSignal });
+  bodyEl.addEventListener('keypress', guardInputKeyEvent, { signal: bindSignal });
 
   const renderContent = (renderOpts = {}) => {
     const resetScroll = Boolean(renderOpts?.resetScroll);
@@ -647,7 +553,6 @@ export function openFateWorkbenchModal({
     );
     if (!selectedProtectedFodders.length) pendingFodderKey = '';
 
-    // 「灵汐 · 造化司命相伴」 Companion Strip
     const lxComment = buildLingxiFateComment({
       activeTab,
       fate,
@@ -655,17 +560,33 @@ export function openFateWorkbenchModal({
       selectedProtectedFodders,
       activeSeal,
     });
-    const lingxiStripHtml = `<div class="nyp-fate-lingxi-strip" data-fate-lingxi-strip="1">
-      <img class="nyp-fate-lingxi-avatar" data-fate-lingxi-avatar="1" alt="灵汐司命" />
-      <div class="nyp-fate-lingxi-body">
-        <div class="nyp-fate-lingxi-top">
-          <span class="nyp-fate-lingxi-name">灵汐 · 造化司命相伴</span>
-          <span class="nyp-fate-lingxi-badge">${escapeHtml(lxComment.actTag)}</span>
-          <span class="nyp-fate-lingxi-badge">${escapeHtml(lxComment.formTag)}</span>
-        </div>
-        <div class="nyp-fate-lingxi-comment" data-fate-lingxi-comment="1">${escapeHtml(lxComment.text)}</div>
-      </div>
-    </div>`;
+    if (typeof onTabChange === 'function') {
+      try {
+        onTabChange(activeTab, {
+          comment: lxComment,
+          fate,
+          lingxiState: pf?.lingxi || null,
+          selectedProtectedFodders,
+          activeSeal,
+        });
+      } catch (err) {
+        console.warn('[fateWorkbenchModal] onTabChange callback warning:', err);
+      }
+    }
+
+    const lingxiStripHtml = showLingxiStrip
+      ? `<div class="nyp-fate-lingxi-strip" data-fate-lingxi-strip="1">
+          <img class="nyp-fate-lingxi-avatar" data-fate-lingxi-avatar="1" alt="灵汐司命" />
+          <div class="nyp-fate-lingxi-body">
+            <div class="nyp-fate-lingxi-top">
+              <span class="nyp-fate-lingxi-name">灵汐 · 造化司命相伴</span>
+              <span class="nyp-fate-lingxi-badge">${escapeHtml(lxComment.actTag)}</span>
+              <span class="nyp-fate-lingxi-badge">${escapeHtml(lxComment.formTag)}</span>
+            </div>
+            <div class="nyp-fate-lingxi-comment" data-fate-lingxi-comment="1">${escapeHtml(lxComment.text)}</div>
+          </div>
+        </div>`
+      : '';
 
     const walletSummary = summarizeSpiritStoneWallet(latestSnap?.statData);
     const walletStripHtml = `<div class="nyp-fate-wallet-strip">
@@ -673,7 +594,6 @@ export function openFateWorkbenchModal({
       ${walletSummary ? `<span>灵石库：${escapeHtml(walletSummary)}</span>` : ''}
     </div>`;
 
-    // Three-tier monotonic difficulty steles
     const curDiffKey = fate.difficulty || '普通';
     const curDiffMeta = DIFF_STELE_META[curDiffKey] || DIFF_STELE_META.普通;
     const stelesHtml = CANONICAL_DIFFICULTIES.map((tier) => {
@@ -929,7 +849,7 @@ export function openFateWorkbenchModal({
                       <span class="nyp-fate-fodder-name">${escapeHtml(f.name)}</span>
                     </span>
                     <span class="nyp-fate-fodder-right">
-                      ${isSeconded ? '<span class="nyp-fate-core-lock" title="此气运正在《寸阴灵阙》阵眼借调供能，献祭前将二次确认">🔒借调</span>' : ''}
+                      ${isSeconded ? '<span class="nyp-fate-core-lock" title="此气运正在阵眼借调供能，献祭前将二次确认">🔒借调</span>' : ''}
                       ${isPluginCore ? '<span class="nyp-fate-core-lock" title="此词条驱动魔眼核心视界仪或独立面板，献祭前将二次确认">🔒核心</span>' : ''}
                       <span class="nyp-fate-jewel-pill ${isTrue ? 'is-violet' : 'is-jade'}" title="${isTrue ? '基础成算 +15%，推进 3 抽保底水位' : '基础成算 +5%，推进 1 抽保底水位'}">${isTrue ? '真命 +15%' : '凡命 +5%'}</span>
                     </span>
@@ -1020,7 +940,7 @@ export function openFateWorkbenchModal({
         pendingFodderKey && selectedProtectedFodders.length > 0
           ? `<div class="nyp-fate-confirm-box is-danger">
               <div class="nyp-fate-confirm-title">⚠ 即将献祭核心视界或阵眼借调气运</div>
-              <div class="nyp-fate-item-sub">已选祭品包含受保护词条：<strong>${escapeHtml(selectedProtectedFodders.join('、'))}</strong>。无论本次淬炼成败，上述祭品均会永久焚毁，可能影响视界仪或《寸阴灵阙》阵眼供能。</div>
+              <div class="nyp-fate-item-sub">已选祭品包含受保护词条：<strong>${escapeHtml(selectedProtectedFodders.join('、'))}</strong>。无论本次淬炼成败，上述祭品均会永久焚毁，可能影响视界仪或阵眼供能。</div>
               <div class="nyp-fate-confirm-ops">
                 <button type="button" class="nyp-fate-btn is-danger" data-fate-act="confirm-strengthen"${busyAction ? ' disabled' : ''}>确认献祭并启炉</button>
                 <button type="button" class="nyp-fate-btn" data-fate-act="cancel-strengthen">取消献祭</button>
@@ -1087,7 +1007,6 @@ export function openFateWorkbenchModal({
         </div>
       </div>${pluginConfirmHtml}`;
     } else {
-      // Heart-Seal Tab (红鸾心印)
       const activeSealRealmIdx = activeSeal ? parseMajorRealmInfo(activeSeal.realm).index : -1;
       const sealScaleHtml = `<div class="nyp-fate-seal-scale" role="region" aria-label="道侣境界心印成算尺">
         <span class="nyp-fate-seal-scale-hd">道侣境界成算尺</span>
@@ -1205,7 +1124,7 @@ export function openFateWorkbenchModal({
       </div>`;
     }
 
-    bodyEl.innerHTML = `<div class="nyp-fate-modal-wrap">
+    bodyEl.innerHTML = `<div class="nyp-fate-modal-wrap${embedded ? ' is-embedded' : ''}">
       ${lingxiStripHtml}
       <div class="nyp-fate-stele-panel" role="group" aria-label="天道三阶法碑 · 难度择定">
         <div class="nyp-fate-stele-grid">${stelesHtml}</div>
@@ -1217,21 +1136,23 @@ export function openFateWorkbenchModal({
         <button type="button" class="nyp-fate-tab${activeTab === 'draw' ? ' is-active' : ''}" data-fate-tab="draw" role="tab" aria-selected="${activeTab === 'draw' ? 'true' : 'false'}">
           <span class="nyp-fate-tab-top"><span class="nyp-fate-tab-num">壹 · </span><span class="nyp-fate-tab-main">破境问道</span></span>
           <span class="nyp-fate-tab-count"><span class="nyp-fate-tab-paren">(</span>余 ${fate.availableBreakthroughDraws || 0} 次<span class="nyp-fate-tab-paren">)</span></span>
+          <span class="nyp-fate-tab-compact" aria-hidden="true">破境(${fate.availableBreakthroughDraws || 0})</span>
         </button>
         <button type="button" class="nyp-fate-tab${activeTab === 'strengthen' ? ' is-active' : ''}" data-fate-tab="strengthen" role="tab" aria-selected="${activeTab === 'strengthen' ? 'true' : 'false'}">
           <span class="nyp-fate-tab-top"><span class="nyp-fate-tab-num">贰 · </span><span class="nyp-fate-tab-main">乾坤淬命</span></span>
           <span class="nyp-fate-tab-count is-mob-only">双轨祭炼</span>
+          <span class="nyp-fate-tab-compact" aria-hidden="true">淬命</span>
         </button>
         <button type="button" class="nyp-fate-tab${activeTab === 'heart-seal' ? ' is-active' : ''}" data-fate-tab="heart-seal" role="tab" aria-selected="${activeTab === 'heart-seal' ? 'true' : 'false'}">
           <span class="nyp-fate-tab-top"><span class="nyp-fate-tab-num">叁 · </span><span class="nyp-fate-tab-main">红鸾心印</span></span>
           <span class="nyp-fate-tab-count"><span class="nyp-fate-tab-paren">(</span>待启 ${pendingSeals.length}<span class="nyp-fate-tab-paren">)</span></span>
+          <span class="nyp-fate-tab-compact" aria-hidden="true">心印(${pendingSeals.length})</span>
         </button>
       </div>
       ${tabPanelHtml}
       ${walletStripHtml}
     </div>`;
 
-    // Bind Lingxi companion portrait with multi-mirror + offline SVG fallback
     const lxAvatarEl = bodyEl.querySelector('[data-fate-lingxi-avatar="1"]');
     if (lxAvatarEl) {
       bindImgFallbackChain(
@@ -1242,7 +1163,7 @@ export function openFateWorkbenchModal({
 
     // Mount custom jade dropdown for legacy companion realm selection (zero native select elements)
     const realmMount = bodyEl.querySelector('[data-fate-claim-realm-mount="1"]');
-    if (realmMount) {
+    if (realmMount && doc) {
       realmSelectCtrl = createNypCustomSelect(doc, {
         options: CANONICAL_MAJOR_REALMS.map((r) => ({
           value: r.name,
@@ -1250,8 +1171,8 @@ export function openFateWorkbenchModal({
         })),
         value: selectedClaimRealm,
         ariaLabel: '道侣当前大境界',
-        eventRoot: mask,
-        signal,
+        eventRoot: eventRoot || bodyEl,
+        signal: bindSignal,
         onChange: (val) => {
           selectedClaimRealm = val || '凡人';
         },
@@ -1312,7 +1233,6 @@ export function openFateWorkbenchModal({
 
   renderContent();
 
-  // Keyboard accessibility for role="button" difficulty steles
   bodyEl.addEventListener(
     'keydown',
     (ev) => {
@@ -1323,7 +1243,7 @@ export function openFateWorkbenchModal({
       ev.preventDefault();
       steleEl.click();
     },
-    { signal }
+    { signal: bindSignal }
   );
 
   bodyEl.addEventListener(
@@ -1335,10 +1255,10 @@ export function openFateWorkbenchModal({
       ev.stopPropagation();
 
       const tabAttr = targetEl.getAttribute('data-fate-tab');
-      if (tabAttr) {
+      if (tabAttr && validTabs.includes(tabAttr)) {
         activeTab = tabAttr;
         pendingFodderKey = '';
-        renderContent({ resetScroll: true });
+        renderContent({ resetScroll: !embedded });
         return;
       }
 
@@ -1594,6 +1514,234 @@ export function openFateWorkbenchModal({
         renderContent();
       }
     },
+    { signal: bindSignal }
+  );
+
+  return {
+    refresh: () => renderContent(),
+    setTab: (tabKey) => {
+      if (validTabs.includes(tabKey) && tabKey !== activeTab) {
+        activeTab = tabKey;
+        pendingFodderKey = '';
+        renderContent({ resetScroll: !embedded });
+      }
+    },
+    getActiveTab: () => activeTab,
+    destroy: () => {
+      localCtrl.abort();
+      realmSelectCtrl?.destroy?.();
+      realmSelectCtrl = null;
+    },
+  };
+}
+
+/**
+ * Mounts the full Fate Workbench inline inside `containerEl` (used by `灵汐·天命造化台` Tab 1 `壹·天命问道`)
+ * without an outer modal mask, responsive down to `239px` via container width observation.
+ */
+export function mountEmbeddedFateWorkbenchPane(
+  containerEl,
+  {
+    shell = null,
+    wrap = null,
+    snap = null,
+    hostAdapter = null,
+    refresh = null,
+    initialTab = 'draw',
+    onTabChange = null,
+    showLingxiStrip = false,
+    signal = null,
+  } = {}
+) {
+  if (!containerEl) return null;
+  if (typeof containerEl.__nypEmbeddedFateDestroy === 'function') {
+    try {
+      containerEl.__nypEmbeddedFateDestroy();
+    } catch (err) {
+      console.warn('[fateWorkbenchModal] prior embedded cleanup warning:', err);
+    }
+  }
+
+  containerEl.classList.add('nyp-fate-embedded-host');
+  containerEl.setAttribute('data-fate-embedded-pane', '1');
+
+  const syncCompactMode = () => {
+    const hostMobile = Boolean(
+      wrap?.classList?.contains('is-mobile-mode') ||
+        shell?.querySelector?.('.nyp-hud-scroll')?.classList?.contains('is-mobile-mode')
+    );
+    const width = Number(containerEl.clientWidth) || 0;
+    const isNarrow = hostMobile || width === 0 || width < 480;
+    const isCompactEmbed = hostMobile || width === 0 || width < 460;
+    containerEl.classList.toggle('is-mobile-mode', isNarrow);
+    containerEl.classList.toggle('is-desktop-mode', !isNarrow);
+    containerEl.classList.toggle('is-compact-embed', isCompactEmbed);
+  };
+  syncCompactMode();
+
+  const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(syncCompactMode) : null;
+  if (ro) ro.observe(containerEl);
+
+  const ctrl = mountFateWorkbenchBody(containerEl, {
+    eventRoot: shell || containerEl,
+    snap,
+    hostAdapter,
+    refresh,
+    initialTab,
+    showLingxiStrip,
+    embedded: true,
+    onTabChange,
+    signal,
+  });
+
+  const destroy = () => {
+    ro?.disconnect?.();
+    ctrl.destroy();
+    if (containerEl.__nypEmbeddedFateDestroy === destroy) {
+      delete containerEl.__nypEmbeddedFateDestroy;
+    }
+  };
+  containerEl.__nypEmbeddedFateDestroy = destroy;
+
+  return {
+    refresh: () => {
+      syncCompactMode();
+      ctrl.refresh();
+    },
+    setTab: ctrl.setTab,
+    getActiveTab: ctrl.getActiveTab,
+    destroy,
+  };
+}
+
+/**
+ * Closes any open `✦ 天命造化台` workbench modal inside `shell`.
+ */
+export function closeFateWorkbenchModal(shell, { closeSubModal } = {}) {
+  if (!shell) return;
+  const masks = Array.from(shell.querySelectorAll('[data-fate-workbench-modal="1"]'));
+  for (const mask of masks) {
+    const id = mask.getAttribute('data-submodal-id');
+    if (id && typeof closeSubModal === 'function') {
+      closeSubModal({ id });
+    }
+    if (typeof mask.__nypFateCleanup === 'function') {
+      try {
+        mask.__nypFateCleanup();
+      } catch (err) {
+        console.warn('[fateWorkbenchModal] cleanup failed:', err);
+      }
+    }
+    mask.remove();
+  }
+}
+
+/**
+ * Opens the full upgraded `✦ 天命造化台` workbench modal inside Shadow DOM `shell`.
+ */
+export function openFateWorkbenchModal({
+  shell,
+  wrap,
+  snap,
+  hostAdapter,
+  refresh,
+  initialTab = 'draw',
+  subModalStack = null,
+  closeSubModal = null,
+} = {}) {
+  if (!shell) return null;
+  const doc = shell.ownerDocument || (typeof document !== 'undefined' ? document : null);
+  if (!doc) return null;
+
+  const prevFocus = doc.activeElement || shell.getRootNode?.()?.activeElement || null;
+  const openFate =
+    (typeof hostAdapter?.getFateState === 'function' ? hostAdapter.getFateState() : null) ||
+    hostAdapter?.getSnapshot?.()?.fateState ||
+    snap?.fateState ||
+    null;
+
+  // Close any pre-existing workbench modal first
+  closeFateWorkbenchModal(shell, { closeSubModal });
+  wrap?.__nypCancelFlip?.();
+
+  const scrollHost = shell.querySelector('.nyp-hud-scroll') || shell;
+  const isMobileNow = Boolean(
+    scrollHost.classList.contains('is-mobile-mode') || wrap?.classList?.contains('is-mobile-mode')
+  );
+
+  modalSeq += 1;
+  const modalId = `fate_wb_${modalSeq}`;
+  const titleText = '✦ 天命造化台 · 天道命格枢机';
+
+  const mask = doc.createElement('div');
+  mask.className = `nyp-widget-submodal-mask${isMobileNow ? ' is-mobile-mode' : ' is-desktop-mode'}`;
+  mask.setAttribute('data-widget-submodal', 'fate-progression');
+  mask.setAttribute('data-fate-workbench-modal', '1');
+  mask.setAttribute('data-submodal-depth', '1');
+  mask.setAttribute('data-submodal-id', modalId);
+  mask.innerHTML = `<div class="nyp-widget-submodal-card" role="dialog" aria-modal="true" aria-label="${escapeHtml(titleText)}">
+    <div class="nyp-widget-submodal-head">
+      <span class="nyp-widget-submodal-title">${escapeHtml(titleText)}</span>
+      <button type="button" class="nyp-widget-submodal-close" data-submodal-close="1" aria-label="关闭天命造化台">关闭 ✕</button>
+    </div>
+    <div class="nyp-widget-submodal-body"></div>
+  </div>`;
+
+  const bodyEl = mask.querySelector('.nyp-widget-submodal-body');
+  const modalCtrl = new AbortController();
+  const { signal } = modalCtrl;
+
+  const bodyHandle = mountFateWorkbenchBody(bodyEl, {
+    eventRoot: mask,
+    snap,
+    hostAdapter,
+    refresh,
+    initialTab,
+    showLingxiStrip: true,
+    embedded: false,
+    signal,
+  });
+
+  const closeSelf = () => {
+    modalCtrl.abort();
+    bodyHandle.destroy();
+    if (Array.isArray(subModalStack)) {
+      const idx = subModalStack.findIndex((item) => item?.id === modalId);
+      if (idx >= 0) subModalStack.splice(idx, 1);
+    }
+    mask.remove();
+    if (prevFocus && typeof prevFocus.focus === 'function') {
+      try {
+        prevFocus.focus();
+      } catch (err) {
+        console.warn('[fateWorkbenchModal] focus restore failed:', err);
+      }
+    }
+  };
+  mask.__nypFateCleanup = () => {
+    modalCtrl.abort();
+    bodyHandle.destroy();
+  };
+
+  const onShellKeydown = (ev) => {
+    if (ev.isComposing || ev.keyCode === 229) return;
+    if (ev.key === 'Escape' && mask.isConnected) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      ev.stopImmediatePropagation?.();
+      closeSelf();
+    }
+  };
+  shell.addEventListener('keydown', onShellKeydown, { capture: true, signal });
+
+  mask.addEventListener(
+    'click',
+    (ev) => {
+      ev.stopPropagation();
+      if (ev.target === mask || ev.target?.closest?.('[data-submodal-close="1"]')) {
+        closeSelf();
+      }
+    },
     { signal }
   );
 
@@ -1606,8 +1754,7 @@ export function openFateWorkbenchModal({
       maskEl: mask,
       onClose: () => {
         modalCtrl.abort();
-        realmSelectCtrl?.destroy?.();
-        realmSelectCtrl = null;
+        bodyHandle.destroy();
       },
       stacked: false,
     });
@@ -1617,6 +1764,6 @@ export function openFateWorkbenchModal({
     id: modalId,
     maskEl: mask,
     close: closeSelf,
-    refresh: () => renderContent(),
+    refresh: bodyHandle.refresh,
   };
 }

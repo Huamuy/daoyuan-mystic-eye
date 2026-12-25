@@ -431,6 +431,7 @@ export function buildSettingsHubCss() {
 }
 .nyp-shub-btn {
   position: relative;
+  isolation: isolate;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -439,18 +440,30 @@ export function buildSettingsHubCss() {
   padding: 5px 10px;
   border-radius: 8px;
   border: 1px solid var(--shub-border);
-  background: rgba(11, 24, 22, 0.92);
-  color: var(--shub-ink);
+  background: linear-gradient(180deg, rgba(20, 42, 38, 0.94) 0%, rgba(9, 20, 18, 0.96) 100%);
+  color: #efe8d8 !important;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.88);
   font-family: inherit;
   font-size: 12px;
   font-weight: 600;
   line-height: 1.3;
   cursor: pointer;
   overflow: hidden;
-  transition: border-color 140ms ease, transform 120ms ease, color 140ms ease;
+  transition: border-color 140ms ease, box-shadow 140ms ease, color 140ms ease;
   text-align: center;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+.nyp-shub-btn::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0.92;
+  filter: var(--shub-tex-filter);
+  ${darkBtnUrl ? `border: 1px solid transparent; border-image-source: url("${darkBtnUrl}"); border-image-slice: 0 46 0 46 fill; border-image-width: 0 18px 0 18px;` : ''}
 }
 .nyp-shub-mask.is-mobile-mode .nyp-shub-btn,
 .nyp-shub-mask.is-ultra-narrow .nyp-shub-btn {
@@ -459,33 +472,57 @@ export function buildSettingsHubCss() {
 }
 .nyp-shub-btn:hover:not(:disabled) {
   border-color: var(--shub-gold);
-  color: #fff6df;
+  color: #fff6df !important;
+  box-shadow: 0 0 8px rgba(230, 203, 148, 0.22);
 }
 .nyp-shub-btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }
-.nyp-shub-btn.is-jade {
-  border-color: rgba(127, 209, 199, 0.58);
-  background-color: rgba(18, 52, 46, 0.92);
-  color: #d7fff7;
+.nyp-shub-btn.is-jade,
+.nyp-shub-btn[aria-selected="true"],
+.nyp-shub-btn.is-active {
+  border-color: var(--shub-gold);
+  background: linear-gradient(180deg, rgba(24, 68, 60, 0.96) 0%, rgba(12, 36, 32, 0.98) 100%);
+  color: #fff6df !important;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
+  box-shadow: inset 0 0 0 1px rgba(255, 246, 223, 0.26), 0 0 10px rgba(230, 203, 148, 0.22);
+}
+.nyp-shub-btn.is-jade::before,
+.nyp-shub-btn[aria-selected="true"]::before,
+.nyp-shub-btn.is-active::before {
+  opacity: 0.98;
   ${jadePillUrl ? `border-image-source: url("${jadePillUrl}"); border-image-slice: 0 46 0 46 fill; border-image-width: 0 18px 0 18px;` : ''}
 }
 .nyp-shub-btn.is-gold {
-  border-color: rgba(230, 203, 148, 0.68);
-  background-color: rgba(58, 44, 21, 0.92);
-  color: #fff3d2;
+  border-color: rgba(240, 214, 158, 0.82);
+  background: linear-gradient(180deg, rgba(72, 54, 24, 0.96) 0%, rgba(42, 30, 12, 0.98) 100%);
+  color: #fff6df !important;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
+  box-shadow: inset 0 0 0 1px rgba(255, 246, 223, 0.24);
+}
+.nyp-shub-btn.is-gold::before {
+  opacity: 0.96;
   ${goldBtnUrl ? `border-image-source: url("${goldBtnUrl}"); border-image-slice: 0 46 0 46 fill; border-image-width: 0 18px 0 18px;` : ''}
 }
 .nyp-shub-btn.is-dark {
-  background-color: rgba(10, 20, 19, 0.9);
-  color: var(--shub-ink-sub);
+  border-color: rgba(212, 184, 132, 0.44);
+  background: linear-gradient(180deg, rgba(19, 36, 33, 0.94) 0%, rgba(10, 21, 19, 0.96) 100%);
+  color: #eae2d2 !important;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.88);
+}
+.nyp-shub-btn.is-dark::before {
+  opacity: 0.94;
   ${darkBtnUrl ? `border-image-source: url("${darkBtnUrl}"); border-image-slice: 0 46 0 46 fill; border-image-width: 0 16px 0 16px;` : ''}
 }
 .nyp-shub-btn.is-danger {
-  border-color: rgba(242, 141, 168, 0.56);
-  background: rgba(112, 26, 44, 0.72);
-  color: #ffd7e2;
+  border-color: rgba(242, 141, 168, 0.68);
+  background: linear-gradient(180deg, rgba(128, 30, 50, 0.9) 0%, rgba(84, 18, 34, 0.94) 100%);
+  color: #fff0f4 !important;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+.nyp-shub-btn.is-danger::before {
+  opacity: 0.32;
 }
 .nyp-shub-close {
   min-width: 32px;
@@ -907,18 +944,22 @@ export function buildSettingsHubCss() {
 .nyp-shub-chip {
   padding: 4px 9px;
   border-radius: 999px;
-  border: 1px solid rgba(230, 203, 148, 0.32);
-  background: rgba(11, 23, 21, 0.88);
-  color: var(--shub-ink-sub);
+  border: 1px solid rgba(230, 203, 148, 0.36);
+  background: linear-gradient(180deg, rgba(18, 36, 33, 0.92) 0%, rgba(9, 20, 18, 0.94) 100%);
+  color: #eae2d2 !important;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
   font-family: inherit;
   font-size: 12px;
+  font-weight: 600;
   cursor: pointer;
 }
 .nyp-shub-chip.is-active,
 .nyp-shub-chip:hover {
-  border-color: var(--shub-jade);
-  color: var(--shub-jade);
-  background: rgba(127, 209, 199, 0.14);
+  border-color: var(--shub-gold);
+  color: #fff6df !important;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
+  background: linear-gradient(180deg, rgba(26, 68, 60, 0.94) 0%, rgba(12, 34, 30, 0.96) 100%);
+  box-shadow: inset 0 0 0 1px rgba(255, 246, 223, 0.22);
 }
 .nyp-shub-details {
   border-radius: 8px;
@@ -1219,6 +1260,8 @@ export function openSettingsHubPopover({
   hostAdapter,
   refresh,
   initialTab = 'settings',
+  statusMessage = '',
+  isError = false,
   onResetGeometry,
 } = {}) {
   const mountTarget = resolveMountTarget(shell, wrap);
@@ -1336,6 +1379,7 @@ export function openSettingsHubPopover({
       </div>
 
       <div class="nyp-shub-body">
+        <div class="nyp-shub-status nyp-shub-hidden" data-feedback="top" role="status" aria-live="polite"></div>
         <!-- ================= TAB 1: 插件设置 ================= -->
         <section data-main-panel="settings" style="display:flex;flex-direction:column;gap:12px;">
           <div class="nyp-shub-subnav" role="tablist" aria-label="插件设置子分页">
@@ -2411,6 +2455,7 @@ export function openSettingsHubPopover({
     $$('[data-main-tab]').forEach((btn) => {
       const active = btn.getAttribute('data-main-tab') === activeMainTab;
       btn.classList.toggle('is-jade', active);
+      btn.classList.toggle('is-active', active);
       btn.classList.toggle('is-dark', !active);
       btn.setAttribute('aria-selected', active ? 'true' : 'false');
     });
@@ -2429,18 +2474,24 @@ export function openSettingsHubPopover({
     }
   }
 
-  function switchSettingsSubTab(sub) {
+  function switchSettingsSubTab(sub, { scrollIntoView = false } = {}) {
     activeSettingsSubTab = sub === 'ui' || sub === 'maint' ? sub : 'api';
     $$('[data-settings-sub]').forEach((btn) => {
       const active = btn.getAttribute('data-settings-sub') === activeSettingsSubTab;
       btn.classList.toggle('is-jade', active);
+      btn.classList.toggle('is-active', active);
       btn.classList.toggle('is-dark', !active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
     });
     $$('[data-settings-panel]').forEach((panel) => {
       panel.classList.toggle('nyp-shub-hidden', panel.getAttribute('data-settings-panel') !== activeSettingsSubTab);
     });
     if (activeSettingsSubTab === 'ui') hydrateUiTab();
     if (activeSettingsSubTab === 'maint') hydrateMaintTab();
+    if (scrollIntoView) {
+      const targetPanel = $(`[data-settings-panel="${activeSettingsSubTab}"]`);
+      targetPanel?.scrollIntoView?.({ block: 'nearest' });
+    }
   }
 
   function switchWorkshopLeftMode(mode) {
@@ -2448,7 +2499,9 @@ export function openSettingsHubPopover({
     $$('[data-wleft]').forEach((btn) => {
       const active = btn.getAttribute('data-wleft') === activeWorkshopLeftMode;
       btn.classList.toggle('is-jade', active);
+      btn.classList.toggle('is-active', active);
       btn.classList.toggle('is-dark', !active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
     $$('[data-wleft-panel]').forEach((p) => {
       p.classList.toggle('nyp-shub-hidden', p.getAttribute('data-wleft-panel') !== activeWorkshopLeftMode);
@@ -3255,8 +3308,21 @@ export function openSettingsHubPopover({
   hydrateUiTab();
   hydrateMaintTab();
   syncRunningStatusUI();
-  switchSettingsSubTab(activeSettingsSubTab);
   switchMainTab(activeMainTab);
+  switchSettingsSubTab(activeSettingsSubTab, { scrollIntoView: activeMainTab === 'settings' && activeSettingsSubTab === 'maint' });
+
+  const initialMsg = String(statusMessage || '').trim();
+  if (initialMsg) {
+    const topBanner = $('[data-feedback="top"]');
+    if (topBanner) {
+      topBanner.textContent = initialMsg;
+      topBanner.classList.remove('nyp-shub-hidden');
+      topBanner.classList.toggle('is-error', Boolean(isError));
+      topBanner.classList.toggle('is-gold', !isError);
+    }
+    const targetSlot = activeMainTab === 'workshop' ? 'workshop' : activeSettingsSubTab;
+    setFeedback(targetSlot, initialMsg, isError ? 'error' : 'gold');
+  }
 
   const cleanup = () => {
     controller.abort();
