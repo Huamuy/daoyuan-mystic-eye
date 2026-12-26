@@ -16,6 +16,7 @@ import {
   validateExtraApiCredentials,
 } from '../core/extraApiEngine.js';
 import { bindHudLayout, capturePointer, clearInactiveHud, disposeWidget, getUnlockedL2Widgets, hudRevision, modernDcMetric, prepareHudSnapshot, releasePointer, renderDcSummary, runCleanup, spiritLinesForHud, warnOnce } from './hudLayout.js';
+import { computeMobileHudDrawerWidth, extractHudTargetIdentity, measureHudViewportBounds } from './hudViewportHelper.js';
 import { SANDBOX_HUD_STORAGE_KEY } from '../core/legacyMigration.js';
 import {
   computeRealHeroBonuses,
@@ -338,8 +339,8 @@ function writeSandboxHudPrefs(partial) {
     if (typeof localStorage === 'undefined') return;
     const next = { ...readSandboxHudPrefs(), ...(partial || {}) };
     localStorage.setItem(SANDBOX_HUD_STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    // ignore storage quota errors
+  } catch (err) {
+    warnOnce(`沙箱布局偏好写入跳过：${err?.message || 'storage unavailable'}`);
   }
 }
 
@@ -438,6 +439,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
   let lastDrawerOpenedAt = 0;
   let justDraggedUntil = 0;
   let resizeRafId = null;
+  let lastValidBounds = null;
+  let deferredBoundsRafId = null;
   let openPrepRaf1 = null;
   let openPrepRaf2 = null;
   let isDrawerOpen = !embedded ? false : true;
@@ -531,16 +534,23 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
   }
 
   function getBoundsMetrics() {
-    if (embedded && mountTarget) {
-      const w = Math.max(320, Math.round(mountTarget.clientWidth || 960));
-      const h = Math.max(460, Math.round(mountTarget.clientHeight || 680));
-      return { vw: w, vh: h, vvTop: 0 };
+    const bounds = measureHudViewportBounds({
+      embedded,
+      mountTarget,
+      win,
+      doc,
+      lastBounds: lastValidBounds,
+      forcedDeviceMode,
+    });
+    if (bounds.ready) {
+      lastValidBounds = bounds;
+    } else if (!destroyed && !deferredBoundsRafId && typeof win?.requestAnimationFrame === 'function') {
+      deferredBoundsRafId = win.requestAnimationFrame(() => {
+        deferredBoundsRafId = null;
+        if (!destroyed) handleHudViewportResize();
+      });
     }
-    const vv = win?.visualViewport;
-    const vw = Math.max(320, Math.round((vv && vv.width) || win?.innerWidth || 1200));
-    const vh = Math.max(400, Math.round((vv && vv.height) || win?.innerHeight || 800));
-    const vvTop = vv && Number.isFinite(vv.offsetTop) ? Math.round(vv.offsetTop) : 0;
-    return { vw, vh, vvTop };
+    return bounds;
   }
 
   function getDeviceMode() {
@@ -596,7 +606,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       ? 1160
       : Math.max(760, rawMaxDeskW);
     const hudW = isMob
-      ? Math.max(300, Math.round(vw * 0.94))
+      ? computeMobileHudDrawerWidth(vw)
       : Math.min(Math.round(vw * 0.95), maxDeskW);
     const maxH = isMob
       ? Math.min(Math.round(vh * (embedded ? 0.92 : 0.80)), 620)
@@ -629,13 +639,15 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
   function applyLayoutGeometry(mode, settings, forceCleanOpposite = false) {
     if (!floatingDrawerEl || !floatingOrbEl) return;
-    const { vh, vvTop } = getBoundsMetrics();
+    const { vh, vvLeft = 0, vvTop = 0 } = getBoundsMetrics();
 
     if (forceCleanOpposite || lastDeviceMode !== mode) {
       clearOppositeModeInlineStyles(floatingDrawerEl, floatingOrbEl, mode);
     }
 
     const isMob = mode === 'mobile';
+    floatingOrbEl.style.boxSizing = 'border-box';
+    floatingDrawerEl.style.boxSizing = 'border-box';
     floatingOrbEl.classList.toggle('is-mobile-mode', isMob);
     floatingOrbEl.classList.toggle('is-desktop-mode', !isMob);
     floatingDrawerEl.classList.toggle('is-mobile-mode', isMob);
@@ -649,13 +661,15 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       floatingOrbEl.style.setProperty('--nyp-vv-top', `${vvTop}px`);
     }
 
+    const offsetX = !embedded ? vvLeft : 0;
+    const offsetY = isMob && !embedded ? vvTop : 0;
     const orbPos = getSafeOrbCoords(mode, settings);
-    floatingOrbEl.style.transform = `translate3d(${orbPos.left}px, ${orbPos.top}px, 0)`;
+    floatingOrbEl.style.transform = `translate3d(${orbPos.left + offsetX}px, ${orbPos.top + offsetY}px, 0)`;
 
     const { hudW, maxH } = getDrawerTargetMetrics(mode, settings);
     const dPos = getSafeDrawerCoords(mode, hudW, maxH, settings);
-    floatingDrawerEl.style.left = `${dPos.left}px`;
-    floatingDrawerEl.style.top = `${dPos.top + (isMob && !embedded ? vvTop : 0)}px`;
+    floatingDrawerEl.style.left = `${dPos.left + offsetX}px`;
+    floatingDrawerEl.style.top = `${dPos.top + offsetY}px`;
     floatingDrawerEl.style.width = `${hudW}px`;
     floatingDrawerEl.style.height = `${maxH}px`;
     floatingDrawerEl.style.maxHeight = `${maxH}px`;
@@ -1306,8 +1320,8 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     if (typeof hostAdapter.getOutputMode === 'function') {
       try {
         return hostAdapter.getOutputMode() === 'extra-api' ? 'extra-api' : 'main-chat';
-      } catch {
-        // fallback below
+      } catch (err) {
+        warnOnce(`读取输出模式异常，已回退快照配置：${err?.message || err}`);
       }
     }
     const snap = snapOverride || hostAdapter.getSnapshot() || {};
@@ -1650,7 +1664,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
 
   function refreshAllMountedL2WidgetsPassive(opts = {}) {
     if (!shadowRoot || destroyed) return;
-    const fixedSnap = hostAdapter.getSnapshot() || {};
+    const fixedSnap = opts?.snap || hostAdapter.getSnapshot() || {};
     const hostDeps = buildWidgetHostDeps(fixedSnap);
     if (opts?.includeBadges !== false) {
       const seenBadgeIds = new Set(mountedUserWidgets.keys());
@@ -1693,6 +1707,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         }
       }
     }
+    shadowRoot.querySelector('.nyp-wrap')?.__nypSyncLingxiWhisper?.(fixedSnap);
   }
 
   function refreshMountedL2WidgetsOnOutputModeChange() {
@@ -2519,7 +2534,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       mode,
       s.genderFilterMode || 'male-strict-female-bi',
       snap.isLatestFloor !== false ? 'L1' : 'L0',
-      snap.floorId || 'latest',
+      extractHudTargetIdentity(snap, hostAdapter).signaturePart,
       snap.floorLabel || '',
       portraitRev,
       s.userDefaultPortraits?.male || '',
@@ -2659,9 +2674,15 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
     // Incremental diff check: skip rebuilding ShadowRoot if signature is identical
     if (!forceRedraw && !modeChanged && nextSig === lastRenderSig && shadowRoot?.querySelector('.nyp-wrap')) {
       applyDrawerOpenVisuals(isDrawerOpen, settings || {}, true, true);
+      const silentSelf = Boolean(hostAdapter.isSilentSelfMutatingMvu?.());
+      if (!silentSelf) {
+        refreshAllMountedL2WidgetsPassive({ includeBadges: true, snap });
+      } else {
+        shadowRoot.querySelector('.nyp-wrap')?.__nypSyncLingxiWhisper?.(snap);
+      }
       shadowRoot.querySelector('.nyp-wrap')?.__nypSyncRails?.();
       syncWrapHibernation();
-      return { redrawn: false, snap };
+      return { redrawn: false, passiveRefreshed: !silentSelf, snap };
     }
 
     // Focus-protection guard: defer passive full-DOM host refreshes while user is actively typing
@@ -3779,6 +3800,7 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
       }
     },
     refreshAllMountedL2Widgets: (opts) => refreshAllMountedL2WidgetsPassive(opts),
+    syncLingxiWhisper: (snapArg) => shadowRoot?.querySelector?.('.nyp-wrap')?.__nypSyncLingxiWhisper?.(snapArg || null),
     syncTopbarControls: syncApiHeaderBtnVisual,
     openApiPopover,
     closeApiPopover,
@@ -3852,6 +3874,10 @@ export function createDaoyuanExtensionHud(hostAdapter, options = {}) {
         focusOutFlushTimer = null;
       }
       if (resizeRafId) win.cancelAnimationFrame?.(resizeRafId);
+      if (deferredBoundsRafId) {
+        win.cancelAnimationFrame?.(deferredBoundsRafId);
+        deferredBoundsRafId = null;
+      }
       closeSubModal({ all: true });
       closeApiPopover();
       closeLightbox();

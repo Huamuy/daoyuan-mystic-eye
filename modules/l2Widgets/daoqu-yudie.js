@@ -201,65 +201,107 @@ function buildAuthorizedPfSnapshot(rawState, statData, targetBridge, syncStamp =
   };
 }
 
-function syncWidgetStateToParallelFloor(pf, snapshot) {
-  if (!pf || typeof pf !== 'object') return null;
+async function syncWidgetStateToParallelFloor(pf, snapshot, targetBridge = null) {
   let safeSnap = null;
   try {
     safeSnap = JSON.parse(JSON.stringify(snapshot || {}));
   } catch (err) {
     console.warn('[daoqu-yudie] parallel floor snapshot serialize failed:', err);
-    return null;
+    return { ok: false, status: 'failed', reason: '无法序列化道躯玉牒快照' };
   }
-  try {
-    if (pf.qiyun && typeof pf.qiyun === 'object') {
-      if (!pf.qiyun.widgets || typeof pf.qiyun.widgets !== 'object') {
-        pf.qiyun.widgets = {};
+  if (typeof targetBridge?.syncBranchWidgetSnapshot === 'function') {
+    try {
+      const res = await targetBridge.syncBranchWidgetSnapshot(safeSnap, { pf });
+      if (!res?.ok && !res?.passthrough) {
+        targetBridge.notify?.('warning', res?.reason || '道躯玉牒楼层快照保存未确认，已保留可恢复记录');
       }
-      pf.qiyun.widgets[DQYD_WIDGET_ID] = safeSnap;
+      return res;
+    } catch (err) {
+      console.warn('[daoqu-yudie] bridge.syncBranchWidgetSnapshot failed:', err);
+      targetBridge.notify?.('warning', `道躯玉牒楼层快照保存失败：${err?.message || '异常'}`);
+      return { ok: false, status: 'failed', reason: err?.message || '保存失败', recoverableSnapshot: safeSnap };
     }
-  } catch (err) {
-    console.warn('[daoqu-yudie] parallel floor memory mirror skipped:', err);
   }
-  if (typeof pf.ingestReplyXmlAndPatch !== 'function') return null;
+  if (!pf || typeof pf !== 'object') {
+    return { ok: true, passthrough: true, status: 'memory_only' };
+  }
+  if (typeof pf.ingestReplyXmlAndPatch !== 'function') {
+    return { ok: false, status: 'failed', reason: '缺少楼层变量写入接口', recoverableSnapshot: safeSnap };
+  }
   try {
-    return Promise.resolve(
-      pf.ingestReplyXmlAndPatch(
-        {
-          dyPatch: {
-            found: true,
-            ops: [
-              {
-                op: 'add',
-                path: `/qiyun/widgets/${DQYD_WIDGET_ID}`,
-                value: safeSnap,
-              },
-            ],
-          },
+    const res = await pf.ingestReplyXmlAndPatch(
+      {
+        dyPatch: {
+          found: true,
+          ops: [
+            {
+              op: 'add',
+              path: `/qiyun/widgets/${DQYD_WIDGET_ID}`,
+              value: safeSnap,
+            },
+          ],
         },
-        { channel: 'ui-action', force: true }
-      )
-    ).catch((err) => {
-      console.warn('[daoqu-yudie] parallel floor patch sync failed:', err);
-      return null;
-    });
+      },
+      { channel: 'ui-action', force: true }
+    );
+    if (!res?.ok) {
+      targetBridge?.notify?.('warning', res?.reason || '道躯玉牒楼层快照保存未确认');
+      return {
+        ok: false,
+        status: res?.status || 'failed',
+        reason: res?.reason || '未完成保存',
+        recoverableSnapshot: safeSnap,
+      };
+    }
+    if (res.qiyun) {
+      pf.qiyun = res.qiyun;
+    }
+    return { ok: true, status: res.status || 'applied', snapshot: safeSnap };
   } catch (err) {
-    console.warn('[daoqu-yudie] parallel floor patch invoke failed:', err);
-    return null;
+    console.warn('[daoqu-yudie] parallel floor patch sync failed:', err);
+    targetBridge?.notify?.('warning', `道躯玉牒楼层快照同步异常：${err?.message || '异常'}`);
+    return { ok: false, status: 'failed', reason: err?.message || '同步异常', recoverableSnapshot: safeSnap };
   }
 }
 
-function hydrateStateWithParallelFloor(rawBridgeState, pf, statData, targetBridge, preferPf = false) {
+function hydrateStateWithParallelFloor(rawBridgeState, pf, statData, targetBridge) {
   const base = rawBridgeState && typeof rawBridgeState === 'object' ? rawBridgeState : {};
+  const allowedKeys = getAuthorizedAccessKeySet(base, targetBridge);
+
+  // When bridge layer handles branch-isolated coordination, respect its exact decision:
+  // isolated mode returns selected-swipe state; 1C passthrough returns `base` unchanged!
+  if (typeof targetBridge?.isBranchIsolatedMode === 'function') {
+    if (!targetBridge.isBranchIsolatedMode()) {
+      return base;
+    }
+    const scopedReports = filterAuthorizedPfReports(base.reports, statData, allowedKeys);
+    const scopedCleared = {};
+    if (base.clearedKeys && typeof base.clearedKeys === 'object') {
+      for (const [k, v] of Object.entries(base.clearedKeys)) {
+        if (!v || !isEligibleFemaleKeyInStat(k, statData)) continue;
+        if (allowedKeys && !allowedKeys.has(k)) continue;
+        scopedCleared[k] = true;
+      }
+    }
+    return {
+      ...base,
+      reports: scopedReports,
+      clearedKeys: scopedCleared,
+    };
+  }
+
   const pfWidget = pf?.qiyun?.widgets?.[DQYD_WIDGET_ID];
   if (!pfWidget || typeof pfWidget !== 'object' || Array.isArray(pfWidget)) {
+    if (pf && typeof pf.ingestReplyXmlAndPatch === 'function') {
+      return {
+        ...base,
+        reports: {},
+        clearedKeys: {},
+        activeTargetKey: '',
+      };
+    }
     return base;
   }
-  const bridgeStamp = Number(base.pfSyncStamp || 0);
-  const pfStamp = Number(pfWidget.syncStamp || 0);
-  if (!preferPf && bridgeStamp > pfStamp && bridgeStamp > 0) {
-    return base;
-  }
-  const allowedKeys = getAuthorizedAccessKeySet(base, targetBridge);
   const pfReports = filterAuthorizedPfReports(pfWidget.reports, statData, allowedKeys);
   const pfCleared = {};
   if (pfWidget.clearedKeys && typeof pfWidget.clearedKeys === 'object') {
@@ -272,11 +314,11 @@ function hydrateStateWithParallelFloor(rawBridgeState, pf, statData, targetBridg
   const hasPfReportsField = Boolean(pfWidget.reports && typeof pfWidget.reports === 'object');
   return {
     ...base,
-    reports: hasPfReportsField ? pfReports : base.reports || {},
+    reports: hasPfReportsField ? pfReports : {},
     clearedKeys:
       pfWidget.clearedKeys && typeof pfWidget.clearedKeys === 'object'
         ? pfCleared
-        : base.clearedKeys || {},
+        : {},
     activeTargetKey:
       pfWidget.activeTargetKey &&
       isEligibleFemaleKeyInStat(pfWidget.activeTargetKey, statData) &&
@@ -2626,10 +2668,10 @@ export default {
 
       if (updatedNames.length === 0) return { ok: false, reason: '报告目标不匹配' };
       const livePf = resolveParallelFloorState(meta, bridge, null);
-      if (livePf) {
+      if (livePf || bridge?.isBranchIsolatedMode?.()) {
         const afterState = bridge.getWidgetState?.() || {};
         const pfSnap = buildAuthorizedPfSnapshot(afterState, stat, bridge, afterState?.pfSyncStamp || Date.now());
-        void syncWidgetStateToParallelFloor(livePf, pfSnap);
+        void syncWidgetStateToParallelFloor(livePf, pfSnap, bridge);
       }
       bridge.notify('success', `道躯玉牒已拓印更新：${updatedNames.join('、')}`);
 
@@ -3313,6 +3355,8 @@ export default {
       modalActiveKey: initialActiveTargetKey,
       lastPfIdentity: '',
       lastSyncedPfStamp: 0,
+      legacyDeferred: false,
+      recoverableSnap: null,
       containerWidth: 0,
     };
 
@@ -3335,34 +3379,56 @@ export default {
 
     const getLiveParallelState = () => resolveParallelFloorState(currentCtx, bridge, rootEl);
 
-    const pushStateToParallelFloor = (nextState, statData) => {
+    const pushStateToParallelFloor = async (nextState, statData) => {
       const pf = getLiveParallelState();
-      if (!pf) return;
+      if (!pf && !bridge?.isBranchIsolatedMode?.()) return { ok: true, passthrough: true };
       const stamp = Number(nextState?.pfSyncStamp || Date.now());
-      localUi.lastPfIdentity = getParallelFloorIdentity(pf);
+      if (pf) localUi.lastPfIdentity = getParallelFloorIdentity(pf);
       localUi.lastSyncedPfStamp = stamp;
       const snap = buildAuthorizedPfSnapshot(nextState, statData, bridge, stamp);
-      void syncWidgetStateToParallelFloor(pf, snap);
+      const res = await syncWidgetStateToParallelFloor(pf, snap, bridge);
+      if (!res?.ok && !res?.passthrough) {
+        localUi.recoverableSnap = res?.recoverableSnapshot || snap;
+      } else if (res?.ok) {
+        localUi.recoverableSnap = null;
+      }
+      return res;
     };
 
     const getLiveWidgetState = (statData) => {
       const bridgeState = bridge.getWidgetState?.() || {};
       const pf = getLiveParallelState();
-      if (!pf) return bridgeState;
-      const pfIdentity = getParallelFloorIdentity(pf);
-      const floorChanged = Boolean(localUi.lastPfIdentity && pfIdentity && pfIdentity !== localUi.lastPfIdentity);
-      const pfWidget = pf?.qiyun?.widgets?.[DQYD_WIDGET_ID];
-      const bridgeStamp = Number(bridgeState?.pfSyncStamp || 0);
-      const pfStamp = Number(pfWidget?.syncStamp || 0);
+      if (pf) {
+        localUi.lastPfIdentity = getParallelFloorIdentity(pf);
+      }
+      if (!pf && !bridge?.isBranchIsolatedMode?.()) return bridgeState;
+      return hydrateStateWithParallelFloor(bridgeState, pf, statData, bridge);
+    };
 
-      if (!floorChanged && bridgeStamp > pfStamp && bridgeStamp > localUi.lastSyncedPfStamp) {
-        pushStateToParallelFloor(bridgeState, statData);
-        return bridgeState;
+    const renderLegacyArchiveBannerHtml = () => {
+      const legacyInfo = bridge?.getLegacyArchiveStatus?.() || { status: 'none' };
+      if (legacyInfo.status === 'readonly') {
+        return `<div class="dyw-dqyd-pending-bar" data-dqyd-readonly-banner="1" style="display:flex;flex-direction:column;gap:6px;word-break:break-word;overflow-wrap:anywhere;">
+          <span>🔒 ${esc(legacyInfo.reason || '检测到高版本或异常旧档，已启用只读保护')}</span>
+        </div>`;
       }
-      if (pfIdentity) {
-        localUi.lastPfIdentity = pfIdentity;
+      if (legacyInfo.status === 'unconfirmed_legacy' && !localUi.legacyDeferred) {
+        return `<div class="dyw-dqyd-pending-bar" data-dqyd-legacy-banner="1" style="display:flex;flex-direction:column;gap:6px;word-break:break-word;overflow-wrap:anywhere;">
+          <span>📦 ${esc(legacyInfo.summary || '检测到升级前道躯玉牒旧档，请选择是否接入当前回复分支：')}</span>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;min-width:0;">
+            <button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-legacy-choice="adopt" style="max-width:100%;white-space:normal;">接入当前分支</button>
+            <button type="button" class="dyw-dqyd-btn is-jade" data-dqyd-legacy-choice="restart" style="max-width:100%;white-space:normal;">从当前分支重新开始</button>
+            <button type="button" class="dyw-dqyd-btn" data-dqyd-legacy-choice="defer" style="max-width:100%;white-space:normal;">稍后决定</button>
+          </div>
+        </div>`;
       }
-      return hydrateStateWithParallelFloor(bridgeState, pf, statData, bridge, floorChanged);
+      if (localUi.recoverableSnap) {
+        return `<div class="dyw-dqyd-pending-bar" data-dqyd-recover-banner="1" style="display:flex;flex-wrap:wrap;gap:6px;word-break:break-word;overflow-wrap:anywhere;">
+          <span>⚠ 上次楼层快照保存未确认，已保留恢复副本</span>
+          <button type="button" class="dyw-dqyd-btn is-primary" data-dqyd-retry-sync="1">重试保存快照</button>
+        </div>`;
+      }
+      return '';
     };
 
     const getEffectiveReport = (target, state) => {
@@ -4222,6 +4288,7 @@ export default {
             ${modalHeadOpsHtml}
           </div>
         </div>
+        ${renderLegacyArchiveBannerHtml()}
         ${renderChannelStatusHtml(outputMode, pendingList, state, true)}
         ${rosterHtml}
         ${
@@ -4369,7 +4436,7 @@ export default {
       const modeCls = getHostModeClasses(hostWidth);
 
       if (targets.length === 0) {
-        rootEl.innerHTML = `<div class="dyw-dqyd ${modeCls}" data-dqyd-output-mode="${esc(outputMode)}"><div class="dyw-dqyd-empty"><span class="dyw-dqyd-empty-title">暂无可解析女性道躯</span><span class="dyw-dqyd-empty-desc">当前场景内尚无符合条件的女性角色。</span></div></div>`;
+        rootEl.innerHTML = `<div class="dyw-dqyd ${modeCls}" data-dqyd-output-mode="${esc(outputMode)}">${renderLegacyArchiveBannerHtml()}<div class="dyw-dqyd-empty"><span class="dyw-dqyd-empty-title">暂无可解析女性道躯</span><span class="dyw-dqyd-empty-desc">当前场景内尚无符合条件的女性角色。</span></div></div>`;
         return;
       }
 
@@ -4471,6 +4538,7 @@ export default {
             <button type="button" class="dyw-dqyd-btn" data-dqyd-act="open-wide" title="在大屏双栏玉牒中纵览全部指标">⤢ 展开详尽玉牒</button>
           </div>
         </div>
+        ${renderLegacyArchiveBannerHtml()}
         ${renderChannelStatusHtml(outputMode, pendingList, state, false)}
         ${rosterHtml}
         <div class="dyw-dqyd-scanbar">
@@ -4493,6 +4561,59 @@ export default {
       const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [ev.target];
       const hit = path.find((n) => n && n.nodeType === 1 && n.getAttribute);
       if (!hit) return;
+
+      const legacyBtn = hit.closest?.('[data-dqyd-legacy-choice]');
+      if (legacyBtn) {
+        if (legacyBtn.disabled) return;
+        const choice = legacyBtn.getAttribute('data-dqyd-legacy-choice') || '';
+        if (choice === 'defer') {
+          localUi.legacyDeferred = true;
+          void bridge.resolveLegacyArchiveChoice?.('defer');
+          renderNarrow();
+          renderWideModal();
+          return;
+        }
+        const allLegacyBtns = [...rootEl.querySelectorAll('[data-dqyd-legacy-choice]')];
+        allLegacyBtns.forEach((b) => {
+          b.disabled = true;
+        });
+        void (async () => {
+          try {
+            const res = await bridge.resolveLegacyArchiveChoice?.(choice);
+            if (res?.ok) {
+              localUi.legacyDeferred = false;
+              renderNarrow();
+              renderWideModal();
+            }
+          } finally {
+            allLegacyBtns.forEach((b) => {
+              if (b.isConnected) b.disabled = false;
+            });
+          }
+        })();
+        return;
+      }
+
+      const retrySyncBtn = hit.closest?.('[data-dqyd-retry-sync]');
+      if (retrySyncBtn) {
+        if (retrySyncBtn.disabled || !localUi.recoverableSnap) return;
+        retrySyncBtn.disabled = true;
+        void (async () => {
+          try {
+            const pf = getLiveParallelState();
+            const res = await syncWidgetStateToParallelFloor(pf, localUi.recoverableSnap, bridge);
+            if (res?.ok) {
+              localUi.recoverableSnap = null;
+              bridge.notify?.('success', '已成功补存道躯玉牒当层快照');
+              renderNarrow();
+              renderWideModal();
+            }
+          } finally {
+            if (retrySyncBtn.isConnected) retrySyncBtn.disabled = false;
+          }
+        })();
+        return;
+      }
 
       const zoomCloseBtn = hit.closest?.('[data-dqyd-zoom-close]');
       if (zoomCloseBtn) {
@@ -4566,6 +4687,7 @@ export default {
         void triggerScan('batch', curT, targets);
       } else if (act === 'clear-current' && curT) {
         const stamp = Date.now();
+        const beforeClear = bridge.getWidgetState?.() || {};
         bridge.setWidgetState((prev) => {
           const cur = prev && typeof prev === 'object' ? prev : {};
           const nextReports = { ...(cur.reports || {}) };
@@ -4573,8 +4695,14 @@ export default {
           const nextCleared = { ...(cur.clearedKeys || {}), [curT.key]: true };
           return { ...cur, reports: nextReports, clearedKeys: nextCleared, pfSyncStamp: stamp };
         });
-        pushStateToParallelFloor(bridge.getWidgetState?.() || {}, stat);
-        renderNarrow();
+        void (async () => {
+          const syncRes = await pushStateToParallelFloor(bridge.getWidgetState?.() || {}, stat);
+          if (!syncRes?.ok && !syncRes?.passthrough) {
+            bridge.setWidgetState(() => beforeClear);
+          }
+          renderNarrow();
+          renderWideModal();
+        })();
       }
     };
 
@@ -4630,6 +4758,7 @@ export default {
       if (nextCtx && typeof nextCtx === 'object') {
         currentCtx = nextCtx;
       }
+      localUi.legacyDeferred = false;
       // update() 焦点保护：玩家正在输入框打字或中文拼字时，跳过整节点重绘避免焦点丢失
       const rootNode = typeof rootEl.getRootNode === 'function' ? rootEl.getRootNode() : document;
       const activeEl = rootNode && 'activeElement' in rootNode ? rootNode.activeElement : null;

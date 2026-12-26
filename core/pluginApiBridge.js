@@ -32,7 +32,8 @@ export const DAOYUAN_API_VERSION = '1.3.0';
 function safeCloneJson(val) {
   try {
     return JSON.parse(JSON.stringify(val));
-  } catch {
+  } catch (err) {
+    console.warn('[MysticEye] pluginApiBridge safeCloneJson failed:', err);
     return null;
   }
 }
@@ -55,8 +56,8 @@ export function createPluginApiBridge({ win, adapter, hud }) {
     for (const fn of subscribers) {
       try {
         fn(evt);
-      } catch {
-        // isolate subscriber errors
+      } catch (err) {
+        console.warn('[MysticEye] pluginApiBridge subscriber callback error isolated:', err);
       }
     }
   }

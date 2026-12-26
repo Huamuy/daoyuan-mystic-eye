@@ -90,6 +90,14 @@ import {
   syncExtensionPromptWithHost,
 } from './s012Protocol.js';
 import { createHostFortuneAccess, isMvuInitialPlaceholder } from '../modules/l2Requests.js';
+import { createFloorWriteCoordinator } from './floorWriteCoordinator.js';
+import {
+  captureFateOperationTarget,
+  clearSaveTraceEvents,
+  createDelayedSaveGate,
+  getSaveTraceEvents,
+  verifyFateOperationTarget,
+} from './fateOperationCoordinator.js';
 import {
   L2_WIDGET_METADATA_KEY,
   dispatchL2WidgetsReconcileStatData,
@@ -814,8 +822,8 @@ function readFloorStatRawAt(stContext, mvu, floorIdx, rootWin = null, preResolve
       const msgData = curMvu.getMvuData({ type: 'message', message_id: floorIdx });
       const stat = extractStatDataFromVariablesPayload(msgData);
       if (stat) return stat;
-    } catch {
-      // try next Mvu instance
+    } catch (err) {
+      logUnexpectedFrameError(`readFloorStatRawAt Mvu(#${floorIdx}) probe failed`, err);
     }
   }
 
@@ -827,8 +835,8 @@ function readFloorStatRawAt(stContext, mvu, floorIdx, rootWin = null, preResolve
       const vars = th.getVariables({ type: 'message', message_id: floorIdx });
       const stat = extractStatDataFromVariablesPayload(vars);
       if (stat) return stat;
-    } catch {
-      // try next TavernHelper instance
+    } catch (err) {
+      logUnexpectedFrameError(`readFloorStatRawAt TavernHelper(#${floorIdx}) probe failed`, err);
     }
   }
 
@@ -872,8 +880,8 @@ export async function waitMvuReadySafe(timeoutMs = 3500, rootWin = null) {
         Promise.any(waiters).catch(() => null),
         new Promise((resolve) => setTimeout(resolve, timeoutMs)),
       ]);
-    } catch {
-      // ignore timeout
+    } catch (err) {
+      void err; // Bounded boot timeout fallback
     }
   }
   return resolveCrossFrameMvuAndTavernHelper(rootWin).primaryMvu || null;
@@ -924,8 +932,8 @@ export function resolveLatestValidFloorSnapshot(stContext, rootWin = null, preRe
             latestRawStat = stat;
             break;
           }
-        } catch {
-          // ignore
+        } catch (err) {
+          void err; // Optional opening scope probe when message variables are not initialized yet
         }
       }
       if (latestRawStat) break;
@@ -942,8 +950,8 @@ export function resolveLatestValidFloorSnapshot(stContext, rootWin = null, preRe
             latestRawStat = stat;
             break;
           }
-        } catch {
-          // ignore
+        } catch (err) {
+          void err; // Optional opening scope probe on TavernHelper
         }
       }
       if (latestRawStat) break;
@@ -1077,11 +1085,17 @@ export function createStHostAdapter(opts = {}) {
   let silentSelfMutateDepth = 0;
   let silentSelfMutateUntilMs = 0;
   let lastObservedChatId = '';
+  let adapterDestroyed = false;
   let extraLockTimer = null;
   let portraitManager = null;
   let portraitInitPromise = null;
   const extraSidecarCache = new Map();
   const extraSidecarFloorIndex = createExtraSidecarFloorIndex(EXTRA_SIDECAR_CHAT_META_KEY);
+  const fateOpCoord = createDelayedSaveGate({
+    getStContext,
+    getActiveChatId,
+    isDestroyed: () => adapterDestroyed,
+  });
   const transientPromptSyncer = createTransientPromptSyncer({
     extPromptId: EXT_PROMPT_ID,
     isDaoyuanCardActive,
@@ -1101,6 +1115,55 @@ export function createStHostAdapter(opts = {}) {
     opts?.lazyLoaderTestDeps && typeof opts.lazyLoaderTestDeps === 'object'
       ? opts.lazyLoaderTestDeps
       : null;
+  const writeCoordinator = createFloorWriteCoordinator({
+    win,
+    getStContext,
+    getActiveChatId,
+    resolveProbe: () => resolveCrossFrameMvuAndTavernHelper(win),
+    isLocalExtraAnalysisLocked: () => mvuExtraAnalysisLock,
+    isReprocessing: () => reprocessingVariables,
+    getSettings,
+    getPromptConfig,
+    getSnapshot,
+    getExtraApiEngine: () => extraApiEngine,
+    getFortuneAccess: () => fortuneAccess,
+    inFlightImmediateWidgets,
+    getSilentController: () => silentImmediateController,
+    setSilentController: (c) => {
+      silentImmediateController = c;
+    },
+    enterSelfMutate: (silentHud) => {
+      selfMutatingMvuDepth += 1;
+      selfMutatingMvuUntilMs = Date.now() + SELF_MUTATE_GUARD_WINDOW_MS;
+      if (silentHud) {
+        silentSelfMutateDepth += 1;
+        silentSelfMutateUntilMs = Date.now() + SELF_MUTATE_GUARD_WINDOW_MS;
+      }
+    },
+    exitSelfMutate: (silentHud, extendGuard) => {
+      selfMutatingMvuDepth = Math.max(0, selfMutatingMvuDepth - 1);
+      if (silentHud) silentSelfMutateDepth = Math.max(0, silentSelfMutateDepth - 1);
+      if (extendGuard) {
+        const until = Date.now() + SELF_MUTATE_GUARD_WINDOW_MS;
+        selfMutatingMvuUntilMs = Math.max(selfMutatingMvuUntilMs, until);
+        if (silentHud) silentSelfMutateUntilMs = Math.max(silentSelfMutateUntilMs, until);
+      }
+    },
+    extraApiStatusListeners,
+    notifyHost,
+    mergeMvuFieldsPreservingBucket,
+    isMvuSyncToChatEnabled,
+    emitMvuVariableUpdateEnded,
+    resolveLatestValidFloorSnapshot,
+    isOpeningCreationHeartbeatActive,
+    readFullMvuBucketAtFloor,
+    readRawVariableBucketAtScope,
+    hasValidDaoyuanProtagonistStat,
+    mutateStatDataSafe,
+    normalizeStatDataTree,
+    ensureUnlockedLazyWidgetsLoaded,
+    defaultSchemaSentinel: MVU_DEFAULT_SCHEMA_SENTINEL,
+  });
   const fortuneAccess = createHostFortuneAccess({
     getStContext,
     getActiveChatId,
@@ -1111,12 +1174,8 @@ export function createStHostAdapter(opts = {}) {
     displayHeroBranches: DISPLAY_HERO_SYNC_BRANCHES,
     getNativeChat: () => win?.__TAURITAVERN__?.api?.chat,
     getTavernHelper: () => resolveCrossFrameMvuAndTavernHelper(win).primaryTavernHelper || win?.TavernHelper || null,
-    isMvuBusy: () => {
-      if (mvuExtraAnalysisLock || reprocessingVariables || selfMutatingMvuDepth > 0 || Date.now() < selfMutatingMvuUntilMs) {
-        return true;
-      }
-      return isGlobalExtraAnalysisActive(resolveCrossFrameMvuAndTavernHelper(win), false);
-    },
+    writeCoordinator,
+    isMvuBusy: () => writeCoordinator.isExternalBusy(),
     onParallelStatePersisted: (meta) =>
       dispatchParallelStatePersisted(meta, {
         emitWidgetStateChanged,
@@ -1148,6 +1207,8 @@ export function createStHostAdapter(opts = {}) {
   function syncObservedChatChange(ctx) {
     const cid = getActiveChatId(ctx);
     if (lastObservedChatId && cid !== lastObservedChatId) {
+      writeCoordinator.invalidateTargetEpoch();
+      fateOpCoord.onChatChanged(lastObservedChatId, cid);
       invalidateCrossFrameProbeCache(win);
       transientPromptSyncer.invalidate();
     }
@@ -1270,8 +1331,8 @@ export function createStHostAdapter(opts = {}) {
     if (bootSaved && typeof bootSaved === 'object' && 'debugForceUnlock' in bootSaved) {
       setL2WidgetDebugForceUnlock(Boolean(bootSaved.debugForceUnlock));
     }
-  } catch {
-    // ignore boot sync error
+  } catch (err) {
+    console.warn('[stHostAdapter] boot debugForceUnlock sync warning:', err);
   }
 
   function getLatestNarrativeText() {
@@ -1320,15 +1381,11 @@ export function createStHostAdapter(opts = {}) {
     }
     ctx.chatMetadata[EXTRA_SIDECAR_CHAT_META_KEY] = store;
     extraSidecarFloorIndex.invalidate(ctx);
-    try {
-      if (typeof ctx.saveMetadataDebounced === 'function') {
-        ctx.saveMetadataDebounced();
-      } else if (typeof ctx.saveMetadata === 'function') {
-        void ctx.saveMetadata();
-      }
-    } catch (err) {
-      console.warn('[MysticEye] saveMetadata for extra sidecar failed:', err);
-    }
+    fateOpCoord.scheduleMetadataSave(ctx, {
+      caller: 'extra-sidecar',
+      targetChatId: getActiveChatId(ctx),
+      targetMetaRef: ctx.chatMetadata,
+    });
   }
 
   function readCachedExtraSidecar(ctx, floorIdx) {
@@ -1349,10 +1406,10 @@ export function createStHostAdapter(opts = {}) {
     return null;
   }
 
-  function writeCachedExtraSidecar(ctx, floorIdx, parsed) {
+  function writeCachedExtraSidecar(ctx, floorIdx, parsed, cacheOpts = {}) {
     const cacheKey = getChatFloorCacheKey(ctx, floorIdx);
     const prevCached = readCachedExtraSidecar(ctx, floorIdx);
-    parsed = fortuneAccess.cache(parsed, { ctx, floorIdx });
+    parsed = fortuneAccess.cache(parsed, { ctx, floorIdx, ...(cacheOpts && typeof cacheOpts === 'object' ? cacheOpts : {}) });
     const merged = prevCached ? mergeSidecarWithExtraOverride(prevCached, parsed) : parsed;
     extraSidecarCache.set(cacheKey, merged);
     if (extraSidecarCache.size > MAX_PERSISTED_EXTRA_SIDECARS) {
@@ -1402,8 +1459,8 @@ export function createStHostAdapter(opts = {}) {
             for (const cb of portraitListeners) {
               try {
                 cb(rev, reason);
-              } catch {
-                // ignore
+              } catch (err) {
+                console.warn('[stHostAdapter] portraitListener warning:', err);
               }
             }
           });
@@ -1466,7 +1523,8 @@ export function createStHostAdapter(opts = {}) {
     const effectiveStatData = statData || { 世界: {}, 主角: { 气运: {} } };
     let fateState = null;
     if (activeOnDaoyuan) {
-      const syncedLedger = syncAndPersistFateLedger(ctx, effectiveStatData, sidecarData);
+      // F08: Pure in-memory ledger sync during read — NEVER mutate metadata or trigger host saves!
+      const syncedLedger = computeSyncedFateLedger(ctx, effectiveStatData, sidecarData);
       fateState = buildFateSummaryView(syncedLedger, effectiveStatData, {
         pluginDrivingFortunes: collectPluginDrivingFortuneNames(effectiveStatData),
       });
@@ -1513,35 +1571,45 @@ export function createStHostAdapter(opts = {}) {
     return normalizeFateLedger(fromExt || fromMeta, chatId);
   }
 
-  function persistFateLedger(ctx, ledger) {
-    const chatId = getActiveChatId(ctx);
-    const normalized = normalizeFateLedger(ledger, chatId);
+  function persistFateLedger(ctx, ledger, targetCheck = null) {
+    const liveCtx = getStContext();
+    const targetChatId = targetCheck?.chatId || getActiveChatId(ctx);
+    if (targetCheck) {
+      const chk = verifyFateOperationTarget(targetCheck, {
+        ctx: liveCtx,
+        liveChatId: getActiveChatId(liveCtx),
+        requestGeneration: fateOpCoord.getRequestGeneration(),
+        isDestroyed: adapterDestroyed,
+      });
+      if (!chk.ok) {
+        return null;
+      }
+    }
+    const normalized = normalizeFateLedger(ledger, targetChatId);
     normalized.updatedAt = Date.now();
     const settings = getSettings();
     const nextMap = prunePersistedFateLedgers({
       ...(settings?.fateLedgers && typeof settings.fateLedgers === 'object' ? settings.fateLedgers : {}),
-      [chatId]: normalized,
+      [targetChatId]: normalized,
     });
     saveSettings({ fateLedgers: nextMap });
     if (ctx && typeof ctx === 'object') {
       if (!ctx.chatMetadata || typeof ctx.chatMetadata !== 'object') {
         ctx.chatMetadata = {};
       }
-      ctx.chatMetadata[FATE_LEDGER_CHAT_META_KEY] = clonePlainObjectSafe(normalized);
-      try {
-        if (typeof ctx.saveMetadataDebounced === 'function') {
-          ctx.saveMetadataDebounced();
-        } else if (typeof ctx.saveMetadata === 'function') {
-          void ctx.saveMetadata();
-        }
-      } catch (err) {
-        console.warn('[stHostAdapter] saveMetadata for fate ledger failed:', err);
+      if (!targetCheck?.chatMetadataRef || ctx.chatMetadata === targetCheck.chatMetadataRef) {
+        ctx.chatMetadata[FATE_LEDGER_CHAT_META_KEY] = clonePlainObjectSafe(normalized);
+        fateOpCoord.scheduleMetadataSave(ctx, {
+          caller: targetCheck ? `fate:${targetCheck.opKind}` : 'fate-ledger',
+          targetChatId,
+          targetMetaRef: targetCheck?.chatMetadataRef || ctx.chatMetadata,
+        });
       }
     }
     return normalized;
   }
 
-  function syncAndPersistFateLedger(ctx, statData, sidecarData) {
+  function computeSyncedFateLedger(ctx, statData, sidecarData) {
     const chatId = getActiveChatId(ctx);
     const current = readPersistedFateLedger(ctx);
     const res = syncFateLedgerWithState(current, {
@@ -1551,8 +1619,21 @@ export function createStHostAdapter(opts = {}) {
       sidecarData,
       chatLength: Array.isArray(ctx?.chat) ? ctx.chat.length : 0,
     });
+    return res.ledger;
+  }
+
+  function syncAndPersistFateLedger(ctx, statData, sidecarData, targetCheck = null) {
+    const chatId = targetCheck?.chatId || getActiveChatId(ctx);
+    const current = readPersistedFateLedger(ctx);
+    const res = syncFateLedgerWithState(current, {
+      chatId,
+      stContext: ctx,
+      statData,
+      sidecarData,
+      chatLength: Array.isArray(ctx?.chat) ? ctx.chat.length : 0,
+    });
     if (res.changed) {
-      return persistFateLedger(ctx, res.ledger);
+      return persistFateLedger(ctx, res.ledger, targetCheck) || res.ledger;
     }
     return res.ledger;
   }
@@ -1675,7 +1756,15 @@ export function createStHostAdapter(opts = {}) {
     if (!snap.activeOnDaoyuan) {
       return { ok: false, reason: '当前非《道渊》角色卡会话' };
     }
-    const ledger = syncAndPersistFateLedger(ctx, snap.statData, snap.sidecarData);
+    const opTarget = captureFateOperationTarget({
+      ctx,
+      chatId: getActiveChatId(ctx),
+      pf: snap.fateState?.parallelFloorState,
+      requestGeneration: fateOpCoord.getRequestGeneration(),
+      opKind: 'breakthrough-draw',
+      opId: opts?.opId || '',
+    });
+    const ledger = syncAndPersistFateLedger(ctx, snap.statData, snap.sidecarData, opTarget);
     const floorKey = getCurrentFloorOpsKey(ctx);
     const prep = prepareBreakthroughDrawExecution(ledger, snap.statData, {
       chosenName: opts?.chosenName || '',
@@ -1688,14 +1777,26 @@ export function createStHostAdapter(opts = {}) {
     }
     const writeRes = await mutateStatDataSafeViaMvu(prep.statMutator);
     if (!writeRes?.ok) {
-      return { ok: false, blocked: Boolean(writeRes?.blocked), reason: writeRes?.reason || '写入气运失败' };
+      return { ok: false, blocked: Boolean(writeRes?.blocked), reason: writeRes?.reason || '写入气运失败', opId: opTarget.opId, target: opTarget };
     }
-    persistFateLedger(ctx, prep.ledger);
+    const postCtx = getStContext();
+    const postCheck = verifyFateOperationTarget(opTarget, {
+      ctx: postCtx,
+      liveChatId: getActiveChatId(postCtx),
+      requestGeneration: fateOpCoord.getRequestGeneration(),
+      isDestroyed: adapterDestroyed,
+    });
+    if (!postCheck.ok) {
+      return { ok: false, status: 'needs_review', staleTarget: true, cardApplied: true, ledgerSaved: false, opId: opTarget.opId, target: opTarget, reason: postCheck.reason };
+    }
+    persistFateLedger(ctx, prep.ledger, opTarget);
     syncPrompt(false);
     notifyHost('success', `破境造化抽得「${prep.drawnFortune.name}」`);
     const nextStat = writeRes.statData || snap.statData;
     return {
       ok: true,
+      opId: opTarget.opId,
+      target: opTarget,
       drawnFortune: prep.drawnFortune,
       statData: nextStat,
       fateState: buildFateSummaryView(prep.ledger, nextStat, {
@@ -1710,7 +1811,15 @@ export function createStHostAdapter(opts = {}) {
     if (!snap.activeOnDaoyuan) {
       return { ok: false, reason: '当前非《道渊》角色卡会话' };
     }
-    const ledger = syncAndPersistFateLedger(ctx, snap.statData, snap.sidecarData);
+    const opTarget = captureFateOperationTarget({
+      ctx,
+      chatId: getActiveChatId(ctx),
+      pf: snap.fateState?.parallelFloorState,
+      requestGeneration: fateOpCoord.getRequestGeneration(),
+      opKind: 'regular-strengthen',
+      opId: opts?.opId || '',
+    });
+    const ledger = syncAndPersistFateLedger(ctx, snap.statData, snap.sidecarData, opTarget);
     const floorKey = getCurrentFloorOpsKey(ctx);
     const protectedNames = new Set([
       ...(snap.fateState?.pluginDrivingFortunes || []),
@@ -1733,14 +1842,26 @@ export function createStHostAdapter(opts = {}) {
     }
     const writeRes = await mutateStatDataSafeViaMvu(prep.statMutator);
     if (!writeRes?.ok) {
-      return { ok: false, blocked: Boolean(writeRes?.blocked), reason: writeRes?.reason || '强化写入失败' };
+      return { ok: false, blocked: Boolean(writeRes?.blocked), reason: writeRes?.reason || '强化写入失败', opId: opTarget.opId, target: opTarget };
     }
-    persistFateLedger(ctx, prep.ledger);
+    const postCtx = getStContext();
+    const postCheck = verifyFateOperationTarget(opTarget, {
+      ctx: postCtx,
+      liveChatId: getActiveChatId(postCtx),
+      requestGeneration: fateOpCoord.getRequestGeneration(),
+      isDestroyed: adapterDestroyed,
+    });
+    if (!postCheck.ok) {
+      return { ok: false, status: 'needs_review', staleTarget: true, cardApplied: true, ledgerSaved: false, opId: opTarget.opId, target: opTarget, reason: postCheck.reason };
+    }
+    persistFateLedger(ctx, prep.ledger, opTarget);
     syncPrompt(false);
     notifyHost(prep.succeeded ? 'success' : 'info', prep.summary);
     const nextStat = writeRes.statData || snap.statData;
     return {
       ok: true,
+      opId: opTarget.opId,
+      target: opTarget,
       succeeded: prep.succeeded,
       evolvedToTrue: prep.evolvedToTrue,
       targetName: prep.targetName,
@@ -1768,7 +1889,15 @@ export function createStHostAdapter(opts = {}) {
     if (!snap.activeOnDaoyuan) {
       return { ok: false, reason: '当前非《道渊》角色卡会话' };
     }
-    const ledger = syncAndPersistFateLedger(ctx, snap.statData, snap.sidecarData);
+    const opTarget = captureFateOperationTarget({
+      ctx,
+      chatId: getActiveChatId(ctx),
+      pf: snap.fateState?.parallelFloorState,
+      requestGeneration: fateOpCoord.getRequestGeneration(),
+      opKind: 'heart-seal',
+      opId: opts?.opId || '',
+    });
+    const ledger = syncAndPersistFateLedger(ctx, snap.statData, snap.sidecarData, opTarget);
     const floorKey = getCurrentFloorOpsKey(ctx);
     const prep = prepareHeartSealExecution(ledger, snap.statData, {
       sealId: opts?.sealId || '',
@@ -1784,14 +1913,26 @@ export function createStHostAdapter(opts = {}) {
     if (prep.succeeded) {
       const writeRes = await mutateStatDataSafeViaMvu(prep.statMutator);
       if (!writeRes?.ok) {
-        return { ok: false, blocked: Boolean(writeRes?.blocked), reason: writeRes?.reason || '道侣心印写入失败' };
+        return { ok: false, blocked: Boolean(writeRes?.blocked), reason: writeRes?.reason || '道侣心印写入失败', opId: opTarget.opId, target: opTarget };
       }
-      persistFateLedger(ctx, prep.ledger);
+      const postCtx = getStContext();
+      const postCheck = verifyFateOperationTarget(opTarget, {
+        ctx: postCtx,
+        liveChatId: getActiveChatId(postCtx),
+        requestGeneration: fateOpCoord.getRequestGeneration(),
+        isDestroyed: adapterDestroyed,
+      });
+      if (!postCheck.ok) {
+        return { ok: false, status: 'needs_review', staleTarget: true, cardApplied: true, ledgerSaved: false, opId: opTarget.opId, target: opTarget, reason: postCheck.reason };
+      }
+      persistFateLedger(ctx, prep.ledger, opTarget);
       syncPrompt(false);
       notifyHost('success', prep.summary);
       const nextStat = writeRes.statData || snap.statData;
       return {
         ok: true,
+        opId: opTarget.opId,
+        target: opTarget,
         action: prep.action,
         succeeded: true,
         evolvedToTrue: prep.evolvedToTrue,
@@ -1806,10 +1947,12 @@ export function createStHostAdapter(opts = {}) {
         }),
       };
     }
-    persistFateLedger(ctx, prep.ledger);
+    persistFateLedger(ctx, prep.ledger, opTarget);
     notifyHost('info', prep.summary);
     return {
       ok: true,
+      opId: opTarget.opId,
+      target: opTarget,
       action: prep.action,
       succeeded: false,
       evolvedToTrue: false,
@@ -1968,8 +2111,8 @@ export function createStHostAdapter(opts = {}) {
         win.toastr[cleanLevel](text);
         return;
       }
-    } catch {
-      // fallback below
+    } catch (err) {
+      void err; // Fallback to console.info below when host toastr throws
     }
     console.info(`[道渊魔眼][${cleanLevel}] ${text}`);
   }
@@ -2021,15 +2164,11 @@ export function createStHostAdapter(opts = {}) {
         ctx.chatMetadata[L2_WIDGET_METADATA_KEY] = {};
       }
       ctx.chatMetadata[L2_WIDGET_METADATA_KEY][id] = safeNext;
-      try {
-        if (typeof ctx.saveMetadataDebounced === 'function') {
-          ctx.saveMetadataDebounced();
-        } else if (typeof ctx.saveMetadata === 'function') {
-          void ctx.saveMetadata();
-        }
-      } catch (err) {
-        notifyHost('warning', `保存组件元数据失败：${err?.message || '未知异常'}`);
-      }
+      fateOpCoord.scheduleMetadataSave(ctx, {
+        caller: `l2-widget:${id}`,
+        targetChatId: getActiveChatId(ctx),
+        targetMetaRef: ctx.chatMetadata,
+      });
     }
     return safeNext;
   }
@@ -2059,41 +2198,8 @@ export function createStHostAdapter(opts = {}) {
     return next;
   }
 
-  async function writeMvuScopeAtomically(probe, ctx, scope, nextMvuData, existingBucketOverride = null) {
-    const existingBucket = existingBucketOverride || readRawVariableBucketAtScope(ctx, probe, scope);
-    const mergedBucket = mergeMvuFieldsPreservingBucket(existingBucket, nextMvuData);
-
-    for (const { mvu } of probe.mvuList) {
-      if (!mvu || typeof mvu.replaceMvuData !== 'function') continue;
-      try {
-        await mvu.replaceMvuData(mergedBucket, scope);
-        return { ok: true, via: 'mvu', bucket: mergedBucket };
-      } catch (err) {
-        logUnexpectedFrameError('Mvu.replaceMvuData failed', err);
-      }
-    }
-
-    for (const { tavernHelper: th } of probe.tavernHelperList) {
-      if (!th || typeof th.replaceVariables !== 'function') continue;
-      try {
-        await th.replaceVariables(mergedBucket, scope);
-        return { ok: true, via: 'tavern-helper', bucket: mergedBucket };
-      } catch (err) {
-        logUnexpectedFrameError('TavernHelper.replaceVariables failed', err);
-      }
-    }
-
-    if (scope?.type === 'message' && Number.isInteger(scope.message_id)) {
-      const msg = Array.isArray(ctx?.chat) ? ctx.chat[scope.message_id] : null;
-      if (msg && typeof msg === 'object') {
-        const swipeId = getMessageActiveSwipeId(msg);
-        if (!Array.isArray(msg.variables)) msg.variables = [];
-        msg.variables[swipeId] = mergedBucket;
-        return { ok: true, via: 'chat-variables', bucket: mergedBucket };
-      }
-    }
-
-    return { ok: false, via: 'none', bucket: mergedBucket };
+  async function writeMvuScopeAtomically(probe, ctx, scope, nextMvuData, target = null) {
+    return writeCoordinator.writeMvuScopeUnlocked(probe, ctx, scope, nextMvuData, target);
   }
 
   function dispatchCrossFrameCustomEvent(probe, eventName, detail) {
@@ -2372,42 +2478,19 @@ export function createStHostAdapter(opts = {}) {
         fromBaseline: true,
       });
 
-      const writeMsgRes = await writeMvuScopeAtomically(
+      const coordReprocessRes = await writeCoordinator.commitReprocessVariables({
         probe,
         ctx,
-        { type: 'message', message_id: targetIdx },
-        nextMvuData
-      );
-      if (!writeMsgRes.ok) {
-        throw new Error('未能写入目标楼层变量作用域');
+        chatId,
+        targetIdx,
+        swipeId,
+        targetMsg,
+        nextMvuData,
+      });
+      if (!coordReprocessRes?.ok) {
+        throw new Error(coordReprocessRes?.reason || '未能写入目标楼层变量作用域');
       }
-
-      const shouldSyncChat = isMvuSyncToChatEnabled(ctx, win);
-      let syncedChatScope = false;
-      if (shouldSyncChat) {
-        const writeChatRes = await writeMvuScopeAtomically(
-          probe,
-          ctx,
-          { type: 'chat' },
-          nextMvuData
-        );
-        syncedChatScope = Boolean(writeChatRes.ok);
-      }
-
-      selfMutatingMvuDepth += 1;
-      selfMutatingMvuUntilMs = Date.now() + SELF_MUTATE_GUARD_WINDOW_MS;
-      try {
-        emitMvuVariableUpdateEnded(probe, ctx, {
-          scope: { type: 'message', message_id: targetIdx },
-          source: 'daoyuan-reprocess',
-        });
-      } finally {
-        selfMutatingMvuDepth = Math.max(0, selfMutatingMvuDepth - 1);
-        selfMutatingMvuUntilMs = Math.max(
-          selfMutatingMvuUntilMs,
-          Date.now() + SELF_MUTATE_GUARD_WINDOW_MS
-        );
-      }
+      const syncedChatScope = Boolean(coordReprocessRes.syncedChatScope);
 
       // Sync inline floor statusbar via TavernHelper.setChatMessages if available
       const primaryTh = probe.primaryTavernHelper;
@@ -2457,7 +2540,7 @@ export function createStHostAdapter(opts = {}) {
         swipeId,
       });
       reprocessOk = true;
-      const message = `✓ 已重算 #${targetIdx} 楼 MVU 变量与天机洞察`;
+      const message = `✓ 已重算 #${targetIdx} 楼 MVU 变量与天机洞察（灵汐、气运及挂件进度已保留）`;
       if (!silent) notifyHost('success', message);
       return {
         ok: true,
@@ -2497,135 +2580,7 @@ export function createStHostAdapter(opts = {}) {
   }
 
   async function mutateStatDataSafeViaMvu(mutatorFn, mutateOpts = {}) {
-    if (reprocessingVariables) {
-      const reason = '正在重新处理本层变量，已安全拦截本次并发写入';
-      notifyHost('warning', reason);
-      return { ok: false, blocked: true, reason };
-    }
-    const probe = resolveCrossFrameMvuAndTavernHelper(win);
-    if (isGlobalExtraAnalysisActive(probe, mvuExtraAnalysisLock)) {
-      const reason = 'MVU 正在进行额外模型解析，已安全拦截本次变量写入以防状态覆盖';
-      notifyHost('warning', reason);
-      return { ok: false, blocked: true, reason };
-    }
-
-    const ctx = getStContext();
-    const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
-    const resolved = resolveLatestValidFloorSnapshot(ctx, win, probe);
-
-    if (fortuneAccess.hasInitialPlaceholder(chat, resolved.latestValidIdx)) return { ok: false, blocked: true, reason: '当前楼层只有初始变量，已暂停写入旧楼层。请等待原卡变量更新。' };
-    if (
-      mutateOpts?.allowDuringCreation !== true &&
-      isOpeningCreationHeartbeatActive(ctx, resolved, win)
-    ) {
-      const reason =
-        '检测到开局创角面板仍在配置中，请先点击「开启仙途」完成创角后再抽取或发放气运与物品，以免被创角界面覆盖';
-      notifyHost('warning', reason);
-      return { ok: false, blocked: true, creationActive: true, reason };
-    }
-
-    // Reverse-anchor on `resolved.latestValidIdx` (latest floor holding valid `stat_data.主角`),
-    // strictly avoiding writing into a trailing empty User message floor that awaits an AI reply.
-    let writeScope = null;
-    let sourceBucket = null;
-    if (resolved.latestValidIdx >= 0) {
-      const targetFloorBucket = readFullMvuBucketAtFloor(ctx, probe, resolved.latestValidIdx);
-      if (targetFloorBucket && hasValidDaoyuanProtagonistStat(targetFloorBucket.stat_data)) {
-        writeScope = { type: 'message', message_id: resolved.latestValidIdx };
-        sourceBucket = targetFloorBucket;
-      }
-    }
-    if (!writeScope) {
-      // Turn-0 fallback before any floor message has stamped `stat_data`
-      const chatBucket = readRawVariableBucketAtScope(ctx, probe, { type: 'chat' });
-      if (chatBucket && chatBucket.stat_data) {
-        writeScope = { type: 'chat' };
-        sourceBucket = chatBucket;
-      } else if (chat.length === 0) {
-        const latestBucket = readRawVariableBucketAtScope(ctx, probe, {
-          type: 'message',
-          message_id: 'latest',
-        });
-        if (latestBucket && latestBucket.stat_data) {
-          writeScope = { type: 'message', message_id: 'latest' };
-          sourceBucket = latestBucket;
-        }
-      }
-    }
-
-    if (writeScope && sourceBucket) {
-      const nextBucket = clonePlainObjectSafe(sourceBucket);
-      delete nextBucket.$internal;
-      nextBucket.stat_data = mutateStatDataSafe(nextBucket.stat_data || {}, mutatorFn);
-      if (
-        nextBucket.schema === undefined ||
-        nextBucket.schema === null ||
-        nextBucket.schema === ''
-      ) {
-        nextBucket.schema = MVU_DEFAULT_SCHEMA_SENTINEL;
-      }
-
-      const silentHudRefresh = mutateOpts?.silentHudRefresh === true;
-      selfMutatingMvuDepth += 1;
-      selfMutatingMvuUntilMs = Date.now() + SELF_MUTATE_GUARD_WINDOW_MS;
-      if (silentHudRefresh) {
-        silentSelfMutateDepth += 1;
-        silentSelfMutateUntilMs = Date.now() + SELF_MUTATE_GUARD_WINDOW_MS;
-      }
-      let writeRes = { ok: false, via: 'none' };
-      let broadcastRes = { emitted: false, bus: 'none', count: 0 };
-      try {
-        writeRes = await writeMvuScopeAtomically(probe, ctx, writeScope, nextBucket, sourceBucket);
-        if (writeRes.ok) {
-          if (writeScope.type === 'message' && isMvuSyncToChatEnabled(ctx, win, probe)) {
-            await writeMvuScopeAtomically(probe, ctx, { type: 'chat' }, nextBucket);
-          }
-          if (mutateOpts?.skipMvuBroadcast !== true) {
-            broadcastRes = emitMvuVariableUpdateEnded(probe, ctx, {
-              scope: writeScope,
-              source: String(mutateOpts?.source || 'daoyuan-mvu-mutate'),
-            });
-          }
-        }
-      } finally {
-        selfMutatingMvuDepth = Math.max(0, selfMutatingMvuDepth - 1);
-        if (silentHudRefresh) {
-          silentSelfMutateDepth = Math.max(0, silentSelfMutateDepth - 1);
-        }
-        if (writeRes.ok) {
-          const until = Date.now() + SELF_MUTATE_GUARD_WINDOW_MS;
-          selfMutatingMvuUntilMs = Math.max(selfMutatingMvuUntilMs, until);
-          if (silentHudRefresh) {
-            silentSelfMutateUntilMs = Math.max(silentSelfMutateUntilMs, until);
-          }
-        }
-      }
-
-      if (writeRes.ok) {
-        const normalizedNext = normalizeStatDataTree(nextBucket.stat_data);
-        const lazyWakePromise = ensureUnlockedLazyWidgetsLoaded({
-          statData: normalizedNext,
-          reason: 'mvu-mutate',
-        });
-        return {
-          ok: true,
-          floorIdx: writeScope.type === 'message' ? resolved.latestValidIdx : -1,
-          scopeType: writeScope.type,
-          statData: normalizedNext,
-          broadcast: broadcastRes,
-          lazyWakePromise,
-        };
-      }
-    }
-
-    const hasAnyBridge =
-      probe.mvuList.some(({ mvu }) => typeof mvu?.replaceMvuData === 'function') ||
-      probe.tavernHelperList.some(({ tavernHelper }) => typeof tavernHelper?.replaceVariables === 'function');
-    const reason = hasAnyBridge
-      ? '当前楼层尚无有效 MVU stat_data 快照'
-      : '未检测到 Mvu 接口，无法写入 stat_data';
-    notifyHost('warning', reason);
-    return { ok: false, reason };
+    return writeCoordinator.mutateStatDataViaMvu(mutatorFn, mutateOpts);
   }
 
   async function triggerImmediateL2Action(widgetId, record) {
@@ -2670,10 +2625,27 @@ export function createStHostAdapter(opts = {}) {
         if (!res?.ok) {
           const msg = String(res?.error || '独立接口即时推演失败');
           notifyHost('error', `即时推演失败：${msg}（待办动作已保留在队列中）`);
-          return { ok: false, error: msg, channel: res?.channel || 'extra-api', notified: true };
+          return {
+            ok: false,
+            status: res?.status || 'failed',
+            modelOk: Boolean(res?.modelOk),
+            floorOk: Boolean(res?.floorOk),
+            diskOk: Boolean(res?.diskOk),
+            needsReview: Boolean(res?.needsReview),
+            recoveryReceipt: res?.recoveryReceipt || null,
+            error: msg,
+            channel: res?.channel || 'extra-api',
+            notified: true,
+          };
         }
         return {
           ok: true,
+          status: res?.status || 'applied',
+          modelOk: res?.modelOk !== false,
+          floorOk: res?.floorOk !== false,
+          diskOk: Boolean(res?.diskOk),
+          needsReview: Boolean(res?.needsReview),
+          recoveryReceipt: res?.recoveryReceipt || null,
           channel: res.channel || `extra-api:${extraCfg.provider}`,
           parsed: res.parsed,
           requestId,
@@ -2726,7 +2698,29 @@ export function createStHostAdapter(opts = {}) {
       if (!fortuneAccess.accept(requestId, getSnapshot(), parsed)) return { ok: false, blocked: true, reason: '请求已失效' };
       const ctx = getStContext();
       const resolved = resolveLatestValidFloorSnapshot(ctx, win);
-      writeCachedExtraSidecar(ctx, resolved.sidecarFloorIdx, parsed);
+      writeCachedExtraSidecar(ctx, resolved.sidecarFloorIdx, parsed, { deferPlaybook: true });
+      const persistRes = await fortuneAccess.persistSidecarPlaybook(parsed, {
+        ctx,
+        floorIdx: resolved.sidecarFloorIdx,
+        source: 'immediate-st-quiet',
+        requestId,
+        widgetId: cleanWidgetId,
+        channel: 'extra-api',
+      });
+      if (!persistRes?.ok) {
+        return {
+          ok: false,
+          status: persistRes?.status || 'failed',
+          modelOk: true,
+          floorOk: false,
+          diskOk: false,
+          needsReview: Boolean(persistRes?.needsReview),
+          recoveryReceipt: persistRes?.recoveryReceipt || null,
+          error: persistRes?.reason || '楼层写入未确认',
+          channel: silentRes.channel,
+          notified: true,
+        };
+      }
 
       const ingestRes = ingestLatestL2WidgetSidecars(parsed, {
         source: 'immediate-st-quiet',
@@ -2738,6 +2732,10 @@ export function createStHostAdapter(opts = {}) {
       }
       return {
         ok: true,
+        status: persistRes?.status || 'applied',
+        modelOk: true,
+        floorOk: true,
+        diskOk: Boolean(persistRes?.diskOk),
         channel: silentRes.channel,
         parsed,
         dispatchedIds: ingestRes?.dispatchedIds || [],
@@ -2778,8 +2776,8 @@ export function createStHostAdapter(opts = {}) {
       silentImmediateController = null;
       try {
         ctrl.abort(reason || '已手动中止当前请求');
-      } catch {
-        // ignore
+      } catch (err) {
+        console.warn('[stHostAdapter] abort silentImmediateController warning:', err);
       }
     }
     inFlightImmediateWidgets.clear();
@@ -2796,6 +2794,12 @@ export function createStHostAdapter(opts = {}) {
   function buildWidgetHostDeps() {
     return {
       getOutputMode: () => (normalizeExtraApiConfig(getSettings().extraApi).enabled ? 'extra-api' : 'main-chat'),
+      getStContext: () => getStContext(),
+      getActiveChatId: () => getActiveChatId(getStContext()),
+      getParallelFloorState: () => fortuneAccess.getParallelFloorState(),
+      hasFloorVariableCapability: () =>
+        typeof (resolveCrossFrameMvuAndTavernHelper(win).primaryTavernHelper || win?.TavernHelper)
+          ?.updateVariablesWith === 'function',
       getStatData: () => getSnapshot().statData,
       mutateStatData: mutateStatDataSafeViaMvu,
       grantRewards,
@@ -3036,10 +3040,15 @@ export function createStHostAdapter(opts = {}) {
     getStContext,
     getTavernHelper: () => resolveCrossFrameMvuAndTavernHelper(win).primaryTavernHelper || win?.TavernHelper || null,
     getWindow: () => win,
-    onSidecarParsed: (parsed, meta = {}) => {
+    onSidecarParsed: async (parsed, meta = {}) => {
       const ctx = getStContext();
       const resolved = resolveLatestValidFloorSnapshot(ctx, win);
-      writeCachedExtraSidecar(ctx, resolved.sidecarFloorIdx, parsed);
+      writeCachedExtraSidecar(ctx, resolved.sidecarFloorIdx, parsed, { deferPlaybook: true });
+      const persistRes = await fortuneAccess.persistSidecarPlaybook(parsed, {
+        ctx,
+        floorIdx: resolved.sidecarFloorIdx,
+        ...meta,
+      });
       const ingestRes = ingestLatestL2WidgetSidecars(parsed, {
         source: meta?.source || 'extra-api',
         requestId: meta?.requestId || '',
@@ -3053,18 +3062,19 @@ export function createStHostAdapter(opts = {}) {
       }
       for (const cb of extraSidecarParsedListeners) {
         try {
-          cb({ parsed, meta });
+          cb({ parsed, meta, persistRes });
         } catch (err) {
           console.warn('[MysticEye] extraSidecarParsedListener error:', err);
         }
       }
+      return persistRes;
     },
     onStatusChange: (nextStatus) => {
       for (const cb of extraApiStatusListeners) {
         try {
           cb(nextStatus);
-        } catch {
-          // ignore
+        } catch (err) {
+          console.warn('[stHostAdapter] extraApiStatusListener warning:', err);
         }
       }
     },
@@ -3123,8 +3133,8 @@ export function createStHostAdapter(opts = {}) {
       for (const cb of settingsListeners) {
         try {
           cb({ extraApi: nextApi, outputMode: 'main-chat' });
-        } catch {
-          // ignore
+        } catch (err) {
+          console.warn('[stHostAdapter] settingsListener warning:', err);
         }
       }
       return {
@@ -3218,7 +3228,7 @@ export function createStHostAdapter(opts = {}) {
    * @param {any} evData
    * @param {boolean} [isExtraAnalysis]
    */
-  function injectMainChatPromptsOnReady(evData, isExtraAnalysis = false) {
+  function injectMainChatPromptsOnReady(evData, isExtraAnalysis = false, turnOpts = {}) {
     const ctx = getStContext();
     const settings = getSettings();
     const snap = getSnapshot();
@@ -3235,6 +3245,7 @@ export function createStHostAdapter(opts = {}) {
     const pmCfg = normalizePromptManagerConfig(settings.promptManager);
     const activeFateLedger = readPersistedFateLedger(ctx);
     const difficultyPromptEntry = buildDifficultyTransientPromptEntry(activeFateLedger, ctx);
+    const claimOpts = writeCoordinator.buildMainTurnPromptClaimOpts(evData, turnOpts, settings.extraApi);
     const entries = buildMainChatTransientInjections({
       promptManager: pmCfg,
       statData: snap.statData,
@@ -3242,8 +3253,8 @@ export function createStHostAdapter(opts = {}) {
       latestNarrative: getLatestNarrativeText(),
       focusedSystemFortune,
       hostDeps: buildWidgetHostDeps(),
-      extraApiEnabled: Boolean(settings.extraApi?.enabled),
       difficultyPromptEntry,
+      ...claimOpts,
     });
     const injectedCount = injectTransientMainChatPrompts(evData, entries, {
       isDaoyuanActive: snap.activeOnDaoyuan,
@@ -3251,8 +3262,7 @@ export function createStHostAdapter(opts = {}) {
       enabled: settings.enabled !== false && settings.enableProtocolInjection !== false,
       isExtraAnalysis: false,
     });
-    if (injectedCount?.then) return injectedCount.then((c) => ({ injectedCount: c, skipped: false }));
-    return { injectedCount, skipped: false };
+    return writeCoordinator.finalizeMainTurnPromptInjection(injectedCount, ctx, claimOpts.isPreview);
   }
 
   function getPromptConfig() {
@@ -3266,8 +3276,8 @@ export function createStHostAdapter(opts = {}) {
     for (const cb of settingsListeners) {
       try {
         cb({ promptManager: nextPm });
-      } catch {
-        // ignore
+      } catch (err) {
+        console.warn('[stHostAdapter] settingsListener warning:', err);
       }
     }
     return nextPm;
@@ -3280,8 +3290,8 @@ export function createStHostAdapter(opts = {}) {
     for (const cb of settingsListeners) {
       try {
         cb({ promptManager: nextPm });
-      } catch {
-        // ignore
+      } catch (err) {
+        console.warn('[stHostAdapter] settingsListener warning:', err);
       }
     }
     return nextPm;
@@ -3322,8 +3332,8 @@ export function createStHostAdapter(opts = {}) {
       for (const cb of settingsListeners) {
         try {
           cb({ promptManager: parsed.config });
-        } catch {
-          // ignore
+        } catch (err) {
+          console.warn('[stHostAdapter] settingsListener warning:', err);
         }
       }
     } else if (parsed.kind === 'st-preset' && parsed.presetObject) {
@@ -3340,8 +3350,8 @@ export function createStHostAdapter(opts = {}) {
       for (const cb of settingsListeners) {
         try {
           cb({ promptManager: nextPm });
-        } catch {
-          // ignore
+        } catch (err) {
+          console.warn('[stHostAdapter] settingsListener warning:', err);
         }
       }
       return { ...parsed, config: nextPm };
@@ -3581,6 +3591,8 @@ export function createStHostAdapter(opts = {}) {
   }
 
   function destroy() {
+    adapterDestroyed = true;
+    fateOpCoord.destroy();
     if (extraLockTimer) {
       clearTimeout(extraLockTimer);
       extraLockTimer = null;
@@ -3605,6 +3617,7 @@ export function createStHostAdapter(opts = {}) {
     portraitManager?.destroy?.();
     portraitManager = null;
     portraitInitPromise = null;
+    writeCoordinator.markDestroyed();
     fortuneAccess.destroy();
   }
 
@@ -3713,8 +3726,23 @@ export function createStHostAdapter(opts = {}) {
     setOutputMode,
     fetchExtraApiModels: (overrideCfg) => extraApiEngine.fetchAvailableModels(overrideCfg),
     testExtraApiConnection: (overrideCfg) => extraApiEngine.testConnection(overrideCfg),
-    runExtraSidecarAnalysis: (runOpts) => extraApiEngine.runSidecarAnalysis(runOpts),
+    runExtraSidecarAnalysis: (runOpts) =>
+      writeCoordinator.runPairedOrManualExtraAnalysis(runOpts, (o) =>
+        extraApiEngine.runSidecarAnalysis(o)
+      ),
     runImmediateL2WidgetAnalysis: (runOpts) => extraApiEngine.runImmediateWidgetAnalysis(runOpts),
+    runImmediateLingxiWhisper: (whisperOpts) => writeCoordinator.runImmediateLingxiWhisper(whisperOpts),
+    retrySaveImmediateLingxiWhisper: (savedPayload) =>
+      writeCoordinator.retrySaveImmediateLingxiWhisper(savedPayload),
+    retrySaveExtraSidecarPlaybook: (receipt) =>
+      fortuneAccess.retrySaveExtraSidecarPlaybook(receipt),
+    getLingxiTurnCoordinator: () => writeCoordinator.turnCoordinator,
+    getSaveTraceEvents,
+    clearSaveTraceEvents,
+    claimMainTurnWhisper: (claimOpts) => writeCoordinator.claimMainTurnWhisper(claimOpts),
+    restoreMainTurnWhisper: (restoreOpts) => writeCoordinator.restoreMainTurnWhisper(restoreOpts),
+    restoreInFlightLingxiWhisper: (chatId, restoreOpts) =>
+      writeCoordinator.restoreInFlightLingxiWhisper(chatId, restoreOpts),
     getPromptConfig,
     resetCorePrompts,
     resetWidgetPrompt,

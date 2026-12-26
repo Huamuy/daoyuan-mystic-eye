@@ -149,6 +149,26 @@ function sanitizeUniqueStringList(raw) {
   return out;
 }
 
+/**
+ * Caps `appliedIngestIds` at `MAX_APPLIED_INGEST_IDS` while protecting `main-chat:` primary
+ * floor+branch settlement markers from being evicted by >16 subsequent `ui-action` / `immediate` writes (P1-04).
+ */
+function capAppliedIngestIdsPreservingMainChat(raw) {
+  const unique = sanitizeUniqueStringList(raw);
+  if (unique.length <= MAX_APPLIED_INGEST_IDS) return unique;
+  const protectedMain = unique.filter((id) => id.startsWith('main-chat:')).slice(-MAX_APPLIED_INGEST_IDS);
+  if (protectedMain.length === 0) {
+    return unique.slice(-MAX_APPLIED_INGEST_IDS);
+  }
+  const protectedSet = new Set(protectedMain);
+  const othersQuota = Math.max(0, MAX_APPLIED_INGEST_IDS - protectedMain.length);
+  const recentOthers = othersQuota > 0
+    ? unique.filter((id) => !protectedSet.has(id)).slice(-othersQuota)
+    : [];
+  const keepSet = new Set([...protectedMain, ...recentOthers]);
+  return unique.filter((id) => keepSet.has(id));
+}
+
 function sanitizeWhispers(raw) {
   if (!Array.isArray(raw)) return [];
   const out = [];
@@ -314,7 +334,7 @@ export function conformLingxiState(raw) {
       form: cleanStr(rawScene.form),
       line: cleanStr(rawScene.line),
       whispers: sanitizeWhispers(rawScene.whispers),
-      appliedIngestIds: sanitizeUniqueStringList(rawScene.appliedIngestIds).slice(-MAX_APPLIED_INGEST_IDS),
+      appliedIngestIds: capAppliedIngestIdsPreservingMainChat(rawScene.appliedIngestIds),
     },
   };
 }
@@ -1492,13 +1512,43 @@ async function runSerializedPerFloor(queueKey, task) {
   }
 }
 
+function cloneDetachedJson(val) {
+  if (val === null || val === undefined || typeof val !== 'object') return val;
+  try {
+    return structuredClone(val);
+  } catch (err) {
+    void err;
+    return sanitizeJsonSafe(val);
+  }
+}
+
+function deepJsonEqual(a, b) {
+  if (Object.is(a, b)) return true;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!deepJsonEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const keysA = Object.keys(a).filter((k) => a[k] !== undefined);
+  const keysB = Object.keys(b).filter((k) => b[k] !== undefined);
+  if (keysA.length !== keysB.length) return false;
+  for (const k of keysA) {
+    if (!Object.hasOwn(b, k) || !deepJsonEqual(a[k], b[k])) return false;
+  }
+  return true;
+}
+
 /**
- * Serialized per-`(chatId, floorIdx)` write guard for parallel floor variables.
- * - Serializes concurrent calls on the same `(chatId, floorIdx)` via promise chain.
- * - Awaits `waitForMvuIdle?.()` before mutating so it never races with MVU `replaceMvuData`.
- * - Calls `updateVariablesWith((vars) => { ... }, { type: 'message', message_id: floorIdx })`
- *   and ONLY mutates `vars.dy_lingxi` and `vars.dy_qiyun`, NEVER replacing the bucket or
- *   touching `vars.stat_data`.
+ * Serialized write guard for parallel floor variables (`dy_lingxi` & `dy_qiyun`).
+ * - When `coordinator` is supplied, uses the host-wide single Promise write queue, 13-step external
+ *   busy budget, and 5-point target identity verification (PLAN v2 P0-01 / P0-03 / P0-04).
+ * - Standalone calls fall back to per-`(chatId, floorIdx)` Promise serialization while still
+ *   enforcing callback execution check, independent read-back verification, and post-lock `onAfterWrite`.
+ * - Strictly mutates ONLY `vars.dy_lingxi` and `vars.dy_qiyun`, NEVER replacing the bucket or touching `stat_data`.
  */
 export async function writeParallelFloorStateSerialized({
   chatId = 'default',
@@ -1507,46 +1557,110 @@ export async function writeParallelFloorStateSerialized({
   updater,
   updateVariablesWith,
   getVariables,
+  readIndependentVariables,
   waitForMvuIdle,
   onAfterWrite,
+  coordinator = null,
+  target = null,
+  verifyTarget: explicitVerifyTarget = null,
 } = {}) {
   if (!Number.isInteger(floorIdx) || floorIdx < 0) {
-    return { ok: false, reason: 'invalid_floor_idx' };
+    return { ok: false, status: 'failed', reason: 'invalid_floor_idx', evidenceLevel: 'none' };
   }
   if (typeof updater !== 'function') {
-    return { ok: false, reason: 'missing_updater' };
+    return { ok: false, status: 'failed', reason: 'missing_updater', evidenceLevel: 'none' };
   }
   if (typeof updateVariablesWith !== 'function') {
-    return { ok: false, reason: 'missing_update_variables_with' };
+    return { ok: false, status: 'failed', reason: 'missing_update_variables_with', evidenceLevel: 'none' };
   }
 
   const normalizedChatId = cleanStr(chatId, 'default');
-  const queueKey = JSON.stringify([normalizedChatId, floorIdx]);
+  const normalizedSwipeId = Number.isInteger(swipeId) ? swipeId : (swipeId ?? null);
   const targetOption = { type: 'message', message_id: floorIdx };
+  const effectiveTarget =
+    target ||
+    (coordinator && typeof coordinator.captureTarget === 'function'
+      ? coordinator.captureTarget({
+          scopeType: 'message',
+          chatId: normalizedChatId,
+          floorIdx,
+          swipeId: Number.isInteger(swipeId) ? swipeId : undefined,
+        })
+      : {
+          scopeType: 'message',
+          chatId: normalizedChatId,
+          floorIdx,
+          swipeId: normalizedSwipeId,
+        });
 
-  return runSerializedPerFloor(queueKey, async () => {
+  const performLockedCommit = async ({ verifyTarget: coordVerify, targetSummary } = {}) => {
+    const checkTarget = (phase) => {
+      if (typeof explicitVerifyTarget === 'function') {
+        const r = explicitVerifyTarget(phase);
+        if (r && r.ok === false) return r;
+      }
+      if (typeof coordVerify === 'function') {
+        const r = coordVerify(phase);
+        if (r && r.ok === false) return r;
+      }
+      return { ok: true };
+    };
+
+    const resolvedTargetSummary = targetSummary || {
+      scopeType: 'message',
+      chatId: normalizedChatId,
+      floorIdx,
+      swipeId: normalizedSwipeId,
+    };
+
     invalidateParallelReadCacheForAll();
-    if (typeof waitForMvuIdle === 'function') {
-      await waitForMvuIdle();
+
+    const preWriteCheck = checkTarget('pre-write');
+    if (!preWriteCheck.ok) {
+      return {
+        ok: false,
+        status: preWriteCheck.status || 'stale',
+        stale: preWriteCheck.status === 'stale' || preWriteCheck.status === undefined,
+        reason: preWriteCheck.reason || 'target_stale_pre_write',
+        chatId: normalizedChatId,
+        floorIdx,
+        swipeId: normalizedSwipeId,
+        target: resolvedTargetSummary,
+        evidenceLevel: 'none',
+        lingxi: null,
+        qiyun: null,
+      };
     }
 
+    let wroteLingxi = false;
+    let wroteQiyun = false;
     let writtenLingxi = null;
     let writtenQiyun = null;
     let deferredPromise = null;
+    let updaterExecuted = false;
+    let staleAbortReason = '';
 
     const commitIntoBucket = (vars, nextState) => {
+      const cbCheck = checkTarget('in-callback');
+      if (!cbCheck.ok) {
+        staleAbortReason = cbCheck.reason || 'target_stale_in_callback';
+        return vars;
+      }
       const bucket = vars && typeof vars === 'object' && !Array.isArray(vars) ? vars : {};
       if (nextState && typeof nextState === 'object') {
         if (Object.hasOwn(nextState, 'lingxi') && nextState.lingxi !== undefined) {
+          wroteLingxi = true;
           writtenLingxi = conformLingxiState(nextState.lingxi);
-          bucket[PARALLEL_LINGXI_KEY] = writtenLingxi;
+          // Store a detached clone so independent read-back never compares identical object references!
+          bucket[PARALLEL_LINGXI_KEY] = cloneDetachedJson(writtenLingxi);
         } else if (bucket[PARALLEL_LINGXI_KEY] && typeof bucket[PARALLEL_LINGXI_KEY] === 'object') {
           writtenLingxi = conformLingxiState(bucket[PARALLEL_LINGXI_KEY]);
         }
 
         if (Object.hasOwn(nextState, 'qiyun') && nextState.qiyun !== undefined) {
+          wroteQiyun = true;
           writtenQiyun = conformQiyunState(nextState.qiyun);
-          bucket[PARALLEL_QIYUN_KEY] = writtenQiyun;
+          bucket[PARALLEL_QIYUN_KEY] = cloneDetachedJson(writtenQiyun);
         } else if (bucket[PARALLEL_QIYUN_KEY] && typeof bucket[PARALLEL_QIYUN_KEY] === 'object') {
           writtenQiyun = conformQiyunState(bucket[PARALLEL_QIYUN_KEY]);
         }
@@ -1561,6 +1675,22 @@ export async function writeParallelFloorStateSerialized({
       if (typeof getVariables === 'function') {
         currentVars = await getVariables(targetOption);
       }
+      const afterReadCheck = checkTarget('pre-async-updater');
+      if (!afterReadCheck.ok) {
+        return {
+          ok: false,
+          status: afterReadCheck.status || 'stale',
+          stale: true,
+          reason: afterReadCheck.reason || 'target_stale_before_async_updater',
+          chatId: normalizedChatId,
+          floorIdx,
+          swipeId: normalizedSwipeId,
+          target: resolvedTargetSummary,
+          evidenceLevel: 'none',
+          lingxi: null,
+          qiyun: null,
+        };
+      }
       const curLingxiRaw = currentVars?.[PARALLEL_LINGXI_KEY];
       const curQiyunRaw = currentVars?.[PARALLEL_QIYUN_KEY];
       const nextState = await updater({
@@ -1569,12 +1699,39 @@ export async function writeParallelFloorStateSerialized({
         hasExistingLingxi: Boolean(curLingxiRaw && typeof curLingxiRaw === 'object'),
         hasExistingQiyun: Boolean(curQiyunRaw && typeof curQiyunRaw === 'object'),
         floorIdx,
-        swipeId: swipeId ?? null,
+        swipeId: normalizedSwipeId,
       });
 
-      await updateVariablesWith((vars) => commitIntoBucket(vars, nextState), targetOption);
+      const beforeCommitCheck = checkTarget('pre-async-commit');
+      if (!beforeCommitCheck.ok) {
+        return {
+          ok: false,
+          status: beforeCommitCheck.status || 'stale',
+          stale: true,
+          reason: beforeCommitCheck.reason || 'target_stale_after_async_updater',
+          chatId: normalizedChatId,
+          floorIdx,
+          swipeId: normalizedSwipeId,
+          target: resolvedTargetSummary,
+          evidenceLevel: 'none',
+          lingxi: null,
+          qiyun: null,
+        };
+      }
+
+      await updateVariablesWith((vars) => {
+        updaterExecuted = true;
+        return commitIntoBucket(vars, nextState);
+      }, targetOption);
     } else {
       await updateVariablesWith((vars) => {
+        const preSyncCheck = checkTarget('in-callback-entry');
+        if (!preSyncCheck.ok) {
+          staleAbortReason = preSyncCheck.reason || 'target_stale_in_callback';
+          updaterExecuted = true;
+          return vars;
+        }
+        updaterExecuted = true;
         const bucket = vars && typeof vars === 'object' && !Array.isArray(vars) ? vars : {};
         const curLingxiRaw = bucket[PARALLEL_LINGXI_KEY];
         const curQiyunRaw = bucket[PARALLEL_QIYUN_KEY];
@@ -1584,7 +1741,7 @@ export async function writeParallelFloorStateSerialized({
           hasExistingLingxi: Boolean(curLingxiRaw && typeof curLingxiRaw === 'object'),
           hasExistingQiyun: Boolean(curQiyunRaw && typeof curQiyunRaw === 'object'),
           floorIdx,
-          swipeId: swipeId ?? null,
+          swipeId: normalizedSwipeId,
         });
         if (nextState && typeof nextState.then === 'function') {
           deferredPromise = nextState;
@@ -1595,27 +1752,199 @@ export async function writeParallelFloorStateSerialized({
 
       if (deferredPromise) {
         const resolvedNext = await deferredPromise;
-        await updateVariablesWith((vars) => commitIntoBucket(vars, resolvedNext), targetOption);
+        updaterExecuted = false;
+        await updateVariablesWith((vars) => {
+          updaterExecuted = true;
+          return commitIntoBucket(vars, resolvedNext);
+        }, targetOption);
       }
     }
 
     invalidateParallelReadCacheForAll();
 
-    const result = {
+    if (staleAbortReason) {
+      return {
+        ok: false,
+        status: 'stale',
+        stale: true,
+        reason: staleAbortReason,
+        chatId: normalizedChatId,
+        floorIdx,
+        swipeId: normalizedSwipeId,
+        target: resolvedTargetSummary,
+        evidenceLevel: 'none',
+        lingxi: null,
+        qiyun: null,
+      };
+    }
+
+    if (!updaterExecuted) {
+      return {
+        ok: false,
+        status: 'failed',
+        reason: 'updater_callback_not_executed',
+        chatId: normalizedChatId,
+        floorIdx,
+        swipeId: normalizedSwipeId,
+        target: resolvedTargetSummary,
+        evidenceLevel: 'none',
+        lingxi: null,
+        qiyun: null,
+      };
+    }
+
+    const postWriteCheck = checkTarget('post-write');
+    if (!postWriteCheck.ok) {
+      return {
+        ok: false,
+        status: 'needs_review',
+        needsReview: true,
+        reason: postWriteCheck.reason || 'target_changed_after_commit',
+        chatId: normalizedChatId,
+        floorIdx,
+        swipeId: normalizedSwipeId,
+        target: resolvedTargetSummary,
+        evidenceLevel: 'uncertain',
+        lingxi: null,
+        qiyun: null,
+      };
+    }
+
+    // P0-04: Independent read-back verification from host variables / floor swipe bucket
+    const readbackReader =
+      typeof readIndependentVariables === 'function'
+        ? readIndependentVariables
+        : typeof getVariables === 'function'
+          ? getVariables
+          : null;
+    let evidenceLevel = 'callback-only';
+
+    if (readbackReader && (wroteLingxi || wroteQiyun)) {
+      let readbackVars = null;
+      try {
+        readbackVars = await readbackReader(targetOption);
+      } catch (rbErr) {
+        console.warn('[parallelFloorStore] independent readback threw:', rbErr);
+        return {
+          ok: false,
+          status: 'needs_review',
+          needsReview: true,
+          reason: `readback_error:${rbErr?.message || 'unknown'}`,
+          chatId: normalizedChatId,
+          floorIdx,
+          swipeId: normalizedSwipeId,
+          target: resolvedTargetSummary,
+          evidenceLevel: 'readback-error',
+          lingxi: null,
+          qiyun: null,
+        };
+      }
+
+      const postReadbackTargetCheck = checkTarget('post-readback');
+      if (!postReadbackTargetCheck.ok) {
+        return {
+          ok: false,
+          status: 'needs_review',
+          needsReview: true,
+          reason: postReadbackTargetCheck.reason || 'target_changed_during_readback',
+          chatId: normalizedChatId,
+          floorIdx,
+          swipeId: normalizedSwipeId,
+          target: resolvedTargetSummary,
+          evidenceLevel: 'uncertain',
+          lingxi: null,
+          qiyun: null,
+        };
+      }
+
+      const lingxiOk = !wroteLingxi || (
+        readbackVars &&
+        typeof readbackVars === 'object' &&
+        isPlainObject(readbackVars[PARALLEL_LINGXI_KEY]) &&
+        readbackVars[PARALLEL_LINGXI_KEY] !== writtenLingxi &&
+        deepJsonEqual(conformLingxiState(readbackVars[PARALLEL_LINGXI_KEY]), writtenLingxi)
+      );
+      const qiyunOk = !wroteQiyun || (
+        readbackVars &&
+        typeof readbackVars === 'object' &&
+        isPlainObject(readbackVars[PARALLEL_QIYUN_KEY]) &&
+        readbackVars[PARALLEL_QIYUN_KEY] !== writtenQiyun &&
+        deepJsonEqual(conformQiyunState(readbackVars[PARALLEL_QIYUN_KEY]), writtenQiyun)
+      );
+
+      if (!lingxiOk || !qiyunOk) {
+        return {
+          ok: false,
+          status: 'needs_review',
+          needsReview: true,
+          reason: 'readback_mismatch',
+          chatId: normalizedChatId,
+          floorIdx,
+          swipeId: normalizedSwipeId,
+          target: resolvedTargetSummary,
+          evidenceLevel: 'readback-mismatch',
+          lingxi: null,
+          qiyun: null,
+        };
+      }
+      evidenceLevel = 'host-readback';
+    }
+
+    return {
       ok: true,
+      status: 'applied',
+      evidenceLevel,
       chatId: normalizedChatId,
       floorIdx,
-      swipeId: swipeId ?? null,
+      swipeId: normalizedSwipeId,
+      target: resolvedTargetSummary,
       lingxi: writtenLingxi,
       qiyun: writtenQiyun,
     };
+  };
 
-    if (typeof onAfterWrite === 'function') {
-      await onAfterWrite(result);
+  if (coordinator && typeof coordinator.executeCoordinatedWrite === 'function') {
+    return coordinator.executeCoordinatedWrite({
+      target: effectiveTarget,
+      performLocked: performLockedCommit,
+      afterLockReleased: async (res) => {
+        if (res?.ok && typeof onAfterWrite === 'function') {
+          await onAfterWrite(res);
+        }
+      },
+    });
+  }
+
+  // Standalone fallback (direct unit tests without a host coordinator):
+  // Wait for external MVU idle BEFORE acquiring lock, release lock BEFORE firing `onAfterWrite`.
+  if (typeof waitForMvuIdle === 'function') {
+    const idleRes = await waitForMvuIdle();
+    if (idleRes && typeof idleRes === 'object' && idleRes.ok === false) {
+      return {
+        ok: false,
+        status: idleRes.status || 'blocked',
+        blocked: true,
+        reason: idleRes.reason || 'external_mvu_busy',
+        chatId: normalizedChatId,
+        floorIdx,
+        swipeId: normalizedSwipeId,
+        target: effectiveTarget,
+        evidenceLevel: 'none',
+        lingxi: null,
+        qiyun: null,
+      };
     }
+  }
 
-    return result;
-  });
+  const queueKey = JSON.stringify([normalizedChatId, floorIdx]);
+  const result = await runSerializedPerFloor(queueKey, () =>
+    performLockedCommit({ targetSummary: effectiveTarget })
+  );
+
+  if (result?.ok && typeof onAfterWrite === 'function') {
+    await onAfterWrite(result);
+  }
+  return result;
 }
 
 /**

@@ -627,17 +627,24 @@ const mutateStatDataCompat = async (bridge, mutatorFn, opts = {}) => {
 
   // Channel 1: Sync host in-memory snapshot & MVU floor via bridge.mutateStatData
   let hostMutateDone = false;
+  let hostMutateStatus = 'applied';
   if (typeof bridge?.mutateStatData === 'function') {
     const hostRes = await bridge.mutateStatData((draft) => {
       applyTargetSectionDiff(draft, nextStat, bagKeys, artifactKeys, artKeys, stoneKeys);
     });
     if (hostRes && typeof hostRes === 'object' && hostRes.ok === false) {
-      return { ok: false, blocked: Boolean(hostRes.blocked) };
+      return {
+        ok: false,
+        status: hostRes.status || (hostRes.blocked ? 'blocked' : 'failed'),
+        blocked: Boolean(hostRes.blocked),
+        reason: hostRes.reason || '',
+      };
     }
     if (!hostRes) {
-      return { ok: false };
+      return { ok: false, status: 'failed', reason: '宿主未返回有效写入结果' };
     }
     hostMutateDone = Boolean(hostRes.ok);
+    if (hostRes.status) hostMutateStatus = String(hostRes.status);
   }
 
   // Channel 2: Standalone fallback when no host bridge.mutateStatData persisted the MVU floor
@@ -670,6 +677,11 @@ const mutateStatDataCompat = async (bridge, mutatorFn, opts = {}) => {
       }
     } catch (err) {
       console.warn('[xiuzhen-chat-group] MVU floor persistence sync failed:', err);
+      return {
+        ok: false,
+        status: 'needs_review',
+        reason: `原卡 MVU 写入结果待核对：${err?.message || '未知异常'}`,
+      };
     }
   }
 
@@ -687,6 +699,7 @@ const mutateStatDataCompat = async (bridge, mutatorFn, opts = {}) => {
 
   return {
     ok: true,
+    status: hostMutateStatus,
     statData: nextStat,
     baseStatBefore,
     anchor: {
@@ -856,6 +869,108 @@ const resolveParallelFloorState = (rootEl, ctx, bridge) => {
   return null;
 };
 
+const MAX_SETTLEMENT_RECEIPTS = 24;
+let xzcgHostScopeSeq = 0;
+let xzcgSettlementOpSeq = 0;
+const xzcgHostScopeIds = new WeakMap();
+/**
+ * Session-only recovery map for settlements where the card mutation succeeded
+ * but persisting the floor widget update/receipt failed. Prevents double-granting
+ * across HUD rebuild/remount within the same session until floor write succeeds.
+ */
+const pendingSettlementRecoveryMap = new Map();
+const inFlightRollbackKeys = new Set();
+
+const resolveXzcgHostScopeKey = (chatId = 'default') => {
+  const { stCtx } = resolveHostRuntime();
+  const anchorObj = stCtx?.chatMetadata || stCtx?.chat || stCtx || null;
+  if (anchorObj && typeof anchorObj === 'object') {
+    let id = xzcgHostScopeIds.get(anchorObj);
+    if (!id) {
+      xzcgHostScopeSeq += 1;
+      id = `hs_${xzcgHostScopeSeq}`;
+      xzcgHostScopeIds.set(anchorObj, id);
+    }
+    return id;
+  }
+  return `cid_${String(chatId || 'default').trim() || 'default'}`;
+};
+
+const normalizeSettlementReceipts = (raw) => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const entries = Object.entries(raw).filter(([, v]) => v && typeof v === 'object' && !Array.isArray(v));
+  if (entries.length <= MAX_SETTLEMENT_RECEIPTS) {
+    return Object.fromEntries(entries.map(([k, v]) => [k, clonePlainData(v)]));
+  }
+  entries.sort((a, b) => Number(a[1]?.updatedAt || a[1]?.createdAt || 0) - Number(b[1]?.updatedAt || b[1]?.createdAt || 0));
+  return Object.fromEntries(entries.slice(-MAX_SETTLEMENT_RECEIPTS).map(([k, v]) => [k, clonePlainData(v)]));
+};
+
+const makeSettlementReceiptKey = ({ hostKey, chatId, kind, actionKey }) =>
+  `${String(hostKey || 'default')}::${String(chatId || 'default').trim() || 'default'}::${WIDGET_ID}::${String(kind || '').trim()}::${String(actionKey || '').trim()}`;
+
+const makeSettlementOpId = (kind) => {
+  xzcgSettlementOpSeq += 1;
+  return `xzcg_${String(kind || 'op')}_${Date.now()}_${xzcgSettlementOpSeq}`;
+};
+
+const findMatchingSettlementReceipt = (st, chatId, kind, actionKey, hostKey = '') => {
+  const cleanChat = String(chatId || 'default').trim() || 'default';
+  const cleanKind = String(kind || '').trim();
+  const cleanAction = String(actionKey || '').trim();
+  if (!cleanKind || !cleanAction) return null;
+  const resolvedHost = hostKey || resolveXzcgHostScopeKey(cleanChat);
+  const exactKey = makeSettlementReceiptKey({
+    hostKey: resolvedHost,
+    chatId: cleanChat,
+    kind: cleanKind,
+    actionKey: cleanAction,
+  });
+
+  const memHit = pendingSettlementRecoveryMap.get(exactKey);
+  if (memHit && typeof memHit === 'object') {
+    return { key: exactKey, receipt: memHit, fromMemory: true };
+  }
+
+  const receipts = st?.settlementReceipts;
+  if (receipts && typeof receipts === 'object') {
+    if (receipts[exactKey] && typeof receipts[exactKey] === 'object') {
+      return { key: exactKey, receipt: receipts[exactKey], fromMemory: false };
+    }
+    const suffix = `::${cleanChat}::${WIDGET_ID}::${cleanKind}::${cleanAction}`;
+    for (const [k, v] of Object.entries(receipts)) {
+      if (v && typeof v === 'object' && (k.endsWith(suffix) || (v.chatId === cleanChat && v.widgetId === WIDGET_ID && v.kind === cleanKind && String(v.actionKey || '') === cleanAction))) {
+        return { key: k, receipt: v, fromMemory: false };
+      }
+    }
+  }
+  return null;
+};
+
+const hasCompletedSignInForTime = (st, worldTime, chatId = 'default') => {
+  const cleanTime = String(worldTime ?? '').trim();
+  if (!cleanTime) return false;
+  if (String(st?.lastSignInTime || '').trim() === cleanTime) return true;
+  const hit = findMatchingSettlementReceipt(st, chatId, 'signin', cleanTime);
+  return Boolean(hit?.receipt?.phase === 'completed');
+};
+
+const hasCardConfirmedSignInRecovery = (st, worldTime, chatId = 'default') => {
+  const cleanTime = String(worldTime ?? '').trim();
+  if (!cleanTime) return false;
+  const hit = findMatchingSettlementReceipt(st, chatId, 'signin', cleanTime);
+  return Boolean(hit?.receipt?.phase === 'card_confirmed');
+};
+
+const clearPendingSettlementRecoveryForChat = (chatId, predicate = null) => {
+  const cleanChat = String(chatId || 'default').trim() || 'default';
+  for (const [k, v] of [...pendingSettlementRecoveryMap.entries()]) {
+    if (v?.chatId !== cleanChat) continue;
+    if (typeof predicate === 'function' && !predicate(v, k)) continue;
+    pendingSettlementRecoveryMap.delete(k);
+  }
+};
+
 const pickXzcgParallelSnapshot = (st) => {
   if (!st || typeof st !== 'object') return null;
   try {
@@ -874,6 +989,7 @@ const pickXzcgParallelSnapshot = (st) => {
         bounties: Array.isArray(st.bounties) ? st.bounties.slice(-8) : [],
         dynamicMembers: Array.isArray(st.dynamicMembers) ? st.dynamicMembers.slice(-24) : [],
         inboxLogs: Array.isArray(st.inboxLogs) ? st.inboxLogs.slice(0, 24) : [],
+        settlementReceipts: normalizeSettlementReceipts(st.settlementReceipts),
         lastKnownChatId: String(st.lastKnownChatId || ''),
         lastKnownFloor: Number.isFinite(Number(st.lastKnownFloor)) ? Number(st.lastKnownFloor) : 0,
       })
@@ -884,40 +1000,59 @@ const pickXzcgParallelSnapshot = (st) => {
   }
 };
 
-const syncXzcgStateToParallelFloor = (pf, st) => {
-  if (!pf || typeof pf !== 'object') return;
+const syncXzcgStateToParallelFloor = async (pf, st, targetBridge = null) => {
   const snapshot = pickXzcgParallelSnapshot(st);
-  if (!snapshot) return;
-  try {
-    if (!pf.qiyun || typeof pf.qiyun !== 'object') {
-      pf.qiyun = { schemaVersion: 1, trackers: {}, widgets: {}, floorScene: { qiyunFx: [], charStates: [] } };
-    }
-    if (!pf.qiyun.widgets || typeof pf.qiyun.widgets !== 'object' || Array.isArray(pf.qiyun.widgets)) {
-      pf.qiyun.widgets = {};
-    }
-    pf.qiyun.widgets[WIDGET_ID] = snapshot;
-  } catch (err) {
-    console.warn('[xiuzhen-chat-group] local pf.qiyun.widgets update failed:', err);
+  if (!snapshot) {
+    return { ok: false, status: 'failed', reason: '无法序列化聊天群状态快照' };
   }
-  if (typeof pf.ingestReplyXmlAndPatch === 'function') {
+  if (typeof targetBridge?.syncBranchWidgetSnapshot === 'function') {
     try {
-      const pending = pf.ingestReplyXmlAndPatch(
-        {
-          dyPatch: {
-            found: true,
-            ops: [{ op: 'add', path: `/qiyun/widgets/${WIDGET_ID}`, value: snapshot }],
-          },
-        },
-        { channel: 'ui-action', force: true }
-      );
-      if (pending && typeof pending.catch === 'function') {
-        pending.catch((err) => {
-          console.warn('[xiuzhen-chat-group] parallel floor patch sync failed:', err);
-        });
+      // F03.1: Pass only a live writer-capable pf or null so the bridge resolves authoritative pCtx.pf
+      const safePf = pf && typeof pf === 'object' && typeof pf.ingestReplyXmlAndPatch === 'function' ? pf : null;
+      const res = await targetBridge.syncBranchWidgetSnapshot(snapshot, safePf ? { pf: safePf } : {});
+      if (!res?.ok && !res?.passthrough) {
+        targetBridge.notify?.('warning', res?.reason || '聊天群楼层快照保存未确认，已保留当前待核对数据');
       }
+      return res;
     } catch (err) {
-      console.warn('[xiuzhen-chat-group] parallel floor patch sync threw:', err);
+      console.warn('[xiuzhen-chat-group] bridge.syncBranchWidgetSnapshot failed:', err);
+      targetBridge.notify?.('warning', `聊天群楼层快照保存失败：${err?.message || '未知异常'}`);
+      return { ok: false, status: 'failed', reason: err?.message || '保存失败', recoverableSnapshot: snapshot };
     }
+  }
+  if (!pf || typeof pf !== 'object') {
+    return { ok: true, passthrough: true, status: 'memory_only' };
+  }
+  if (typeof pf.ingestReplyXmlAndPatch !== 'function') {
+    return { ok: false, status: 'failed', reason: '缺少楼层变量写入接口', recoverableSnapshot: snapshot };
+  }
+  try {
+    const res = await pf.ingestReplyXmlAndPatch(
+      {
+        dyPatch: {
+          found: true,
+          ops: [{ op: 'add', path: `/qiyun/widgets/${WIDGET_ID}`, value: snapshot }],
+        },
+      },
+      { channel: 'ui-action', force: true }
+    );
+    if (!res?.ok) {
+      targetBridge?.notify?.('warning', res?.reason || '聊天群楼层快照未完成保存');
+      return {
+        ok: false,
+        status: res?.status || 'failed',
+        reason: res?.reason || '未完成保存',
+        recoverableSnapshot: snapshot,
+      };
+    }
+    if (res.qiyun) {
+      pf.qiyun = res.qiyun;
+    }
+    return { ok: true, status: res.status || 'applied', snapshot };
+  } catch (err) {
+    console.warn('[xiuzhen-chat-group] parallel floor patch sync failed:', err);
+    targetBridge?.notify?.('warning', `聊天群楼层快照同步异常：${err?.message || '异常'}`);
+    return { ok: false, status: 'failed', reason: err?.message || '同步异常', recoverableSnapshot: snapshot };
   }
 };
 
@@ -2190,15 +2325,86 @@ export default {
     let liveCtx = initialCtx && typeof initialCtx === 'object' ? initialCtx : {};
     let lastHydratedPfSig = '';
     let isHydratingFromPf = false;
+    let legacyBannerDeferred = false;
+    let lastRecoverableSnapshot = null;
     let rootResizeObserver = null;
     const subPanelAbortCtrls = new Set();
 
-    const syncLiveParallelFloor = (nextState) => {
-      if (isHydratingFromPf) return;
+    const isEffectiveRealHost = () =>
+      isRealSillyTavernHost() ||
+      Boolean(rawBridge?.isBranchIsolatedMode?.()) ||
+      Boolean(resolveParallelFloorState(rootEl, liveCtx, rawBridge));
+
+    const syncLiveParallelFloor = async (nextState) => {
+      if (isHydratingFromPf) return { ok: true, skipped: true };
       const pf = resolveParallelFloorState(rootEl, liveCtx, rawBridge);
-      if (pf) {
-        syncXzcgStateToParallelFloor(pf, nextState);
+      if (!pf && !rawBridge?.isBranchIsolatedMode?.()) return { ok: true, passthrough: true };
+      const syncRes = await syncXzcgStateToParallelFloor(pf, nextState, rawBridge);
+      if (!syncRes?.ok && !syncRes?.passthrough) {
+        lastRecoverableSnapshot = syncRes?.recoverableSnapshot || pickXzcgParallelSnapshot(nextState);
+      } else if (syncRes?.ok) {
+        lastRecoverableSnapshot = null;
       }
+      return syncRes;
+    };
+
+    const buildRealHostCleanSeed = (st = {}) => {
+      const worldTime = String(unwrapVal(readLiveStatDataCompat(rawBridge)?.世界?.当前时间) || '戌时初');
+      const shortTime = worldTime.split('·').pop()?.trim() || '戌时初';
+      const existingLogs = Array.isArray(st.inboxLogs) ? st.inboxLogs : [];
+      const liveAnchor = resolveLiveChatAndFloor(null, st);
+      const existingMsgs = Array.isArray(st.messages) ? st.messages.filter(Boolean) : [];
+      const initialMessages =
+        existingMsgs.length > 0
+          ? existingMsgs.slice(-40)
+          : [
+              {
+                id: 'sys_welcome_real',
+                type: 'system',
+                text: '✦ 诸天聊天群灵网已接通，静候道友发言，或前往「世界」刷新诸天悬赏。',
+              },
+            ];
+      return {
+        initialized: true,
+        isRealHostSeed: true,
+        activeChannel: st.activeChannel || 'chat',
+        rosterExpanded: Boolean(st.rosterExpanded),
+        lotusOpen: Boolean(st.lotusOpen),
+        sendModePref: resolveSendModePref(st),
+        bufferOnly: Boolean(st.bufferOnly),
+        awaitingReply: Boolean(st.awaitingReply),
+        awaitingSince: Number(st.awaitingSince || 0),
+        points: Number.isFinite(Number(st.points)) ? Number(st.points) : 0,
+        lastSignInTime: String(st.lastSignInTime || ''),
+        unreadCount: Number.isFinite(Number(st.unreadCount)) ? Math.max(0, Number(st.unreadCount)) : 0,
+        memberCount: Number.isFinite(Number(st.memberCount)) ? Number(st.memberCount) : 128,
+        messages: initialMessages,
+        bounties: Array.isArray(st.bounties) ? st.bounties : [],
+        dynamicMembers: Array.isArray(st.dynamicMembers) ? st.dynamicMembers : [],
+        inboxLogs:
+          existingLogs.length > 0
+            ? existingLogs.slice(0, 24)
+            : [
+                {
+                  id: 'init_log_real',
+                  time: shortTime,
+                  text: '已连通「诸天聊天群」灵网，静候诸天传讯。',
+                },
+              ],
+        pendingRefunds: Array.isArray(st.pendingRefunds) ? [...st.pendingRefunds] : [],
+        floorSnapshots:
+          st.floorSnapshots && typeof st.floorSnapshots === 'object' ? { ...st.floorSnapshots } : {},
+        floorLedgers:
+          st.floorLedgers && typeof st.floorLedgers === 'object' ? { ...st.floorLedgers } : {},
+        ingestedMainSwipes:
+          st.ingestedMainSwipes && typeof st.ingestedMainSwipes === 'object'
+            ? { ...st.ingestedMainSwipes }
+            : {},
+        lastKnownChatId: liveAnchor.chatId,
+        lastKnownFloor: liveAnchor.floorNum,
+        settlementReceipts: normalizeSettlementReceipts(st.settlementReceipts),
+        rollbacks: Array.isArray(st.rollbacks) ? [...st.rollbacks] : [],
+      };
     };
 
     const makeBridgeProxy = (b) => {
@@ -2208,8 +2414,15 @@ export default {
         get(_target, prop) {
           if (prop === 'setWidgetState' && typeof b.setWidgetState === 'function') {
             return (updater) => {
-              const res = b.setWidgetState(updater);
-              syncLiveParallelFloor(res);
+              const wrappedUpdater =
+                typeof updater === 'function' && isEffectiveRealHost()
+                  ? (prev) => {
+                      const base = prev && prev.initialized ? prev : buildRealHostCleanSeed(prev || {});
+                      return updater(base);
+                    }
+                  : updater;
+              const res = b.setWidgetState(wrappedUpdater);
+              void syncLiveParallelFloor(res);
               return res;
             };
           }
@@ -2224,13 +2437,29 @@ export default {
     const hydrateFromParallelFloor = () => {
       const pf = resolveParallelFloorState(rootEl, liveCtx, rawBridge);
       if (!pf || typeof pf !== 'object') return;
-      const pfSnap = pf?.qiyun?.widgets?.[WIDGET_ID];
       const pfSig = `${String(pf.chatId || 'default')}::${Number(pf.floorIdx ?? -1)}::${Number(pf.swipeId ?? 0)}::${Number(pf.qiyunSourceFloorIdx ?? -1)}`;
-      if (!pfSnap || typeof pfSnap !== 'object' || Array.isArray(pfSnap)) return;
-      if (pfSig === lastHydratedPfSig) return;
+      const branchChanged = pfSig !== lastHydratedPfSig;
       lastHydratedPfSig = pfSig;
+
+      // When bridge layer handles branch coordination (isolated or 1C passthrough),
+      // NEVER copy or wipe chatMetadata during read/mount!
+      if (typeof rawBridge?.isBranchIsolatedMode === 'function') {
+        if (branchChanged) {
+          lastRecoverableSnapshot = null;
+        }
+        return;
+      }
+
+      const pfSnap = pf?.qiyun?.widgets?.[WIDGET_ID];
       isHydratingFromPf = true;
       try {
+        if (!pfSnap || typeof pfSnap !== 'object' || Array.isArray(pfSnap)) {
+          if (branchChanged && pf?.qiyun && typeof pf.qiyun === 'object') {
+            rawBridge.setWidgetState(() => buildRealHostCleanSeed({}));
+          }
+          return;
+        }
+        if (!branchChanged) return;
         rawBridge.setWidgetState((prev) => ({
           ...(prev && typeof prev === 'object' ? prev : {}),
           ...clonePlainData(pfSnap),
@@ -2792,62 +3021,15 @@ export default {
         }
         return st;
       }
-      const realHost = isRealSillyTavernHost();
+      const realHost = isEffectiveRealHost();
       const worldTime = String(unwrapVal(readLiveStatDataCompat(bridge)?.世界?.当前时间) || '戌时初');
       const shortTime = worldTime.split('·').pop()?.trim() || '戌时初';
       const existingLogs = Array.isArray(st.inboxLogs) ? st.inboxLogs : [];
       const liveAnchor = resolveLiveChatAndFloor(null, st);
 
       if (realHost) {
-        const existingMsgs = Array.isArray(st.messages) ? st.messages.filter(Boolean) : [];
-        const initialMessages =
-          existingMsgs.length > 0
-            ? existingMsgs.slice(-40)
-            : [
-                {
-                  id: 'sys_welcome_real',
-                  type: 'system',
-                  text: '✦ 诸天聊天群灵网已接通，静候道友发言，或前往「世界」刷新诸天悬赏。',
-                },
-              ];
-        const seededReal = {
-          initialized: true,
-          isRealHostSeed: true,
-          activeChannel: st.activeChannel || 'chat',
-          rosterExpanded: Boolean(st.rosterExpanded),
-          lotusOpen: Boolean(st.lotusOpen),
-          sendModePref: resolveSendModePref(st),
-          bufferOnly: Boolean(st.bufferOnly),
-          awaitingReply: Boolean(st.awaitingReply),
-          awaitingSince: Number(st.awaitingSince || 0),
-          points: Number.isFinite(Number(st.points)) ? Number(st.points) : 0,
-          lastSignInTime: String(st.lastSignInTime || ''),
-          unreadCount: Number.isFinite(Number(st.unreadCount)) ? Math.max(0, Number(st.unreadCount)) : 0,
-          memberCount: Number.isFinite(Number(st.memberCount)) ? Number(st.memberCount) : 128,
-          messages: initialMessages,
-          bounties: Array.isArray(st.bounties) ? st.bounties : [],
-          inboxLogs: [
-            ...existingLogs,
-            {
-              id: 'init_log_real',
-              time: shortTime,
-              text: '已连通「诸天聊天群」灵网，静候诸天传讯。',
-            },
-          ].slice(0, 24),
-          pendingRefunds: Array.isArray(st.pendingRefunds) ? [...st.pendingRefunds] : [],
-          floorSnapshots:
-            st.floorSnapshots && typeof st.floorSnapshots === 'object' ? { ...st.floorSnapshots } : {},
-          floorLedgers:
-            st.floorLedgers && typeof st.floorLedgers === 'object' ? { ...st.floorLedgers } : {},
-          ingestedMainSwipes:
-            st.ingestedMainSwipes && typeof st.ingestedMainSwipes === 'object'
-              ? { ...st.ingestedMainSwipes }
-              : {},
-          lastKnownChatId: liveAnchor.chatId,
-          lastKnownFloor: liveAnchor.floorNum,
-          rollbacks: Array.isArray(st.rollbacks) ? [...st.rollbacks] : [],
-        };
-        return bridge.setWidgetState(seededReal);
+        // Return clean initial view state WITHOUT writing to chatMetadata or floor on read/mount!
+        return buildRealHostCleanSeed(st);
       }
 
       const existingMsgs = Array.isArray(st.messages)
@@ -2888,6 +3070,7 @@ export default {
             : {},
         lastKnownChatId: liveAnchor.chatId,
         lastKnownFloor: liveAnchor.floorNum,
+        settlementReceipts: normalizeSettlementReceipts(st.settlementReceipts),
         rollbacks: Array.isArray(st.rollbacks) ? [...st.rollbacks] : [],
       };
       return bridge.setWidgetState(seeded);
@@ -3383,6 +3566,368 @@ export default {
       }
     };
 
+    // Unified F03 settlement pipeline:
+    // permission/target -> read trusted floor state -> check eligibility & receipts
+    // -> register op receipt on floor -> update card -> independent readback
+    // -> update & verify floor widget state -> commit compat metadata -> refresh & notify.
+    const commitCompatStateOnly = (nextState) => {
+      if (typeof rawBridge?.setWidgetState !== 'function') return nextState;
+      return rawBridge.setWidgetState((prev) => ({
+        ...(prev && typeof prev === 'object' ? prev : {}),
+        ...clonePlainData(nextState),
+        initialized: true,
+      }));
+    };
+
+    const appendLedgerAndRefundIntoState = (baseState, { refundEntry, logText, ledgerSpec, anchor } = {}) => {
+      const worldTime = String(unwrapVal(readLiveStatDataCompat(rawBridge)?.世界?.当前时间) || '方才');
+      const shortTime = worldTime.split('·').pop()?.trim() || '方才';
+      const resolvedAnchor = anchor || resolveLiveChatAndFloor(null, baseState);
+      const nextSnapshots =
+        baseState?.floorSnapshots && typeof baseState.floorSnapshots === 'object'
+          ? clonePlainData(baseState.floorSnapshots)
+          : {};
+      if (refundEntry && typeof refundEntry === 'object') {
+        nextSnapshots[resolvedAnchor.scopedKey] = [
+          ...(Array.isArray(nextSnapshots[resolvedAnchor.scopedKey]) ? nextSnapshots[resolvedAnchor.scopedKey] : []),
+          refundEntry,
+        ];
+      }
+      const nextLogs = Array.isArray(baseState?.inboxLogs) ? [...baseState.inboxLogs] : [];
+      if (logText) {
+        nextLogs.unshift({
+          id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          time: shortTime,
+          text: logText,
+        });
+      }
+      const nextLedgers =
+        baseState?.floorLedgers && typeof baseState.floorLedgers === 'object'
+          ? clonePlainData(baseState.floorLedgers)
+          : {};
+      if (ledgerSpec && ledgerSpec.baseStatBefore && ledgerSpec.afterStat) {
+        const existing = nextLedgers[resolvedAnchor.scopedKey];
+        const sameSwipe = existing && Number(existing.swipeId) === Number(resolvedAnchor.swipeId);
+        const nextLedger = sameSwipe
+          ? {
+              ...existing,
+              baseBag: { ...(existing.baseBag || {}) },
+              netBagDeltas: { ...(existing.netBagDeltas || {}) },
+              expectedBag: { ...(existing.expectedBag || {}) },
+              grantedArtifacts: { ...(existing.grantedArtifacts || {}) },
+              grantedArts: { ...(existing.grantedArts || {}) },
+              updatedAt: Date.now(),
+            }
+          : {
+              chatId: resolvedAnchor.chatId,
+              floorNum: resolvedAnchor.floorNum,
+              swipeId: resolvedAnchor.swipeId,
+              baseBag: {},
+              netBagDeltas: {},
+              expectedBag: {},
+              grantedArtifacts: {},
+              grantedArts: {},
+              updatedAt: Date.now(),
+            };
+        for (const [k, rawDelta] of Object.entries(ledgerSpec.netBagDeltas || {})) {
+          const delta = Math.trunc(Number(rawDelta || 0));
+          if (!delta) continue;
+          if (!(k in nextLedger.baseBag)) {
+            nextLedger.baseBag[k] = readAssetQty(ledgerSpec.baseStatBefore, k);
+          }
+          nextLedger.netBagDeltas[k] = (Number(nextLedger.netBagDeltas[k]) || 0) + delta;
+          nextLedger.expectedBag[k] = readAssetQty(ledgerSpec.afterStat, k);
+        }
+        for (const [name, obj] of Object.entries(ledgerSpec.grantedArtifacts || {})) {
+          if (name && obj) nextLedger.grantedArtifacts[name] = clonePlainData(obj);
+        }
+        for (const [name, obj] of Object.entries(ledgerSpec.grantedArts || {})) {
+          if (name && obj) nextLedger.grantedArts[name] = clonePlainData(obj);
+        }
+        nextLedgers[resolvedAnchor.scopedKey] = nextLedger;
+        const keys = Object.keys(nextLedgers);
+        if (keys.length > 12) {
+          keys
+            .sort((a, b) => Number(nextLedgers[a]?.updatedAt || 0) - Number(nextLedgers[b]?.updatedAt || 0))
+            .slice(0, keys.length - 12)
+            .forEach((oldKey) => {
+              delete nextLedgers[oldKey];
+            });
+        }
+      }
+      return {
+        ...baseState,
+        floorSnapshots: nextSnapshots,
+        floorLedgers: nextLedgers,
+        lastKnownChatId: resolvedAnchor.chatId,
+        lastKnownFloor: resolvedAnchor.floorNum,
+        inboxLogs: nextLogs.slice(0, 24),
+      };
+    };
+
+    const runSettledCardAndWidgetOp = async ({
+      kind,
+      actionKey,
+      allowRepeatAfterComplete = false,
+      cardMutator,
+      verifyCardReadback,
+      buildCompletedState,
+      buildReceiptMeta = () => ({}),
+      alreadyDoneMessage = '该操作已完成结算，无需重复操作',
+      successMessage = '',
+      onAfterConfirm = null,
+    }) => {
+      if (isMvuExtraAnalysisRunning(localMvuUpdateLock)) {
+        rawBridge.notify?.('warning', 'MVU 正在进行变量解析，请待解析完成后再操作');
+        return { ok: false, status: 'blocked', reason: 'MVU 正在解析' };
+      }
+      const legacyInfo = rawBridge?.getLegacyArchiveStatus?.() || { status: 'none' };
+      if (legacyInfo.status === 'readonly') {
+        rawBridge.notify?.('warning', legacyInfo.reason || '当前组件处于只读保护状态，暂停结算');
+        return { ok: false, status: 'blocked', reason: legacyInfo.reason || '只读保护' };
+      }
+      if (legacyInfo.status === 'unconfirmed_legacy') {
+        rawBridge.notify?.('warning', '检测到待确认的升级前旧档，请先在顶部选择接入或重新开始');
+        return { ok: false, status: 'blocked', reason: '旧档待确认' };
+      }
+
+      const isolated = Boolean(rawBridge?.isBranchIsolatedMode?.());
+      const originPf = resolveParallelFloorState(rootEl, liveCtx, rawBridge);
+      const baseSt = ensureState();
+      const anchorBefore = resolveLiveChatAndFloor(null, baseSt);
+      const originChatId = String(originPf?.chatId || anchorBefore.chatId || 'default').trim() || 'default';
+      const originFloorIdx = Number.isInteger(originPf?.floorIdx) ? originPf.floorIdx : anchorBefore.floorNum;
+      const originSwipeId = Number.isInteger(originPf?.swipeId) ? originPf.swipeId : anchorBefore.swipeId;
+      const hostKey = resolveXzcgHostScopeKey(originChatId);
+      const cleanActionKey = String(actionKey || '').trim();
+      const receiptHit = cleanActionKey
+        ? findMatchingSettlementReceipt(baseSt, originChatId, kind, cleanActionKey, hostKey)
+        : null;
+      const receiptKey =
+        receiptHit?.key ||
+        makeSettlementReceiptKey({ hostKey, chatId: originChatId, kind, actionKey: cleanActionKey || makeSettlementOpId(kind) });
+
+      let recoverCardConfirmedOnly = false;
+      let opId = makeSettlementOpId(kind);
+      let activeReceipt = null;
+
+      if (receiptHit?.receipt) {
+        const phase = String(receiptHit.receipt.phase || '');
+        if (phase === 'completed' && !allowRepeatAfterComplete) {
+          rawBridge.notify?.('info', alreadyDoneMessage);
+          return { ok: true, status: 'duplicate', duplicate: true };
+        }
+        if (phase === 'card_needs_review') {
+          rawBridge.notify?.('warning', '上次原卡写入结果待核对，已阻止重复发奖/扣费');
+          return { ok: false, status: 'needs_review', reason: '原卡结果待核对' };
+        }
+        if (phase === 'card_pending') {
+          rawBridge.notify?.('warning', '上次操作尚未确认原卡结果，已阻止重复发奖/扣费，请先核对存档');
+          return { ok: false, status: 'needs_review', reason: '上次操作结果未确认' };
+        }
+        if (phase === 'card_confirmed') {
+          recoverCardConfirmedOnly = true;
+          opId = String(receiptHit.receipt.opId || opId);
+          activeReceipt = clonePlainData(receiptHit.receipt);
+        }
+      }
+
+      if (isolated && typeof rawBridge?.syncBranchWidgetSnapshot !== 'function' && (!originPf || typeof originPf.ingestReplyXmlAndPatch !== 'function')) {
+        rawBridge.notify?.('warning', '当前楼层写入通道未就绪，已阻止高风险结算');
+        return { ok: false, status: 'blocked', reason: '缺少楼层写入通道' };
+      }
+
+      const persistFloorSnap = async (snap) => {
+        if (!isolated) return { ok: true, passthrough: true, status: 'memory_only' };
+        return syncXzcgStateToParallelFloor(originPf, snap, rawBridge);
+      };
+
+      const ensureTargetStillValid = () => {
+        const nowPf = resolveParallelFloorState(rootEl, liveCtx, rawBridge);
+        const nowAnchor = resolveLiveChatAndFloor(null, baseSt);
+        const nowChatId = String(nowPf?.chatId || nowAnchor.chatId || 'default').trim() || 'default';
+        return !(originChatId && nowChatId && nowChatId !== originChatId);
+      };
+
+      let cardRes = null;
+      if (!recoverCardConfirmedOnly) {
+        activeReceipt = {
+          opId,
+          hostKey,
+          chatId: originChatId,
+          floorIdx: originFloorIdx,
+          swipeId: originSwipeId,
+          widgetId: WIDGET_ID,
+          kind,
+          actionKey: cleanActionKey,
+          phase: 'card_pending',
+          cardConfirmed: false,
+          floorConfirmed: false,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          ...buildReceiptMeta(),
+        };
+
+        // Step 4: Register pending op receipt on branch floor BEFORE mutating card stats
+        if (isolated) {
+          const pendingReceipts = normalizeSettlementReceipts({
+            ...(baseSt.settlementReceipts || {}),
+            [receiptKey]: activeReceipt,
+          });
+          const preSync = await persistFloorSnap({ ...baseSt, settlementReceipts: pendingReceipts });
+          if (!preSync?.ok && !preSync?.passthrough) {
+            return {
+              ok: false,
+              status: preSync?.status || 'failed',
+              reason: preSync?.reason || '登记楼层结算凭据失败，未执行原卡变更',
+            };
+          }
+        }
+
+        if (!ensureTargetStillValid()) {
+          return { ok: false, status: 'stale', reason: '目标聊天已切换，已终止结算' };
+        }
+
+        // Step 5a: Execute card mutation (zero premature compat metadata writes)
+        cardRes = await mutateStatDataCompat(rawBridge, cardMutator);
+        if (!cardRes?.ok) {
+          if (cardRes?.status === 'needs_review') {
+            const reviewReceipt = {
+              ...activeReceipt,
+              phase: 'card_needs_review',
+              updatedAt: Date.now(),
+            };
+            pendingSettlementRecoveryMap.set(receiptKey, reviewReceipt);
+            if (isolated) {
+              await persistFloorSnap({
+                ...baseSt,
+                settlementReceipts: normalizeSettlementReceipts({
+                  ...(baseSt.settlementReceipts || {}),
+                  [receiptKey]: reviewReceipt,
+                }),
+              });
+            }
+            rawBridge.notify?.('warning', cardRes?.reason || '原卡写入结果待核对，已阻止重复发奖/扣费');
+            return { ok: false, status: 'needs_review', reason: cardRes?.reason || '原卡结果待核对' };
+          }
+          if (isolated) {
+            const clearedReceipts = normalizeSettlementReceipts(baseSt.settlementReceipts || {});
+            delete clearedReceipts[receiptKey];
+            await persistFloorSnap({ ...baseSt, settlementReceipts: clearedReceipts });
+          }
+          rawBridge.notify?.('warning', cardRes?.reason || '原卡变更未完成，已取消本次结算');
+          return { ok: false, status: cardRes?.status || 'failed', reason: cardRes?.reason || '原卡变更失败' };
+        }
+
+        if (!ensureTargetStillValid()) {
+          const reviewReceipt = { ...activeReceipt, phase: 'card_needs_review', updatedAt: Date.now() };
+          pendingSettlementRecoveryMap.set(receiptKey, reviewReceipt);
+          rawBridge.notify?.('warning', '原卡变更后目标聊天已切换，本次结算已转入待核对');
+          return { ok: false, status: 'needs_review', reason: '原卡变更后目标聊天已切换' };
+        }
+
+        if (typeof verifyCardReadback === 'function') {
+          const liveStatAfter = readLiveStatDataCompat(rawBridge);
+          const verified = Boolean(verifyCardReadback(cardRes.baseStatBefore, cardRes.statData, liveStatAfter));
+          if (!verified) {
+            const reviewReceipt = { ...activeReceipt, phase: 'card_needs_review', updatedAt: Date.now() };
+            pendingSettlementRecoveryMap.set(receiptKey, reviewReceipt);
+            if (isolated) {
+              await persistFloorSnap({
+                ...baseSt,
+                settlementReceipts: normalizeSettlementReceipts({
+                  ...(baseSt.settlementReceipts || {}),
+                  [receiptKey]: reviewReceipt,
+                }),
+              });
+            }
+            rawBridge.notify?.('warning', '原卡变量独立读回未确认更新，已转入待核对并阻止重复发奖');
+            return { ok: false, status: 'needs_review', reason: '原卡读回未确认' };
+          }
+        }
+
+        activeReceipt = {
+          ...activeReceipt,
+          phase: 'card_confirmed',
+          cardConfirmed: true,
+          cardAnchor: cardRes.anchor || anchorBefore,
+          updatedAt: Date.now(),
+        };
+        pendingSettlementRecoveryMap.set(receiptKey, activeReceipt);
+      } else {
+        cardRes = {
+          ok: true,
+          recoveredOnly: true,
+          anchor: activeReceipt?.cardAnchor || anchorBefore,
+          statData: readLiveStatDataCompat(rawBridge),
+          baseStatBefore: null,
+        };
+      }
+
+      // Step 5b: Update & independently read back floor widget state FIRST
+      const completedReceipt = {
+        ...activeReceipt,
+        phase: 'completed',
+        cardConfirmed: true,
+        floorConfirmed: true,
+        completedAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      const builtState = buildCompletedState(baseSt, cardRes, recoverCardConfirmedOnly);
+      const completedState = {
+        ...builtState,
+        settlementReceipts: normalizeSettlementReceipts({
+          ...(builtState?.settlementReceipts || baseSt.settlementReceipts || {}),
+          [receiptKey]: completedReceipt,
+        }),
+      };
+
+      const finalSync = await persistFloorSnap(completedState);
+      if (!finalSync?.ok && !finalSync?.passthrough) {
+        pendingSettlementRecoveryMap.set(receiptKey, activeReceipt);
+        lastRecoverableSnapshot = pickXzcgParallelSnapshot(completedState);
+        if (isolated) {
+          await persistFloorSnap({
+            ...baseSt,
+            settlementReceipts: normalizeSettlementReceipts({
+              ...(baseSt.settlementReceipts || {}),
+              [receiptKey]: activeReceipt,
+            }),
+          });
+        }
+        rawBridge.notify?.(
+          'warning',
+          '原卡结算已生效，但楼层挂件状态未确认保存；请重试补录缺失状态（不会重复发奖或扣费）'
+        );
+        refreshAllViews();
+        return {
+          ok: false,
+          status: 'needs_review',
+          partialCardConfirmed: true,
+          reason: finalSync?.reason || '楼层挂件状态保存未确认',
+        };
+      }
+
+      // Step 6: Both card & floor verified -> clear recovery cache, THEN commit compat metadata
+      pendingSettlementRecoveryMap.delete(receiptKey);
+      lastRecoverableSnapshot = null;
+      commitCompatStateOnly(completedState);
+
+      if (typeof onAfterConfirm === 'function') {
+        await onAfterConfirm(cardRes, completedState, recoverCardConfirmedOnly);
+      }
+      if (successMessage) {
+        rawBridge.notify?.('success', typeof successMessage === 'function' ? successMessage(recoverCardConfirmedOnly) : successMessage);
+      }
+      refreshAllViews();
+      return {
+        ok: true,
+        status: 'applied',
+        recoveredOnly: recoverCardConfirmedOnly,
+        state: completedState,
+      };
+    };
+
     // Action: Open Red Packet
     const handleOpenRedPacket = async (msgId) => withOpLock(`open-pkt:${msgId}`, async () => {
       try {
@@ -3395,11 +3940,7 @@ export default {
           openDetailOrDrawer('packet-detail', { msgId });
           return;
         }
-        if (isMvuExtraAnalysisRunning(localMvuUpdateLock)) {
-          bridge.notify('warning', 'MVU 正在进行变量解析，请待解析完成后再操作');
-          return;
-        }
-        const stat = readLiveStatDataCompat(bridge);
+        const stat = readLiveStatDataCompat(rawBridge);
         const heroName = String(unwrapVal(stat?.主角?.姓名) || '我');
         const rewardItem = String(pkt.rewardItem || '下品灵石');
         const rewardQty = Math.max(1, Math.floor(Number(pkt.rewardQty || 60)));
@@ -3409,73 +3950,86 @@ export default {
           bridge.notify('warning', '主角灵石账户异常，暂停入账');
           return;
         }
-
-        const res = await mutateStatDataCompat(bridge, (draft) => {
-          const curMain = readAssetQty(draft, rewardItem);
-          writeAssetQty(
-            draft,
-            rewardItem,
-            curMain + rewardQty,
-            readBagItemDesc(draft, rewardItem) || `来自诸天聊天群「${pkt.packetTitle}」的灵石/灵物`
-          );
-          if (bonusItem && bonusQty > 0) {
-            const curBonus = readAssetQty(draft, bonusItem);
-            writeAssetQty(
-              draft,
-              bonusItem,
-              curBonus + bonusQty,
-              readBagItemDesc(draft, bonusItem) || `来自诸天聊天群「${pkt.packetTitle}」的附赠灵物`
-            );
-          }
-        });
-        if (!res?.ok) return;
-
         const gainLabel = bonusItem && bonusQty > 0
           ? `${rewardQty} ${rewardItem} + ${bonusQty} ${bonusItem}`
           : `${rewardQty} ${rewardItem}`;
 
-        msgs[idx] = {
-          ...pkt,
-          opened: true,
-          claims: [
-            ...(Array.isArray(pkt.claims) ? pkt.claims : []),
-            { name: heroName, detail: gainLabel, isSelf: true },
-          ],
-        };
-        bridge.setWidgetState((prev) => ({
-          ...prev,
-          messages: msgs,
-          unreadCount: Math.max(0, Number(prev?.unreadCount || 0) - 1),
-        }));
-
-        const bagDeltas = { [rewardItem]: -rewardQty };
-        const netBagDeltas = { [rewardItem]: rewardQty };
-        if (bonusItem && bonusQty > 0) {
-          bagDeltas[bonusItem] = (bagDeltas[bonusItem] || 0) - bonusQty;
-          netBagDeltas[bonusItem] = (netBagDeltas[bonusItem] || 0) + bonusQty;
-        }
-        recordPendingRefund(
-          {
-            bagDeltas,
-            reopenPacketIds: [msgId],
+        await runSettledCardAndWidgetOp({
+          kind: 'open-pkt',
+          actionKey: msgId,
+          alreadyDoneMessage: '该红包已拆开入账',
+          cardMutator: (draft) => {
+            const curMain = readAssetQty(draft, rewardItem);
+            writeAssetQty(
+              draft,
+              rewardItem,
+              curMain + rewardQty,
+              readBagItemDesc(draft, rewardItem) || `来自诸天聊天群「${pkt.packetTitle}」的灵石/灵物`
+            );
+            if (bonusItem && bonusQty > 0) {
+              const curBonus = readAssetQty(draft, bonusItem);
+              writeAssetQty(
+                draft,
+                bonusItem,
+                curBonus + bonusQty,
+                readBagItemDesc(draft, bonusItem) || `来自诸天聊天群「${pkt.packetTitle}」的附赠灵物`
+              );
+            }
           },
-          `拆开「${pkt.packetTitle}」，实得 ${gainLabel}`,
-          res.anchor
-        );
-        recordFloorLedger({
-          anchor: res.anchor,
-          baseStatBefore: res.baseStatBefore,
-          afterStat: res.statData,
-          netBagDeltas,
+          verifyCardReadback: (beforeStat, afterStat, liveStat) => {
+            const mainOk = readAssetQty(liveStat, rewardItem) === readAssetQty(afterStat, rewardItem) &&
+              readAssetQty(afterStat, rewardItem) === readAssetQty(beforeStat, rewardItem) + rewardQty;
+            const bonusOk = !(bonusItem && bonusQty > 0) ||
+              (readAssetQty(liveStat, bonusItem) === readAssetQty(afterStat, bonusItem) &&
+                readAssetQty(afterStat, bonusItem) === readAssetQty(beforeStat, bonusItem) + bonusQty);
+            return mainOk && bonusOk;
+          },
+          buildReceiptMeta: () => ({ packetTitle: pkt.packetTitle, rewardItem, rewardQty, bonusItem, bonusQty }),
+          buildCompletedState: (baseSt, cardRes, recoveredOnly) => {
+            const nextMsgs = Array.isArray(baseSt.messages) ? [...baseSt.messages] : [...msgs];
+            const tIdx = nextMsgs.findIndex((m) => m.id === msgId);
+            if (tIdx >= 0 && !nextMsgs[tIdx].opened) {
+              nextMsgs[tIdx] = {
+                ...nextMsgs[tIdx],
+                opened: true,
+                claims: [
+                  ...(Array.isArray(nextMsgs[tIdx].claims) ? nextMsgs[tIdx].claims : []),
+                  { name: heroName, detail: gainLabel, isSelf: true },
+                ],
+              };
+            }
+            const bagDeltas = { [rewardItem]: -rewardQty };
+            const netBagDeltas = { [rewardItem]: rewardQty };
+            if (bonusItem && bonusQty > 0) {
+              bagDeltas[bonusItem] = (bagDeltas[bonusItem] || 0) - bonusQty;
+              netBagDeltas[bonusItem] = (netBagDeltas[bonusItem] || 0) + bonusQty;
+            }
+            return appendLedgerAndRefundIntoState(
+              {
+                ...baseSt,
+                messages: nextMsgs,
+                unreadCount: Math.max(0, Number(baseSt?.unreadCount || 0) - 1),
+              },
+              {
+                refundEntry: { bagDeltas, reopenPacketIds: [msgId] },
+                logText: `拆开「${pkt.packetTitle}」，实得 ${gainLabel}`,
+                ledgerSpec: recoveredOnly ? null : { baseStatBefore: cardRes.baseStatBefore, afterStat: cardRes.statData, netBagDeltas },
+                anchor: cardRes.anchor,
+              }
+            );
+          },
+          onAfterConfirm: async (_cardRes, _st, recoveredOnly) => {
+            if (!recoveredOnly) {
+              await dispatchAction({
+                kind: 'open-packet',
+                packetTitle: pkt.packetTitle,
+                gain: gainLabel,
+                text: `${heroName}拆开了${pkt.sender}的「${pkt.packetTitle}」，抢得 ${gainLabel}`,
+              });
+            }
+          },
+          successMessage: `已拆开「${pkt.packetTitle}」，入账 ${gainLabel}`,
         });
-        await dispatchAction({
-          kind: 'open-packet',
-          packetTitle: pkt.packetTitle,
-          gain: gainLabel,
-          text: `${heroName}拆开了${pkt.sender}的「${pkt.packetTitle}」，抢得 ${gainLabel}`,
-        });
-        bridge.notify('success', `已拆开「${pkt.packetTitle}」，入账 ${gainLabel}`);
-        refreshAllViews();
       } catch (err) {
         bridge.notify('error', `拆开红包失败：${err?.message || '未知异常'}`);
       }
@@ -3483,17 +4037,13 @@ export default {
 
     // Action: Send Red Packet (deduct real stones or bag item)
     const handleCreateRedPacket = async ({ title, mode, targetName, itemKey, qty }) => withOpLock('send-pkt', async () => {
-      if (isMvuExtraAnalysisRunning(localMvuUpdateLock)) {
-        bridge.notify('warning', 'MVU 正在进行变量解析，请待解析完成后再操作');
-        return false;
-      }
       const cleanQty = Math.floor(Number(qty || 0));
       if (!itemKey || !Number.isFinite(cleanQty) || cleanQty <= 0) {
         bridge.notify('warning', '请输入大于 0 的灵石或灵物数量');
         return false;
       }
       try {
-        const stat = readLiveStatDataCompat(bridge);
+        const stat = readLiveStatDataCompat(rawBridge);
         if (isAssetWalletCorrupt(stat, itemKey)) {
           bridge.notify('warning', '主角灵石账户异常，暂停发包');
           return false;
@@ -3507,62 +4057,70 @@ export default {
         const heroRealm = String(unwrapVal(stat?.主角?.境界) || '修士').split('（')[0];
         const worldTime = String(unwrapVal(stat?.世界?.当前时间) || '方才');
         const shortTime = worldTime.split('·').pop()?.trim() || '方才';
-
-        const res = await mutateStatDataCompat(bridge, (draft) => {
-          const cur = readAssetQty(draft, itemKey);
-          if (cur < cleanQty) throw new Error(`${itemKey}余额不足`);
-          writeAssetQty(draft, itemKey, cur - cleanQty, readBagItemDesc(draft, itemKey));
-        });
-        if (!res?.ok) return false;
-
         const pktId = `pkt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         const cleanTitle = String(title || '').trim() || (mode === 'exclusive' && targetName ? `致${targetName}专属灵包` : '大道贺喜红包');
 
-        appendMessage({
-          id: pktId,
-          type: 'redpacket',
-          sender: heroName,
-          rank: heroRealm.slice(0, 4),
-          time: shortTime,
-          isSelf: true,
-          packetTitle: cleanTitle,
-          packetMode: mode === 'exclusive' ? 'exclusive' : 'lucky',
-          targetName: mode === 'exclusive' ? String(targetName || '') : '',
-          rewardItem: itemKey,
-          rewardQty: cleanQty,
-          bonusItem: '',
-          bonusQty: 0,
-          opened: true,
-          claims: [{ name: '群友抢包中', detail: `总额 ${cleanQty} ${itemKey}` }],
-        });
-
-        recordPendingRefund(
-          {
-            bagDeltas: { [itemKey]: cleanQty },
-            messageIdsAdded: [pktId],
+        const res = await runSettledCardAndWidgetOp({
+          kind: 'send-pkt',
+          actionKey: pktId,
+          allowRepeatAfterComplete: false,
+          cardMutator: (draft) => {
+            const cur = readAssetQty(draft, itemKey);
+            if (cur < cleanQty) throw new Error(`${itemKey}余额不足`);
+            writeAssetQty(draft, itemKey, cur - cleanQty, readBagItemDesc(draft, itemKey));
           },
-          `发出${mode === 'exclusive' ? `专属(@${targetName})` : '拼手气'}红包「${cleanTitle}」：${cleanQty} ${itemKey}`,
-          res.anchor
-        );
-        recordFloorLedger({
-          anchor: res.anchor,
-          baseStatBefore: res.baseStatBefore,
-          afterStat: res.statData,
-          netBagDeltas: { [itemKey]: -cleanQty },
+          verifyCardReadback: (beforeStat, afterStat, liveStat) =>
+            readAssetQty(liveStat, itemKey) === readAssetQty(afterStat, itemKey) &&
+            readAssetQty(afterStat, itemKey) === readAssetQty(beforeStat, itemKey) - cleanQty,
+          buildReceiptMeta: () => ({ itemKey, qty: cleanQty, title: cleanTitle }),
+          buildCompletedState: (baseSt, cardRes, recoveredOnly) => {
+            const nextMsgs = Array.isArray(baseSt.messages) ? [...baseSt.messages] : [];
+            if (!nextMsgs.some((m) => m?.id === pktId)) {
+              nextMsgs.push({
+                id: pktId,
+                type: 'redpacket',
+                sender: heroName,
+                rank: heroRealm.slice(0, 4),
+                time: shortTime,
+                isSelf: true,
+                packetTitle: cleanTitle,
+                packetMode: mode === 'exclusive' ? 'exclusive' : 'lucky',
+                targetName: mode === 'exclusive' ? String(targetName || '') : '',
+                rewardItem: itemKey,
+                rewardQty: cleanQty,
+                bonusItem: '',
+                bonusQty: 0,
+                opened: true,
+                claims: [{ name: '群友抢包中', detail: `总额 ${cleanQty} ${itemKey}` }],
+              });
+            }
+            return appendLedgerAndRefundIntoState(
+              { ...baseSt, messages: nextMsgs.slice(-40) },
+              {
+                refundEntry: { bagDeltas: { [itemKey]: cleanQty }, messageIdsAdded: [pktId] },
+                logText: `发出${mode === 'exclusive' ? `专属(@${targetName})` : '拼手气'}红包「${cleanTitle}」：${cleanQty} ${itemKey}`,
+                ledgerSpec: recoveredOnly ? null : { baseStatBefore: cardRes.baseStatBefore, afterStat: cardRes.statData, netBagDeltas: { [itemKey]: -cleanQty } },
+                anchor: cardRes.anchor,
+              }
+            );
+          },
+          onAfterConfirm: async (_cardRes, _st, recoveredOnly) => {
+            if (!recoveredOnly) {
+              await dispatchAction({
+                kind: 'send-packet',
+                packetId: pktId,
+                packetTitle: cleanTitle,
+                mode,
+                targetName: targetName || '',
+                itemKey,
+                qty: cleanQty,
+                text: `${heroName}在诸天聊天群发出${mode === 'exclusive' ? `给${targetName}的专属` : '拼手气'}红包「${cleanTitle}」（${cleanQty} ${itemKey}）`,
+              });
+            }
+          },
+          successMessage: `已扣除 ${cleanQty} ${itemKey} 并发出「${cleanTitle}」`,
         });
-        await dispatchAction({
-          kind: 'send-packet',
-          packetId: pktId,
-          packetTitle: cleanTitle,
-          mode,
-          targetName: targetName || '',
-          itemKey,
-          qty: cleanQty,
-          text: `${heroName}在诸天聊天群发出${mode === 'exclusive' ? `给${targetName}的专属` : '拼手气'}红包「${cleanTitle}」（${cleanQty} ${itemKey}）`,
-        });
-        bridge.notify('success', `已扣除 ${cleanQty} ${itemKey} 并发出「${cleanTitle}」`);
-        refreshAllViews();
-        return true;
+        return Boolean(res?.ok);
       } catch (err) {
         bridge.notify('error', `发红包失败：${err?.message || '未知异常'}`);
         return false;
@@ -3639,10 +4197,6 @@ export default {
     // Action: Exchange for a group member's treasure card (full-category routing: 功法 / 灵石 / 储物袋灵物丹药 / 器物)
     const handleBuyTreasureCard = async (msgId) => withOpLock(`buy:${msgId}`, async () => {
       try {
-        if (isMvuExtraAnalysisRunning(localMvuUpdateLock)) {
-          bridge.notify('warning', 'MVU 正在进行变量解析，请待解析完成后再操作');
-          return false;
-        }
         const st = ensureState();
         const msgs = Array.isArray(st.messages) ? [...st.messages] : [];
         const idx = msgs.findIndex((m) => m.id === msgId);
@@ -3650,7 +4204,7 @@ export default {
         const card = msgs[idx];
         if (card.exchanged || card.isHeroShowcase) return false;
 
-        const stat = readLiveStatDataCompat(bridge);
+        const stat = readLiveStatDataCompat(rawBridge);
         const costStone = String(card.costStone || '上品灵石');
         const costQty = Math.max(1, Math.floor(Number(card.costQty || 1)));
         if (isAssetWalletCorrupt(stat, costStone)) {
@@ -3686,69 +4240,86 @@ export default {
                 描述: String(card.desc || '自诸天聊天群易物所得珍品。'),
               }
             : null;
-
-        const res = await mutateStatDataCompat(bridge, (draft) => {
-          const curCost = readAssetQty(draft, costStone);
-          if (curCost < costQty) throw new Error(`${costStone}余额不足`);
-          writeAssetQty(draft, costStone, curCost - costQty, readBagItemDesc(draft, costStone));
-
-          if (isArt && artObj) {
-            const gongfa = getStatSectionObject(draft, '功法', true);
-            gongfa[itemName] = clonePlainData(artObj);
-          } else if (isBagItem) {
-            const curItemQty = readAssetQty(draft, itemName);
-            writeAssetQty(
-              draft,
-              itemName,
-              curItemQty + grantQty,
-              readBagItemDesc(draft, itemName) || String(card.desc || '自诸天聊天群易物所得灵物。')
-            );
-          } else if (artifactObj) {
-            const artifacts = getStatSectionObject(draft, '器物', true);
-            artifacts[itemName] = clonePlainData(artifactObj);
-          }
-        });
-        if (!res?.ok) return false;
-
-        msgs[idx] = { ...card, exchanged: true };
-        bridge.setWidgetState((prev) => ({ ...prev, messages: msgs }));
-        const bagDeltas = { [costStone]: costQty };
-        const netBagDeltas = { [costStone]: -costQty };
-        if (isBagItem) {
-          bagDeltas[itemName] = (bagDeltas[itemName] || 0) - grantQty;
-          netBagDeltas[itemName] = (netBagDeltas[itemName] || 0) + grantQty;
-        }
         const categoryLabel = isArt ? '功法' : isBagItem ? '灵物' : '器物';
         const targetLabel = isArt ? '主角功法栏' : isBagItem ? '主角储物袋' : '主角器物栏';
-        recordPendingRefund(
-          {
-            bagDeltas,
-            removedArtifacts: !isArt && !isBagItem ? [itemName] : [],
-            removedArts: isArt ? [itemName] : [],
-            revertTreasureIds: [msgId],
+
+        const res = await runSettledCardAndWidgetOp({
+          kind: 'buy-treasure',
+          actionKey: msgId,
+          alreadyDoneMessage: '该珍品已完成易物交割',
+          cardMutator: (draft) => {
+            const curCost = readAssetQty(draft, costStone);
+            if (curCost < costQty) throw new Error(`${costStone}余额不足`);
+            writeAssetQty(draft, costStone, curCost - costQty, readBagItemDesc(draft, costStone));
+
+            if (isArt && artObj) {
+              const gongfa = getStatSectionObject(draft, '功法', true);
+              gongfa[itemName] = clonePlainData(artObj);
+            } else if (isBagItem) {
+              const curItemQty = readAssetQty(draft, itemName);
+              writeAssetQty(
+                draft,
+                itemName,
+                curItemQty + grantQty,
+                readBagItemDesc(draft, itemName) || String(card.desc || '自诸天聊天群易物所得灵物。')
+              );
+            } else if (artifactObj) {
+              const artifacts = getStatSectionObject(draft, '器物', true);
+              artifacts[itemName] = clonePlainData(artifactObj);
+            }
           },
-          `花费 ${costQty} ${costStone} 购入${categoryLabel}「${itemName}」${isBagItem && grantQty > 1 ? ` ×${grantQty}` : ''}`,
-          res.anchor
-        );
-        recordFloorLedger({
-          anchor: res.anchor,
-          baseStatBefore: res.baseStatBefore,
-          afterStat: res.statData,
-          netBagDeltas,
-          grantedArtifacts: artifactObj ? { [itemName]: artifactObj } : {},
-          grantedArts: artObj ? { [itemName]: artObj } : {},
+          verifyCardReadback: (beforeStat, afterStat, liveStat) =>
+            readAssetQty(liveStat, costStone) === readAssetQty(afterStat, costStone) &&
+            readAssetQty(afterStat, costStone) === readAssetQty(beforeStat, costStone) - costQty,
+          buildReceiptMeta: () => ({ itemName, costStone, costQty }),
+          buildCompletedState: (baseSt, cardRes, recoveredOnly) => {
+            const nextMsgs = Array.isArray(baseSt.messages) ? [...baseSt.messages] : [...msgs];
+            const tIdx = nextMsgs.findIndex((m) => m.id === msgId);
+            if (tIdx >= 0) nextMsgs[tIdx] = { ...nextMsgs[tIdx], exchanged: true };
+            const bagDeltas = { [costStone]: costQty };
+            const netBagDeltas = { [costStone]: -costQty };
+            if (isBagItem) {
+              bagDeltas[itemName] = (bagDeltas[itemName] || 0) - grantQty;
+              netBagDeltas[itemName] = (netBagDeltas[itemName] || 0) + grantQty;
+            }
+            return appendLedgerAndRefundIntoState(
+              { ...baseSt, messages: nextMsgs },
+              {
+                refundEntry: {
+                  bagDeltas,
+                  removedArtifacts: !isArt && !isBagItem ? [itemName] : [],
+                  removedArts: isArt ? [itemName] : [],
+                  revertTreasureIds: [msgId],
+                },
+                logText: `花费 ${costQty} ${costStone} 购入${categoryLabel}「${itemName}」${isBagItem && grantQty > 1 ? ` ×${grantQty}` : ''}`,
+                ledgerSpec: recoveredOnly
+                  ? null
+                  : {
+                      baseStatBefore: cardRes.baseStatBefore,
+                      afterStat: cardRes.statData,
+                      netBagDeltas,
+                      grantedArtifacts: artifactObj ? { [itemName]: artifactObj } : {},
+                      grantedArts: artObj ? { [itemName]: artObj } : {},
+                    },
+                anchor: cardRes.anchor,
+              }
+            );
+          },
+          onAfterConfirm: async (_cardRes, _st, recoveredOnly) => {
+            if (!recoveredOnly) {
+              await dispatchAction({
+                kind: 'trade-treasure',
+                seller: card.sender,
+                itemName,
+                itemKind: categoryLabel,
+                cost: `${costQty} ${costStone}`,
+                text: `与群友${card.sender}完成鉴宝交割，以 ${costQty} ${costStone} 购得${categoryLabel}「${itemName}」`,
+              });
+            }
+          },
+          successMessage: `已购入${categoryLabel}「${itemName}」并收入${targetLabel}`,
         });
-        await dispatchAction({
-          kind: 'trade-treasure',
-          seller: card.sender,
-          itemName,
-          itemKind: categoryLabel,
-          cost: `${costQty} ${costStone}`,
-          text: `与群友${card.sender}完成鉴宝交割，以 ${costQty} ${costStone} 购得${categoryLabel}「${itemName}」`,
-        });
-        bridge.notify('success', `已购入${categoryLabel}「${itemName}」并收入${targetLabel}`);
-        refreshAllViews();
-        return true;
+        return Boolean(res?.ok);
       } catch (err) {
         bridge.notify('error', `易物交割失败：${err?.message || '未知异常'}`);
         return false;
@@ -3758,16 +4329,12 @@ export default {
     // Action: Complete World Bounty (full-category reward ledger & rollback parity)
     const handleCompleteBounty = async (bountyId) => withOpLock(`bounty:${bountyId}`, async () => {
       try {
-        if (isMvuExtraAnalysisRunning(localMvuUpdateLock)) {
-          bridge.notify('warning', 'MVU 正在进行变量解析，请待解析完成后再操作');
-          return;
-        }
         const st = ensureState();
         const bounties = Array.isArray(st.bounties) ? [...st.bounties] : [];
         const idx = bounties.findIndex((b) => b.id === bountyId);
         if (idx < 0 || bounties[idx].done) return;
         const b = bounties[idx];
-        const stat = readLiveStatDataCompat(bridge);
+        const stat = readLiveStatDataCompat(rawBridge);
 
         if (isAssetWalletCorrupt(stat, b.costItem) || (b.rewardStone && isAssetWalletCorrupt(stat, b.rewardStone))) {
           bridge.notify('warning', '主角灵石账户异常，暂停交付悬赏');
@@ -3806,159 +4373,208 @@ export default {
                 描述: b.rewardDesc || `群悬赏报酬（${b.publisher}）`,
               }
             : null;
-
-        const res = await mutateStatDataCompat(bridge, (draft) => {
-          const curCost = readAssetQty(draft, b.costItem);
-          if (curCost < b.costQty) throw new Error(`${b.costItem}余额不足`);
-          writeAssetQty(draft, b.costItem, curCost - b.costQty, readBagItemDesc(draft, b.costItem));
-
-          if (hasExplicitStone) {
-            const curS = readAssetQty(draft, b.rewardStone);
-            writeAssetQty(
-              draft,
-              b.rewardStone,
-              curS + Number(b.rewardStoneQty),
-              readBagItemDesc(draft, b.rewardStone) || `群悬赏报酬（${b.publisher}）`
-            );
-          }
-          if (rewardArtifactObj) {
-            const artifacts = getStatSectionObject(draft, '器物', true);
-            artifacts[rewardName] = clonePlainData(rewardArtifactObj);
-          } else if (rewardArtObj) {
-            const gongfa = getStatSectionObject(draft, '功法', true);
-            gongfa[rewardName] = clonePlainData(rewardArtObj);
-          } else if (shouldGrantBagReward) {
-            const curBag = readAssetQty(draft, rewardName);
-            writeAssetQty(
-              draft,
-              rewardName,
-              curBag + bagRewardQty,
-              readBagItemDesc(draft, rewardName) || b.rewardDesc || `群悬赏报酬（${b.publisher}）`
-            );
-          }
-        });
-        if (!res?.ok) return;
-
-        bounties[idx] = { ...b, done: true };
         const ptsGain = Number(b.rewardPoints || 20);
-        bridge.setWidgetState((prev) => ({
-          ...prev,
-          bounties,
-          points: Number(prev?.points || 0) + ptsGain,
-        }));
 
-        const bagDeltas = { [b.costItem]: b.costQty };
-        const netBagDeltas = { [b.costItem]: -b.costQty };
-        if (hasExplicitStone) {
-          bagDeltas[b.rewardStone] = (bagDeltas[b.rewardStone] || 0) - Number(b.rewardStoneQty);
-          netBagDeltas[b.rewardStone] = (netBagDeltas[b.rewardStone] || 0) + Number(b.rewardStoneQty);
-        }
-        if (shouldGrantBagReward) {
-          bagDeltas[rewardName] = (bagDeltas[rewardName] || 0) - bagRewardQty;
-          netBagDeltas[rewardName] = (netBagDeltas[rewardName] || 0) + bagRewardQty;
-        }
-        recordPendingRefund(
-          {
-            bagDeltas,
-            removedArtifacts: rewardArtifactObj ? [rewardName] : [],
-            removedArts: rewardArtObj ? [rewardName] : [],
-            pointsDelta: -ptsGain,
-            revertBountyIds: [bountyId],
-          },
-          `交付${b.publisher}悬赏「${b.title}」，获「${rewardName || b.rewardStone}」+${ptsGain} 群积分`,
-          res.anchor
-        );
-        recordFloorLedger({
-          anchor: res.anchor,
-          baseStatBefore: res.baseStatBefore,
-          afterStat: res.statData,
-          netBagDeltas,
-          grantedArtifacts: rewardArtifactObj ? { [rewardName]: rewardArtifactObj } : {},
-          grantedArts: rewardArtObj ? { [rewardName]: rewardArtObj } : {},
-        });
-        await dispatchAction({
+        await runSettledCardAndWidgetOp({
           kind: 'bounty',
-          publisher: b.publisher,
-          title: b.title,
-          reward: rewardName || b.rewardStone,
-          text: `在诸天聊天群交付${b.publisher}悬赏「${b.title}」，消耗 ${b.costQty} ${b.costItem} 换得「${rewardName || b.rewardStone}」`,
+          actionKey: bountyId,
+          alreadyDoneMessage: '该悬赏已交付完成',
+          cardMutator: (draft) => {
+            const curCost = readAssetQty(draft, b.costItem);
+            if (curCost < b.costQty) throw new Error(`${b.costItem}余额不足`);
+            writeAssetQty(draft, b.costItem, curCost - b.costQty, readBagItemDesc(draft, b.costItem));
+
+            if (hasExplicitStone) {
+              const curS = readAssetQty(draft, b.rewardStone);
+              writeAssetQty(
+                draft,
+                b.rewardStone,
+                curS + Number(b.rewardStoneQty),
+                readBagItemDesc(draft, b.rewardStone) || `群悬赏报酬（${b.publisher}）`
+              );
+            }
+            if (rewardArtifactObj) {
+              const artifacts = getStatSectionObject(draft, '器物', true);
+              artifacts[rewardName] = clonePlainData(rewardArtifactObj);
+            } else if (rewardArtObj) {
+              const gongfa = getStatSectionObject(draft, '功法', true);
+              gongfa[rewardName] = clonePlainData(rewardArtObj);
+            } else if (shouldGrantBagReward) {
+              const curBag = readAssetQty(draft, rewardName);
+              writeAssetQty(
+                draft,
+                rewardName,
+                curBag + bagRewardQty,
+                readBagItemDesc(draft, rewardName) || b.rewardDesc || `群悬赏报酬（${b.publisher}）`
+              );
+            }
+          },
+          verifyCardReadback: (beforeStat, afterStat, liveStat) => {
+            if (b.costItem === b.rewardStone && hasExplicitStone) {
+              const net = Number(b.rewardStoneQty) - Number(b.costQty);
+              return readAssetQty(liveStat, b.costItem) === readAssetQty(afterStat, b.costItem) &&
+                readAssetQty(afterStat, b.costItem) === readAssetQty(beforeStat, b.costItem) + net;
+            }
+            return readAssetQty(liveStat, b.costItem) === readAssetQty(afterStat, b.costItem) &&
+              readAssetQty(afterStat, b.costItem) === readAssetQty(beforeStat, b.costItem) - Number(b.costQty);
+          },
+          buildReceiptMeta: () => ({ bountyId, title: b.title, ptsGain }),
+          buildCompletedState: (baseSt, cardRes, recoveredOnly) => {
+            const nextBounties = Array.isArray(baseSt.bounties) ? [...baseSt.bounties] : [...bounties];
+            const bIdx = nextBounties.findIndex((item) => item?.id === bountyId);
+            if (bIdx >= 0) nextBounties[bIdx] = { ...nextBounties[bIdx], done: true };
+            const bagDeltas = { [b.costItem]: b.costQty };
+            const netBagDeltas = { [b.costItem]: -b.costQty };
+            if (hasExplicitStone) {
+              bagDeltas[b.rewardStone] = (bagDeltas[b.rewardStone] || 0) - Number(b.rewardStoneQty);
+              netBagDeltas[b.rewardStone] = (netBagDeltas[b.rewardStone] || 0) + Number(b.rewardStoneQty);
+            }
+            if (shouldGrantBagReward) {
+              bagDeltas[rewardName] = (bagDeltas[rewardName] || 0) - bagRewardQty;
+              netBagDeltas[rewardName] = (netBagDeltas[rewardName] || 0) + bagRewardQty;
+            }
+            return appendLedgerAndRefundIntoState(
+              {
+                ...baseSt,
+                bounties: nextBounties,
+                points: Number(baseSt?.points || 0) + ptsGain,
+              },
+              {
+                refundEntry: {
+                  bagDeltas,
+                  removedArtifacts: rewardArtifactObj ? [rewardName] : [],
+                  removedArts: rewardArtObj ? [rewardName] : [],
+                  pointsDelta: -ptsGain,
+                  revertBountyIds: [bountyId],
+                },
+                logText: `交付${b.publisher}悬赏「${b.title}」，获「${rewardName || b.rewardStone}」+${ptsGain} 群积分`,
+                ledgerSpec: recoveredOnly
+                  ? null
+                  : {
+                      baseStatBefore: cardRes.baseStatBefore,
+                      afterStat: cardRes.statData,
+                      netBagDeltas,
+                      grantedArtifacts: rewardArtifactObj ? { [rewardName]: rewardArtifactObj } : {},
+                      grantedArts: rewardArtObj ? { [rewardName]: rewardArtObj } : {},
+                    },
+                anchor: cardRes.anchor,
+              }
+            );
+          },
+          onAfterConfirm: async (_cardRes, _st, recoveredOnly) => {
+            if (!recoveredOnly) {
+              await dispatchAction({
+                kind: 'bounty',
+                publisher: b.publisher,
+                title: b.title,
+                reward: rewardName || b.rewardStone,
+                text: `在诸天聊天群交付${b.publisher}悬赏「${b.title}」，消耗 ${b.costQty} ${b.costItem} 换得「${rewardName || b.rewardStone}」`,
+              });
+            }
+          },
+          successMessage: `悬赏交割完成！已获得「${rewardName || b.rewardStone}」并 +${ptsGain} 群积分`,
         });
-        bridge.notify('success', `悬赏交割完成！已获得「${rewardName || b.rewardStone}」并 +${ptsGain} 群积分`);
-        refreshAllViews();
       } catch (err) {
         bridge.notify('error', `交付悬赏失败：${err?.message || '未知异常'}`);
       }
     });
 
-    // Action: Daily Group Sign-in (keyed to 世界.当前时间, guarded against concurrent double-click)
+    // Action: Daily Group Sign-in (keyed strictly to non-empty 世界.当前时间, +60 下品灵石 & +35 群积分)
     const handleSignIn = async () => withOpLock('signin', async () => {
       try {
-        if (isMvuExtraAnalysisRunning(localMvuUpdateLock)) {
-          bridge.notify('warning', 'MVU 正在进行变量解析，请待解析完成后再操作');
-          return;
-        }
         const st = ensureState();
-        const stat = readLiveStatDataCompat(bridge);
-        const worldTime = String(unwrapVal(stat?.世界?.当前时间) || '玄天历 · 默认时辰');
-        if (st.lastSignInTime === worldTime) {
-          bridge.notify('info', '当前时辰已签到，可在左栏推进修真历后再次签到');
-          return;
+        const stat = readLiveStatDataCompat(rawBridge);
+        const worldTime = String(unwrapVal(stat?.世界?.当前时间) ?? '').trim();
+        if (!worldTime) {
+          rawBridge.notify?.('warning', '当前原卡历法时间（世界.当前时间）尚未就绪，暂无法签到');
+          return { ok: false, status: 'blocked', reason: '当前历法时间为空' };
+        }
+        const liveChatId = String(
+          resolveParallelFloorState(rootEl, liveCtx, rawBridge)?.chatId ||
+            resolveLiveChatAndFloor(null, st).chatId ||
+            'default'
+        ).trim() || 'default';
+        if (hasCompletedSignInForTime(st, worldTime, liveChatId) && !hasCardConfirmedSignInRecovery(st, worldTime, liveChatId)) {
+          rawBridge.notify?.('info', '当前时辰已签到，可在左栏推进修真历后再次签到');
+          return { ok: true, status: 'duplicate', duplicate: true };
         }
         if (isAssetWalletCorrupt(stat, '下品灵石')) {
-          bridge.notify('warning', '主角灵石账户异常，暂停签到');
-          return;
+          rawBridge.notify?.('warning', '主角灵石账户异常，暂停签到');
+          return { ok: false, status: 'blocked', reason: '灵石账户异常' };
         }
-        const res = await mutateStatDataCompat(bridge, (draft) => {
-          const cur = readAssetQty(draft, '下品灵石');
-          writeAssetQty(
-            draft,
-            '下品灵石',
-            cur + 60,
-            readBagItemDesc(draft, '下品灵石') || '修真界基础流通灵石'
-          );
-        });
-        if (!res?.ok) return;
 
-        const prevStamp = st.lastSignInTime || '';
-        bridge.setWidgetState((prev) => ({
-          ...prev,
-          points: Number(prev?.points || 0) + 35,
-          lastSignInTime: worldTime,
-        }));
-        recordPendingRefund(
-          {
-            bagDeltas: { 下品灵石: -60 },
-            pointsDelta: -35,
-            restoreSignInTime: prevStamp,
-          },
-          `完成群签到（${worldTime}），获得 60 下品灵石 + 35 群积分`,
-          res.anchor
-        );
-        recordFloorLedger({
-          anchor: res.anchor,
-          baseStatBefore: res.baseStatBefore,
-          afterStat: res.statData,
-          netBagDeltas: { 下品灵石: 60 },
-        });
-        await dispatchAction({
+        const prevStamp = String(st.lastSignInTime || '');
+        return await runSettledCardAndWidgetOp({
           kind: 'signin',
-          worldTime,
-          text: `于 ${worldTime} 在诸天聊天群完成每日签到，获 60 下品灵石与 35 群积分`,
+          actionKey: worldTime,
+          alreadyDoneMessage: '当前时辰已签到，可在左栏推进修真历后再次签到',
+          cardMutator: (draft) => {
+            const cur = readAssetQty(draft, '下品灵石');
+            writeAssetQty(
+              draft,
+              '下品灵石',
+              cur + 60,
+              readBagItemDesc(draft, '下品灵石') || '修真界基础流通灵石'
+            );
+          },
+          verifyCardReadback: (beforeStat, afterStat, liveStat) =>
+            readAssetQty(liveStat, '下品灵石') === readAssetQty(afterStat, '下品灵石') &&
+            readAssetQty(afterStat, '下品灵石') === readAssetQty(beforeStat, '下品灵石') + 60,
+          buildReceiptMeta: () => ({
+            cardDelta: { 下品灵石: 60 },
+            pointsDelta: 35,
+            prevSignInTime: prevStamp,
+          }),
+          buildCompletedState: (baseSt, cardRes, recoveredOnly) =>
+            appendLedgerAndRefundIntoState(
+              {
+                ...baseSt,
+                points: Number(baseSt?.points || 0) + 35,
+                lastSignInTime: worldTime,
+              },
+              {
+                refundEntry: {
+                  bagDeltas: { 下品灵石: -60 },
+                  pointsDelta: -35,
+                  restoreSignInTime: prevStamp,
+                  signInWorldTime: worldTime,
+                },
+                logText: recoveredOnly
+                  ? `已补录群签到积分（${worldTime}）：+35 群积分（未重复发放灵石）`
+                  : `完成群签到（${worldTime}），获得 60 下品灵石 + 35 群积分`,
+                ledgerSpec: recoveredOnly
+                  ? null
+                  : {
+                      baseStatBefore: cardRes.baseStatBefore,
+                      afterStat: cardRes.statData,
+                      netBagDeltas: { 下品灵石: 60 },
+                    },
+                anchor: cardRes.anchor,
+              }
+            ),
+          onAfterConfirm: async (_cardRes, _st, recoveredOnly) => {
+            if (!recoveredOnly) {
+              await dispatchAction({
+                kind: 'signin',
+                worldTime,
+                text: `于 ${worldTime} 在诸天聊天群完成每日签到，获 60 下品灵石与 35 群积分`,
+              });
+            }
+          },
+          successMessage: (recoveredOnly) =>
+            recoveredOnly
+              ? '已补录缺失的 35 群积分与签到记录（未重复发放灵石）'
+              : '群签到成功！入账 60 下品灵石与 35 群积分',
         });
-        bridge.notify('success', '群签到成功！入账 60 下品灵石与 35 群积分');
-        refreshAllViews();
       } catch (err) {
-        bridge.notify('error', `群签到失败：${err?.message || '未知异常'}`);
+        rawBridge.notify?.('error', `群签到失败：${err?.message || '未知异常'}`);
+        return { ok: false, status: 'failed', reason: err?.message || '未知异常' };
       }
     });
 
     // Action: Redeem Points Shop Item
     const handleRedeemPoints = async (itemSpec) => withOpLock(`redeem:${itemSpec?.name || ''}`, async () => {
       try {
-        if (isMvuExtraAnalysisRunning(localMvuUpdateLock)) {
-          bridge.notify('warning', 'MVU 正在进行变量解析，请待解析完成后再操作');
-          return;
-        }
         const st = ensureState();
         if (Number(st.points || 0) < itemSpec.costPoints) {
           bridge.notify('warning', `群积分不足 ${itemSpec.costPoints}，请先签到或交付群悬赏`);
@@ -3975,45 +4591,60 @@ export default {
             : null;
         const key = itemSpec.stoneKey || itemSpec.name;
         const addQty = Math.max(1, Math.floor(Number(itemSpec.qty || 1)));
-        const stat = readLiveStatDataCompat(bridge);
+        const stat = readLiveStatDataCompat(rawBridge);
         if (!redeemedArtObj && isAssetWalletCorrupt(stat, key)) {
           bridge.notify('warning', '主角灵石账户异常，暂停兑换');
           return;
         }
+        const redeemActionKey = `${String(itemSpec?.id || itemSpec?.name || key)}::${Date.now()}`;
 
-        const res = await mutateStatDataCompat(bridge, (draft) => {
-          if (redeemedArtObj) {
-            const gongfa = getStatSectionObject(draft, '功法', true);
-            gongfa[itemSpec.name] = clonePlainData(redeemedArtObj);
-          } else {
-            const cur = readAssetQty(draft, key);
-            writeAssetQty(draft, key, cur + addQty, readBagItemDesc(draft, key) || itemSpec.desc);
-          }
-        });
-        if (!res?.ok) return;
-
-        bridge.setWidgetState((prev) => ({
-          ...prev,
-          points: Math.max(0, Number(prev?.points || 0) - itemSpec.costPoints),
-        }));
-        recordPendingRefund(
-          {
-            bagDeltas: redeemedArtObj ? {} : { [key]: -addQty },
-            removedArts: redeemedArtObj ? [itemSpec.name] : [],
-            pointsDelta: itemSpec.costPoints,
+        await runSettledCardAndWidgetOp({
+          kind: 'redeem',
+          actionKey: redeemActionKey,
+          allowRepeatAfterComplete: false,
+          cardMutator: (draft) => {
+            if (redeemedArtObj) {
+              const gongfa = getStatSectionObject(draft, '功法', true);
+              gongfa[itemSpec.name] = clonePlainData(redeemedArtObj);
+            } else {
+              const cur = readAssetQty(draft, key);
+              writeAssetQty(draft, key, cur + addQty, readBagItemDesc(draft, key) || itemSpec.desc);
+            }
           },
-          `消耗 ${itemSpec.costPoints} 群积分兑换「${itemSpec.name}」`,
-          res.anchor
-        );
-        recordFloorLedger({
-          anchor: res.anchor,
-          baseStatBefore: res.baseStatBefore,
-          afterStat: res.statData,
-          netBagDeltas: redeemedArtObj ? {} : { [key]: addQty },
-          grantedArts: redeemedArtObj ? { [itemSpec.name]: redeemedArtObj } : {},
+          verifyCardReadback: (beforeStat, afterStat, liveStat) => {
+            if (redeemedArtObj) {
+              return Boolean(getStatSectionObject(liveStat, '功法', false)?.[itemSpec.name]);
+            }
+            return readAssetQty(liveStat, key) === readAssetQty(afterStat, key) &&
+              readAssetQty(afterStat, key) === readAssetQty(beforeStat, key) + addQty;
+          },
+          buildReceiptMeta: () => ({ itemName: itemSpec.name, costPoints: itemSpec.costPoints }),
+          buildCompletedState: (baseSt, cardRes, recoveredOnly) =>
+            appendLedgerAndRefundIntoState(
+              {
+                ...baseSt,
+                points: Math.max(0, Number(baseSt?.points || 0) - itemSpec.costPoints),
+              },
+              {
+                refundEntry: {
+                  bagDeltas: redeemedArtObj ? {} : { [key]: -addQty },
+                  removedArts: redeemedArtObj ? [itemSpec.name] : [],
+                  pointsDelta: itemSpec.costPoints,
+                },
+                logText: `消耗 ${itemSpec.costPoints} 群积分兑换「${itemSpec.name}」`,
+                ledgerSpec: recoveredOnly
+                  ? null
+                  : {
+                      baseStatBefore: cardRes.baseStatBefore,
+                      afterStat: cardRes.statData,
+                      netBagDeltas: redeemedArtObj ? {} : { [key]: addQty },
+                      grantedArts: redeemedArtObj ? { [itemSpec.name]: redeemedArtObj } : {},
+                    },
+                anchor: cardRes.anchor,
+              }
+            ),
+          successMessage: `已兑换「${itemSpec.name}」并同步至主角面板`,
         });
-        bridge.notify('success', `已兑换「${itemSpec.name}」并同步至主角面板`);
-        refreshAllViews();
       } catch (err) {
         bridge.notify('error', `积分兑换失败：${err?.message || '未知异常'}`);
       }
@@ -4419,8 +5050,22 @@ export default {
       }
 
       if (ch === 'sect') {
-        const worldTime = String(unwrapVal(stat?.世界?.当前时间) || '未知时辰');
-        const signed = st.lastSignInTime === worldTime;
+        const rawWorldTime = String(unwrapVal(stat?.世界?.当前时间) ?? '').trim();
+        const hasWorldTime = Boolean(rawWorldTime);
+        const liveChatKey = String(
+          resolveParallelFloorState(rootEl, liveCtx, rawBridge)?.chatId ||
+            resolveLiveChatAndFloor(null, st).chatId ||
+            'default'
+        ).trim() || 'default';
+        const recoveryPending = hasWorldTime && hasCardConfirmedSignInRecovery(st, rawWorldTime, liveChatKey);
+        const signed = hasWorldTime && !recoveryPending && hasCompletedSignInForTime(st, rawWorldTime, liveChatKey);
+        const signInLabel = !hasWorldTime
+          ? '历法未就绪'
+          : recoveryPending
+            ? '补录签到积分 (+35)'
+            : signed
+              ? '本时辰已签到'
+              : '立即签到领灵石';
         return `
           <div class="dyw-xzcg-subview">
             <div class="dyw-xzcg-card">
@@ -4428,10 +5073,10 @@ export default {
                 <span class="dyw-xzcg-card-title">仙盟每日签到与群积分阁</span>
                 <span class="dyw-xzcg-points-tag">当前积分：${Number(st.points || 0)}</span>
               </div>
-              <div class="dyw-xzcg-muted">当前历法：${esc(worldTime)} · 签到奖励 60 下品灵石 + 35 群积分</div>
+              <div class="dyw-xzcg-muted">当前历法：${esc(hasWorldTime ? rawWorldTime : '尚未就绪')} · 签到奖励 60 下品灵石 + 35 群积分</div>
               <div class="dyw-xzcg-btn-row">
-                <button type="button" class="dyw-xzcg-btn ${signed ? '' : 'is-gold'}" data-act="signin" ${signed ? 'disabled' : ''}>
-                  ${signed ? '本时辰已签到' : '立即签到领灵石'}
+                <button type="button" class="dyw-xzcg-btn ${signed || !hasWorldTime ? '' : 'is-gold'}" data-act="signin" ${signed || !hasWorldTime ? 'disabled' : ''}>
+                  ${signInLabel}
                 </button>
               </div>
             </div>
@@ -4613,7 +5258,7 @@ export default {
                   <span class="dyw-xzcg-rank-stamp">${esc(m.rank || '修士')}</span>
                   <span class="dyw-xzcg-time-text">${esc(m.time || '')}</span>
                 </div>
-                <div class="dyw-xzcg-bubble">${esc(m.text)}</div>
+                <div class="dyw-xzcg-bubble">${esc(m.text ?? m.content ?? '')}</div>
               </div>
             </div>
           `;
@@ -4736,7 +5381,88 @@ export default {
       `;
     };
 
+    const buildLegacyArchiveBannerHtml = () => {
+      const legacyInfo = rawBridge?.getLegacyArchiveStatus?.() || { status: 'none' };
+      if (legacyInfo.status === 'readonly') {
+        return `<div class="dyw-xzcg-pending-bar" data-xzcg-readonly-banner="1" style="flex-direction:column;align-items:stretch;gap:6px;word-break:break-word;overflow-wrap:anywhere;">
+          <span>🔒 ${esc(legacyInfo.reason || '检测到高版本或异常旧档，已启用只读保护')}</span>
+        </div>`;
+      }
+      if (legacyInfo.status === 'unconfirmed_legacy' && !legacyBannerDeferred) {
+        return `<div class="dyw-xzcg-pending-bar" data-xzcg-legacy-banner="1" style="flex-direction:column;align-items:stretch;gap:6px;word-break:break-word;overflow-wrap:anywhere;">
+          <span>📦 ${esc(legacyInfo.summary || '检测到升级前聊天群旧档，请选择是否接入当前回复分支：')}</span>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;min-width:0;">
+            <button type="button" class="dyw-xzcg-btn is-gold" data-xzcg-legacy-choice="adopt" style="max-width:100%;white-space:normal;">接入当前分支</button>
+            <button type="button" class="dyw-xzcg-btn is-jade" data-xzcg-legacy-choice="restart" style="max-width:100%;white-space:normal;">从当前分支重新开始</button>
+            <button type="button" class="dyw-xzcg-btn" data-xzcg-legacy-choice="defer" style="max-width:100%;white-space:normal;">稍后决定</button>
+          </div>
+        </div>`;
+      }
+      if (lastRecoverableSnapshot) {
+        return `<div class="dyw-xzcg-pending-bar" data-xzcg-recover-banner="1" style="flex-wrap:wrap;gap:6px;word-break:break-word;overflow-wrap:anywhere;">
+          <span>⚠ 上次楼层快照保存未确认，已保留恢复副本</span>
+          <button type="button" class="dyw-xzcg-btn is-gold" data-xzcg-retry-sync="1">重试保存快照</button>
+        </div>`;
+      }
+      return '';
+    };
+
     const bindCommonInteractions = (scopeEl) => {
+      scopeEl.querySelectorAll('[data-xzcg-legacy-choice]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          if (btn.disabled) return;
+          const choice = btn.getAttribute('data-xzcg-legacy-choice') || '';
+          if (choice === 'defer') {
+            legacyBannerDeferred = true;
+            await rawBridge?.resolveLegacyArchiveChoice?.('defer');
+            refreshAllViews();
+            return;
+          }
+          const allBtns = [...scopeEl.querySelectorAll('[data-xzcg-legacy-choice]')];
+          allBtns.forEach((b) => {
+            b.disabled = true;
+          });
+          try {
+            const res = await rawBridge?.resolveLegacyArchiveChoice?.(choice);
+            if (res?.ok) {
+              legacyBannerDeferred = false;
+              refreshAllViews();
+            }
+          } finally {
+            allBtns.forEach((b) => {
+              if (b.isConnected) b.disabled = false;
+            });
+          }
+        });
+      });
+
+      scopeEl.querySelector('[data-xzcg-retry-sync="1"]')?.addEventListener('click', async (ev) => {
+        const btn = ev.currentTarget;
+        if (!lastRecoverableSnapshot || btn.disabled) return;
+        btn.disabled = true;
+        try {
+          const snapToRetry = lastRecoverableSnapshot;
+          const pf = resolveParallelFloorState(rootEl, liveCtx, rawBridge);
+          const res = await syncXzcgStateToParallelFloor(pf, snapToRetry, rawBridge);
+          if (res?.ok) {
+            const syncedReceipts = snapToRetry?.settlementReceipts;
+            if (syncedReceipts && typeof syncedReceipts === 'object') {
+              for (const [rk, rv] of Object.entries(syncedReceipts)) {
+                if (rv?.phase === 'completed') {
+                  pendingSettlementRecoveryMap.delete(rk);
+                }
+              }
+            }
+            commitCompatStateOnly(snapToRetry);
+            lastRecoverableSnapshot = null;
+            rawBridge.notify?.('success', '已成功补存聊天群当层快照');
+            refreshAllViews();
+          }
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+      });
+
       scopeEl.querySelectorAll('[data-channel]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const nextCh = btn.getAttribute('data-channel') || 'chat';
@@ -4919,8 +5645,22 @@ export default {
       const stat = readLiveStatDataCompat(bridge);
       const portraitCache = new Map();
       const members = getAllRosterMembers(stat, portraitCache);
-      const worldTime = String(unwrapVal(stat?.世界?.当前时间) || '未知时辰');
-      const signed = st.lastSignInTime === worldTime;
+      const rawWorldTime = String(unwrapVal(stat?.世界?.当前时间) ?? '').trim();
+      const hasWorldTime = Boolean(rawWorldTime);
+      const liveChatKey = String(
+        resolveParallelFloorState(rootEl, liveCtx, rawBridge)?.chatId ||
+          resolveLiveChatAndFloor(null, st).chatId ||
+          'default'
+      ).trim() || 'default';
+      const recoveryPending = hasWorldTime && hasCardConfirmedSignInRecovery(st, rawWorldTime, liveChatKey);
+      const signed = hasWorldTime && !recoveryPending && hasCompletedSignInForTime(st, rawWorldTime, liveChatKey);
+      const bigSignInLabel = !hasWorldTime
+        ? '历法未就绪'
+        : recoveryPending
+          ? '补录签到积分 (+35)'
+          : signed
+            ? '本时辰已签到'
+            : '每日签到 +60灵石';
       const pending = bridge.getPendingActions();
 
       const isMob = resolveIsMobile();
@@ -4935,8 +5675,8 @@ export default {
                 <span class="dyw-xzcg-card-title">诸天仙友</span>
                 <span class="dyw-xzcg-points-tag">${Number(st.points || 0)} 分</span>
               </div>
-              <button type="button" class="dyw-xzcg-btn ${signed ? '' : 'is-gold'}" data-act="signin" ${signed ? 'disabled' : ''}>
-                ${signed ? '本时辰已签到' : '每日签到 +60灵石'}
+              <button type="button" class="dyw-xzcg-btn ${signed || !hasWorldTime ? '' : 'is-gold'}" data-act="signin" ${signed || !hasWorldTime ? 'disabled' : ''}>
+                ${bigSignInLabel}
               </button>
               ${members
                 .slice(0, 7)
@@ -5068,6 +5808,7 @@ export default {
               <button type="button" class="dyw-xzcg-btn is-jade" data-act="open-bigscreen">⤢ 大屏</button>
             </div>
           </div>
+          ${buildLegacyArchiveBannerHtml()}
           ${buildChannelTabsHtml(st)}
           ${buildChannelHtml(st, stat, false)}
         </div>
@@ -5605,6 +6346,7 @@ export default {
         bridge = makeBridgeProxy(rawBridge);
       }
       if (nextCtx && typeof nextCtx === 'object') liveCtx = nextCtx;
+      legacyBannerDeferred = false;
       hydrateFromParallelFloor();
       ensureRuntimeListenersBound();
       attachResizeObserver();
@@ -6145,7 +6887,7 @@ export default {
           inboxLogs: nextLogs.slice(0, 24),
         };
       });
-      syncXzcgStateToParallelFloor(resolveParallelFloorState(null, null, bridge), savedState);
+      void syncXzcgStateToParallelFloor(resolveParallelFloorState(null, null, bridge), savedState, bridge);
 
       const effectiveChanges = newMessages.length + appliedClaimCount + addedBountyCount;
       if (effectiveChanges > 0) {
@@ -6230,6 +6972,7 @@ export default {
       const removeBountyIds = new Set();
       let totalPointsDelta = 0;
       let restoreSignIn = null;
+      const rolledSignInTimes = new Set();
 
       for (const rec of toConsume) {
         if (!rec || typeof rec !== 'object') continue;
@@ -6268,109 +7011,155 @@ export default {
         if (typeof rec.restoreSignInTime === 'string' && restoreSignIn === null) {
           restoreSignIn = rec.restoreSignInTime;
         }
-      }
-
-      // Delete all consumed snapshots & revert widget state immediately
-      const rolledState = bridge.setWidgetState((prev) => {
-        const nextSnapshots = {
-          ...(prev?.floorSnapshots && typeof prev.floorSnapshots === 'object'
-            ? prev.floorSnapshots
-            : {}),
-        };
-        for (const key of consumedKeys) {
-          delete nextSnapshots[key];
+        if (typeof rec.signInWorldTime === 'string' && rec.signInWorldTime.trim()) {
+          rolledSignInTimes.add(rec.signInWorldTime.trim());
         }
-        delete nextSnapshots[floorKey];
-
-        const nextMsgs = (Array.isArray(prev?.messages) ? prev.messages : [])
-          .filter((m) => !removeMsgIds.has(m.id))
-          .map((m) => {
-            if (reopenPktIds.has(m.id)) {
-              const cleanedClaims = (Array.isArray(m.claims) ? m.claims : []).filter((c) => !c.isSelf);
-              return { ...m, opened: false, claims: cleanedClaims };
-            }
-            if (revertTreasureIds.has(m.id)) {
-              return { ...m, exchanged: false };
-            }
-            return m;
-          });
-
-        const nextBounties = (Array.isArray(prev?.bounties) ? prev.bounties : [])
-          .filter((b) => !removeBountyIds.has(b.id))
-          .map((b) => (revertBountyIds.has(b.id) ? { ...b, done: false } : b));
-
-        const nextRollbacks = Array.isArray(prev?.rollbacks) ? [...prev.rollbacks] : [];
-        nextRollbacks.push({
-          messageId: displayFloor,
-          scopedKey: floorKey,
-          consumedKeys: [...consumedKeys],
-          consumedCount: toConsume.length,
-          at: Date.now(),
-        });
-
-        const nextLogs = Array.isArray(prev?.inboxLogs) ? [...prev.inboxLogs] : [];
-        nextLogs.unshift({
-          id: `rb_${Date.now()}`,
-          time: '回滚',
-          text:
-            consumedKeys.length > 1
-              ? `楼层 #${displayFloor} 级联回滚 ${consumedKeys.length} 层：逆向退还 ${toConsume.length} 项记录`
-              : `楼层 #${displayFloor} 已回滚：逆向退还 ${toConsume.length} 项记录并销毁快照`,
-        });
-
-        const ledgerPrune = pruneScopedFloorMap(prev?.floorLedgers, targetChatId, targetFloorNum, false);
-        const swipePrune = pruneScopedFloorMap(prev?.ingestedMainSwipes, targetChatId, targetFloorNum, true);
-
-        return {
-          ...prev,
-          messages: nextMsgs,
-          bounties: nextBounties,
-          points: Math.max(0, Number(prev?.points || 0) + totalPointsDelta),
-          lastSignInTime: restoreSignIn !== null ? restoreSignIn : prev?.lastSignInTime || '',
-          awaitingReply: false,
-          awaitingSince: 0,
-          floorSnapshots: nextSnapshots,
-          floorLedgers: ledgerPrune.nextMap,
-          ingestedMainSwipes: swipePrune.nextMap,
-          pendingRefunds: [],
-          rollbacks: nextRollbacks.slice(-12),
-          inboxLogs: nextLogs.slice(0, 24),
-        };
-      });
-      syncXzcgStateToParallelFloor(resolveParallelFloorState(null, null, bridge), rolledState);
-
-      const hasStatChanges =
-        Object.keys(aggBagDeltas).length > 0 || removeArtifacts.size > 0 || removeArts.size > 0;
-      if (hasStatChanges) {
-        void mutateStatDataCompat(bridge, (draft) => {
-          for (const [key, delta] of Object.entries(aggBagDeltas)) {
-            if (isAssetWalletCorrupt(draft, key)) continue;
-            const cur = readAssetQty(draft, key);
-            const nextQty = Math.max(0, cur + Math.trunc(Number(delta)));
-            writeAssetQty(draft, key, nextQty, readBagItemDesc(draft, key) || `${key}（回滚退还）`);
-          }
-          const arts = getStatSectionObject(draft, '器物', false);
-          if (arts) {
-            for (const name of removeArtifacts) {
-              delete arts[name];
-            }
-          }
-          const gongfa = getStatSectionObject(draft, '功法', false);
-          if (gongfa) {
-            for (const name of removeArts) {
-              delete gongfa[name];
-            }
-          }
-        });
       }
 
-      bridge.clearPendingActions();
-      bridge.notify(
-        'info',
-        consumedKeys.length > 1
-          ? `诸天聊天群已从楼层 #${displayFloor} 级联回滚 ${consumedKeys.length} 层资产并释放幂等锁`
-          : `诸天聊天群楼层 #${displayFloor} 已回滚：资产已逆向退还并释放幂等锁`
-      );
+      const rbLockKey = `${targetChatId || 'default'}::${targetFloorNum}`;
+      if (inFlightRollbackKeys.has(rbLockKey)) {
+        return;
+      }
+      inFlightRollbackKeys.add(rbLockKey);
+
+      const finalizeRollback = async () => {
+        try {
+          const hasStatChanges =
+            Object.keys(aggBagDeltas).length > 0 || removeArtifacts.size > 0 || removeArts.size > 0;
+          if (hasStatChanges) {
+            const cardRbRes = await mutateStatDataCompat(bridge, (draft) => {
+              for (const [key, delta] of Object.entries(aggBagDeltas)) {
+                if (isAssetWalletCorrupt(draft, key)) continue;
+                const cur = readAssetQty(draft, key);
+                const nextQty = Math.max(0, cur + Math.trunc(Number(delta)));
+                writeAssetQty(draft, key, nextQty, readBagItemDesc(draft, key) || `${key}（回滚退还）`);
+              }
+              const arts = getStatSectionObject(draft, '器物', false);
+              if (arts) {
+                for (const name of removeArtifacts) {
+                  delete arts[name];
+                }
+              }
+              const gongfa = getStatSectionObject(draft, '功法', false);
+              if (gongfa) {
+                for (const name of removeArts) {
+                  delete gongfa[name];
+                }
+              }
+            });
+            if (!cardRbRes?.ok) {
+              bridge.notify('warning', cardRbRes?.reason || `楼层 #${displayFloor} 原卡资产回滚未确认，已保留回滚快照待核对`);
+              return;
+            }
+          }
+
+          const buildRolledState = (prev) => {
+            const nextSnapshots = {
+              ...(prev?.floorSnapshots && typeof prev.floorSnapshots === 'object'
+                ? prev.floorSnapshots
+                : {}),
+            };
+            for (const key of consumedKeys) {
+              delete nextSnapshots[key];
+            }
+            delete nextSnapshots[floorKey];
+
+            const nextMsgs = (Array.isArray(prev?.messages) ? prev.messages : [])
+              .filter((m) => !removeMsgIds.has(m.id))
+              .map((m) => {
+                if (reopenPktIds.has(m.id)) {
+                  const cleanedClaims = (Array.isArray(m.claims) ? m.claims : []).filter((c) => !c.isSelf);
+                  return { ...m, opened: false, claims: cleanedClaims };
+                }
+                if (revertTreasureIds.has(m.id)) {
+                  return { ...m, exchanged: false };
+                }
+                return m;
+              });
+
+            const nextBounties = (Array.isArray(prev?.bounties) ? prev.bounties : [])
+              .filter((b) => !removeBountyIds.has(b.id))
+              .map((b) => (revertBountyIds.has(b.id) ? { ...b, done: false } : b));
+
+            const nextRollbacks = Array.isArray(prev?.rollbacks) ? [...prev.rollbacks] : [];
+            nextRollbacks.push({
+              messageId: displayFloor,
+              scopedKey: floorKey,
+              consumedKeys: [...consumedKeys],
+              consumedCount: toConsume.length,
+              at: Date.now(),
+            });
+
+            const nextLogs = Array.isArray(prev?.inboxLogs) ? [...prev.inboxLogs] : [];
+            nextLogs.unshift({
+              id: `rb_${Date.now()}`,
+              time: '回滚',
+              text:
+                consumedKeys.length > 1
+                  ? `楼层 #${displayFloor} 级联回滚 ${consumedKeys.length} 层：逆向退还 ${toConsume.length} 项记录`
+                  : `楼层 #${displayFloor} 已回滚：逆向退还 ${toConsume.length} 项记录并销毁快照`,
+            });
+
+            const nextReceipts = normalizeSettlementReceipts(prev?.settlementReceipts);
+            for (const [rk, rv] of Object.entries(nextReceipts)) {
+              if (rv?.chatId !== (targetChatId || 'default')) continue;
+              const matchFloor = Number.isInteger(rv?.floorIdx) && rv.floorIdx >= targetFloorNum;
+              const matchSignIn = rv?.kind === 'signin' && (rolledSignInTimes.has(String(rv?.actionKey || '')) || restoreSignIn !== null);
+              if (matchFloor || matchSignIn) {
+                delete nextReceipts[rk];
+              }
+            }
+
+            const ledgerPrune = pruneScopedFloorMap(prev?.floorLedgers, targetChatId, targetFloorNum, false);
+            const swipePrune = pruneScopedFloorMap(prev?.ingestedMainSwipes, targetChatId, targetFloorNum, true);
+
+            return {
+              ...prev,
+              messages: nextMsgs,
+              bounties: nextBounties,
+              points: Math.max(0, Number(prev?.points || 0) + totalPointsDelta),
+              lastSignInTime: restoreSignIn !== null ? restoreSignIn : prev?.lastSignInTime || '',
+              awaitingReply: false,
+              awaitingSince: 0,
+              floorSnapshots: nextSnapshots,
+              floorLedgers: ledgerPrune.nextMap,
+              ingestedMainSwipes: swipePrune.nextMap,
+              settlementReceipts: nextReceipts,
+              pendingRefunds: [],
+              rollbacks: nextRollbacks.slice(-12),
+              inboxLogs: nextLogs.slice(0, 24),
+            };
+          };
+
+          const projectedRolled = buildRolledState(st);
+          const syncRes = await syncXzcgStateToParallelFloor(resolveParallelFloorState(null, null, bridge), projectedRolled, bridge);
+          if (!syncRes?.ok && !syncRes?.passthrough) {
+            bridge.notify('warning', syncRes?.reason || `楼层 #${displayFloor} 回滚状态同步未确认，请核对`);
+            return;
+          }
+
+          clearPendingSettlementRecoveryForChat(targetChatId || 'default', (rv) => {
+            const matchFloor = Number.isInteger(rv?.floorIdx) && rv.floorIdx >= targetFloorNum;
+            const matchSignIn = rv?.kind === 'signin' && (rolledSignInTimes.has(String(rv?.actionKey || '')) || restoreSignIn !== null);
+            return matchFloor || matchSignIn;
+          });
+          bridge.setWidgetState(buildRolledState);
+          bridge.clearPendingActions();
+          bridge.notify(
+            'info',
+            consumedKeys.length > 1
+              ? `诸天聊天群已从楼层 #${displayFloor} 级联回滚 ${consumedKeys.length} 层资产并释放幂等锁`
+              : `诸天聊天群楼层 #${displayFloor} 已回滚：资产已逆向退还并释放幂等锁`
+          );
+        } catch (err) {
+          console.warn('[xiuzhen-chat-group] onRollbackFloor failed:', err);
+          bridge.notify('warning', `楼层 #${displayFloor} 回滚失败：${err?.message || '未知异常'}`);
+        } finally {
+          inFlightRollbackKeys.delete(rbLockKey);
+        }
+      };
+
+      return finalizeRollback();
     },
   },
 };

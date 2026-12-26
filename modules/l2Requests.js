@@ -38,6 +38,11 @@ import {
   readParallelFloorState,
   writeParallelFloorStateSerialized,
 } from '../core/parallelFloorStore.js';
+import {
+  EXTERNAL_BUSY_BACKOFF_MS,
+  createFloorWriteCoordinator,
+  getActiveSwipeIdSafe,
+} from '../core/floorWriteCoordinator.js';
 import { isDaoyuanCardActive, parsePlaybookSidecarFromText } from '../core/s012Protocol.js';
 import {
   clearInFlightLingxiWhisper,
@@ -45,11 +50,13 @@ import {
   consumeInFlightLingxiWhisper,
   consumeLingxiWhisper,
   invalidateImmediateLingxiTokens,
+  isolateInFlightLingxiWhisper,
   peekInFlightLingxiWhisper,
   peekLingxiWhisper,
   queueLingxiWhisper,
   restoreInFlightLingxiWhisper,
 } from '../core/promptManager.js';
+import { markTurnWhisperResultReceived } from '../core/lingxiTurnCoordinator.js';
 
 const LINGXI_PARALLEL_WIDGET_IDS = new Set(['tianming-zaohua-tai', 'lingxi', 'dy_lingxi']);
 const L2_WIDGET_META_KEY = 'daoyuan_l2_widgets_v1';
@@ -491,8 +498,22 @@ export function createHostFortuneAccess(hostCaps = {}) {
   const pendingAcceptors = new Map();
   /** @type {Map<string, Promise<any>>} */
   const ingestedReplyPromises = new Map();
+  /** @type {WeakMap<object, number>} */
+  const msgObjectUidMap = new WeakMap();
+  let msgObjectUidSeq = 0;
   /** @type {WeakMap<object, { swipeId: number, textLen: number, hasTags: boolean, payload: any, autoIngestId: string }>} */
   const autoScanFloorCache = new WeakMap();
+
+  const getMsgObjectUid = (msgObj) => {
+    if (!msgObj || typeof msgObj !== 'object') return 0;
+    let id = msgObjectUidMap.get(msgObj);
+    if (!id) {
+      msgObjectUidSeq += 1;
+      id = msgObjectUidSeq;
+      msgObjectUidMap.set(msgObj, id);
+    }
+    return id;
+  };
 
   const extractChangedDomainsFromPlaybook = (dyScene, dyPatch) => {
     let lingxi = Boolean(dyScene?.lingxi);
@@ -545,17 +566,45 @@ export function createHostFortuneAccess(hostCaps = {}) {
       widgetIds: Array.from(widgetIdSet),
     };
   };
-  /** @type {{ ctx: any, chat: any, chatId: string, floorIdx: number, swipeId: number, statData: any, activeOnDaoyuan: boolean, lastParallelFloorState: any }} */
+  /** @type {{ ctx: any, chat: any, chatId: string, floorIdx: number, swipeId: number, msgRef: any, epoch: number, statData: any, activeOnDaoyuan: boolean, lastParallelFloorState: any }} */
   const parallelCtx = {
     ctx: null,
     chat: null,
     chatId: 'default',
     floorIdx: -1,
     swipeId: 0,
+    msgRef: null,
+    epoch: 1,
     statData: null,
     activeOnDaoyuan: false,
     lastParallelFloorState: null,
   };
+
+  const writeCoordinator =
+    hostCaps.writeCoordinator ||
+    createFloorWriteCoordinator({
+      hostId: hostRecord.hostId,
+      getStContext: () => hostCaps.getStContext?.() ?? parallelCtx.ctx,
+      getActiveChatId: (c) =>
+        typeof hostCaps.getActiveChatId === 'function' && c
+          ? hostCaps.getActiveChatId(c)
+          : String(c?.chatId || c?.characterId || parallelCtx.chatId || 'default').trim() || 'default',
+      isHostDestroyed: () => hostRecord.destroyed,
+      resolveProbe: () => {
+        let th = null;
+        try {
+          th = typeof hostCaps.getTavernHelper === 'function' ? hostCaps.getTavernHelper() : null;
+        } catch (err) {
+          console.warn('[l2Requests] resolveProbe getTavernHelper warning:', err);
+        }
+        return {
+          mvuList: [],
+          tavernHelperList: th ? [{ tavernHelper: th }] : [],
+          windows: [],
+        };
+      },
+    });
+  const usesExternalCoordinator = Boolean(hostCaps.writeCoordinator);
 
   const hashStringFnv1a = (input) => {
     const str = String(input || '');
@@ -587,6 +636,46 @@ export function createHostFortuneAccess(hostCaps = {}) {
     return -1;
   };
 
+  const isOpeningStatFloorZero = (chatArr, idx, sw = 0) => {
+    if (idx !== 0 || !Array.isArray(chatArr) || chatArr.length === 0) return false;
+    if (findLatestAssistantFloorIdx(chatArr) !== -1) return false;
+    const msg0 = chatArr[0];
+    if (!msg0 || typeof msg0 !== 'object' || msg0.is_system) return false;
+    const activeSw = Number.isInteger(sw) ? sw : getActiveSwipeIdSafe(msg0);
+    return Boolean(msg0?.variables?.[activeSw]?.stat_data || msg0?.stat_data);
+  };
+
+  const isLocalMutationChannel = (ch) =>
+    ch === 'ui-action' || ch === 'fate-workbench' || ch === 'widget-snapshot';
+
+  const hasMainChatSettledForFloorSwipe = (appliedIds, fIdx, swId) => {
+    if (!Array.isArray(appliedIds) || appliedIds.length === 0) return false;
+    const prefix = `main-chat:${fIdx}:${swId}:`;
+    return appliedIds.some((id) => typeof id === 'string' && id.startsWith(prefix));
+  };
+
+  const filterForbiddenModelPatchOps = (ops) => {
+    if (!Array.isArray(ops) || ops.length === 0) return { safeOps: [], blockedOps: [], blockedWarnings: [] };
+    const safeOps = [];
+    const blockedOps = [];
+    const blockedWarnings = [];
+    for (let i = 0; i < ops.length; i += 1) {
+      const opObj = ops[i];
+      const p = String(opObj?.path || '').trim();
+      const fromP = String(opObj?.from || '').trim();
+      if (
+        /^\/(?:lingxi\/)?floorScene\/appliedIngestIds(?:\/|$)/.test(p) ||
+        /^\/(?:lingxi\/)?floorScene\/appliedIngestIds(?:\/|$)/.test(fromP)
+      ) {
+        blockedOps.push({ index: i, op: opObj, reason: 'appliedIngestIds_reserved_for_host' });
+        blockedWarnings.push(`Skipped reserved appliedIngestIds patch at index ${i}`);
+        continue;
+      }
+      safeOps.push(opObj);
+    }
+    return { safeOps, blockedOps, blockedWarnings };
+  };
+
   const buildIngestId = ({ channel, floorIdx, swipeId, dyScene, dyPatch, userWhisper }) => {
     try {
       const payloadJson = JSON.stringify({
@@ -601,10 +690,11 @@ export function createHostFortuneAccess(hostCaps = {}) {
     }
   };
 
-  const buildIngestFingerprint = ({ channel, chatId, floorIdx, swipeId, dyScene, dyPatch, userWhisper }) => {
+  const buildIngestFingerprint = ({ channel, chatId, floorIdx, swipeId, msgRef, dyScene, dyPatch, userWhisper }) => {
     try {
       const whisperPart = channel === 'immediate' ? userWhisper || '' : '';
-      return `${channel}::${chatId}::${floorIdx}::${swipeId}::${whisperPart}::${JSON.stringify({
+      const msgUid = getMsgObjectUid(msgRef);
+      return `${channel}::${chatId}::${floorIdx}::${swipeId}::m${msgUid}::${whisperPart}::${JSON.stringify({
         s: dyScene || null,
         p: dyPatch?.ops || null,
       })}`;
@@ -702,65 +792,153 @@ export function createHostFortuneAccess(hostCaps = {}) {
       if (th && typeof th.getVariables === 'function') {
         return th.getVariables(targetOpt);
       }
+      const liveCtx = hostCaps.getStContext?.() ?? ctx;
+      const liveChat = Array.isArray(liveCtx?.chat) ? liveCtx.chat : chat;
       const msgIdx = Number.isInteger(targetOpt?.message_id) ? targetOpt.message_id : targetFloorIdx;
-      const msg = Array.isArray(chat) && msgIdx >= 0 ? chat[msgIdx] : null;
-      const sw = Number.isInteger(targetSwipeId) ? targetSwipeId : (msg?.swipe_id ?? 0);
+      const msg = Array.isArray(liveChat) && msgIdx >= 0 ? liveChat[msgIdx] : null;
+      const sw = Number.isInteger(targetSwipeId) ? targetSwipeId : getActiveSwipeIdSafe(msg);
       return msg?.variables?.[sw] || {};
     };
 
-    const waitForMvuIdle = async () => {
+    const readIndependentVariables = async (targetOpt) => {
+      if (typeof hostCaps.getVariables === 'function') {
+        const v = await hostCaps.getVariables(targetOpt);
+        return cloneRollbackPlain(v || {});
+      }
+      const th = getTh();
+      if (th && typeof th.getVariables === 'function') {
+        const v = await th.getVariables(targetOpt);
+        return cloneRollbackPlain(v || {});
+      }
+      const liveCtx = hostCaps.getStContext?.() ?? ctx;
+      const liveChat = Array.isArray(liveCtx?.chat) ? liveCtx.chat : chat;
+      const msgIdx = Number.isInteger(targetOpt?.message_id) ? targetOpt.message_id : targetFloorIdx;
+      const msg = Array.isArray(liveChat) && msgIdx >= 0 ? liveChat[msgIdx] : null;
+      const sw = msg ? getActiveSwipeIdSafe(msg) : (Number.isInteger(targetSwipeId) ? targetSwipeId : 0);
+      return cloneRollbackPlain(msg?.variables?.[sw] || {});
+    };
+
+    const waitForMvuIdle = async (budgetState = { step: 0 }) => {
       if (typeof hostCaps.waitForMvuIdle === 'function') {
-        await hostCaps.waitForMvuIdle();
-        return;
+        return await hostCaps.waitForMvuIdle(budgetState);
       }
       if (typeof hostCaps.isMvuBusy === 'function') {
-        const backoffDelays = [25, 25, 50, 50, 50, 100, 100, 100, 100, 100, 100, 100, 100];
-        for (let attempt = 0; attempt < backoffDelays.length; attempt += 1) {
+        while (budgetState.step < EXTERNAL_BUSY_BACKOFF_MS.length) {
           let busy = false;
           try {
             busy = Boolean(hostCaps.isMvuBusy());
           } catch (err) {
-            console.warn('[l2Requests] isMvuBusy check warning:', err);
-            busy = false;
+            console.warn('[l2Requests] isMvuBusy check threw (treating as busy):', err);
+            busy = true;
           }
-          if (!busy) return;
-          await new Promise((resolve) => setTimeout(resolve, backoffDelays[attempt]));
+          if (!busy) return { ok: true };
+          const delay = EXTERNAL_BUSY_BACKOFF_MS[budgetState.step];
+          budgetState.step += 1;
+          await new Promise((resolve) => setTimeout(resolve, delay));
+        }
+        let finalBusy = false;
+        try {
+          finalBusy = Boolean(hostCaps.isMvuBusy());
+        } catch (err) {
+          console.warn('[l2Requests] final isMvuBusy check threw (treating as busy):', err);
+          finalBusy = true;
+        }
+        if (finalBusy) {
+          return {
+            ok: false,
+            status: 'blocked',
+            reason: '外部额外变量分析持续忙碌，已取消本次写入以防覆盖存档',
+          };
         }
       }
+      return { ok: true };
     };
 
-    return { getFloorVars, updateVariablesWith, getVariables, waitForMvuIdle };
+    return { getFloorVars, updateVariablesWith, getVariables, readIndependentVariables, waitForMvuIdle };
   };
 
   const ingestReplyXmlAndPatchForFloor = async (rawOrParsed, ingestOpts = {}) => {
     if (hostRecord.destroyed) {
-      return { ok: false, skipped: true, reason: 'host-destroyed', bypassedNeedsReview: true };
+      return {
+        ok: false,
+        status: 'stale',
+        skipped: true,
+        reason: 'host-destroyed',
+        bypassedNeedsReview: true,
+        evidenceLevel: 'none',
+      };
     }
     const ctx = ingestOpts.ctx ?? parallelCtx.ctx ?? hostCaps.getStContext?.() ?? null;
     const chat = ingestOpts.chat ?? parallelCtx.chat ?? ctx?.chat ?? null;
     const chatId = String(ingestOpts.chatId ?? parallelCtx.chatId ?? 'default').trim() || 'default';
+    const channel = String(ingestOpts.channel || 'main-chat').trim() || 'main-chat';
     const floorIdx = Number.isInteger(ingestOpts.floorIdx)
       ? ingestOpts.floorIdx
       : Array.isArray(chat) && chat.length > 0
-        ? findLatestAssistantFloorIdx(chat)
+        ? (() => {
+            const latestAi = findLatestAssistantFloorIdx(chat);
+            if (latestAi >= 0) return latestAi;
+            if (isLocalMutationChannel(channel) && isOpeningStatFloorZero(chat, 0)) return 0;
+            return -1;
+          })()
         : parallelCtx.floorIdx;
     const swipeId = Number.isInteger(ingestOpts.swipeId)
       ? ingestOpts.swipeId
-      : chat?.[floorIdx]?.swipe_id ?? parallelCtx.swipeId ?? 0;
+      : Number.isInteger(chat?.[floorIdx]?.swipe_id)
+        ? chat[floorIdx].swipe_id
+        : Number.isInteger(parallelCtx.swipeId)
+          ? parallelCtx.swipeId
+          : 0;
     const statData = ingestOpts.statData ?? parallelCtx.statData ?? null;
-    const channel = String(ingestOpts.channel || 'main-chat').trim() || 'main-chat';
 
-    if (floorIdx < 0) {
-      return { ok: false, skipped: true, reason: 'invalid-floor-idx', bypassedNeedsReview: true };
+    if (!Number.isInteger(floorIdx) || floorIdx < 0) {
+      return {
+        ok: false,
+        status: 'failed',
+        skipped: true,
+        reason: 'invalid-floor-idx',
+        bypassedNeedsReview: true,
+        evidenceLevel: 'none',
+      };
     }
     if (Array.isArray(chat) && chat.length > 0) {
-      if (!isValidAssistantFloor(chat, floorIdx)) {
-        return { ok: false, skipped: true, reason: 'non-assistant-target-floor', bypassedNeedsReview: true };
+      const validTarget =
+        isValidAssistantFloor(chat, floorIdx) ||
+        (isLocalMutationChannel(channel) && isOpeningStatFloorZero(chat, floorIdx, swipeId));
+      if (!validTarget) {
+        return {
+          ok: false,
+          status: 'blocked',
+          skipped: true,
+          reason: 'non-assistant-target-floor',
+          bypassedNeedsReview: true,
+          evidenceLevel: 'none',
+        };
       }
       if (channel === 'main-chat' && ingestOpts.autoScan === true && floorIdx !== chat.length - 1) {
-        return { ok: false, skipped: true, reason: 'not-latest-assistant-tail', bypassedNeedsReview: true };
+        return {
+          ok: false,
+          status: 'stale',
+          skipped: true,
+          reason: 'not-latest-assistant-tail',
+          bypassedNeedsReview: true,
+          evidenceLevel: 'none',
+        };
       }
     }
+
+    const capturedTarget =
+      ingestOpts.capturedTarget ||
+      writeCoordinator.captureTarget({
+        scopeType: 'message',
+        ctx,
+        chat,
+        chatId,
+        floorIdx,
+        swipeId,
+      });
+    const capturedMsgRef = capturedTarget.msgRef;
+    const capturedEpoch = capturedTarget.reqEpoch;
 
     let dyScene = null;
     let dyPatch = null;
@@ -779,7 +957,24 @@ export function createHostFortuneAccess(hostCaps = {}) {
     }
 
     if (!dyScene?.found && !dyPatch?.found) {
-      return { ok: false, skipped: true, reason: 'no-playbook-payload', bypassedNeedsReview: true };
+      // F05 (R29): When a direct main-chat reply completes without `<dy_scene><lingxi>`,
+      // isolate any unfinished main-chat whisper so the next turn NEVER cross-associates its `userText`.
+      if (channel === 'main-chat') {
+        const turnTok = String(ingestOpts.pairedTurnToken || ingestOpts.turnToken || '').trim();
+        isolateInFlightLingxiWhisper(chatId, {
+          channel: 'main-chat',
+          turnToken: turnTok,
+          reason: 'missing-lingxi-tag',
+        });
+      }
+      return {
+        ok: false,
+        status: 'failed',
+        skipped: true,
+        reason: 'no-playbook-payload',
+        bypassedNeedsReview: true,
+        evidenceLevel: 'none',
+      };
     }
 
     const explicitWhisper = String(ingestOpts.userWhisper ?? '').trim();
@@ -799,6 +994,7 @@ export function createHostFortuneAccess(hostCaps = {}) {
           chatId,
           floorIdx,
           swipeId,
+          msgRef: capturedMsgRef,
           dyScene,
           dyPatch,
           userWhisper: explicitWhisper,
@@ -818,23 +1014,33 @@ export function createHostFortuneAccess(hostCaps = {}) {
         statData,
       });
 
-      // Persisted cross-reload idempotency: if this exact floor+swipe already applied this ingestId,
-      // skip re-applying (especially critical for `delta` ops on F5 reload) without issuing another write.
-      if (
+      const baselineAppliedIds = baseline.lingxi?.floorScene?.appliedIngestIds;
+      const alreadyAppliedPreCheck =
         !forceIngest &&
-        ingestId &&
         baseline.lingxiSourceFloorIdx === floorIdx &&
-        Array.isArray(baseline.lingxi?.floorScene?.appliedIngestIds) &&
-        baseline.lingxi.floorScene.appliedIngestIds.includes(ingestId)
-      ) {
+        Array.isArray(baselineAppliedIds) &&
+        ((ingestId && baselineAppliedIds.includes(ingestId)) ||
+          (channel === 'main-chat' && hasMainChatSettledForFloorSwipe(baselineAppliedIds, floorIdx, swipeId)));
+
+      if (alreadyAppliedPreCheck) {
         return {
           ok: true,
+          status: 'duplicate',
+          evidenceLevel: 'host-readback',
           alreadyApplied: true,
           skipped: true,
           channel,
           chatId,
           floorIdx,
           swipeId,
+          target: {
+            hostId: capturedTarget.hostId,
+            reqEpoch: capturedEpoch,
+            scopeType: 'message',
+            chatId,
+            floorIdx,
+            swipeId,
+          },
           lingxi: baseline.lingxi,
           qiyun: baseline.qiyun,
           sceneApplied: false,
@@ -845,28 +1051,38 @@ export function createHostFortuneAccess(hostCaps = {}) {
         };
       }
 
+      // PLAN v2 P1-03 + F05: strictly read ONLY claimed `inFlight` matching the channel & explicit turnToken
+      const reqTurnToken = String(ingestOpts.pairedTurnToken || ingestOpts.turnToken || '').trim();
       let pendingWhisperSource = '';
       let pendingWhisperText = '';
       if (!explicitWhisper && dyScene?.lingxi?.line) {
         if (channel === 'main-chat') {
-          const inFlight = peekInFlightLingxiWhisper(chatId);
+          const inFlight = peekInFlightLingxiWhisper(chatId, {
+            channel: 'main-chat',
+            turnToken: reqTurnToken,
+          });
           if (inFlight) {
             pendingWhisperText = inFlight;
-            pendingWhisperSource = 'in-flight';
+            pendingWhisperSource = 'in-flight-main';
           }
         } else if (channel === 'extra-api') {
-          const inFlight = peekInFlightLingxiWhisper(chatId);
+          const inFlight = peekInFlightLingxiWhisper(chatId, {
+            channel: 'extra-api',
+            turnToken: reqTurnToken,
+            requirePaired: true,
+          });
           if (inFlight) {
             pendingWhisperText = inFlight;
-            pendingWhisperSource = 'in-flight';
-          } else {
-            const queued = peekLingxiWhisper(chatId);
-            if (queued) {
-              pendingWhisperText = queued;
-              pendingWhisperSource = 'queued';
-            }
+            pendingWhisperSource = 'in-flight-extra';
           }
         }
+      } else if (channel === 'main-chat' && !dyScene?.lingxi?.line) {
+        // Main-chat floor had `<dy_patch>` or `<dy_scene>` without `<lingxi>` line -> isolate unfinished whisper
+        isolateInFlightLingxiWhisper(chatId, {
+          channel: 'main-chat',
+          turnToken: reqTurnToken,
+          reason: 'missing-lingxi-line',
+        });
       }
       const cleanUserWhisper = explicitWhisper || pendingWhisperText;
 
@@ -876,23 +1092,54 @@ export function createHostFortuneAccess(hostCaps = {}) {
       let sceneApplied = false;
       let skippedInUpdater = false;
 
-      const writeRes = await writeParallelFloorStateSerialized({
-        chatId,
-        floorIdx,
-        swipeId,
-        updateVariablesWith: io.updateVariablesWith,
-        getVariables: io.getVariables,
-        waitForMvuIdle: io.waitForMvuIdle,
-        updater: ({ lingxi: curL, qiyun: curQ, hasExistingLingxi, hasExistingQiyun }) => {
+      const runWithFallbackWait =
+        !usesExternalCoordinator &&
+        (typeof hostCaps.waitForMvuIdle === 'function' || typeof hostCaps.isMvuBusy === 'function');
+
+      let writeRes;
+      if (runWithFallbackWait) {
+        writeRes = await writeCoordinator.executeCoordinatedWrite({
+          target: capturedTarget,
+          customExternalWait: (budgetState) => io.waitForMvuIdle(budgetState),
+          performLocked: ({ verifyTarget, targetSummary }) =>
+            writeParallelFloorStateSerialized({
+              chatId,
+              floorIdx,
+              swipeId,
+              updateVariablesWith: io.updateVariablesWith,
+              getVariables: io.getVariables,
+              readIndependentVariables: io.readIndependentVariables,
+              verifyTarget,
+              target: targetSummary,
+              updater: buildUpdaterFn(),
+            }),
+        });
+      } else {
+        writeRes = await writeParallelFloorStateSerialized({
+          chatId,
+          floorIdx,
+          swipeId,
+          updateVariablesWith: io.updateVariablesWith,
+          getVariables: io.getVariables,
+          readIndependentVariables: io.readIndependentVariables,
+          coordinator: writeCoordinator,
+          target: capturedTarget,
+          updater: buildUpdaterFn(),
+        });
+      }
+
+      function buildUpdaterFn() {
+        return ({ lingxi: curL, qiyun: curQ, hasExistingLingxi, hasExistingQiyun }) => {
           let nextLingxi = conformLingxiState(hasExistingLingxi ? curL : baseline.lingxi);
           let nextQiyun = conformQiyunState(hasExistingQiyun ? curQ : baseline.qiyun);
 
+          const curAppliedIds = nextLingxi.floorScene?.appliedIngestIds;
           if (
             !forceIngest &&
-            ingestId &&
             hasExistingLingxi &&
-            Array.isArray(nextLingxi.floorScene?.appliedIngestIds) &&
-            nextLingxi.floorScene.appliedIngestIds.includes(ingestId)
+            Array.isArray(curAppliedIds) &&
+            ((ingestId && curAppliedIds.includes(ingestId)) ||
+              (channel === 'main-chat' && hasMainChatSettledForFloorSwipe(curAppliedIds, floorIdx, swipeId)))
           ) {
             skippedInUpdater = true;
             return { lingxi: nextLingxi, qiyun: nextQiyun };
@@ -956,16 +1203,17 @@ export function createHostFortuneAccess(hostCaps = {}) {
           }
 
           if (dyPatch?.found && Array.isArray(dyPatch.ops) && dyPatch.ops.length > 0) {
+            const { safeOps, blockedOps, blockedWarnings } = filterForbiddenModelPatchOps(dyPatch.ops);
             const patched = applyGentlePatch(
               { lingxi: nextLingxi, qiyun: nextQiyun },
-              dyPatch.ops,
+              safeOps,
               { root: 'both' }
             );
             nextLingxi = patched.lingxi;
             nextQiyun = patched.qiyun;
             patchAppliedCount = patched.appliedCount;
-            skippedOps = patched.skippedOps;
-            warnings = patched.warnings;
+            skippedOps = [...blockedOps, ...patched.skippedOps];
+            warnings = [...blockedWarnings, ...patched.warnings];
           }
 
           if (ingestId) {
@@ -981,16 +1229,32 @@ export function createHostFortuneAccess(hostCaps = {}) {
           }
 
           return { lingxi: nextLingxi, qiyun: nextQiyun };
-        },
-      });
+        };
+      }
 
+      // Lock is already released by writeCoordinator / writeParallelFloorStateSerialized at this point!
       if (writeRes?.ok && !skippedInUpdater) {
-        if (pendingWhisperSource === 'in-flight') {
-          consumeInFlightLingxiWhisper(chatId);
-        } else if (pendingWhisperSource === 'queued') {
-          consumeLingxiWhisper(chatId);
+        if (pendingWhisperSource === 'in-flight-main') {
+          consumeInFlightLingxiWhisper(chatId, { channel: 'main-chat', turnToken: reqTurnToken });
+        } else if (pendingWhisperSource === 'in-flight-extra') {
+          consumeInFlightLingxiWhisper(chatId, {
+            channel: 'extra-api',
+            turnToken: reqTurnToken,
+            requirePaired: false,
+          });
         }
-        if (parallelCtx.lastParallelFloorState && parallelCtx.chatId === chatId && parallelCtx.floorIdx === floorIdx) {
+
+        const cacheStillMatches =
+          !hostRecord.destroyed &&
+          parallelCtx.lastParallelFloorState &&
+          parallelCtx.chatId === chatId &&
+          parallelCtx.floorIdx === floorIdx &&
+          parallelCtx.swipeId === swipeId &&
+          parallelCtx.msgRef === capturedMsgRef &&
+          parallelCtx.epoch === capturedEpoch &&
+          writeCoordinator.verifyTarget(capturedTarget, 'cache-backfill').ok;
+
+        if (cacheStillMatches) {
           parallelCtx.lastParallelFloorState.lingxi = writeRes.lingxi;
           parallelCtx.lastParallelFloorState.qiyun = writeRes.qiyun;
         }
@@ -1013,8 +1277,26 @@ export function createHostFortuneAccess(hostCaps = {}) {
         }
       }
 
+      const finalStatus = skippedInUpdater
+        ? 'duplicate'
+        : writeRes?.status || (writeRes?.ok ? 'applied' : 'failed');
+
       return {
         ok: Boolean(writeRes?.ok),
+        status: finalStatus,
+        reason: writeRes?.reason || '',
+        evidenceLevel: writeRes?.evidenceLevel || (writeRes?.ok ? 'host-readback' : 'none'),
+        target: writeRes?.target || {
+          hostId: capturedTarget.hostId,
+          reqEpoch: capturedEpoch,
+          scopeType: 'message',
+          chatId,
+          floorIdx,
+          swipeId,
+        },
+        ...(writeRes?.stale ? { stale: true } : {}),
+        ...(writeRes?.blocked ? { blocked: true } : {}),
+        ...(writeRes?.needsReview ? { needsReview: true } : {}),
         ...(skippedInUpdater ? { alreadyApplied: true, skipped: true } : {}),
         channel,
         chatId,
@@ -1022,8 +1304,8 @@ export function createHostFortuneAccess(hostCaps = {}) {
         swipeId,
         lingxi: writeRes?.lingxi || null,
         qiyun: writeRes?.qiyun || null,
-        sceneApplied,
-        patchAppliedCount,
+        sceneApplied: writeRes?.ok && !skippedInUpdater ? sceneApplied : false,
+        patchAppliedCount: writeRes?.ok && !skippedInUpdater ? patchAppliedCount : 0,
         skippedOps,
         warnings,
         bypassedNeedsReview: true,
@@ -1032,11 +1314,12 @@ export function createHostFortuneAccess(hostCaps = {}) {
 
     if (fp) {
       rememberIngestPromise(fp, runPromise);
-      runPromise.catch(() => {
+      const cleanupIngest = () => {
         if (ingestedReplyPromises.get(fp) === runPromise) {
           ingestedReplyPromises.delete(fp);
         }
-      });
+      };
+      runPromise.then(cleanupIngest, cleanupIngest);
     }
     return runPromise;
   };
@@ -1055,11 +1338,280 @@ export function createHostFortuneAccess(hostCaps = {}) {
     }
   };
 
+  const persistSidecarPlaybook = async (parsed, persistOpts = {}) => {
+    const hasPlaybook = Boolean(
+      parsed && typeof parsed === 'object' && (parsed.dyScene?.found || parsed.dyPatch?.found)
+    );
+    if (!hasPlaybook) {
+      return {
+        ok: true,
+        hasPlaybook: false,
+        modelOk: true,
+        floorOk: true,
+        diskOk: false,
+        status: 'applied',
+        reason: '',
+        evidenceLevel: 'metadata-cache',
+      };
+    }
+    if (hostRecord.destroyed) {
+      return {
+        ok: false,
+        hasPlaybook: true,
+        modelOk: true,
+        floorOk: false,
+        diskOk: false,
+        status: 'stale',
+        stale: true,
+        reason: '宿主实例已销毁，无法写入平行楼层',
+        evidenceLevel: 'none',
+      };
+    }
+
+    const targetCtx = persistOpts?.ctx ?? parallelCtx.ctx ?? hostCaps.getStContext?.() ?? null;
+    const targetChat = persistOpts?.chat ?? targetCtx?.chat ?? parallelCtx.chat ?? null;
+    const targetChatId =
+      persistOpts?.chatId !== undefined && String(persistOpts.chatId).trim() !== ''
+        ? String(persistOpts.chatId).trim()
+        : hostCaps.getActiveChatId && targetCtx
+          ? hostCaps.getActiveChatId(targetCtx)
+          : parallelCtx.chatId;
+    const targetFloorIdx =
+      Number.isInteger(persistOpts?.floorIdx) && persistOpts.floorIdx >= 0
+        ? persistOpts.floorIdx
+        : parallelCtx.floorIdx;
+    const targetSwipeId = Number.isInteger(persistOpts?.swipeId)
+      ? persistOpts.swipeId
+      : targetChat?.[targetFloorIdx]?.swipe_id ?? parallelCtx.swipeId ?? 0;
+    const channel = String(persistOpts?.channel || 'extra-api').trim() || 'extra-api';
+    const turnToken = String(persistOpts?.pairedTurnToken || persistOpts?.turnToken || '').trim();
+
+    const capturedTarget =
+      persistOpts?.capturedTarget ||
+      writeCoordinator.captureTarget({
+        scopeType: 'message',
+        ctx: targetCtx,
+        chat: targetChat,
+        chatId: targetChatId,
+        floorIdx: targetFloorIdx,
+        swipeId: targetSwipeId,
+      });
+
+    if (turnToken) {
+      markTurnWhisperResultReceived(targetChatId, turnToken, {
+        rawOutput: String(persistOpts?.rawOutput || ''),
+        parsed,
+        target: capturedTarget,
+        chatId: targetChatId,
+        floorIdx: targetFloorIdx,
+        swipeId: targetSwipeId,
+        channel,
+      });
+    }
+
+    const isDaoyuan = Boolean(
+      parallelCtx.activeOnDaoyuan || (targetCtx && isDaoyuanCardActive(targetCtx, parallelCtx.statData))
+    );
+    const floorOk =
+      targetFloorIdx >= 0 &&
+      (!Array.isArray(targetChat) || targetChat.length === 0 || isValidAssistantFloor(targetChat, targetFloorIdx));
+
+    if (!isDaoyuan || !floorOk) {
+      const reason = !isDaoyuan ? '当前非《道渊》角色卡作用域' : '未定位到可写入的助手楼层';
+      return {
+        ok: false,
+        hasPlaybook: true,
+        modelOk: true,
+        floorOk: false,
+        diskOk: false,
+        status: !isDaoyuan ? 'blocked' : 'failed',
+        reason,
+        target: {
+          hostId: capturedTarget.hostId,
+          reqEpoch: capturedTarget.reqEpoch,
+          scopeType: 'message',
+          chatId: targetChatId,
+          floorIdx: targetFloorIdx,
+          swipeId: targetSwipeId,
+        },
+        evidenceLevel: 'none',
+        recoveryReceipt: {
+          rawOutput: String(persistOpts?.rawOutput || ''),
+          parsed,
+          chatId: targetChatId,
+          floorIdx: targetFloorIdx,
+          swipeId: targetSwipeId,
+          channel,
+          turnToken,
+          capturedTarget,
+        },
+      };
+    }
+
+    let writeRes = null;
+    try {
+      writeRes = await ingestReplyXmlAndPatchForFloor(parsed, {
+        ctx: targetCtx,
+        chat: targetChat,
+        chatId: targetChatId,
+        floorIdx: targetFloorIdx,
+        swipeId: targetSwipeId,
+        channel,
+        turnToken,
+        pairedTurnToken: turnToken,
+        capturedTarget,
+      });
+    } catch (err) {
+      console.warn('[l2Requests] persistSidecarPlaybook failed:', err);
+      writeRes = {
+        ok: false,
+        status: 'needs_review',
+        needsReview: true,
+        reason: String(err?.message || '写入平行楼层演剧/补丁异常'),
+      };
+    }
+
+    const persistedOk = Boolean(writeRes?.ok);
+    const diskOk = Boolean(writeRes?.status === 'persisted');
+    const recoveryReceipt = persistedOk
+      ? null
+      : {
+          rawOutput: String(persistOpts?.rawOutput || ''),
+          parsed,
+          chatId: targetChatId,
+          floorIdx: targetFloorIdx,
+          swipeId: targetSwipeId,
+          channel,
+          turnToken,
+          capturedTarget,
+          reason: writeRes?.reason || '平行楼层回填保存未确认',
+        };
+
+    return {
+      ok: persistedOk,
+      hasPlaybook: true,
+      modelOk: true,
+      floorOk: persistedOk,
+      diskOk,
+      status: writeRes?.status || (persistedOk ? 'applied' : 'failed'),
+      reason: writeRes?.reason || (persistedOk ? '' : '平行楼层回填保存未确认'),
+      needsReview: Boolean(writeRes?.needsReview || writeRes?.status === 'needs_review' || !persistedOk),
+      stale: Boolean(writeRes?.stale || writeRes?.status === 'stale'),
+      blocked: Boolean(writeRes?.blocked || writeRes?.status === 'blocked'),
+      target: writeRes?.target || {
+        hostId: capturedTarget.hostId,
+        reqEpoch: capturedTarget.reqEpoch,
+        scopeType: 'message',
+        chatId: targetChatId,
+        floorIdx: targetFloorIdx,
+        swipeId: targetSwipeId,
+      },
+      evidenceLevel: writeRes?.evidenceLevel || (persistedOk ? 'host-readback' : 'none'),
+      floorWriteResult: writeRes,
+      recoveryReceipt,
+    };
+  };
+
+  const retrySaveExtraSidecarPlaybook = async (receipt) => {
+    if (hostRecord.destroyed) {
+      return { ok: false, status: 'stale', modelOk: true, floorOk: false, diskOk: false, reason: '宿主适配器已销毁' };
+    }
+    if (!receipt || typeof receipt !== 'object' || !receipt.parsed) {
+      return { ok: false, status: 'failed', modelOk: false, floorOk: false, diskOk: false, reason: '缺少可重试保存的副模型恢复凭据' };
+    }
+    const liveCtx = hostCaps.getStContext?.() ?? parallelCtx.ctx ?? null;
+    const liveChatId =
+      hostCaps.getActiveChatId && liveCtx
+        ? hostCaps.getActiveChatId(liveCtx)
+        : String(liveCtx?.chatId || liveCtx?.characterId || 'default').trim() || 'default';
+    const origChatId = String(receipt.chatId || receipt.capturedTarget?.chatId || '').trim();
+    const origFloorIdx = Number.isInteger(receipt.floorIdx)
+      ? receipt.floorIdx
+      : receipt.capturedTarget?.floorIdx;
+    const origSwipeId = Number.isInteger(receipt.swipeId)
+      ? receipt.swipeId
+      : receipt.capturedTarget?.swipeId ?? 0;
+
+    if (origChatId && liveChatId !== origChatId) {
+      return {
+        ok: false,
+        status: 'stale',
+        stale: true,
+        modelOk: true,
+        floorOk: false,
+        diskOk: false,
+        recoveryReceipt: receipt,
+        reason: `当前聊天（${liveChatId}）与原恢复凭据所属聊天（${origChatId}）不一致，请切回原聊天后重试保存`,
+      };
+    }
+    const liveChat = Array.isArray(liveCtx?.chat) ? liveCtx.chat : null;
+    if (liveChat && (!Number.isInteger(origFloorIdx) || origFloorIdx < 0 || origFloorIdx >= liveChat.length)) {
+      return {
+        ok: false,
+        status: 'stale',
+        stale: true,
+        modelOk: true,
+        floorOk: false,
+        diskOk: false,
+        recoveryReceipt: receipt,
+        reason: '原目标楼层已不存在，无法重试保存',
+      };
+    }
+    const liveMsg = liveChat ? liveChat[origFloorIdx] : null;
+    if (receipt.capturedTarget?.msgRef && liveMsg && liveMsg !== receipt.capturedTarget.msgRef) {
+      return {
+        ok: false,
+        status: 'stale',
+        stale: true,
+        modelOk: true,
+        floorOk: false,
+        diskOk: false,
+        recoveryReceipt: receipt,
+        reason: '原目标楼层消息对象已变更，已拒绝跨消息写入',
+      };
+    }
+    if (liveMsg && getActiveSwipeIdSafe(liveMsg) !== origSwipeId) {
+      return {
+        ok: false,
+        status: 'stale',
+        stale: true,
+        modelOk: true,
+        floorOk: false,
+        diskOk: false,
+        recoveryReceipt: receipt,
+        reason: '原回复分支已切换，请切回原分支后再重试保存',
+      };
+    }
+    const freshTarget = writeCoordinator.captureTarget({
+      scopeType: 'message',
+      ctx: liveCtx,
+      chat: liveChat,
+      chatId: origChatId || liveChatId,
+      floorIdx: origFloorIdx,
+      swipeId: origSwipeId,
+      msgRef: receipt.capturedTarget?.msgRef || liveMsg || null,
+    });
+    return persistSidecarPlaybook(receipt.parsed, {
+      ctx: liveCtx,
+      chat: liveChat,
+      chatId: origChatId || liveChatId,
+      floorIdx: origFloorIdx,
+      swipeId: origSwipeId,
+      channel: receipt.channel || 'extra-api',
+      turnToken: receipt.turnToken || '',
+      rawOutput: receipt.rawOutput || '',
+      capturedTarget: freshTarget,
+    });
+  };
+
   return {
     hostId: hostRecord.hostId,
     capture: captureL2Request,
+    persistSidecarPlaybook,
+    retrySaveExtraSidecarPlaybook,
     cache(parsed, cacheOpts = {}) {
       if (
+        !cacheOpts?.deferPlaybook &&
         !hostRecord.destroyed &&
         parsed &&
         typeof parsed === 'object' &&
@@ -1154,6 +1706,7 @@ export function createHostFortuneAccess(hostCaps = {}) {
     destroy() {
       pendingAcceptors.clear();
       ingestedReplyPromises.clear();
+      writeCoordinator.markDestroyed();
       if (parallelCtx.chatId) clearInFlightLingxiWhisper(parallelCtx.chatId);
       parallelCtx.lastParallelFloorState = null;
       destroyHostAdapterCapabilities(hostRecord);
@@ -1161,6 +1714,8 @@ export function createHostFortuneAccess(hostCaps = {}) {
     },
     prepareRollback(ctx, cleanMeta, activeChatId) {
       if (hostRecord.destroyed || ['browse-history','view-history'].includes(cleanMeta.reason)) return false;
+      ingestedReplyPromises.clear();
+      writeCoordinator.invalidateTargetEpoch();
       invalidateImmediateLingxiTokens(activeChatId);
       clearInFlightLingxiWhisper(activeChatId);
       const pos = resolveHostFloorPositionLocal(ctx, cleanMeta, activeChatId);
@@ -1194,13 +1749,34 @@ export function createHostFortuneAccess(hostCaps = {}) {
       const resolvedFloorIdx =
         Number.isInteger(sidecarFloorIdx) &&
         sidecarFloorIdx >= 0 &&
-        (!Array.isArray(chat) || chat.length === 0 || isValidAssistantFloor(chat, sidecarFloorIdx))
+        (!Array.isArray(chat) ||
+          chat.length === 0 ||
+          isValidAssistantFloor(chat, sidecarFloorIdx) ||
+          isOpeningStatFloorZero(chat, sidecarFloorIdx, opts.swipeId))
           ? sidecarFloorIdx
-          : latestAssistantFloorIdx;
+          : latestAssistantFloorIdx >= 0
+            ? latestAssistantFloorIdx
+            : isOpeningStatFloorZero(chat, 0, opts.swipeId)
+              ? 0
+              : -1;
+      const targetMsgIdx = resolvedFloorIdx >= 0 ? resolvedFloorIdx : floor;
       const swipe =
         Number.isInteger(opts.swipeId)
           ? opts.swipeId
-          : chat?.[resolvedFloorIdx >= 0 ? resolvedFloorIdx : floor]?.swipe_id ?? 0;
+          : Number.isInteger(chat?.[targetMsgIdx]?.swipe_id)
+            ? chat[targetMsgIdx].swipe_id
+            : 0;
+      const attachedMsgRef =
+        Array.isArray(chat) && resolvedFloorIdx >= 0 && resolvedFloorIdx < chat.length
+          ? chat[resolvedFloorIdx]
+          : null;
+      const observedEpoch = writeCoordinator.observeLiveTarget({
+        chatId,
+        chatRef: Array.isArray(chat) ? chat : null,
+        floorIdx: resolvedFloorIdx >= 0 ? resolvedFloorIdx : null,
+        swipeId: swipe,
+        msgRef: attachedMsgRef,
+      });
 
       // The generic extra-API merge unions historical names and omits
       // per-floor provenance. Never interpret that union as a scan grant.
@@ -1247,6 +1823,8 @@ export function createHostFortuneAccess(hostCaps = {}) {
       parallelCtx.chatId = chatId;
       parallelCtx.floorIdx = resolvedFloorIdx;
       parallelCtx.swipeId = swipe;
+      parallelCtx.msgRef = attachedMsgRef;
+      parallelCtx.epoch = observedEpoch;
       parallelCtx.statData = stat;
       parallelCtx.activeOnDaoyuan = isDaoyuanEnabled;
 
@@ -1271,21 +1849,71 @@ export function createHostFortuneAccess(hostCaps = {}) {
 
       const alignSwipeBag = async () => {
         if (resolvedFloorIdx < 0) {
-          return { ok: false, reason: 'invalid-floor-idx', lingxi: parallelRead.lingxi };
+          return { ok: false, status: 'failed', reason: 'invalid-floor-idx', lingxi: parallelRead.lingxi };
         }
-        const res = await writeParallelFloorStateSerialized({
+        const alignTarget = writeCoordinator.captureTarget({
+          scopeType: 'message',
+          ctx,
+          chat,
           chatId,
           floorIdx: resolvedFloorIdx,
           swipeId: swipe,
-          updateVariablesWith: io.updateVariablesWith,
-          getVariables: io.getVariables,
-          waitForMvuIdle: io.waitForMvuIdle,
-          updater: ({ lingxi: curL, hasExistingLingxi }) => {
-            const baseL = hasExistingLingxi ? curL : parallelRead.lingxi;
-            return { lingxi: parallelRead.swipeDivergence.alignState(baseL) };
-          },
+          msgRef: attachedMsgRef,
+          reqEpoch: observedEpoch,
         });
-        if (res?.ok && parallelCtx.lastParallelFloorState) {
+        const runWithFallbackWait =
+          !usesExternalCoordinator &&
+          (typeof hostCaps.waitForMvuIdle === 'function' || typeof hostCaps.isMvuBusy === 'function');
+
+        let res;
+        if (runWithFallbackWait) {
+          res = await writeCoordinator.executeCoordinatedWrite({
+            target: alignTarget,
+            customExternalWait: (budgetState) => io.waitForMvuIdle(budgetState),
+            performLocked: ({ verifyTarget, targetSummary }) =>
+              writeParallelFloorStateSerialized({
+                chatId,
+                floorIdx: resolvedFloorIdx,
+                swipeId: swipe,
+                updateVariablesWith: io.updateVariablesWith,
+                getVariables: io.getVariables,
+                readIndependentVariables: io.readIndependentVariables,
+                verifyTarget,
+                target: targetSummary,
+                updater: ({ lingxi: curL, hasExistingLingxi }) => {
+                  const baseL = hasExistingLingxi ? curL : parallelRead.lingxi;
+                  return { lingxi: parallelRead.swipeDivergence.alignState(baseL) };
+                },
+              }),
+          });
+        } else {
+          res = await writeParallelFloorStateSerialized({
+            chatId,
+            floorIdx: resolvedFloorIdx,
+            swipeId: swipe,
+            updateVariablesWith: io.updateVariablesWith,
+            getVariables: io.getVariables,
+            readIndependentVariables: io.readIndependentVariables,
+            coordinator: writeCoordinator,
+            target: alignTarget,
+            updater: ({ lingxi: curL, hasExistingLingxi }) => {
+              const baseL = hasExistingLingxi ? curL : parallelRead.lingxi;
+              return { lingxi: parallelRead.swipeDivergence.alignState(baseL) };
+            },
+          });
+        }
+        const stillMatches =
+          !hostRecord.destroyed &&
+          res?.ok &&
+          parallelCtx.lastParallelFloorState &&
+          parallelCtx.chatId === chatId &&
+          parallelCtx.floorIdx === resolvedFloorIdx &&
+          parallelCtx.swipeId === swipe &&
+          parallelCtx.msgRef === attachedMsgRef &&
+          parallelCtx.epoch === observedEpoch &&
+          writeCoordinator.verifyTarget(alignTarget, 'align-backfill').ok;
+
+        if (stillMatches) {
           parallelCtx.lastParallelFloorState.lingxi = res.lingxi;
           parallelCtx.lastParallelFloorState.swipeDivergence = {
             diverged: false,
@@ -1308,6 +1936,16 @@ export function createHostFortuneAccess(hostCaps = {}) {
         inheritedFromLegacy: parallelRead.inheritedFromLegacy,
         swipeDivergence: parallelRead.swipeDivergence,
         bypassNeedsReview: true,
+        hasFloorVariableCapability: () => {
+          if (typeof hostCaps.updateVariablesWith === 'function') return true;
+          try {
+            const th = typeof hostCaps.getTavernHelper === 'function' ? hostCaps.getTavernHelper() : null;
+            return typeof th?.updateVariablesWith === 'function';
+          } catch (err) {
+            console.warn('[l2Requests] hasFloorVariableCapability probe warning:', err);
+            return false;
+          }
+        },
         isNeedsReviewBypassed: (widgetId = 'tianming-zaohua-tai', checkOpts = {}) =>
           isLingxiNeedsReviewBypassed(widgetId, checkOpts),
         alignSwipeBag,
@@ -1342,8 +1980,16 @@ export function createHostFortuneAccess(hostCaps = {}) {
         resolvedFloorIdx >= 0 &&
         (!Array.isArray(chat) || chat.length === 0 || (tailIsAssistantReply && resolvedFloorIdx === latestChatIdx));
       if (canAutoScanMainChatFloor) {
-        const floorScene = sidecarData?.latestFloorDyScene || null;
-        const floorPatch = sidecarData?.latestFloorDyPatch || null;
+        const targetFloorMsg = Array.isArray(chat) && resolvedFloorIdx >= 0 ? chat[resolvedFloorIdx] : null;
+        const swipeTextDiffersFromMes = Boolean(
+          targetFloorMsg &&
+            Array.isArray(targetFloorMsg.swipes) &&
+            Number.isInteger(swipe) &&
+            typeof targetFloorMsg.swipes[swipe] === 'string' &&
+            targetFloorMsg.swipes[swipe] !== targetFloorMsg.mes
+        );
+        const floorScene = swipeTextDiffersFromMes ? null : (sidecarData?.latestFloorDyScene || null);
+        const floorPatch = swipeTextDiffersFromMes ? null : (sidecarData?.latestFloorDyPatch || null);
         let payloadToIngest = null;
         let autoIngestId = '';
         if (floorScene?.found || floorPatch?.found) {
@@ -1357,7 +2003,6 @@ export function createHostFortuneAccess(hostCaps = {}) {
             userWhisper: '',
           });
         } else {
-          const targetFloorMsg = Array.isArray(chat) && resolvedFloorIdx >= 0 ? chat[resolvedFloorIdx] : null;
           const rawFloorText = resolveFloorText(chat, resolvedFloorIdx, swipe);
           const textLen = rawFloorText.length;
           const cachedScan = targetFloorMsg && typeof targetFloorMsg === 'object'
@@ -1395,11 +2040,12 @@ export function createHostFortuneAccess(hostCaps = {}) {
           }
         }
         if (payloadToIngest) {
+          const floorAppliedIds = parallelRead.lingxi?.floorScene?.appliedIngestIds;
           const alreadyPersistedOnFloor = Boolean(
-            autoIngestId &&
-              parallelRead.lingxiSourceFloorIdx === resolvedFloorIdx &&
-              Array.isArray(parallelRead.lingxi?.floorScene?.appliedIngestIds) &&
-              parallelRead.lingxi.floorScene.appliedIngestIds.includes(autoIngestId)
+            parallelRead.lingxiSourceFloorIdx === resolvedFloorIdx &&
+              Array.isArray(floorAppliedIds) &&
+              ((autoIngestId && floorAppliedIds.includes(autoIngestId)) ||
+                hasMainChatSettledForFloorSwipe(floorAppliedIds, resolvedFloorIdx, swipe))
           );
           if (!alreadyPersistedOnFloor) {
             void ingestReplyXmlAndPatchForFloor(payloadToIngest, {

@@ -721,8 +721,8 @@ function tryParseBareWidgetJson(text) {
           return parsed;
         }
       }
-    } catch {
-      // try next candidate
+    } catch (err) {
+      void err; // Candidate string was not valid JSON yet; try repaired candidate next
     }
   }
   return null;
@@ -1016,8 +1016,8 @@ async function fetchWithTimeout(fetchImpl, url, init, timeoutMs, externalSignal 
     externallyAborted = true;
     try {
       controller?.abort('manual-abort');
-    } catch {
-      // ignore
+    } catch (err) {
+      console.warn('[MysticEye] manual controller.abort warning:', err);
     }
   };
 
@@ -1036,8 +1036,8 @@ async function fetchWithTimeout(fetchImpl, url, init, timeoutMs, externalSignal 
         timedOut = true;
         try {
           controller.abort('timeout');
-        } catch {
-          // ignore
+        } catch (err) {
+          console.warn('[MysticEye] timeout controller.abort warning:', err);
         }
       }, timeoutMs)
     : null;
@@ -1153,8 +1153,8 @@ export function createExtraApiEngine(opts) {
     status = { ...status, ...next };
     try {
       onStatusChange?.({ ...status });
-    } catch {
-      // ignore
+    } catch (err) {
+      console.warn('[MysticEye] extraApi onStatusChange callback warning:', err);
     }
   }
 
@@ -1190,15 +1190,15 @@ export function createExtraApiEngine(opts) {
     if (ctrl) {
       try {
         ctrl.abort(reason);
-      } catch {
-        // ignore
+      } catch (err) {
+        console.warn('[MysticEye] abort activeController warning:', err);
       }
     }
     if (immCtrl) {
       try {
         immCtrl.abort(reason);
-      } catch {
-        // ignore
+      } catch (err) {
+        console.warn('[MysticEye] abort immediateController warning:', err);
       }
     }
     if (hadActive) {
@@ -1330,8 +1330,8 @@ export function createExtraApiEngine(opts) {
       try {
         const parsedSa = parseVertexServiceAccountJson(cfg.vertexServiceAccountJson);
         if (parsedSa.projectId) effectiveVertexOpts.vertexProjectId = parsedSa.projectId;
-      } catch {
-        // validation will report clear error below
+      } catch (err) {
+        void err; // Validation below reports a structured user-facing message
       }
     }
 
@@ -1409,8 +1409,8 @@ export function createExtraApiEngine(opts) {
       try {
         const errText = await res.text();
         detail = errText.slice(0, 180);
-      } catch {
-        // ignore
+      } catch (err) {
+        console.warn('[MysticEye] read Gemini/Vertex error body warning:', err);
       }
       const label = provider === 'vertex' ? 'Vertex AI 原生接口' : 'Gemini 接口';
       throw new Error(`${label}返回 HTTP ${res.status}${detail ? `：${detail}` : ''}`);
@@ -1583,8 +1583,8 @@ export function createExtraApiEngine(opts) {
             };
           }
         }
-      } catch {
-        // Vertex publisher model listing often requires elevated IAM permissions; fall back gracefully to curated list
+      } catch (err) {
+        void err; // Vertex publisher model listing often requires elevated IAM permissions; fall back gracefully to curated list
       }
       return {
         ok: true,
@@ -1953,6 +1953,9 @@ export function createExtraApiEngine(opts) {
           : '';
       const hostDeps = typeof getWidgetHostDeps === 'function' ? getWidgetHostDeps() : {};
 
+      const pairedTurnToken = force
+        ? ''
+        : String(runOpts.pairedTurnToken || runOpts.turnToken || '').trim();
       const promptCtx = {
         statData: snap.statData || {},
         sidecarData: snap.sidecarData || {},
@@ -1963,6 +1966,10 @@ export function createExtraApiEngine(opts) {
         meta: widgetAttemptMap.size > 0 ? { requestId: analysisRequestId } : undefined,
         excludeWidgetIds: failedSaveWidgetIds.size > 0 ? failedSaveWidgetIds : undefined,
         debugForceUnlock: Boolean(runOpts.debugForceUnlock),
+        pairedTurnToken,
+        turnToken: pairedTurnToken,
+        isManual: force,
+        isUnpaired: !force && !pairedTurnToken,
         win,
         tavernHelper: th,
         stContext: stCtx,
@@ -2061,28 +2068,97 @@ export function createExtraApiEngine(opts) {
       if (!accept(getSnapshot?.() || {}, parsed)) {
         failUnfinishedWidgetAttempts('请求已失效');
         emitStatus({ state: 'aborted', phase: '', message: '请求已失效' });
-        return { ok: false, blocked: true, reason: '请求已失效' };
+        return { ok: false, blocked: true, stale: true, modelReplied: true, modelOk: true, floorOk: false, diskOk: false, reason: '请求已失效' };
       }
-      onSidecarParsed?.(parsed, {
+
+      const hasPlaybook = Boolean(parsed?.dyScene?.found || parsed?.dyPatch?.found);
+      const persistMeta = {
         floorId: snap.floorId ?? 'latest',
         model: modelLabel,
         provider: cfg.provider,
         requestId: analysisRequestId,
-      });
+        turnToken: pairedTurnToken,
+        pairedTurnToken,
+        rawOutput: String(rawOutput || ''),
+        hasPlaybook,
+      };
+      const persistRes =
+        typeof onSidecarParsed === 'function' ? await onSidecarParsed(parsed, persistMeta) : undefined;
+
       const scanCommit = getDaoquCommit(parsed);
-      const result = scanCommit && await scanCommit;
-      const missedScan = !delta && widgetAttemptMap.has('daoqu-yudie') &&
-        isWidgetAttemptLive('daoqu-yudie',widgetAttemptMap.get('daoqu-yudie'),activeChatId,accessInfo?.sessionId || '');
+      const result = scanCommit && (await scanCommit);
+      const missedScan =
+        !delta &&
+        widgetAttemptMap.has('daoqu-yudie') &&
+        isWidgetAttemptLive(
+          'daoqu-yudie',
+          widgetAttemptMap.get('daoqu-yudie'),
+          activeChatId,
+          accessInfo?.sessionId || ''
+        );
       // Any widget whose attempt is still sending (e.g. omitted by model in partial reply E02) becomes retryable
       failUnfinishedWidgetAttempts('模型回包未包含该组件结果');
       if (missedScan) {
         const error = '本轮未收到所选人物的有效玉牒报告，原档案已保留，可在待办栏重试。';
-        emitStatus({state:'error',phase:'',message:error});
-        return {ok:false, error, retryable:true};
+        emitStatus({ state: 'error', phase: '', message: error });
+        return { ok: false, error, retryable: true, modelReplied: true, modelOk: true, floorOk: false, diskOk: false };
       }
       if (result && !result.ok) {
-        emitStatus({ state:'error', phase:'', message:result.reason });
-        return { ok:false, error:result.reason, needsReview:true };
+        emitStatus({ state: 'error', phase: '', message: result.reason });
+        return { ok: false, error: result.reason, needsReview: true, modelReplied: true, modelOk: true, floorOk: false, diskOk: false };
+      }
+
+      // F06: Responses containing <dy_scene> or <dy_patch> MUST await and confirm parallel floor persistence!
+      // Pure <MysticEyeData> (no scene/patch) preserves lightweight stub compat when onSidecarParsed returns undefined.
+      if (hasPlaybook) {
+        if (!persistRes || typeof persistRes !== 'object' || persistRes.ok !== true) {
+          const reason =
+            persistRes?.reason ||
+            persistRes?.error ||
+            '副模型已返回演剧/补丁结果，但平行楼层写入未确认（已保留恢复凭据，可免重生成重试保存）';
+          const recoveryReceipt = persistRes?.recoveryReceipt || {
+            rawOutput: String(rawOutput || ''),
+            parsed,
+            chatId: activeChatId,
+            floorId: snap.floorId ?? 'latest',
+            turnToken: pairedTurnToken,
+            channel: 'extra-api',
+            model: modelLabel,
+            provider: cfg.provider,
+            requestId: analysisRequestId,
+            target: persistRes?.target || null,
+          };
+          emitStatus({ state: 'error', phase: '', message: reason });
+          return {
+            ok: false,
+            status: persistRes?.status || 'needs_review',
+            modelReplied: true,
+            modelOk: true,
+            floorOk: false,
+            diskOk: false,
+            needsReview: true,
+            recoverable: true,
+            rawOutput: String(rawOutput || ''),
+            parsed,
+            recoveryReceipt,
+            error: reason,
+            reason,
+          };
+        }
+      } else if (persistRes && typeof persistRes === 'object' && persistRes.ok === false) {
+        const reason = persistRes.reason || persistRes.error || '天机洞察回填保存失败';
+        emitStatus({ state: 'error', phase: '', message: reason });
+        return {
+          ok: false,
+          status: persistRes.status || 'failed',
+          modelReplied: true,
+          modelOk: true,
+          floorOk: false,
+          diskOk: false,
+          needsReview: Boolean(persistRes.needsReview),
+          error: reason,
+          reason,
+        };
       }
 
       const count = Object.keys(parsed.在场 || {}).length;
@@ -2097,7 +2173,18 @@ export function createExtraApiEngine(opts) {
             ? `推演完成：已热回填 ${count} 名在场角色洞察${l2Count > 0 ? ` · ${l2Count} 项扩展数据` : ''}`
             : `推演完成：已热回填 ${l2Count} 项扩展组件数据`,
       });
-      return { ok: true, parsed, inSceneCount: count, l2WidgetCount: l2Count };
+      return {
+        ok: true,
+        status: persistRes?.status || 'applied',
+        modelReplied: true,
+        modelOk: true,
+        floorOk: true,
+        diskOk: Boolean(persistRes?.diskOk),
+        parsed,
+        inSceneCount: count,
+        l2WidgetCount: l2Count,
+        ...(persistRes?.floorWriteResult ? { floorWriteResult: persistRes.floorWriteResult } : {}),
+      };
     } catch (err) {
       if (isManualAbortError(err, controller)) {
         failUnfinishedWidgetAttempts('已手动中止当前请求', true);
@@ -2184,6 +2271,7 @@ export function createExtraApiEngine(opts) {
         l2WidgetsPromptAddon: explicitImmediateAddon,
         hostDeps,
         debugForceUnlock: Boolean(runOpts.debugForceUnlock),
+        isImmediate: true,
         widgetId,
         targetCharName: String(runOpts.targetCharName || '').trim(),
         win,
@@ -2267,18 +2355,82 @@ export function createExtraApiEngine(opts) {
         cfg.provider === 'st-native'
           ? 'st-native'
           : cfg.model || (cfg.provider === 'vertex' ? DEFAULT_VERTEX_MODEL : cfg.provider);
-      if (!accept(getSnapshot?.() || {}, parsed)) return { ok:false, blocked:true, reason:'请求已失效' };
-      onSidecarParsed?.(parsed, {
-        floorId: snap.floorId ?? 'latest',
-        model: modelLabel,
-        provider: cfg.provider,
-        source: 'immediate-extra-api',
-        requestId,
-        widgetId,
-      });
+      if (!accept(getSnapshot?.() || {}, parsed)) {
+        return { ok: false, blocked: true, stale: true, modelReplied: true, modelOk: true, floorOk: false, diskOk: false, reason: '请求已失效' };
+      }
+      const hasPlaybook = Boolean(parsed?.dyScene?.found || parsed?.dyPatch?.found);
+      const persistRes =
+        typeof onSidecarParsed === 'function'
+          ? await onSidecarParsed(parsed, {
+              floorId: snap.floorId ?? 'latest',
+              model: modelLabel,
+              provider: cfg.provider,
+              source: 'immediate-extra-api',
+              requestId,
+              widgetId,
+              rawOutput: String(rawOutput || ''),
+              hasPlaybook,
+            })
+          : undefined;
+
+      if (hasPlaybook) {
+        if (!persistRes || typeof persistRes !== 'object' || persistRes.ok !== true) {
+          const reason =
+            persistRes?.reason ||
+            persistRes?.error ||
+            '即时推演已收到演剧/补丁回包，但平行楼层写入未确认（已保留恢复凭据）';
+          return {
+            ok: false,
+            status: persistRes?.status || 'needs_review',
+            modelReplied: true,
+            modelOk: true,
+            floorOk: false,
+            diskOk: false,
+            needsReview: true,
+            recoverable: true,
+            rawOutput: String(rawOutput || ''),
+            parsed,
+            recoveryReceipt: persistRes?.recoveryReceipt || {
+              rawOutput: String(rawOutput || ''),
+              parsed,
+              floorId: snap.floorId ?? 'latest',
+              channel: 'extra-api',
+              model: modelLabel,
+              provider: cfg.provider,
+              requestId,
+              widgetId,
+              target: persistRes?.target || null,
+            },
+            error: reason,
+            reason,
+            channel: `extra-api:${cfg.provider}`,
+            requestId,
+          };
+        }
+      } else if (persistRes && typeof persistRes === 'object' && persistRes.ok === false) {
+        const reason = persistRes.reason || persistRes.error || '即时推演结果保存失败';
+        return {
+          ok: false,
+          status: persistRes.status || 'failed',
+          modelReplied: true,
+          modelOk: true,
+          floorOk: false,
+          diskOk: false,
+          needsReview: Boolean(persistRes.needsReview),
+          error: reason,
+          reason,
+          channel: `extra-api:${cfg.provider}`,
+          requestId,
+        };
+      }
 
       return {
         ok: true,
+        status: persistRes?.status || 'applied',
+        modelReplied: true,
+        modelOk: true,
+        floorOk: true,
+        diskOk: Boolean(persistRes?.diskOk),
         parsed,
         channel: `extra-api:${cfg.provider}`,
         requestId,

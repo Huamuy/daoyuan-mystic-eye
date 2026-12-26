@@ -31,8 +31,13 @@ import {
 } from '../core/fateProgressionEngine.js';
 import {
   getParallelFloorStateForStat,
-  writeParallelFloorStateSerialized,
 } from '../core/parallelFloorStore.js';
+import {
+  buildPendingMirrorSync,
+  canApplyPendingMirrorSync,
+  captureFateOperationTarget,
+  verifyFateOperationTarget,
+} from '../core/fateOperationCoordinator.js';
 import { safeVal } from '../core/vwd.js';
 import {
   bindImgFallbackChain,
@@ -161,79 +166,166 @@ export function buildParallelFateLedgerMirror(fate) {
 
 /**
  * Mirrors breakthrough `drawnRealms` and furnace `smallPity / bigPity` into
- * `parallelFloorState.lingxi.fateLedger` using serialized parallel-floor writes.
+ * `parallelFloorState.lingxi.fateLedger` strictly via the protected `ingestReplyXmlAndPatch` channel (P0-05).
+ * Never accesses `globalThis.TavernHelper` or bypasses floor target verification.
  */
-export async function syncFateLedgerToParallelFloor({ fateState, parallelFloorState, hostAdapter } = {}) {
-  if (!parallelFloorState || !fateState) return { ok: false, reason: 'missing-state' };
-  const mirror = buildParallelFateLedgerMirror(fateState);
+export async function syncFateLedgerToParallelFloor({
+  fateState,
+  parallelFloorState,
+  hostAdapter,
+  mirrorOverride = null,
+  target = null,
+  completedSteps = ['card_updated', 'ledger_saved'],
+} = {}) {
+  const pf =
+    parallelFloorState ||
+    hostAdapter?.getSnapshot?.()?.fateState?.parallelFloorState ||
+    null;
+  if (!pf || (!fateState && !mirrorOverride)) {
+    return { ok: false, status: 'failed', reason: 'missing-state' };
+  }
+  const wrappedOverride =
+    mirrorOverride && typeof mirrorOverride === 'object' && mirrorOverride.mirror && typeof mirrorOverride.mirror === 'object'
+      ? mirrorOverride
+      : null;
+  const rawMirror = wrappedOverride ? wrappedOverride.mirror : mirrorOverride;
+  const mirror =
+    rawMirror && typeof rawMirror === 'object'
+      ? {
+          drawnRealms: Array.isArray(rawMirror.drawnRealms) ? [...rawMirror.drawnRealms] : [],
+          smallPity: Math.max(0, Number(rawMirror.smallPity) || 0),
+          bigPity: Math.max(0, Number(rawMirror.bigPity) || 0),
+        }
+      : buildParallelFateLedgerMirror(fateState);
 
-  if (parallelFloorState.lingxi && typeof parallelFloorState.lingxi === 'object') {
-    parallelFloorState.lingxi.fateLedger = {
-      drawnRealms: [...mirror.drawnRealms],
-      smallPity: mirror.smallPity,
-      bigPity: mirror.bigPity,
+  const rawTarget = target || wrappedOverride?.target || null;
+  const effectiveTarget =
+    rawTarget && typeof rawTarget === 'object'
+      ? rawTarget
+      : captureFateOperationTarget({
+          chatId: fateState?.chatId || pf?.chatId || '',
+          pf,
+          opKind: 'fate-mirror-sync',
+        });
+  const effectiveSteps = Array.isArray(wrappedOverride?.completedSteps)
+    ? wrappedOverride.completedSteps
+    : completedSteps;
+  const makePending = () =>
+    buildPendingMirrorSync({
+      target: effectiveTarget,
+      mirror,
+      completedSteps: effectiveSteps,
+    });
+
+  // Pre-write target identity check: block writing an old chat/branch mirror into a switched target!
+  const preCheck = verifyFateOperationTarget(effectiveTarget, {
+    pf,
+    liveChatId: pf?.chatId || '',
+  });
+  if (!preCheck.ok) {
+    return {
+      ok: false,
+      status: 'stale',
+      reason: preCheck.reason,
+      pendingSyncMirror: makePending(),
+    };
+  }
+  if (typeof hostAdapter?.getSnapshot === 'function') {
+    const livePfBefore = hostAdapter.getSnapshot()?.fateState?.parallelFloorState || null;
+    if (livePfBefore) {
+      const livePreCheck = verifyFateOperationTarget(effectiveTarget, {
+        pf: livePfBefore,
+        liveChatId: livePfBefore.chatId || '',
+      });
+      if (!livePreCheck.ok) {
+        return {
+          ok: false,
+          status: 'stale',
+          reason: livePreCheck.reason,
+          pendingSyncMirror: makePending(),
+        };
+      }
+    }
+  }
+
+  if (typeof pf.ingestReplyXmlAndPatch !== 'function') {
+    return {
+      ok: false,
+      status: 'failed',
+      reason: 'missing-ingest-channel',
+      pendingSyncMirror: makePending(),
     };
   }
 
-  const th =
-    (typeof hostAdapter?.getTavernHelper === 'function' ? hostAdapter.getTavernHelper() : null) ||
-    (typeof globalThis !== 'undefined' ? globalThis.TavernHelper : null) ||
-    null;
-  const updateVariablesWith =
-    typeof hostAdapter?.updateVariablesWith === 'function'
-      ? hostAdapter.updateVariablesWith
-      : typeof th?.updateVariablesWith === 'function'
-        ? th.updateVariablesWith.bind(th)
-        : null;
-  const getVariables =
-    typeof hostAdapter?.getVariables === 'function'
-      ? hostAdapter.getVariables
-      : typeof th?.getVariables === 'function'
-        ? th.getVariables.bind(th)
-        : null;
-
-  if (updateVariablesWith && Number.isInteger(parallelFloorState.floorIdx) && parallelFloorState.floorIdx >= 0) {
-    try {
-      return await writeParallelFloorStateSerialized({
-        chatId: parallelFloorState.chatId || fateState.chatId || 'default',
-        floorIdx: parallelFloorState.floorIdx,
-        swipeId: parallelFloorState.swipeId ?? 0,
-        updateVariablesWith,
-        getVariables,
-        updater: ({ lingxi }) => ({
-          lingxi: {
-            ...lingxi,
-            fateLedger: {
-              drawnRealms: [...mirror.drawnRealms],
-              smallPity: mirror.smallPity,
-              bigPity: mirror.bigPity,
-            },
-          },
-        }),
-      });
-    } catch (err) {
-      console.warn('[fateWorkbenchModal] serialized fateLedger mirror write failed:', err);
-    }
-  }
-
-  if (typeof parallelFloorState.ingestReplyXmlAndPatch === 'function') {
-    try {
-      return await parallelFloorState.ingestReplyXmlAndPatch(
-        {
-          dyScene: { found: false, lingxi: null, qiyunFx: [], charStates: [] },
-          dyPatch: {
-            found: true,
-            ops: [{ op: 'replace', path: '/lingxi/fateLedger', value: mirror }],
-          },
+  try {
+    const res = await pf.ingestReplyXmlAndPatch(
+      {
+        dyScene: { found: false, lingxi: null, qiyunFx: [], charStates: [] },
+        dyPatch: {
+          found: true,
+          ops: [{ op: 'replace', path: '/lingxi/fateLedger', value: mirror }],
         },
-        { channel: 'fate-workbench' }
-      );
-    } catch (err) {
-      console.warn('[fateWorkbenchModal] patch fateLedger mirror failed:', err);
+      },
+      {
+        channel: 'fate-workbench',
+        force: true,
+        chatId: effectiveTarget.chatId || pf.chatId,
+        floorIdx: effectiveTarget.floorIdx >= 0 ? effectiveTarget.floorIdx : pf.floorIdx,
+        swipeId: effectiveTarget.swipeId ?? pf.swipeId,
+        opId: effectiveTarget.opId,
+      }
+    );
+    if (!res?.ok) {
+      return {
+        ok: false,
+        status: res?.status || 'failed',
+        reason: res?.reason || '平行楼层账本镜像同步未确认',
+        pendingSyncMirror: makePending(),
+      };
     }
-  }
 
-  return { ok: true, localOnly: true, mirror };
+    // Post-await target verification before updating in-memory `pf.lingxi.fateLedger`
+    if (typeof hostAdapter?.getSnapshot === 'function') {
+      const livePfAfter = hostAdapter.getSnapshot()?.fateState?.parallelFloorState || null;
+      if (livePfAfter) {
+        const livePostCheck = verifyFateOperationTarget(effectiveTarget, {
+          pf: livePfAfter,
+          liveChatId: livePfAfter.chatId || '',
+        });
+        if (!livePostCheck.ok) {
+          return {
+            ok: false,
+            status: 'needs_review',
+            reason: livePostCheck.reason,
+            pendingSyncMirror: makePending(),
+          };
+        }
+      }
+    }
+    if (pf.lingxi && typeof pf.lingxi === 'object') {
+      pf.lingxi.fateLedger = {
+        drawnRealms: [...mirror.drawnRealms],
+        smallPity: mirror.smallPity,
+        bigPity: mirror.bigPity,
+      };
+    }
+    return {
+      ...res,
+      ok: true,
+      status: res.status || 'applied',
+      opId: effectiveTarget.opId,
+      target: effectiveTarget,
+      mirror,
+    };
+  } catch (err) {
+    console.warn('[fateWorkbenchModal] patch fateLedger mirror failed:', err);
+    return {
+      ok: false,
+      status: 'failed',
+      reason: String(err?.message || '平行楼层账本镜像同步异常'),
+      pendingSyncMirror: makePending(),
+    };
+  }
 }
 
 /**
@@ -420,6 +512,7 @@ function mountFateWorkbenchBody(
   let claimNameDraft = '';
   let mobileFurnacePane = 'target';
   let resultBanner = null;
+  let pendingMirrorSync = null;
   let busyAction = false;
   let realmSelectCtrl = null;
 
@@ -664,7 +757,7 @@ function mountFateWorkbenchBody(
       : '';
 
     const bannerHtml = resultBanner
-      ? `<div class="nyp-fate-result-banner${resultBanner.tone === 'error' ? ' is-error' : resultBanner.tone === 'warn' ? ' is-warn' : ''}">${escapeHtml(resultBanner.text)}</div>`
+      ? `<div class="nyp-fate-result-banner${resultBanner.tone === 'error' ? ' is-error' : resultBanner.tone === 'warn' ? ' is-warn' : ''}">${escapeHtml(resultBanner.text)}${resultBanner.canRetryMirrorSync ? ' <button type="button" class="nyp-fate-btn is-oct-compact" data-fate-act="retry-sync-mirror">重试同步平行账本</button>' : ''}</div>`
       : '';
 
     let tabPanelHtml = '';
@@ -1575,33 +1668,127 @@ function mountFateWorkbenchBody(
         return;
       }
       if (act === 'draw-single' || act === 'pick-triple') {
+        const opSnap = readLatestSnap();
+        const opFate = readLatestFateState(opSnap);
+        const opPf = readLatestParallel(opSnap);
+        const opTarget = captureFateOperationTarget({
+          chatId: opFate?.chatId || opPf?.chatId || '',
+          pf: opPf,
+          opKind: 'breakthrough-draw',
+        });
         busyAction = true;
         renderContent();
         try {
           const chosenName =
             act === 'pick-triple' ? targetEl.getAttribute('data-choice-name') || '' : '';
-          const res = await hostAdapter?.executeBreakthroughDraw?.({ chosenName });
-          resultBanner = res?.ok
-            ? { tone: 'ok', text: `✦ 破境造化已成：获得「${res.drawnFortune?.name || ''}」！` }
-            : { tone: 'error', text: res?.reason || '破境抽取失败' };
+          const res = await hostAdapter?.executeBreakthroughDraw?.({ chosenName, opId: opTarget.opId });
           if (res?.ok) {
-            const afterSnap = readLatestSnap();
-            const afterFate = readLatestFateState();
-            await syncFateLedgerToParallelFloor({
-              fateState: afterFate,
-              parallelFloorState: readLatestParallel(afterSnap),
-              hostAdapter,
+            // F07: Use the exact committed operation result & original target — NEVER re-read live chat after await!
+            const targetToUse = res.target && typeof res.target === 'object' ? { ...opTarget, ...res.target } : opTarget;
+            const mirrorToSync = buildParallelFateLedgerMirror(res.fateState || opFate);
+            const livePfAfter = readLatestParallel(readLatestSnap());
+            const liveMatch = verifyFateOperationTarget(targetToUse, {
+              pf: livePfAfter,
+              liveChatId: livePfAfter?.chatId || '',
             });
+            if (bindSignal.aborted || !liveMatch.ok) {
+              pendingMirrorSync = buildPendingMirrorSync({
+                target: targetToUse,
+                mirror: mirrorToSync,
+                completedSteps: ['card_updated', 'ledger_saved'],
+              });
+              if (!bindSignal.aborted) {
+                resultBanner = {
+                  tone: 'warn',
+                  text: `✦ 破境获得「${res.drawnFortune?.name || ''}」已结算，但等待期间聊天或分支已切换，未向新目标同步账本（切回原目标后可重试同步）。`,
+                  canRetryMirrorSync: true,
+                };
+              }
+            } else {
+              const syncRes = await syncFateLedgerToParallelFloor({
+                fateState: res.fateState || opFate,
+                parallelFloorState: opPf,
+                hostAdapter,
+                mirrorOverride: mirrorToSync,
+                target: targetToUse,
+              });
+              if (!syncRes?.ok) {
+                pendingMirrorSync =
+                  syncRes?.pendingSyncMirror ||
+                  buildPendingMirrorSync({
+                    target: targetToUse,
+                    mirror: mirrorToSync,
+                    completedSteps: ['card_updated', 'ledger_saved'],
+                  });
+                resultBanner = {
+                  tone: 'warn',
+                  text: `✦ 破境获得「${res.drawnFortune?.name || ''}」已结算，但当层平行账本同步未确认（${syncRes?.reason || '可单独重试同步'}）。`,
+                  canRetryMirrorSync: true,
+                };
+              } else {
+                pendingMirrorSync = null;
+                resultBanner = { tone: 'ok', text: `✦ 破境造化已成：获得「${res.drawnFortune?.name || ''}」！` };
+              }
+            }
+          } else {
+            resultBanner = { tone: 'error', text: res?.reason || '破境抽取失败' };
           }
-          if (typeof refresh === 'function') {
+          if (!bindSignal.aborted && typeof refresh === 'function') {
             await refresh(true, { bypassFocusGuard: true, preserveFateModal: true });
           }
         } catch (err) {
           console.warn('[fateWorkbenchModal] breakthrough draw failed:', err);
-          resultBanner = { tone: 'error', text: err?.message || '破境抽取异常' };
+          if (!bindSignal.aborted) {
+            resultBanner = { tone: 'error', text: err?.message || '破境抽取异常' };
+          }
         } finally {
           busyAction = false;
+          if (!bindSignal.aborted) renderContent();
+        }
+        return;
+      }
+      if (act === 'retry-sync-mirror') {
+        if (!pendingMirrorSync) return;
+        const curSnap = readLatestSnap();
+        const curFate = readLatestFateState(curSnap);
+        const curPf = readLatestParallel(curSnap);
+        const retryCheck = canApplyPendingMirrorSync(pendingMirrorSync, {
+          pf: curPf,
+          liveChatId: curPf?.chatId || curFate?.chatId || '',
+        });
+        if (!retryCheck.ok) {
+          resultBanner = {
+            tone: 'warn',
+            text: `无法重试同步：${retryCheck.reason}（请切回原聊天/分支后再重试，未重复抽取或扣费）`,
+            canRetryMirrorSync: true,
+          };
           renderContent();
+          return;
+        }
+        busyAction = true;
+        renderContent();
+        try {
+          const syncRes = await syncFateLedgerToParallelFloor({
+            fateState: curFate,
+            parallelFloorState: curPf,
+            hostAdapter,
+            mirrorOverride: pendingMirrorSync,
+            target: pendingMirrorSync.target,
+          });
+          if (syncRes?.ok) {
+            pendingMirrorSync = null;
+            resultBanner = { tone: 'ok', text: '✦ 当层平行楼层造化账本已恢复同步（未重复抽取或消耗祭材）。' };
+          } else {
+            pendingMirrorSync = syncRes?.pendingSyncMirror || pendingMirrorSync;
+            resultBanner = {
+              tone: 'warn',
+              text: `平行楼层账本同步仍未确认：${syncRes?.reason || '请稍后再试'}`,
+              canRetryMirrorSync: true,
+            };
+          }
+        } finally {
+          busyAction = false;
+          if (!bindSignal.aborted) renderContent();
         }
         return;
       }
@@ -1611,7 +1798,9 @@ function mountFateWorkbenchBody(
         return;
       }
       if (act === 'run-strengthen' || act === 'confirm-strengthen') {
-        const curFate = readLatestFateState();
+        const opSnap = readLatestSnap();
+        const curFate = readLatestFateState(opSnap);
+        const opPf = readLatestParallel(opSnap);
         const protectedSet = new Set([
           ...(curFate?.pluginDrivingFortunes || []),
           ...(curFate?.secondedFortunes || []),
@@ -1635,6 +1824,11 @@ function mountFateWorkbenchBody(
           return;
         }
         pendingFodderKey = '';
+        const opTarget = captureFateOperationTarget({
+          chatId: curFate?.chatId || opPf?.chatId || '',
+          pf: opPf,
+          opKind: 'regular-strengthen',
+        });
         busyAction = true;
         renderContent();
         try {
@@ -1642,33 +1836,82 @@ function mountFateWorkbenchBody(
             targetName: selectedTargetName,
             fodderNames: fodderArr,
             confirmedProtectedFodders: act === 'confirm-strengthen' ? protectedNames : [],
+            opId: opTarget.opId,
           });
           selectedFodders.clear();
-          resultBanner = res?.ok
-            ? { tone: res.succeeded ? 'ok' : 'warn', text: res.summary || '祭炼结算完成' }
-            : { tone: 'error', text: res?.reason || '气运祭炼失败' };
           if (res?.ok) {
-            const afterSnap = readLatestSnap();
-            const afterFate = readLatestFateState();
-            await syncFateLedgerToParallelFloor({
-              fateState: afterFate,
-              parallelFloorState: readLatestParallel(afterSnap),
-              hostAdapter,
+            const targetToUse = res.target && typeof res.target === 'object' ? { ...opTarget, ...res.target } : opTarget;
+            const mirrorToSync = buildParallelFateLedgerMirror(res.fateState || curFate);
+            const livePfAfter = readLatestParallel(readLatestSnap());
+            const liveMatch = verifyFateOperationTarget(targetToUse, {
+              pf: livePfAfter,
+              liveChatId: livePfAfter?.chatId || '',
             });
+            if (bindSignal.aborted || !liveMatch.ok) {
+              pendingMirrorSync = buildPendingMirrorSync({
+                target: targetToUse,
+                mirror: mirrorToSync,
+                completedSteps: ['card_updated', 'ledger_saved'],
+              });
+              if (!bindSignal.aborted) {
+                resultBanner = {
+                  tone: 'warn',
+                  text: `${res.summary || '祭炼结算完成'}（等待期间聊天或分支已切换，未向新目标同步账本；切回原目标后可重试同步）`,
+                  canRetryMirrorSync: true,
+                };
+              }
+            } else {
+              const syncRes = await syncFateLedgerToParallelFloor({
+                fateState: res.fateState || curFate,
+                parallelFloorState: opPf,
+                hostAdapter,
+                mirrorOverride: mirrorToSync,
+                target: targetToUse,
+              });
+              if (!syncRes?.ok) {
+                pendingMirrorSync =
+                  syncRes?.pendingSyncMirror ||
+                  buildPendingMirrorSync({
+                    target: targetToUse,
+                    mirror: mirrorToSync,
+                    completedSteps: ['card_updated', 'ledger_saved'],
+                  });
+                resultBanner = {
+                  tone: 'warn',
+                  text: `${res.summary || '祭炼结算完成'}（当层平行账本同步未确认：${syncRes?.reason || '可单独重试同步'}）`,
+                  canRetryMirrorSync: true,
+                };
+              } else {
+                pendingMirrorSync = null;
+                resultBanner = { tone: res.succeeded ? 'ok' : 'warn', text: res.summary || '祭炼结算完成' };
+              }
+            }
+          } else {
+            resultBanner = { tone: 'error', text: res?.reason || '气运祭炼失败' };
           }
-          if (typeof refresh === 'function') {
+          if (!bindSignal.aborted && typeof refresh === 'function') {
             await refresh(true, { bypassFocusGuard: true, preserveFateModal: true });
           }
         } catch (err) {
           console.warn('[fateWorkbenchModal] regular strengthen failed:', err);
-          resultBanner = { tone: 'error', text: err?.message || '气运祭炼异常' };
+          if (!bindSignal.aborted) {
+            resultBanner = { tone: 'error', text: err?.message || '气运祭炼异常' };
+          }
         } finally {
           busyAction = false;
-          renderContent();
+          if (!bindSignal.aborted) renderContent();
         }
         return;
       }
       if (act === 'run-heart-seal') {
+        const opSnap = readLatestSnap();
+        const opFate = readLatestFateState(opSnap);
+        const opPf = readLatestParallel(opSnap);
+        const opTarget = captureFateOperationTarget({
+          chatId: opFate?.chatId || opPf?.chatId || '',
+          pf: opPf,
+          opKind: 'heart-seal',
+        });
         busyAction = true;
         renderContent();
         try {
@@ -1676,19 +1919,24 @@ function mountFateWorkbenchBody(
             sealId: selectedSealId,
             action: selectedSealAction,
             targetName: selectedSealAction === 'strengthen' ? selectedSealTarget : '',
+            opId: opTarget.opId,
           });
-          resultBanner = res?.ok
-            ? { tone: res.succeeded ? 'ok' : 'warn', text: res.summary || '红鸾心印启封完成' }
-            : { tone: 'error', text: res?.reason || '红鸾心印启封失败' };
-          if (typeof refresh === 'function') {
-            await refresh(true, { bypassFocusGuard: true, preserveFateModal: true });
+          if (!bindSignal.aborted) {
+            resultBanner = res?.ok
+              ? { tone: res.succeeded ? 'ok' : 'warn', text: res.summary || '红鸾心印启封完成' }
+              : { tone: 'error', text: res?.reason || '红鸾心印启封失败' };
+            if (typeof refresh === 'function') {
+              await refresh(true, { bypassFocusGuard: true, preserveFateModal: true });
+            }
           }
         } catch (err) {
           console.warn('[fateWorkbenchModal] heart seal execution failed:', err);
-          resultBanner = { tone: 'error', text: err?.message || '红鸾心印启封异常' };
+          if (!bindSignal.aborted) {
+            resultBanner = { tone: 'error', text: err?.message || '红鸾心印启封异常' };
+          }
         } finally {
           busyAction = false;
-          renderContent();
+          if (!bindSignal.aborted) renderContent();
         }
         return;
       }

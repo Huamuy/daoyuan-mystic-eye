@@ -12,10 +12,20 @@
 
 import { getLoadedChunkNames } from './core/chunkLoader.js';
 import { normalizeExtraApiConfig } from './core/extraApiEngine.js';
+import { invalidateCrossFrameProbeCache } from './core/hostPerfCache.js';
 import { isLazyWidgetLoaded } from './core/l2WidgetLazyLoader.js';
 import { activateNativeTakeoverAndSweepLegacy } from './core/legacyMigration.js';
 import { createPluginApiBridge } from './core/pluginApiBridge.js';
-import { prepareDaoquDelta } from './core/promptManager.js';
+import {
+  getInFlightLingxiWhisperRecord,
+  getLingxiWhisperQueueState,
+  handoffLingxiWhisperToInFlight,
+  invalidateImmediateLingxiTokens,
+  isolateInFlightLingxiWhisper,
+  prepareDaoquDelta,
+  restoreInFlightLingxiWhisper,
+} from './core/promptManager.js';
+import { createMainTurnEventScheduler } from './core/lingxiTurnCoordinator.js';
 import { isEmptyAssistantReply } from './modules/daoquScan.js';
 import {
   isDaoyuanCardActive,
@@ -33,6 +43,7 @@ import { warmSidecars } from './core/sidecarWarmup.js';
 import { clearWidgetPendingBuffer, hasUnsentMainScan, interruptMainScan, subscribeL2Widgets } from './modules/l2WidgetRegistry.js';
 
 let activeBootCleanup = null;
+let activeBootSeq = 0;
 
 function debounce(fn, waitMs = 90) {
   let timer = null;
@@ -74,8 +85,11 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
     if (res.ok) {
       htmlText = await res.text();
     }
-  } catch {
-    // ignore fetch error in non-HTTP sandbox
+  } catch (err) {
+    // Non-HTTP sandbox without fetchable settings.html falls back cleanly
+    if (typeof console !== 'undefined' && err?.name !== 'TypeError') {
+      console.debug?.('[daoyuan-mystic-eye] settings.html fetch skipped:', err?.message || err);
+    }
   }
   if (!htmlText) return null;
 
@@ -363,6 +377,7 @@ async function mountExtensionSettingsPanel(adapter, hudInstance) {
  * Boots the SillyTavern native extension lifecycle.
  */
 export async function bootDaoyuanMysticEyeExtension() {
+  const myBootSeq = ++activeBootSeq;
   if (activeBootCleanup) {
     activeBootCleanup();
     activeBootCleanup = null;
@@ -382,14 +397,28 @@ export async function bootDaoyuanMysticEyeExtension() {
 
   const stopWarmup = warmSidecars(() => win.SillyTavern?.getContext?.(), win.Worker);
   await waitMvuReadySafe(3000);
+  if (myBootSeq !== activeBootSeq) {
+    stopWarmup?.();
+    return null;
+  }
 
   const adapter = createStHostAdapter();
   await adapter.ensurePortraitManager();
   stopWarmup?.();
+  if (myBootSeq !== activeBootSeq) {
+    adapter.destroy();
+    return null;
+  }
 
   const hudHost = createHudHost(adapter, win);
   const hud = createDaoyuanExtensionHud(hudHost);
   const settingsBinding = await mountExtensionSettingsPanel(adapter, hud);
+  if (myBootSeq !== activeBootSeq) {
+    settingsBinding?.cleanup?.();
+    hud.destroy();
+    adapter.destroy();
+    return null;
+  }
 
   // Mount standardized global frontend JS API (`window.DaoyuanMysticEye`)
   const apiBridge = createPluginApiBridge({ win, adapter, hud });
@@ -412,25 +441,108 @@ export async function bootDaoyuanMysticEyeExtension() {
     if (!isHostStreaming) {
       adapter.runDomPurifierIfEnabled();
     }
-    const { redrawn = false, snap: refreshedSnap = null } = (await hud.refresh()) || {};
-    if (!redrawn && pendingPassiveL2Refresh) {
-      pendingPassiveL2Refresh = false;
+    const { redrawn = false, passiveRefreshed = false, snap: refreshedSnap = null } = (await hud.refresh()) || {};
+    if (!redrawn && !passiveRefreshed && pendingPassiveL2Refresh) {
       hud.refreshAllMountedL2Widgets?.();
-    } else if (redrawn) {
-      pendingPassiveL2Refresh = false;
     }
+    pendingPassiveL2Refresh = false;
     settingsBinding?.updateStatus?.(refreshedSnap);
     apiBridge.emit('snapshot', refreshedSnap || apiBridge.api.getSnapshot());
   }, 80);
 
+  const turnScheduler = createMainTurnEventScheduler();
+  const normalizeTurnChatId = (rawChatId, fallbackCtx = null) =>
+    String(rawChatId || fallbackCtx?.chatId || fallbackCtx?.characterId || 'default').trim() || 'default';
+
+  const restoreTurnWhisperOnce = (turnRec) => {
+    if (!turnRec || !turnRec.whisperClaimed || turnRec.whisperRestored) return null;
+    const targetChatId = normalizeTurnChatId(turnRec.normalizedChatId || turnRec.chatId);
+    const res =
+      typeof adapter.restoreMainTurnWhisper === 'function'
+        ? adapter.restoreMainTurnWhisper({ chatId: targetChatId, turnToken: turnRec.turnToken })
+        : restoreInFlightLingxiWhisper(targetChatId, { turnToken: turnRec.turnToken });
+    if (res?.restored || res?.alreadyRestored) {
+      turnRec.whisperRestored = true;
+    }
+    hud.syncLingxiWhisper?.();
+    return res;
+  };
+
   const maybeTriggerAutoExtraAnalysis = debounce(() => {
-    if (isEmptyAssistantReply(adapter.getStContext()?.chat?.at(-1))) return;
+    const liveCtx = adapter.getStContext();
+    const chatArr = Array.isArray(liveCtx?.chat) ? liveCtx.chat : [];
+    const tailFloorIdx = chatArr.length - 1;
+    const tailMsg = tailFloorIdx >= 0 ? chatArr[tailFloorIdx] : null;
+    const tailSwipeId = Number.isInteger(tailMsg?.swipe_id) ? tailMsg.swipe_id : 0;
+    const pairedTurn = turnScheduler.getPendingPairedTurn();
+    if (isEmptyAssistantReply(tailMsg)) {
+      if (pairedTurn && liveCtx?.chatId === pairedTurn.rawChatId) {
+        turnScheduler.clearPendingPairedTurn(pairedTurn.turnToken);
+        restoreTurnWhisperOnce(pairedTurn);
+      }
+      return;
+    }
     const snap = adapter.getSnapshot();
     const extraCfg = normalizeExtraApiConfig(snap.settings?.extraApi);
-    if (!snap.activeOnDaoyuan || !extraCfg.enabled || !extraCfg.autoParseOnMissing) return;
-    void adapter.runExtraSidecarAnalysis?.({ force: false }).then((res) => {
+    if (!snap.activeOnDaoyuan || !extraCfg.enabled || !extraCfg.autoParseOnMissing) {
+      if (pairedTurn && liveCtx?.chatId === pairedTurn.rawChatId) {
+        turnScheduler.clearPendingPairedTurn(pairedTurn.turnToken);
+        restoreTurnWhisperOnce(pairedTurn);
+      }
+      return;
+    }
+    const matchedPairedTurn =
+      pairedTurn &&
+      liveCtx?.chatId === pairedTurn.rawChatId &&
+      (!pairedTurn.msgRef || tailMsg === pairedTurn.msgRef)
+        ? pairedTurn
+        : null;
+
+    const activeChatId = normalizeTurnChatId(
+      matchedPairedTurn?.normalizedChatId || liveCtx?.chatId,
+      liveCtx
+    );
+    const dispatchToken = matchedPairedTurn?.turnToken || '';
+    if (
+      dispatchToken &&
+      turnScheduler.hasAlreadyDispatchedTurn({
+        chatId: activeChatId,
+        floorIdx: tailFloorIdx,
+        swipeId: tailSwipeId,
+        turnToken: dispatchToken,
+      })
+    ) {
+      return;
+    }
+
+    if (matchedPairedTurn) {
+      turnScheduler.markTurnDispatched({
+        chatId: activeChatId,
+        floorIdx: tailFloorIdx,
+        swipeId: tailSwipeId,
+        turnToken: dispatchToken,
+      });
+    }
+
+    const runOpts = matchedPairedTurn
+      ? {
+          force: false,
+          turnToken: dispatchToken,
+          pairedTurnToken: dispatchToken,
+          chatId: activeChatId,
+        }
+      : { force: false, chatId: activeChatId };
+    void adapter.runExtraSidecarAnalysis?.(runOpts).then((res) => {
+      if (
+        matchedPairedTurn &&
+        res?.abortedBeforeDispatch === true
+      ) {
+        restoreTurnWhisperOnce(matchedPairedTurn);
+      }
       if (res?.ok && !res.skipped) {
+        pendingPassiveL2Refresh = true;
         void hud.refresh().then((r) => {
+          hud.syncLingxiWhisper?.(r?.snap);
           settingsBinding?.updateStatus?.(r?.snap);
         });
       }
@@ -542,8 +654,9 @@ export async function bootDaoyuanMysticEyeExtension() {
         } else if (typeof stopHandle === 'function') {
           unbinders.push(stopHandle);
         }
-      } catch {
+      } catch (err) {
         keySet.delete(evKey);
+        console.warn('[daoyuan-mystic-eye] MVU frame eventOn bind failed:', evKey, err);
       }
       return;
     }
@@ -653,15 +766,29 @@ export async function bootDaoyuanMysticEyeExtension() {
   }, 320);
 
   // PROMPT_READY is also emitted by raw requests and token counters. Only
-  // the next normal user turn can claim a scan at GENERATE_AFTER_DATA.
+  // the next normal user turn can claim a scan or queued Lingxi whisper at final assembly.
   let mainTurn = null;
+  let mainTurnSeq = 0;
   onStEvent(evTypes.GENERATION_STARTED || 'generation_started', (type, options, dryRun) => {
     if (dryRun === true || options?.dryRun === true) return;
     const ctx = adapter.getStContext();
     const kind = type || 'normal';
-    mainTurn = ['normal','continue','regenerate','swipe','impersonate'].includes(kind) && !options?.quiet_prompt
-      ? { chatId:ctx?.chatId, chat:ctx?.chat, start:ctx?.chat?.length, kind,
-          acceptsScan:kind === 'normal' && !options?.automatic_trigger, handled:false } : null;
+    const normalizedChatId = normalizeTurnChatId(ctx?.chatId, ctx);
+    mainTurn = ['normal', 'continue', 'regenerate', 'swipe', 'impersonate'].includes(kind) && !options?.quiet_prompt
+      ? {
+          chatId: ctx?.chatId,
+          normalizedChatId,
+          chat: ctx?.chat,
+          start: ctx?.chat?.length,
+          kind,
+          turnToken: `main-turn:${normalizedChatId}:${Date.now()}:${++mainTurnSeq}`,
+          acceptsScan: kind === 'normal' && !options?.automatic_trigger,
+          handled: false,
+          whisperClaimed: false,
+          whisperRestored: false,
+          pairedExtraToken: '',
+        }
+      : null;
   });
   onStEvent(evTypes.MESSAGE_SENT || 'message_sent', id => {
     const ctx = adapter.getStContext();
@@ -690,12 +817,66 @@ export async function bootDaoyuanMysticEyeExtension() {
     setStreamingState(true);
   };
   const onHostStreamingEnd = () => {
-    const interrupted = mainTurn?.message && isCurrentTurn(mainTurn, true) ? mainTurn.message : null;
+    const endingTurn = mainTurn;
+    const interrupted = endingTurn?.message && isCurrentTurn(endingTurn, true) ? endingTurn.message : null;
+    const liveCtx = adapter.getStContext();
+    const completedValidAssistantReply =
+      !interrupted &&
+      endingTurn?.message &&
+      liveCtx?.chatId === endingTurn.chatId &&
+      liveCtx?.chat === endingTurn.chat &&
+      Array.isArray(liveCtx?.chat) &&
+      liveCtx.chat.length >= endingTurn.start + 2 &&
+      !isEmptyAssistantReply(liveCtx.chat.at(-1));
     mainTurn = null;
     setStreamingState(false);
     if (interrupted) {
       interruptMainScan(adapter.getSnapshot().statData, interrupted);
+      restoreTurnWhisperOnce(endingTurn);
+      pendingPassiveL2Refresh = true;
       refreshAll();
+    } else if (endingTurn?.whisperClaimed && endingTurn.pairedExtraToken) {
+      if (completedValidAssistantReply) {
+        const tailIdx = liveCtx.chat.length - 1;
+        const tailMsg = liveCtx.chat[tailIdx];
+        const tailSwipe = Number.isInteger(tailMsg?.swipe_id) ? tailMsg.swipe_id : 0;
+        turnScheduler.registerPendingPairedTurn({
+          rawChatId: endingTurn.chatId,
+          normalizedChatId: endingTurn.normalizedChatId,
+          turnToken: endingTurn.pairedExtraToken,
+          whisperClaimed: true,
+          whisperRestored: false,
+          userFloorIdx: endingTurn.start,
+          userMsgRef: endingTurn.message,
+          floorIdx: tailIdx,
+          swipeId: tailSwipe,
+          msgRef: tailMsg,
+        });
+        maybeTriggerAutoExtraAnalysis();
+      } else {
+        restoreTurnWhisperOnce(endingTurn);
+        pendingPassiveL2Refresh = true;
+        refreshAll();
+      }
+    } else if (endingTurn?.whisperClaimed && !completedValidAssistantReply) {
+      restoreTurnWhisperOnce(endingTurn);
+      pendingPassiveL2Refresh = true;
+      refreshAll();
+    } else if (endingTurn?.whisperClaimed && completedValidAssistantReply && !endingTurn.pairedExtraToken) {
+      // Direct main-chat turn completed: if reply omitted `<dy_scene><lingxi>`, isolate unfinished whisper
+      // so the next turn never cross-associates this turn's `userText` (F05 & R29).
+      const tailMsg = liveCtx.chat.at(-1);
+      const replyText =
+        Number.isInteger(tailMsg?.swipe_id) && Array.isArray(tailMsg?.swipes) && typeof tailMsg.swipes[tailMsg.swipe_id] === 'string'
+          ? tailMsg.swipes[tailMsg.swipe_id]
+          : String(tailMsg?.mes || '');
+      if (!/<dy_scene\b/i.test(replyText) || !/<lingxi\b/i.test(replyText)) {
+        isolateInFlightLingxiWhisper(endingTurn.normalizedChatId, {
+          channel: 'main-chat',
+          turnToken: endingTurn.turnToken,
+          reason: 'missing-lingxi-tag-on-generation-end',
+        });
+      }
     }
     adapter.runDomPurifierIfEnabled();
   };
@@ -706,36 +887,90 @@ export async function bootDaoyuanMysticEyeExtension() {
 
   let lastActiveChatId = String(adapter.getStContext?.()?.chatId || '');
   onStEvent(evTypes.CHAT_CHANGED || 'chatLoaded', () => {
+    const prevTurn = mainTurn;
     mainTurn = null;
     setStreamingState(false);
+    maybeTriggerAutoExtraAnalysis.cancel();
+    if (prevTurn?.whisperClaimed) {
+      restoreTurnWhisperOnce(prevTurn);
+    }
+    const stalePaired = turnScheduler.clearPendingPairedTurn();
+    if (stalePaired) {
+      restoreTurnWhisperOnce(stalePaired);
+    }
+    turnScheduler.reset();
+    invalidateCrossFrameProbeCache(win);
+    invalidateImmediateLingxiTokens(lastActiveChatId || null);
     ensureMvuEventsBound();
-    const nextChatId = String(adapter.getStContext?.()?.chatId || '');
+    const liveCtx = adapter.getStContext?.();
+    const nextChatId = String(liveCtx?.chatId || '');
     if (lastActiveChatId && lastActiveChatId !== nextChatId) {
       clearWidgetPendingBuffer(null, { chatId: lastActiveChatId });
     }
     lastActiveChatId = nextChatId;
     adapter.resetFloorToLatest();
     void adapter.ensureUnlockedLazyWidgetsLoaded?.({ reason: 'chat-changed' });
+    pendingPassiveL2Refresh = true;
+    hud.syncLingxiWhisper?.();
     refreshAll();
     debouncedPortraitRescan();
   });
   onStEvent(evTypes.MESSAGE_RECEIVED || 'message_received', () => {
     ensureMvuEventsBound();
+    const liveCtx = adapter.getStContext?.();
+    // If MESSAGE_RECEIVED fires before GENERATION_ENDED, anchor the paired turn floor/msgRef now
+    // so both dual-event ordering and immediate MESSAGE_EDITED see the exact bound target!
+    if (
+      mainTurn?.whisperClaimed &&
+      mainTurn.pairedExtraToken &&
+      liveCtx?.chatId === mainTurn.chatId &&
+      Array.isArray(liveCtx?.chat) &&
+      liveCtx.chat.length >= mainTurn.start + 2 &&
+      !isEmptyAssistantReply(liveCtx.chat.at(-1))
+    ) {
+      const tailIdx = liveCtx.chat.length - 1;
+      const tailMsg = liveCtx.chat[tailIdx];
+      turnScheduler.registerPendingPairedTurn({
+        rawChatId: mainTurn.chatId,
+        normalizedChatId: mainTurn.normalizedChatId,
+        turnToken: mainTurn.pairedExtraToken,
+        whisperClaimed: true,
+        whisperRestored: false,
+        userFloorIdx: mainTurn.start,
+        userMsgRef: mainTurn.message,
+        floorIdx: tailIdx,
+        swipeId: Number.isInteger(tailMsg?.swipe_id) ? tailMsg.swipe_id : 0,
+        msgRef: tailMsg,
+      });
+    }
     void adapter.ensureUnlockedLazyWidgetsLoaded?.({ reason: 'message-received' });
     adapter.ingestLatestL2WidgetSidecars?.(null, { source: 'message-received' });
+    pendingPassiveL2Refresh = true;
     refreshAll();
     maybeTriggerAutoExtraAnalysis();
   });
   onStEvent(evTypes.MESSAGE_SWIPED || 'message_swiped', (messageId) => {
+    maybeTriggerAutoExtraAnalysis.cancel();
+    const stalePaired = turnScheduler.clearPendingPairedTurn();
+    if (stalePaired) {
+      restoreTurnWhisperOnce(stalePaired);
+    }
+    const liveCtx = adapter.getStContext?.();
+    invalidateCrossFrameProbeCache(win);
+    invalidateImmediateLingxiTokens(normalizeTurnChatId(liveCtx?.chatId, liveCtx));
     // Only trigger destructive floor rollback when swiping to a brand-new empty swipe;
     // browsing existing non-empty historic swipes preserves cached sidecar & idempotency state.
-    const liveCtx = adapter.getStContext?.();
     const chatArr = Array.isArray(liveCtx?.chat) ? liveCtx.chat : [];
+    const parsedSwipeMsgId =
+      messageId !== undefined && messageId !== null && messageId !== '' ? Number(messageId) : NaN;
     const resolvedIdx =
-      typeof messageId === 'number' && Number.isFinite(messageId) && messageId >= 0
-        ? messageId
+      Number.isInteger(parsedSwipeMsgId) && parsedSwipeMsgId >= 0
+        ? parsedSwipeMsgId
         : chatArr.length - 1;
     const swipedMsg = resolvedIdx >= 0 && resolvedIdx < chatArr.length ? chatArr[resolvedIdx] : null;
+    if (swipedMsg?.extra && typeof swipedMsg.extra === 'object' && swipedMsg.extra.nyp_mystic_eye) {
+      delete swipedMsg.extra.nyp_mystic_eye;
+    }
     const activeSwipeIdx = typeof swipedMsg?.swipe_id === 'number' ? swipedMsg.swipe_id : null;
     const activeSwipeText =
       activeSwipeIdx !== null && Array.isArray(swipedMsg?.swipes)
@@ -751,19 +986,62 @@ export async function bootDaoyuanMysticEyeExtension() {
     }
     void adapter.ensureUnlockedLazyWidgetsLoaded?.({ reason: 'message-swiped' });
     adapter.ingestLatestL2WidgetSidecars?.(null, { source: 'message-swiped' });
+    pendingPassiveL2Refresh = true;
+    hud.syncLingxiWhisper?.();
     refreshAll();
   });
-  onStEvent(evTypes.MESSAGE_EDITED || 'message_edited', () => {
+  onStEvent(evTypes.MESSAGE_EDITED || 'message_edited', (messageId) => {
+    const liveCtx = adapter.getStContext?.();
+    const normChatId = normalizeTurnChatId(liveCtx?.chatId, liveCtx);
+    const chatArr = Array.isArray(liveCtx?.chat) ? liveCtx.chat : [];
+    const parsedEditMsgId =
+      messageId !== undefined && messageId !== null && messageId !== '' ? Number(messageId) : NaN;
+    const editedIdx =
+      Number.isInteger(parsedEditMsgId) && parsedEditMsgId >= 0
+        ? parsedEditMsgId
+        : chatArr.length - 1;
+    const editedMsg = editedIdx >= 0 && editedIdx < chatArr.length ? chatArr[editedIdx] : null;
+
+    // F09 & R31: Unify MESSAGE_EDITED lifecycle — ignore unrelated historic edits without cancelling active task;
+    // cancel & restore claimed-unsent bound turn once; never auto-restore already-dispatched/consumed turns!
+    const editOutcome = turnScheduler.handleMessageEdited({
+      chatId: normChatId,
+      editedIdx,
+      editedMsgRef: editedMsg,
+    });
+    if (editOutcome.cancelTimer) {
+      maybeTriggerAutoExtraAnalysis.cancel();
+    }
+    invalidateCrossFrameProbeCache(win);
+    if (editOutcome.matched) {
+      invalidateImmediateLingxiTokens(normChatId);
+    }
+    if (editedMsg?.extra && typeof editedMsg.extra === 'object' && editedMsg.extra.nyp_mystic_eye) {
+      delete editedMsg.extra.nyp_mystic_eye;
+    }
     void adapter.ensureUnlockedLazyWidgetsLoaded?.({ reason: 'message-edited' });
     adapter.ingestLatestL2WidgetSidecars?.(null, { source: 'message-edited' });
+    pendingPassiveL2Refresh = true;
+    hud.syncLingxiWhisper?.();
     refreshAll();
   });
   onStEvent(evTypes.MESSAGE_DELETED || 'message_deleted', (messageId) => {
+    maybeTriggerAutoExtraAnalysis.cancel();
+    const stalePaired = turnScheduler.clearPendingPairedTurn();
+    if (stalePaired) {
+      restoreTurnWhisperOnce(stalePaired);
+    }
+    const liveCtx = adapter.getStContext?.();
+    invalidateCrossFrameProbeCache(win);
+    invalidateImmediateLingxiTokens(normalizeTurnChatId(liveCtx?.chatId, liveCtx));
     const rollbackMeta = { reason: 'delete' };
     if (messageId !== undefined && messageId !== null) {
       rollbackMeta.messageId = messageId;
     }
     adapter.handleFloorRollback?.(rollbackMeta);
+    void adapter.ensureUnlockedLazyWidgetsLoaded?.({ reason: 'message-deleted' });
+    pendingPassiveL2Refresh = true;
+    hud.syncLingxiWhisper?.();
     refreshAll();
   });
   onStEvent(evTypes.CHARACTER_MESSAGE_RENDERED || 'character_message_rendered', () => {
@@ -784,6 +1062,14 @@ export async function bootDaoyuanMysticEyeExtension() {
     (hasUnsentMainScan(snap.statData) || Boolean(prepareDaoquDelta(adapter.getPromptConfig(), snap.statData, {
       getWidgetState: adapter.getL2WidgetState, getUiSettings: adapter.getL2WidgetUiSettings,
     }, 'main-chat')));
+  const hasQueuedTurnWhisper = (snap) => {
+    if (!snap?.activeOnDaoyuan || snap.settings?.enabled === false || snap.settings?.enableProtocolInjection === false) {
+      return false;
+    }
+    const liveCtx = adapter.getStContext?.();
+    const chatId = normalizeTurnChatId(snap.fateState?.chatId || snap.chatId || liveCtx?.chatId, liveCtx);
+    return getLingxiWhisperQueueState(chatId).count > 0;
+  };
   const injectPrompt = async (evData, finalTurn = null) => {
     const primaryMvu = resolveCrossFrameMvuAndTavernHelper(win).primaryMvu || win.Mvu;
     const extraStatus = adapter.getExtraApiStatus?.();
@@ -799,10 +1085,11 @@ export async function bootDaoyuanMysticEyeExtension() {
     }
     const snap = adapter.getSnapshot();
     const preview = evData?.dryRun || evData?.isPreview;
-    if (finalTurn && (!isCurrentTurn(finalTurn) || (!finalTurn.deferred && !scanPending(snap)))) return;
+    const pendingTurnWork = scanPending(snap) || hasQueuedTurnWhisper(snap);
+    if (finalTurn && (!isCurrentTurn(finalTurn) || (!finalTurn.deferred && !pendingTurnWork && !evData?.isTextCompletion))) return;
     // A raw request can arrive even *between* MESSAGE_SENT and the real
-    // prompt. Sanitize it, but leave the action untouched until final assembly.
-    const defer = !finalTurn && !preview && evTypes.GENERATE_AFTER_DATA && scanPending(snap);
+    // prompt. Sanitize it, but leave the action & whisper untouched until final assembly.
+    const defer = !finalTurn && !preview && Boolean(evTypes.GENERATE_AFTER_DATA) && pendingTurnWork;
     const activeDaoyuan = isDaoyuanCardActive(adapter.getStContext(), snap.statData);
     sanitizeTransientPromptChat(
       evData,
@@ -815,9 +1102,82 @@ export async function bootDaoyuanMysticEyeExtension() {
       if (isCurrentTurn(mainTurn)) mainTurn.deferred = true;
       return;
     }
-    if (!preview && !isExtra && isCurrentTurn(mainTurn)) mainTurn.handled = true;
+    const activeTurn = finalTurn || (isCurrentTurn(mainTurn) ? mainTurn : null);
+    if (!preview && !isExtra && activeTurn) activeTurn.handled = true;
+
+    const canClaimMainTurn = Boolean(
+      !preview && !isExtra && activeTurn?.acceptsScan && activeTurn?.message && isCurrentTurn(activeTurn)
+    );
+    const liveCtx = adapter.getStContext?.();
+    const turnChatId = normalizeTurnChatId(activeTurn?.normalizedChatId || activeTurn?.chatId || liveCtx?.chatId, liveCtx);
+    const pmCfg = adapter.getPromptConfig?.() || snap.settings?.promptManager || {};
+    const extraCfg = normalizeExtraApiConfig(snap.settings?.extraApi);
+    const suppressCore = Boolean(extraCfg.enabled) && pmCfg?.autoSuppressMainProtocolWhenExtraEnabled !== false;
+    const hasQueued = hasQueuedTurnWhisper(snap);
+
+    const allowWhisperClaim = Boolean(
+      canClaimMainTurn && !(suppressCore && extraCfg.autoParseOnMissing === false)
+    );
+
+    if (canClaimMainTurn && hasQueued && suppressCore && extraCfg.autoParseOnMissing === false) {
+      window.toastr?.warning?.(
+        '当前已开启分神推演但关闭了自动解析，随轮心念已保留，请开启自动解析或改用「即刻回应」。'
+      );
+      hud.syncLingxiWhisper?.(snap);
+    }
+
+    const turnClaimOpts = {
+      chatId: turnChatId,
+      kind: activeTurn?.kind || 'normal',
+      turnToken: canClaimMainTurn ? activeTurn.turnToken : '',
+      userMsgRef: canClaimMainTurn ? activeTurn.message : null,
+      allowWhisperClaim,
+    };
+
+    if (evData && typeof evData === 'object' && turnClaimOpts.turnToken) {
+      evData.__dyqTurnToken = turnClaimOpts.turnToken;
+    }
+
     adapter.syncPrompt(isExtra);
-    await adapter.injectMainChatPromptsOnReady?.(evData, isExtra);
+    const injectRes = await adapter.injectMainChatPromptsOnReady?.(evData, isExtra, turnClaimOpts);
+    if (!injectRes?.skipped && allowWhisperClaim && hasQueued && activeTurn) {
+      if (suppressCore) {
+        if (typeof adapter.claimMainTurnWhisper === 'function') {
+          const claimRes = adapter.claimMainTurnWhisper({
+            chatId: turnChatId,
+            turnToken: activeTurn.turnToken,
+            userMsgRef: activeTurn.message,
+            userFloorIdx: activeTurn.start,
+            expectedReplyFloor: Number.isInteger(activeTurn.start) ? activeTurn.start + 1 : null,
+            assignToExtraApi: true,
+          });
+          if (claimRes && claimRes.ok !== false && (claimRes.claimed || claimRes.text)) {
+            activeTurn.whisperClaimed = true;
+            activeTurn.pairedExtraToken = activeTurn.turnToken;
+          }
+        } else {
+          const claimedText = handoffLingxiWhisperToInFlight(turnChatId, {
+            turnToken: activeTurn.turnToken,
+            userMsgRef: activeTurn.message,
+            userFloorIdx: activeTurn.start,
+            expectedReplyFloor: Number.isInteger(activeTurn.start) ? activeTurn.start + 1 : null,
+            assignToExtraApi: true,
+          });
+          if (claimedText) {
+            activeTurn.whisperClaimed = true;
+            activeTurn.pairedExtraToken = activeTurn.turnToken;
+          }
+        }
+      } else {
+        const inFlightRec = getInFlightLingxiWhisperRecord(turnChatId, activeTurn.turnToken);
+        if (inFlightRec && (!inFlightRec.turnToken || inFlightRec.turnToken === activeTurn.turnToken)) {
+          activeTurn.whisperClaimed = true;
+        }
+      }
+      if (activeTurn.whisperClaimed) {
+        hud.syncLingxiWhisper?.();
+      }
+    }
   };
   onStEvent(beforeGenEvent, evData => injectPrompt(evData));
   onStEvent(evTypes.GENERATE_AFTER_DATA, async (data, dryRun) => {
@@ -831,7 +1191,7 @@ export async function bootDaoyuanMysticEyeExtension() {
       // Text completions have a single prompt and no chat-ready event.
       // Keep the original ending (including any assistant prefix) intact.
       const chat = [{ role:'user', content:data.prompt }];
-      await injectPrompt({ chat, omitDaoqu }, turn);
+      await injectPrompt({ chat, omitDaoqu, isTextCompletion: true }, turn);
       const prefix = chat.filter(m => m.__dyqTransientInject).map(m => m.content).join('\n\n');
       if (prefix) data.prompt = prefix + '\n\n' + data.prompt;
     }
@@ -843,13 +1203,11 @@ export async function bootDaoyuanMysticEyeExtension() {
   };
   try {
     win.addEventListener?.('pagehide', onUnload);
-    win.addEventListener?.('unload', onUnload);
     unbinders.push(() => {
       win.removeEventListener?.('pagehide', onUnload);
-      win.removeEventListener?.('unload', onUnload);
     });
-  } catch {
-    // ignore
+  } catch (err) {
+    console.debug?.('[daoyuan-mystic-eye] unload listener attach skipped:', err?.message || err);
   }
 
   // Non-blocking fortune-gated lazy wakeup on boot (0-network for unmatched widgets)
@@ -860,23 +1218,31 @@ export async function bootDaoyuanMysticEyeExtension() {
   const { snap: bootSnap = null } = (await hud.refresh()) || {};
   settingsBinding?.updateStatus?.(bootSnap);
 
-  activeBootCleanup = () => {
+  const cleanupThisBoot = () => {
     setStreamingState(false);
     refreshAll.cancel();
     debouncedPortraitRescan.cancel();
     maybeTriggerAutoExtraAnalysis.cancel();
+    turnScheduler.reset();
     apiBridge.destroy();
     for (const off of unbinders) {
       try {
         off();
-      } catch {
-        // ignore
+      } catch (err) {
+        console.warn('[daoyuan-mystic-eye] unbinder cleanup warning:', err);
       }
     }
     settingsBinding?.cleanup?.();
     hud.destroy();
     adapter.destroy();
   };
+
+  if (myBootSeq !== activeBootSeq) {
+    cleanupThisBoot();
+    return null;
+  }
+
+  activeBootCleanup = cleanupThisBoot;
 
   return {
     adapter,
@@ -887,11 +1253,12 @@ export async function bootDaoyuanMysticEyeExtension() {
 }
 
 if (typeof window !== 'undefined' && window.SillyTavern?.getContext) {
+  const autoBootIfIdle = () => {
+    if (activeBootSeq === 0) void bootDaoyuanMysticEyeExtension();
+  };
   if (typeof window.jQuery === 'function') {
-    window.jQuery(() => {
-      bootDaoyuanMysticEyeExtension();
-    });
+    window.jQuery(autoBootIfIdle);
   } else {
-    Promise.resolve().then(() => bootDaoyuanMysticEyeExtension());
+    Promise.resolve().then(autoBootIfIdle);
   }
 }

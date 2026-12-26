@@ -82,6 +82,15 @@ import {
   adoptVerifiedWidgetBucket,
   sessionKeyOf,
 } from './l2HostStoreCoordinator.js';
+import {
+  executeLegacyArchiveChoice,
+  inspectRawMetadataHealth,
+  isBranchManagedWidget,
+  recordLightCoreGovernanceOnWrite,
+  resolveBranchWidgetState,
+  shouldBlockUnconfirmedLegacyHydration,
+  syncWidgetSnapshotToParallelFloor,
+} from './l2BranchStateCoordinator.js';
 import { warnOnce } from '../core/runtimeGuards.js';
 
 // ---------------------------------------------------------------------------
@@ -2055,6 +2064,31 @@ function checkWidgetStateWritable(hostStore, chatId, widgetId, sessionId = '', s
       return { ok: false, saveFailed: true, readonly: true, reason: `读取组件状态失败：${err?.message || '未知异常'}` };
     }
     const beforeObj = rawBefore && typeof rawBefore === 'object' && !Array.isArray(rawBefore) ? rawBefore : {};
+    if (isBranchManagedWidget(cleanWid)) {
+      const health = inspectRawMetadataHealth(cleanWid, beforeObj);
+      if (!health.ok) {
+        return {
+          ok: false,
+          readonly: true,
+          futureVersion: Boolean(health.highVersion),
+          validationFailed: Boolean(health.corrupted),
+          reason: health.reason || '原档状态处于只读保护中',
+        };
+      }
+      const branchRes = resolveBranchWidgetState({
+        widgetId: cleanWid,
+        hostDeps: hostStore,
+        statData,
+      });
+      if (branchRes.classNum === 4) {
+        return {
+          ok: false,
+          blocked: true,
+          unconfirmedLegacy: true,
+          reason: '检测到待确认的升级前旧档，请先在组件界面选择「接入当前分支」或「从当前分支重新开始」',
+        };
+      }
+    }
     if (
       beforeObj.v2?.version !== undefined &&
       beforeObj.v2?.version !== null &&
@@ -2590,6 +2624,17 @@ async function executeAtomicReplyCommit({
     }
 
     const { beforeObj } = writable;
+    const branchResForCommit = isBranchManagedWidget(cleanWid)
+      ? resolveBranchWidgetState({ widgetId: cleanWid, hostDeps: store, statData: own.liveStat })
+      : null;
+    const effectiveBeforeForScan =
+      scan && branchResForCommit?.isolated
+        ? {
+            ...clonePlain(branchResForCommit.state || {}),
+            ...(beforeObj.v2 ? { v2: clonePlain(beforeObj.v2) } : {}),
+            ...(beforeObj.floorSnapshots ? { floorSnapshots: clonePlain(beforeObj.floorSnapshots) } : {}),
+          }
+        : beforeObj;
     opSeq += 1;
     const opId = `reply-commit::${cleanWid}::${Date.now()}::${opSeq}`;
     const prevRev = Number.isFinite(Number(beforeObj.v2?.rev)) ? Number(beforeObj.v2.rev) : 0;
@@ -2597,7 +2642,7 @@ async function executeAtomicReplyCommit({
     const beforeStable = stableJsonStr(beforeObj);
     const nextRev = prevRev + 1;
     if (scan) Object.assign(scan,{rev:nextRev, opId, chatId:cleanChat, swipe:originSwipe});
-    const baseState = scan ? scanCandidate(beforeObj,scan,sameReport) : clonePlain(stagedState);
+    const baseState = scan ? scanCandidate(effectiveBeforeForScan,scan,sameReport) : clonePlain(stagedState);
     if (!baseState) return failToNeedsReview({ reason:'档案已有其他更新，未覆盖新内容，请核对。' });
     const prevV2 = beforeObj.v2 && typeof beforeObj.v2 === 'object' ? beforeObj.v2 : {};
     const mergedCandidate = scan ? baseState : {
@@ -2708,6 +2753,42 @@ async function executeAtomicReplyCommit({
     if (!postOwn.ok) {
       captureInfo.rollbackIfOwned();
       return failToNeedsReview({ reason: postOwn.reason, cacheSnapshot: false, staleContext: true });
+    }
+
+    if (branchResForCommit?.isolated) {
+      recordLightCoreGovernanceOnWrite({
+        widgetId: cleanWid,
+        hostDeps: store,
+        statData: own.liveStat,
+        source: 'reply-commit',
+      });
+      const floorSnapshot =
+        cleanWid === 'daoqu-yudie'
+          ? {
+              reports: clonePlain(checked.safe?.reports || {}),
+              clearedKeys: clonePlain(checked.safe?.clearedKeys || {}),
+              syncStamp: Date.now(),
+            }
+          : clonePlain(checked.safe);
+      if (floorSnapshot && typeof floorSnapshot === 'object') {
+        delete floorSnapshot.v2;
+        delete floorSnapshot.floorSnapshots;
+      }
+      const pfSync = await syncWidgetSnapshotToParallelFloor({
+        widgetId: cleanWid,
+        snapshot: floorSnapshot,
+        hostDeps: store,
+        statData: own.liveStat,
+        silentSelfRefresh: true,
+      });
+      if (!pfSync.ok && !pfSync.passthrough) {
+        captureInfo.rollbackIfOwned();
+        return failToNeedsReview({
+          reason: pfSync.reason || '回复已返回，但楼层分支变量同步未确认，请核对',
+          cacheSnapshot: true,
+          staleContext: pfSync.status === 'stale',
+        });
+      }
     }
 
     return finalizeConfirmed(candidateLedger, opId, nextRev, false);
@@ -3020,6 +3101,9 @@ function hydrateWidgetLedgerFromHost(hostStore, access, widgetId) {
   const sessionId = sessionKeyOf(access?.context?.sessionId);
   if (!cleanWid || typeof hostStore?.getWidgetState !== 'function') return;
   if (restrictedWidget(cleanWid)) return;
+  if (shouldBlockUnconfirmedLegacyHydration({ widgetId: cleanWid, hostDeps: hostStore, statData: access?.stat })) {
+    return;
+  }
 
   let hydratedSet = hydratedByStoreFn.get(hostStore.getWidgetState);
   if (!hydratedSet) {
@@ -3239,6 +3323,13 @@ function readRawWidgetState(hostDeps, widgetId) {
   return {};
 }
 
+function readEffectiveWidgetState(hostDeps, widgetId, statData = null) {
+  if (!isBranchManagedWidget(widgetId)) {
+    return readRawWidgetState(hostDeps, widgetId);
+  }
+  return resolveBranchWidgetState({ widgetId, hostDeps, statData }).state;
+}
+
 function stableSerializeSidecarPayload(val) {
   if (val === null || val === undefined) return String(val);
   if (typeof val !== 'object') return JSON.stringify(val);
@@ -3255,8 +3346,8 @@ function notifyRegistryChanged(type, id) {
   for (const fn of registryListeners) {
     try {
       fn({ type, id });
-    } catch {
-      // isolate subscriber error
+    } catch (err) {
+      console.warn('[L2WidgetRegistry] registry listener error:', err);
     }
   }
 }
@@ -4081,7 +4172,8 @@ export function findDaoquDelta(stat, host, channel, cleanNarrative) {
   if (channel === 'extra-api' && String(ctx.chat.length-1) !== info.floor) return null;
   const mark = [channel,info.floor,info.swipe].join('/');
   if (observedChanges.get(message) === mark || widgetRequestVersion(widget,info.chatId,info.sessionId,stat).actions) return null;
-  const state = host?.getWidgetState?.(widget.id) || {};
+  if (shouldBlockUnconfirmedLegacyHydration({ widgetId: widget.id, hostDeps: host, statData: stat })) return null;
+  const state = readEffectiveWidgetState(host, widget.id, stat) || {};
   if (channel === 'extra-api' && state.floorSnapshots?.[info.chatId + '::' + info.floor]) return null;
   let members = affectedScanTargets(widget,stat,cleanNarrative(message.mes));
   let prior;
@@ -5008,15 +5100,21 @@ export function resolveDispatchAccess(widget, statData, params = {}) {
     return false;
   });
   if (isDaoqu(widget) && sendablePending.length) {
+    if (shouldBlockUnconfirmedLegacyHydration({ widgetId: widget.id, hostDeps: host, statData: snapshot })) {
+      return denied;
+    }
     const active = sendablePending[0];
     const scope = actionScopesById.get(active.actionId);
     if (scope?.scanHead) {
-      const view = scanPromptView(widget,access,scope.scanHead,host.getWidgetState?.(widget.id));
+      const view = scanPromptView(widget,access,scope.scanHead,readEffectiveWidgetState(host, widget.id, snapshot));
       if (!view) return denied;
       deps[scanViewKey] = {...view,pending:[active]};
     }
   } else if (isDaoqu(widget) && params.daoquDelta?.widget === widget && !pending.length) {
-    const view = scanPromptView(widget,access,params.daoquDelta.head,host.getWidgetState?.(widget.id));
+    if (shouldBlockUnconfirmedLegacyHydration({ widgetId: widget.id, hostDeps: host, statData: snapshot })) {
+      return denied;
+    }
+    const view = scanPromptView(widget,access,params.daoquDelta.head,readEffectiveWidgetState(host, widget.id, snapshot));
     if (!view) return denied;
     deps[scanViewKey] = {...view,pending:[]};
   }
@@ -5895,7 +5993,9 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       try {
         const access = getAccess();
         if (rollback ? !cleaning() : !access) return {};
-        const st = readRawWidgetState(hostDeps, widgetId);
+        const st = cleaning()
+          ? readRawWidgetState(hostDeps, widgetId)
+          : readEffectiveWidgetState(hostDeps, widgetId, access?.stat);
         const state = st && typeof st === 'object' ? st : {};
         const projected = clonePlain(
           cleaning() ? state : scopeWidgetState(state, access, pendingFor(widget, access))
@@ -5945,8 +6045,7 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
             const curChat = String(access?.context?.chatId || hostDeps.chatId || 'default').trim() || 'default';
             if (curChat !== staleCrossChatCancelOrigin) {
               staleCrossChatCancelOrigin = '';
-              const rawLive =
-                typeof hostDeps.getWidgetState === 'function' ? hostDeps.getWidgetState(widgetId) : {};
+              const rawLive = readEffectiveWidgetState(hostDeps, widgetId, access?.stat);
               return clonePlain(
                 scopeWidgetState(
                   rawLive && typeof rawLive === 'object' ? rawLive : {},
@@ -5956,9 +6055,30 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
               );
             }
           }
+          const branchRes =
+            !cleaning() && isBranchManagedWidget(widgetId)
+              ? resolveBranchWidgetState({ widgetId, hostDeps, statData: access?.stat })
+              : null;
+          if (!cleaning() && branchRes?.classNum === 5) {
+            if (Date.now() - readonlyNoticeTs > 200) {
+              readonlyNoticeTs = Date.now();
+              safeNotify('warning', branchRes.reason || '当前组件处于只读保护状态，禁止写入');
+            }
+            return {};
+          }
+          if (!cleaning() && branchRes?.classNum === 4) {
+            return clonePlain(scopeWidgetState({}, access, pendingFor(widget, access)));
+          }
           const rawBefore = readRawWidgetState(hostDeps, widgetId);
-          const beforeObj =
+          const rawMetaObj =
             rawBefore && typeof rawBefore === 'object' && !Array.isArray(rawBefore) ? rawBefore : {};
+          const beforeObj =
+            !cleaning() && branchRes?.isolated
+              ? {
+                  ...clonePlain(branchRes.state || {}),
+                  ...(rawMetaObj.v2 ? { v2: clonePlain(rawMetaObj.v2) } : {}),
+                }
+              : rawMetaObj;
           const freezeScope = !cleaning()
             ? getHostPartitionId(hostDeps, access?.stat, access?.context?.sessionId)
             : '';
@@ -6073,6 +6193,21 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
                 hostDeps.onWidgetStateChanged?.(widgetId);
                 return clonePlain(scopeWidgetState(checked.safe, access, pending));
               }
+            }
+          }
+          if (!cleaning() && branchRes?.isolated) {
+            recordLightCoreGovernanceOnWrite({
+              widgetId,
+              hostDeps,
+              statData: access?.stat,
+              source: 'bridge-set-state',
+            });
+            if (checked.safe && typeof checked.safe === 'object') {
+              checked.safe.v2 = {
+                ...(checked.safe.v2 && typeof checked.safe.v2 === 'object' ? checked.safe.v2 : { version: SUPPORTED_V2_VERSION, rev: 0 }),
+                version: SUPPORTED_V2_VERSION,
+                lightCoreManaged: true,
+              };
             }
           }
           const next =
@@ -7676,6 +7811,62 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
         statData ?? (typeof hostDeps.getStatData === 'function' ? hostDeps.getStatData() : null)
       ),
     abortExtraApiRequest: (reason) => liveUi() && hostDeps.abortExtraApiRequest?.(reason),
+    isBranchIsolatedMode: () => {
+      if (!isBranchManagedWidget(widgetId)) return false;
+      const access = getAccess();
+      return resolveBranchWidgetState({ widgetId, hostDeps, statData: access?.stat }).isolated === true;
+    },
+    getLegacyArchiveStatus: () => {
+      if (rollback || !isBranchManagedWidget(widgetId)) return { status: 'none' };
+      const access = getAccess();
+      if (!access) return { status: 'none' };
+      const res = resolveBranchWidgetState({ widgetId, hostDeps, statData: access.stat });
+      if (res.classNum === 5) {
+        return {
+          status: 'readonly',
+          reason: res.reason || '当前组件存档版本过高或结构异常，已启用只读保护',
+        };
+      }
+      if (res.classNum === 4) {
+        return {
+          status: 'unconfirmed_legacy',
+          summary: res.legacySummary || '检测到升级前旧档，无法自动判定所属回复分支。',
+        };
+      }
+      return { status: res.isolated ? 'managed' : 'none' };
+    },
+    resolveLegacyArchiveChoice: async (choice) => {
+      if (rollback || !isBranchManagedWidget(widgetId)) return denied();
+      const access = getAccess();
+      if (!access) return denied();
+      const res = await executeLegacyArchiveChoice({
+        widgetId,
+        choice,
+        hostDeps,
+        statData: access.stat,
+      });
+      if (!res.ok) {
+        safeNotify('warning', res.reason || '旧档处理未完成，原件已保留');
+      } else if (choice === 'adopt') {
+        safeNotify('success', '已将旧档接入当前回复分支并保存至当层');
+      } else if (choice === 'restart') {
+        safeNotify('info', '已从当前分支全新开始（原旧档备份已保留）');
+      }
+      return res;
+    },
+    syncBranchWidgetSnapshot: async (snapshot, syncOpts = {}) => {
+      if (rollback || !allowsWrite()) return denied();
+      const access = getAccess();
+      if (!access) return denied();
+      return syncWidgetSnapshotToParallelFloor({
+        widgetId,
+        snapshot,
+        hostDeps,
+        statData: access.stat,
+        pfOverride: syncOpts?.pf || null,
+        silentSelfRefresh: syncOpts?.silentSelfRefresh !== false,
+      });
+    },
     notify: safeNotify,
   };
   if (widgetId === 'tianming-zaohua-tai' && !rollback) {
@@ -7688,7 +7879,8 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
     bridge.getScanTargets = () => {
       const access = getAccess();
       if (!access?.panel) return [];
-      return authorizedRoster(widget,access,readRawWidgetState(hostDeps, widgetId)).map(row => {
+      if (shouldBlockUnconfirmedLegacyHydration({ widgetId, hostDeps, statData: access.stat })) return [];
+      return authorizedRoster(widget,access,readEffectiveWidgetState(hostDeps, widgetId, access.stat)).map(row => {
         const item = {key:row.key,side:row.side,name:row.name};
         issuedScanRows.set(item,row);
         return item;
@@ -7728,7 +7920,7 @@ export function createHeadlessL2WidgetBridge(widget, hostDeps = {}) {
     if (scanView) return scanView.state;
     const access = getAccess();
     if (!access) return {};
-    const st = readRawWidgetState(safeDeps, widgetId);
+    const st = readEffectiveWidgetState(safeDeps, widgetId, access.stat);
     const state = st && typeof st === 'object' ? st : {};
     const scoped = scopeWidgetState(state, access, pendingFor(widget, access));
     if (isDaoqu(widget)) {
@@ -7874,6 +8066,14 @@ export function createHeadlessL2WidgetBridge(widget, hostDeps = {}) {
     closeSubModal: headlessNoop,
     navigateToPeer: headlessNoop,
     abortExtraApiRequest: () => ({ ok: false, aborted: false, readonly: true }),
+    isBranchIsolatedMode: () => {
+      if (!isBranchManagedWidget(widgetId)) return false;
+      const access = getAccess();
+      return resolveBranchWidgetState({ widgetId, hostDeps: safeDeps, statData: access?.stat }).isolated === true;
+    },
+    getLegacyArchiveStatus: () => ({ status: 'none' }),
+    resolveLegacyArchiveChoice: headlessReadonlyAsync,
+    syncBranchWidgetSnapshot: headlessReadonlyAsync,
     notify: headlessNoop,
   };
 
@@ -8312,8 +8512,16 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
       const host = resolveHostRecord(deps,access.stat,sessionId);
       const ctx = host?.getStContext?.();
       const liveAct = getActionById(actionLedger,actionId);
+      const scanBranchRes = resolveBranchWidgetState({ widgetId: w.id, hostDeps: deps, statData: access.stat });
+      const scanBaseline = scanBranchRes.isolated
+        ? {
+            ...clonePlain(scanBranchRes.state || {}),
+            ...(livePersistedBucket?.v2 ? { v2: clonePlain(livePersistedBucket.v2) } : {}),
+            ...(livePersistedBucket?.floorSnapshots ? { floorSnapshots: clonePlain(livePersistedBucket.floorSnapshots) } : {}),
+          }
+        : livePersistedBucket || {};
       try {
-        const scan = stageReports(w,scanReply.members,effectivePayload,livePersistedBucket || {},
+        const scan = stageReports(w,scanReply.members,effectivePayload,scanBaseline,
           { ...meta,chatId,messageId,swipeId });
         if (!scan.changes.length) { rejectedIds.push(w.id); continue; }
         const msg = '道躯玉牒已拓印更新：' + scan.changes.map(row => row.name).join('、');
@@ -8369,7 +8577,17 @@ export function dispatchL2WidgetsSidecarIngest(params = {}) {
     const commitSlot = reqId && !picked.isV2 && !restrictedWidget(w.id) ? getReplyCommitSlot(reqId, w.id) : null;
     if (commitSlot) {
       const beforeRaw = typeof deps?.getWidgetState === 'function' ? deps.getWidgetState(w.id) : {};
-      const beforeObj = beforeRaw && typeof beforeRaw === 'object' && !Array.isArray(beforeRaw) ? beforeRaw : {};
+      const rawMetaBefore = beforeRaw && typeof beforeRaw === 'object' && !Array.isArray(beforeRaw) ? beforeRaw : {};
+      const commitBranchRes = isBranchManagedWidget(w.id)
+        ? resolveBranchWidgetState({ widgetId: w.id, hostDeps: deps, statData: access.stat })
+        : null;
+      const beforeObj = commitBranchRes?.isolated
+        ? {
+            ...clonePlain(commitBranchRes.state || {}),
+            ...(rawMetaBefore.v2 ? { v2: clonePlain(rawMetaBefore.v2) } : {}),
+            ...(rawMetaBefore.floorSnapshots ? { floorSnapshots: clonePlain(rawMetaBefore.floorSnapshots) } : {}),
+          }
+        : rawMetaBefore;
       let stagedState = clonePlain(beforeObj);
       let stagedMutated = false;
       const deferredNotifications = [];

@@ -12,20 +12,11 @@
  *  - Never writes to SillyTavern's `#send_textarea`.
  */
 
-import {
-  buildProviderEndpoints,
-  extractTextFromProviderJson,
-  invokeSilentStGeneration,
-  mintVertexOAuthAccessTokenFromServiceAccount,
-  normalizeExtraApiConfig,
-  validateExtraApiCredentials,
-} from '../core/extraApiEngine.js';
+import { normalizeExtraApiConfig } from '../core/extraApiEngine.js';
 import { getParallelFloorStateForStat } from '../core/parallelFloorStore.js';
 import {
-  buildImmediateLingxiWhisperMessages,
   clearLingxiWhisper,
   getLingxiWhisperQueueState,
-  normalizeMessagesForGeminiOrVertex,
   queueLingxiWhisper,
 } from '../core/promptManager.js';
 import {
@@ -494,7 +485,6 @@ export function buildNypRefinedCss(themeKey = 'pine-gold', _opts = {}) {
     border-image-slice: 0 46 0 46 fill;
     border-image-repeat: stretch;
     background: transparent !important;
-    color: #d8faf2 !important;
     opacity: 0.94;
     filter: var(--nyp-tex-filter);
     display: inline-flex;
@@ -619,7 +609,6 @@ export function buildNypRefinedCss(themeKey = 'pine-gold', _opts = {}) {
     border-image-slice: 0 46 0 46 fill;
     border-image-repeat: stretch;
     background: transparent !important;
-    color: #d8faf2 !important;
   }
 
   /* <=340px ultra-narrow mobile (239px / 255px / 293px / 320px): zero overflow, >=12px */
@@ -627,13 +616,18 @@ export function buildNypRefinedCss(themeKey = 'pine-gold', _opts = {}) {
     padding: 5px 5px 4px;
     gap: 3px;
   }
+  .nyp-hud-bar.is-mobile-bar.is-ultra-narrow .nyp-hud-row1 {
+    flex-wrap: wrap;
+    row-gap: 3px;
+  }
   .nyp-hud-bar.is-mobile-bar.is-ultra-narrow .nyp-hud-title-brand {
     width: 52px;
-    min-width: 48px;
+    min-width: 46px;
     height: 22px;
   }
   .nyp-hud-bar.is-mobile-bar.is-ultra-narrow .nyp-hud-ops {
     gap: 2px;
+    flex-wrap: wrap;
   }
   .nyp-hud-bar.is-mobile-bar.is-ultra-narrow .nyp-hud-btn {
     height: 27px;
@@ -647,6 +641,63 @@ export function buildNypRefinedCss(themeKey = 'pine-gold', _opts = {}) {
   }
   .nyp-hud-bar.is-mobile-bar.is-ultra-narrow .nyp-mob-only-ico {
     display: none;
+  }
+  .nyp-wrap.is-mobile-mode.is-ultra-narrow .nyp-user-l1-summary {
+    padding-inline: 5px;
+  }
+  .nyp-wrap.is-mobile-mode .nyp-user-l1-summary::before {
+    max-width: calc(100% - 14px);
+  }
+  .nyp-wrap.is-mobile-mode .nyp-layer-l2:not(.is-active):not(.is-animating):not(.is-entering):not(.is-leaving) {
+    content-visibility: hidden;
+  }
+  .nyp-wrap.is-mobile-mode .nyp-astrolabe-svg-wrap {
+    overflow: hidden;
+  }
+  .nyp-wrap.is-mobile-mode .nyp-astrolabe-svg-wrap::before {
+    width: min(186px, 100%);
+    height: min(186px, 100%);
+  }
+  @container nyp-orbit (max-width: 155px) {
+    .nyp-star-orbit .nyp-orbit-main-row,
+    .nyp-star-orbit.has-art-bleed .nyp-orbit-main-row:has(.nyp-orbit-quote.is-expanded) {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .nyp-star-orbit .nyp-orbit-dial {
+      grid-column: 1;
+      grid-row: 1;
+      justify-self: center;
+    }
+    .nyp-star-orbit .nyp-orbit-top-row {
+      grid-column: 1;
+      grid-row: 2;
+    }
+    .nyp-star-orbit .nyp-orbit-lust-track {
+      grid-column: 1;
+      grid-row: 3;
+    }
+    .nyp-star-orbit .nyp-orbit-quote {
+      grid-column: 1;
+      grid-row: 4;
+    }
+    .nyp-star-orbit .nyp-orbit-tiers {
+      grid-column: 1;
+      grid-row: 5;
+    }
+    .nyp-star-orbit .nyp-orbit-quote.is-expanded {
+      grid-column: 1;
+      grid-row: 6;
+    }
+  }
+  @container nyp-summary (max-width: 115px) {
+    .nyp-wrap.is-mobile-mode .nyp-dc-chunk,
+    .nyp-wrap.is-mobile-mode .nyp-metric-item {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    .nyp-wrap.is-mobile-mode .nyp-dc-chunk + .nyp-dc-chunk::before {
+      display: none;
+    }
   }
 
   /* Bottom cloud bar: fixed aspect ratio auto 18px repeat-x (never squashes horizontally) */
@@ -888,6 +939,32 @@ export function buildNypRefinedCss(themeKey = 'pine-gold', _opts = {}) {
     flex: 1 1 120px;
     min-width: 0;
     word-break: break-word;
+    overflow-wrap: anywhere;
+  }
+  .nyp-whisper-retry-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 7px 8px;
+    border-radius: 7px;
+    background: rgba(64, 38, 22, 0.42);
+    border: 1px solid rgba(230, 203, 148, 0.48);
+    font-size: 12px;
+    color: #faeed2;
+    min-width: 0;
+  }
+  .nyp-whisper-retry-txt {
+    min-width: 0;
+    line-height: 1.44;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+  }
+  .nyp-whisper-retry-btn {
+    white-space: normal;
+    text-align: center;
+    justify-content: center;
+    max-width: 100%;
+    line-height: 1.35;
   }
   .nyp-whisper-form {
     display: flex;
@@ -1647,91 +1724,6 @@ export function buildNypRefinedCss(themeKey = 'pine-gold', _opts = {}) {
   `;
 }
 
-/**
- * Sends a direct Extra-API completion request when `extraApi.enabled` is true and
- * `provider !== 'st-native'`, respecting Gemini/Vertex no-trailing-model-turn redline.
- */
-async function sendDirectExtraApiCompletion(extraCfg, messages, timeoutMs = 90_000) {
-  const cfg = normalizeExtraApiConfig(extraCfg);
-  const check = validateExtraApiCredentials(cfg);
-  if (!check.ready) {
-    throw new Error(check.reason || '外部副模型配置不完整');
-  }
-  const endpoints = buildProviderEndpoints(cfg.provider, cfg.baseUrl, cfg.model, {
-    vertexMode: cfg.vertexMode,
-    vertexProjectId: cfg.vertexProjectId,
-    vertexLocation: cfg.vertexLocation,
-    vertexAuthType: cfg.vertexAuthType,
-    vertexExpressApiKey: cfg.vertexExpressApiKey,
-  });
-
-  const controller = typeof AbortController === 'function' ? new AbortController() : null;
-  const timer = setTimeout(() => controller?.abort?.(), timeoutMs);
-  try {
-    if (cfg.provider === 'openai') {
-      const headers = { 'Content-Type': 'application/json' };
-      if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
-      const res = await fetch(endpoints.chatUrl, {
-        method: 'POST',
-        headers,
-        signal: controller?.signal,
-        body: JSON.stringify({
-          model: cfg.model,
-          messages,
-          temperature: 0.7,
-          stream: false,
-        }),
-      });
-      if (!res.ok) {
-        const detail = await res.text().catch(() => '');
-        throw new Error(`OpenAI 兼容接口返回 HTTP ${res.status}${detail ? `：${detail.slice(0, 140)}` : ''}`);
-      }
-      const json = await res.json();
-      return extractTextFromProviderJson('openai', json);
-    }
-
-    // Gemini / Vertex AI native generateContent (never end with model/assistant turn)
-    const normalized = normalizeMessagesForGeminiOrVertex(messages);
-    const safeContents = normalized.endedWithModelTurn
-      ? normalized.contents.slice(0, -1)
-      : normalized.contents;
-    const headers = { 'Content-Type': 'application/json' };
-    if (cfg.provider === 'gemini') {
-      if (cfg.apiKey) headers['x-goog-api-key'] = cfg.apiKey;
-    } else if (cfg.provider === 'vertex') {
-      if (cfg.vertexMode === 'express') {
-        if (cfg.vertexExpressApiKey) headers['x-goog-api-key'] = cfg.vertexExpressApiKey;
-      } else if (cfg.vertexAuthType === 'service-account') {
-        const token = await mintVertexOAuthAccessTokenFromServiceAccount(cfg.vertexServiceAccountJson);
-        headers.Authorization = `Bearer ${token}`;
-      } else if (cfg.vertexAccessToken) {
-        headers.Authorization = `Bearer ${cfg.vertexAccessToken}`;
-      }
-    }
-    const payload = {
-      contents: safeContents,
-      generationConfig: { temperature: 0.7 },
-    };
-    if (normalized.systemInstruction) {
-      payload.systemInstruction = normalized.systemInstruction;
-    }
-    const res = await fetch(endpoints.chatUrl, {
-      method: 'POST',
-      headers,
-      signal: controller?.signal,
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok) {
-      const detail = await res.text().catch(() => '');
-      throw new Error(`${cfg.provider === 'vertex' ? 'Vertex AI' : 'Gemini'} 返回 HTTP ${res.status}${detail ? `：${detail.slice(0, 140)}` : ''}`);
-    }
-    const json = await res.json();
-    return extractTextFromProviderJson(cfg.provider, json);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 function resolveParallelState(snap, hostAdapter) {
   return (
     snap?.fateState?.parallelFloorState ||
@@ -1742,17 +1734,94 @@ function resolveParallelState(snap, hostAdapter) {
 }
 
 function resolveActiveChatId(snap, hostAdapter, pf) {
-  return String(
-    pf?.chatId ||
-      snap?.fateState?.chatId ||
-      snap?.chatId ||
-      hostAdapter?.getStContext?.()?.chatId ||
-      'default'
-  ).trim() || 'default';
+  for (const candidate of [
+    pf?.chatId,
+    snap?.fateState?.chatId,
+    snap?.chatId,
+    snap?.bindingMeta?.chatId,
+    hostAdapter?.getStContext?.()?.chatId,
+    hostAdapter?.getStContext?.()?.characterId,
+  ]) {
+    if (candidate !== undefined && candidate !== null && candidate !== '') {
+      const clean = String(candidate).trim();
+      if (clean) return clean;
+    }
+  }
+  return 'default';
+}
+
+function resolveWhisperTargetInfo(snap, hostAdapter, fallbackPf = null) {
+  const latestSnap = snap || hostAdapter?.getSnapshot?.() || {};
+  const pf = resolveParallelState(latestSnap, hostAdapter) || fallbackPf;
+  const stCtx = hostAdapter?.getStContext?.() || null;
+  const chatId = resolveActiveChatId(latestSnap, hostAdapter, pf);
+
+  let floorIdx = null;
+  if (Number.isInteger(pf?.floorIdx)) {
+    floorIdx = pf.floorIdx;
+  } else if (Number.isInteger(latestSnap?.floorId)) {
+    floorIdx = latestSnap.floorId;
+  } else if (typeof latestSnap?.floorId === 'string' && /^-?\d+$/.test(latestSnap.floorId.trim())) {
+    floorIdx = Number(latestSnap.floorId.trim());
+  } else if (Number.isInteger(latestSnap?.bindingMeta?.floor)) {
+    floorIdx = latestSnap.bindingMeta.floor;
+  } else if (Array.isArray(stCtx?.chat) && stCtx.chat.length > 0) {
+    floorIdx = stCtx.chat.length - 1;
+  }
+
+  let swipeId = 0;
+  if (Number.isInteger(pf?.swipeId)) {
+    swipeId = pf.swipeId;
+  } else if (Number.isInteger(latestSnap?.swipeId)) {
+    swipeId = latestSnap.swipeId;
+  } else if (typeof latestSnap?.swipeId === 'string' && /^\d+$/.test(latestSnap.swipeId.trim())) {
+    swipeId = Number(latestSnap.swipeId.trim());
+  } else if (Number.isInteger(latestSnap?.bindingMeta?.swipe)) {
+    swipeId = latestSnap.bindingMeta.swipe;
+  } else if (Array.isArray(stCtx?.chat) && stCtx.chat.length > 0) {
+    const msgIdx = Number.isInteger(floorIdx) && floorIdx >= 0 && floorIdx < stCtx.chat.length
+      ? floorIdx
+      : stCtx.chat.length - 1;
+    const msg = stCtx.chat[msgIdx];
+    swipeId = Number.isInteger(msg?.swipe_id) ? msg.swipe_id : 0;
+  }
+
+  const floorKey = floorIdx !== null ? String(floorIdx) : 'latest';
+  const swipeKey = String(swipeId);
+  return {
+    latestSnap,
+    pf,
+    stCtx,
+    chatId,
+    floorIdx,
+    swipeId,
+    targetKey: `${chatId}::${floorKey}::${swipeKey}`,
+  };
+}
+
+/** @type {Map<string, string>} */
+const whisperDraftByTarget = new Map();
+/** @type {Map<string, { savedReplyForRetry: any, previewLine: string, whisperText: string, rawInputAtSubmit: string, status: string, reason: string }>} */
+const whisperRetryByTarget = new Map();
+
+function rememberBoundedMap(map, key, val, limit = 64) {
+  if (!key) return;
+  if (val === undefined || val === null || val === '') {
+    map.delete(key);
+    return;
+  }
+  if (map.has(key)) map.delete(key);
+  map.set(key, val);
+  while (map.size > limit) {
+    const firstKey = map.keys().next().value;
+    if (firstKey === undefined) break;
+    map.delete(firstKey);
+  }
 }
 
 const DEFAULT_ACT0_WHISPER_LINE = '我在你识海里醒着呢，点我即可随时识海传音。';
 const DEFAULT_CONDENSED_WHISPER_LINE = '主人若有任何心念，随时点我识海传音便是。';
+const DEFAULT_READY_WHISPER_STATUS = '就绪 · 「随轮带出」仅存内存不改输入框，「即刻回应」自动防连点。';
 
 /**
  * Binds the interactive Lingxi whisper strip on L1 Gu Huaci's nameplate and the
@@ -1773,7 +1842,8 @@ export function bindLingxiWhisperDrawer({ shell, wrap, snap, hostAdapter, refres
     else signal.addEventListener('abort', () => localCtrl.abort(), { once: true });
   }
 
-  const pfInitial = resolveParallelState(snap, hostAdapter);
+  const initialTarget = resolveWhisperTargetInfo(snap, hostAdapter);
+  const pfInitial = initialTarget.pf;
   const initialAct = Number(pfInitial?.lingxi?.actStage ?? 0);
   const liveSceneLine = String(pfInitial?.lingxi?.floorScene?.line || '').trim();
   const fallbackGreeting =
@@ -1796,8 +1866,8 @@ export function bindLingxiWhisperDrawer({ shell, wrap, snap, hostAdapter, refres
     else summaryEl.appendChild(triggerEl);
   } else if (triggerEl) {
     const textSpan = triggerEl.querySelector('.nyp-user-quote-text');
-    if (textSpan && liveSceneLine) {
-      textSpan.textContent = liveSceneLine;
+    if (textSpan) {
+      textSpan.textContent = fallbackGreeting;
     }
     if (!triggerEl.querySelector('.nyp-whisper-trigger-tag')) {
       const tag = doc.createElement('span');
@@ -1844,12 +1914,14 @@ export function bindLingxiWhisperDrawer({ shell, wrap, snap, hostAdapter, refres
     `</div>` +
     `</div>` +
     `<div class="nyp-whisper-msgs" data-whisper-msgs="1"></div>` +
+    `<div class="nyp-whisper-retry-bar" data-whisper-retry-bar="1" hidden></div>` +
     `<div class="nyp-whisper-queued-bar" data-whisper-queued-bar="1" hidden></div>` +
     `<div class="nyp-whisper-form">` +
     `<input type="text" class="nyp-whisper-inp" data-whisper-inp="1" placeholder="在识海向灵汐传音（不会改动酒馆输入框）…" autocomplete="off" aria-label="识海传音输入框" />` +
     `<div class="nyp-whisper-actions">` +
     `<button type="button" class="nyp-whisper-act-btn" data-whisper-act="queue" title="暂存于内存并在下轮主对话瞬态注入，绝不写入酒馆聊天框">${renderNypSvgIcon('queue', { size: 13 })}<span>随轮带出</span></button>` +
     `<button type="button" class="nyp-whisper-act-btn is-primary" data-whisper-act="immediate" title="静默调用副模型或酒馆原生通道立即回应">${renderNypSvgIcon('send', { size: 13 })}<span>即刻回应</span></button>` +
+    `<button type="button" class="nyp-whisper-act-btn" data-whisper-act="abort-immediate" hidden>⏹ 中止回应</button>` +
     `</div>` +
     `<div class="nyp-whisper-status" data-whisper-status="1">就绪 · 「随轮带出」仅存内存不改输入框，「即刻回应」自动防连点。</div>` +
     `</div>`;
@@ -1857,14 +1929,25 @@ export function bindLingxiWhisperDrawer({ shell, wrap, snap, hostAdapter, refres
   mountHost.append(backdropEl, drawerEl);
 
   const msgsEl = drawerEl.querySelector('[data-whisper-msgs="1"]');
+  const retryBarEl = drawerEl.querySelector('[data-whisper-retry-bar="1"]');
   const queuedBarEl = drawerEl.querySelector('[data-whisper-queued-bar="1"]');
   const inpEl = drawerEl.querySelector('[data-whisper-inp="1"]');
   const queueBtnEl = drawerEl.querySelector('[data-whisper-act="queue"]');
   const immBtnEl = drawerEl.querySelector('[data-whisper-act="immediate"]');
+  const abortBtnEl = drawerEl.querySelector('[data-whisper-act="abort-immediate"]');
   const statusEl = drawerEl.querySelector('[data-whisper-status="1"]');
 
   let isOpen = false;
   let inFlight = false;
+  let isImeComposing = false;
+  let activeTargetKey = initialTarget.targetKey;
+
+  if (inpEl) {
+    const savedInitialDraft = whisperDraftByTarget.get(activeTargetKey);
+    if (savedInitialDraft) {
+      inpEl.value = savedInitialDraft;
+    }
+  }
 
   const setStatus = (text, tone = '') => {
     if (!statusEl) return;
@@ -1873,23 +1956,85 @@ export function bindLingxiWhisperDrawer({ shell, wrap, snap, hostAdapter, refres
     statusEl.classList.toggle('is-ok', tone === 'ok');
   };
 
-  const renderDrawerContent = () => {
-    const latestSnap = hostAdapter?.getSnapshot?.() || snap || {};
-    const pf = resolveParallelState(latestSnap, hostAdapter) || pfInitial;
-    const chatId = resolveActiveChatId(latestSnap, hostAdapter, pf);
+  const stripSubmittedDraftValue = (currentVal, submittedRaw, submittedTrimmed) => {
+    const cur = String(currentVal ?? '');
+    if (!cur || cur === submittedRaw || cur.trim() === submittedTrimmed) return '';
+    if (submittedRaw && cur.startsWith(submittedRaw)) {
+      return cur.slice(submittedRaw.length).trimStart();
+    }
+    if (submittedTrimmed && cur.startsWith(submittedTrimmed)) {
+      return cur.slice(submittedTrimmed.length).trimStart();
+    }
+    return cur;
+  };
+
+  const consumeConfirmedTargetDraft = (targetKey, submittedRaw, submittedTrimmed) => {
+    const liveTarget = resolveWhisperTargetInfo(null, hostAdapter, pfInitial);
+    if (liveTarget.targetKey === targetKey && inpEl) {
+      const nextVal = stripSubmittedDraftValue(inpEl.value, submittedRaw, submittedTrimmed);
+      inpEl.value = nextVal;
+      rememberBoundedMap(whisperDraftByTarget, targetKey, nextVal);
+      return;
+    }
+    const storedVal = whisperDraftByTarget.get(targetKey) || '';
+    const nextVal = stripSubmittedDraftValue(storedVal, submittedRaw, submittedTrimmed);
+    rememberBoundedMap(whisperDraftByTarget, targetKey, nextVal);
+  };
+
+  const formatWriteConfirmationStatus = (status) => {
+    if (status === 'persisted') {
+      return '灵汐已回应，已保存至当层变量。';
+    }
+    if (status === 'duplicate') {
+      return '灵汐已回应，已更新当层变量（防重已确认）。';
+    }
+    return '灵汐已回应，已更新当层变量（等待宿主保存）。';
+  };
+
+  const renderDrawerContent = (snapOverride = null) => {
+    const target = resolveWhisperTargetInfo(snapOverride, hostAdapter, pfInitial);
+    const { pf, chatId, targetKey } = target;
+    const targetChanged = targetKey !== activeTargetKey;
+
+    if (targetChanged) {
+      if (inpEl) {
+        rememberBoundedMap(whisperDraftByTarget, activeTargetKey, inpEl.value);
+        activeTargetKey = targetKey;
+        inpEl.value = whisperDraftByTarget.get(targetKey) || '';
+      } else {
+        activeTargetKey = targetKey;
+      }
+      isImeComposing = false;
+      if (!inFlight) {
+        setStatus(DEFAULT_READY_WHISPER_STATUS);
+      }
+    } else if (inpEl && !isImeComposing) {
+      const rootNode = typeof inpEl.getRootNode === 'function' ? inpEl.getRootNode() : doc;
+      const isFocused = rootNode?.activeElement === inpEl || doc.activeElement === inpEl;
+      if (!isFocused) {
+        const storedDraft = whisperDraftByTarget.get(targetKey);
+        if (storedDraft !== undefined && inpEl.value !== storedDraft) {
+          inpEl.value = storedDraft;
+        }
+      }
+    }
+
     const whispers = Array.isArray(pf?.lingxi?.floorScene?.whispers)
       ? pf.lingxi.floorScene.whispers.slice(-20)
       : [];
     const curLine = String(pf?.lingxi?.floorScene?.line || '').trim();
+    const liveAct = Number(pf?.lingxi?.actStage ?? initialAct);
+    const effectiveLine =
+      curLine || (liveAct <= 0 ? DEFAULT_ACT0_WHISPER_LINE : DEFAULT_CONDENSED_WHISPER_LINE);
 
-    if (curLine) {
-      const txtSpan = triggerEl.querySelector('.nyp-user-quote-text');
-      if (txtSpan) txtSpan.textContent = curLine;
+    const txtSpan = triggerEl.querySelector('.nyp-user-quote-text');
+    if (txtSpan && txtSpan.textContent !== effectiveLine) {
+      txtSpan.textContent = effectiveLine;
     }
 
-    if (msgsEl) {
+    if (msgsEl && isOpen) {
       if (whispers.length === 0) {
-        const greeting = curLine || fallbackGreeting;
+        const greeting = effectiveLine;
         msgsEl.innerHTML =
           `<div class="nyp-whisper-msg is-lx">灵汐：“${escapeHtml(greeting)}”</div>` +
           `<div class="nyp-whisper-empty">可在下方传音：选「随轮带出」随主剧情带入，或选「即刻回应」立即私语。</div>`;
@@ -1914,6 +2059,22 @@ export function bindLingxiWhisperDrawer({ shell, wrap, snap, hostAdapter, refres
       msgsEl.scrollTop = msgsEl.scrollHeight;
     }
 
+    const pendingRetry = whisperRetryByTarget.get(targetKey) || null;
+    if (retryBarEl) {
+      if (pendingRetry) {
+        retryBarEl.hidden = false;
+        const replyPreview = pendingRetry.previewLine
+          ? `灵汐回应：${escapeHtml(pendingRetry.previewLine)}`
+          : '灵汐回应已接收（含演剧补丁）';
+        retryBarEl.innerHTML =
+          `<div class="nyp-whisper-retry-txt"><strong>待保存回应（未落盘）：</strong>${replyPreview}</div>` +
+          `<button type="button" class="nyp-whisper-mini-btn nyp-whisper-retry-btn" data-whisper-act="retry-save"${inFlight ? ' disabled' : ''}>重试保存（免重生成）</button>`;
+      } else {
+        retryBarEl.hidden = true;
+        retryBarEl.innerHTML = '';
+      }
+    }
+
     const qState = getLingxiWhisperQueueState(chatId);
     if (queuedBarEl) {
       if (qState.count > 0) {
@@ -1929,10 +2090,12 @@ export function bindLingxiWhisperDrawer({ shell, wrap, snap, hostAdapter, refres
 
     if (immBtnEl) immBtnEl.disabled = inFlight;
     if (queueBtnEl) queueBtnEl.disabled = inFlight;
+    if (abortBtnEl) abortBtnEl.hidden = !inFlight;
   };
 
-  const setOpen = (nextOpen, restoreFocus = false) => {
+  const setOpen = (nextOpen, restoreFocus = false, skipAutoFocus = false) => {
     isOpen = Boolean(nextOpen);
+    shell.__nypWhisperDrawerOpen = isOpen;
     backdropEl.classList.toggle('is-open', isOpen);
     drawerEl.classList.toggle('is-open', isOpen);
     triggerEl.setAttribute('aria-expanded', String(isOpen));
@@ -1940,24 +2103,38 @@ export function bindLingxiWhisperDrawer({ shell, wrap, snap, hostAdapter, refres
     if (tag) tag.textContent = isOpen ? '收起 ▴' : '回话 ▾';
     if (isOpen) {
       renderDrawerContent();
-      inpEl?.focus?.();
+      if (!skipAutoFocus) inpEl?.focus?.();
     } else if (restoreFocus) {
       triggerEl.focus?.();
     }
   };
 
   const handleQueueSubmit = () => {
-    const text = String(inpEl?.value || '').trim();
+    const rawVal = String(inpEl?.value ?? '');
+    const text = rawVal.trim();
     if (!text) {
       setStatus('请先输入想对灵汐说的话。', 'error');
       return;
     }
-    const latestSnap = hostAdapter?.getSnapshot?.() || snap || {};
-    const pf = resolveParallelState(latestSnap, hostAdapter) || pfInitial;
-    const chatId = resolveActiveChatId(latestSnap, hostAdapter, pf);
+    const target = resolveWhisperTargetInfo(null, hostAdapter, pfInitial);
+    const { latestSnap, chatId, targetKey } = target;
+    const rawExtraCfg = latestSnap?.settings?.extraApi ?? hostAdapter?.getSettings?.()?.extraApi;
+    const extraCfg = normalizeExtraApiConfig(rawExtraCfg);
+    const pmCfg = hostAdapter?.getPromptConfig?.() || latestSnap?.settings?.promptManager || {};
+    const suppressCore =
+      Boolean(extraCfg.enabled) && pmCfg?.autoSuppressMainProtocolWhenExtraEnabled !== false;
+
+    if (suppressCore && extraCfg.autoParseOnMissing === false) {
+      setStatus(
+        '当前已开启分神推演但关闭了自动解析，随轮心念无法自动触发配对推演，请开启自动解析或改用「即刻回应」',
+        'error'
+      );
+      return;
+    }
+
     const res = queueLingxiWhisper(chatId, text, { source: 'l1-whisper-drawer' });
     if (res?.ok) {
-      if (inpEl) inpEl.value = '';
+      consumeConfirmedTargetDraft(targetKey, rawVal, text);
       setStatus(`已暂存第 ${res.count} 条待发心念：下轮主对话将瞬态带出，绝不写入酒馆输入框。`, 'ok');
       renderDrawerContent();
     } else {
@@ -1967,95 +2144,150 @@ export function bindLingxiWhisperDrawer({ shell, wrap, snap, hostAdapter, refres
 
   const handleImmediateSubmit = async () => {
     if (inFlight) return;
-    const text = String(inpEl?.value || '').trim();
+    const rawInputAtSubmit = String(inpEl?.value ?? '');
+    const text = rawInputAtSubmit.trim();
     if (!text) {
       setStatus('请先输入想让灵汐即刻回应的话。', 'error');
       return;
     }
-
-    const latestSnap = hostAdapter?.getSnapshot?.() || snap || {};
-    const latestPf = resolveParallelState(latestSnap, hostAdapter) || pfInitial;
-    const chatId = resolveActiveChatId(latestSnap, hostAdapter, latestPf);
-    const stContext = hostAdapter?.getStContext?.() || null;
-
-    const req = buildImmediateLingxiWhisperMessages({
-      promptManager: hostAdapter?.getPromptConfig?.() || latestSnap?.settings?.promptManager || null,
-      statData: latestSnap?.statData || {},
-      sidecarData: latestSnap?.sidecarData || {},
-      parallelFloorState: latestPf,
-      stContext,
-      chatId,
-      whisperText: text,
-      activeOnDaoyuan: latestSnap?.activeOnDaoyuan !== false,
-    });
-
-    if (!req?.ok) {
-      setStatus(req?.reason || '当前楼层状态暂不可发起即刻回应。', 'error');
+    if (typeof hostAdapter?.runImmediateLingxiWhisper !== 'function') {
+      setStatus('当前宿主未挂载统一的灵汐即刻回应与楼层保存通道，草稿已保留。', 'error');
       return;
     }
+
+    const submitTarget = resolveWhisperTargetInfo(null, hostAdapter, pfInitial);
+    rememberBoundedMap(whisperDraftByTarget, submitTarget.targetKey, rawInputAtSubmit);
 
     inFlight = true;
     renderDrawerContent();
     setStatus('灵汐正在识海中凝神回应，请稍候…');
 
     try {
-      const extraCfg = normalizeExtraApiConfig(latestSnap?.settings?.extraApi || null);
-      let rawReply = '';
-      if (extraCfg.enabled && typeof hostAdapter?.runExtraApiChatCompletion === 'function') {
-        const res = await hostAdapter.runExtraApiChatCompletion({
-          messages: req.messages,
-          orderedPrompts: req.orderedPrompts,
-          channel: 'lingxi-immediate',
-        });
-        rawReply = typeof res === 'string' ? res : String(res?.text ?? res?.content ?? '');
-      } else if (extraCfg.enabled && extraCfg.provider !== 'st-native') {
-        rawReply = await sendDirectExtraApiCompletion(
-          extraCfg,
-          req.messages,
-          Math.max(15_000, Math.min(180_000, (Number(extraCfg.timeoutSec) || 120) * 1000))
-        );
-      } else {
-        const th =
-          (typeof hostAdapter?.getTavernHelper === 'function' ? hostAdapter.getTavernHelper() : null) ||
-          (typeof globalThis !== 'undefined' ? globalThis.TavernHelper : null) ||
-          null;
-        const silentRes = await invokeSilentStGeneration({
-          messages: req.orderedPrompts || req.messages,
-          tavernHelper: th,
-          stContext,
-          timeoutMs: 90_000,
-        });
-        rawReply = String(silentRes?.text ?? '');
-      }
-
-      const postSnap = hostAdapter?.getSnapshot?.() || latestSnap;
-      const postPf = resolveParallelState(postSnap, hostAdapter) || latestPf;
-      const postChatId = resolveActiveChatId(postSnap, hostAdapter, postPf);
-      const accepted = req.acceptReply(rawReply, {
-        stContext: hostAdapter?.getStContext?.() || stContext,
-        chatId: postChatId,
+      const res = await hostAdapter.runImmediateLingxiWhisper({
+        whisperText: text,
+        chatId: submitTarget.chatId,
+        floorIdx: submitTarget.floorIdx,
+        swipeId: submitTarget.swipeId,
       });
 
-      if (!accepted?.ok || accepted.stale || accepted.dropped) {
-        setStatus(accepted?.reason || '会话或楼层已变动，已安全丢弃过时回应。', 'error');
+      const isConfirmedWrite = Boolean(
+        res?.ok &&
+          (res.status === 'applied' || res.status === 'persisted' || res.status === 'duplicate')
+      );
+
+      if (isConfirmedWrite) {
+        whisperRetryByTarget.delete(submitTarget.targetKey);
+        consumeConfirmedTargetDraft(submitTarget.targetKey, rawInputAtSubmit, text);
+        setStatus(formatWriteConfirmationStatus(res.status), 'ok');
+        renderDrawerContent();
+        if (typeof refresh === 'function') {
+          await refresh(false);
+        }
         return;
       }
 
-      if (typeof postPf?.ingestReplyXmlAndPatch === 'function') {
-        await postPf.ingestReplyXmlAndPatch(
-          { dyScene: accepted.dyScene, dyPatch: accepted.dyPatch },
-          { channel: 'immediate', userWhisper: text }
-        );
+      if (res?.modelReplied && res?.savedReplyForRetry) {
+        const previewLine = String(
+          res.savedReplyForRetry?.dyScene?.lingxi?.line ||
+            res.lingxiReply?.line ||
+            res.savedReplyForRetry?.replyText ||
+            res.replyLine ||
+            res.replyText ||
+            ''
+        ).trim();
+        rememberBoundedMap(whisperRetryByTarget, submitTarget.targetKey, {
+          savedReplyForRetry: res.savedReplyForRetry,
+          previewLine,
+          whisperText: text,
+          rawInputAtSubmit,
+          status: String(res.status || 'failed'),
+          reason: String(res.reason || res.message || ''),
+        });
+        const reasonDetail = res.reason || res.message || res.status || '楼层读回未确认';
+        if (res.status === 'needs_review') {
+          setStatus(
+            `灵汐已回应，但当层写入结果待核对（${reasonDetail}）。回复已保留，可核对或点击「重试保存（免重生成）」，绝不重调模型。`,
+            'error'
+          );
+        } else {
+          setStatus(
+            `灵汐已回应，但写入当层变量未成功（${reasonDetail}）。回复与草稿已保留，可点击「重试保存（免重生成）」。`,
+            'error'
+          );
+        }
+        return;
       }
-      if (inpEl) inpEl.value = '';
-      setStatus('灵汐已回应，并已同步落盘至当层平行楼层变量。', 'ok');
-      renderDrawerContent();
-      if (typeof refresh === 'function') {
-        await refresh(true, { bypassFocusGuard: true });
+
+      if (res?.aborted) {
+        setStatus(res?.reason || res?.message || '已手动中止本次即刻回应请求，草稿已保留。', 'error');
+        return;
       }
+
+      setStatus(
+        res?.reason || res?.message || '即刻回应未完成写入确认，草稿已保留。',
+        'error'
+      );
     } catch (err) {
       console.warn('[nypRefinedKit] immediate Lingxi whisper failed:', err);
-      setStatus(err?.message || '即刻回应请求失败，请检查模型连接或改用「随轮带出」。', 'error');
+      setStatus(err?.message || '即刻回应请求失败，草稿已保留，请检查模型连接或改用「随轮带出」。', 'error');
+    } finally {
+      inFlight = false;
+      renderDrawerContent();
+    }
+  };
+
+  const handleRetrySaveImmediate = async () => {
+    if (inFlight) return;
+    const curTarget = resolveWhisperTargetInfo(null, hostAdapter, pfInitial);
+    const pendingRetry = whisperRetryByTarget.get(curTarget.targetKey);
+    if (!pendingRetry?.savedReplyForRetry) {
+      setStatus('当前没有待重试保存的灵汐回应。', 'error');
+      return;
+    }
+    if (typeof hostAdapter?.retrySaveImmediateLingxiWhisper !== 'function') {
+      setStatus('当前宿主未挂载免重生成重试保存通道，回复仍已保留。', 'error');
+      return;
+    }
+
+    inFlight = true;
+    renderDrawerContent();
+    setStatus('正在将已收到的灵汐回应重新写入当层变量（不重新请求模型）…');
+
+    try {
+      const res = await hostAdapter.retrySaveImmediateLingxiWhisper(pendingRetry.savedReplyForRetry);
+      const isConfirmedWrite = Boolean(
+        res?.ok &&
+          (res.status === 'applied' || res.status === 'persisted' || res.status === 'duplicate')
+      );
+      if (isConfirmedWrite) {
+        whisperRetryByTarget.delete(curTarget.targetKey);
+        consumeConfirmedTargetDraft(
+          curTarget.targetKey,
+          pendingRetry.rawInputAtSubmit,
+          pendingRetry.whisperText
+        );
+        setStatus(formatWriteConfirmationStatus(res.status), 'ok');
+        renderDrawerContent();
+        if (typeof refresh === 'function') {
+          await refresh(false);
+        }
+        return;
+      }
+      if (res?.savedReplyForRetry) {
+        rememberBoundedMap(whisperRetryByTarget, curTarget.targetKey, {
+          ...pendingRetry,
+          savedReplyForRetry: res.savedReplyForRetry,
+          status: String(res.status || pendingRetry.status || 'failed'),
+          reason: String(res.reason || res.message || pendingRetry.reason || ''),
+        });
+      }
+      setStatus(
+        res?.reason || res?.message || '重试保存仍未确认成功，回复与草稿继续保留（未重调模型）。',
+        'error'
+      );
+    } catch (err) {
+      console.warn('[nypRefinedKit] retrySaveImmediateLingxiWhisper failed:', err);
+      setStatus(err?.message || '重试保存异常，回复与草稿继续保留（未重调模型）。', 'error');
     } finally {
       inFlight = false;
       renderDrawerContent();
@@ -2113,6 +2345,28 @@ export function bindLingxiWhisperDrawer({ shell, wrap, snap, hostAdapter, refres
   // Input guards: stop key propagation to ST shortcuts, allow Escape to close, guard IME 229
   if (inpEl) {
     inpEl.addEventListener(
+      'compositionstart',
+      () => {
+        isImeComposing = true;
+      },
+      { signal: bindSignal }
+    );
+    inpEl.addEventListener(
+      'compositionend',
+      () => {
+        isImeComposing = false;
+        rememberBoundedMap(whisperDraftByTarget, activeTargetKey, inpEl.value);
+      },
+      { signal: bindSignal }
+    );
+    inpEl.addEventListener(
+      'input',
+      () => {
+        rememberBoundedMap(whisperDraftByTarget, activeTargetKey, inpEl.value);
+      },
+      { signal: bindSignal }
+    );
+    inpEl.addEventListener(
       'keydown',
       (ev) => {
         if (ev.key === 'Escape' && !ev.isComposing && ev.keyCode !== 229) {
@@ -2147,10 +2401,14 @@ export function bindLingxiWhisperDrawer({ shell, wrap, snap, hostAdapter, refres
         handleQueueSubmit();
       } else if (act === 'immediate') {
         void handleImmediateSubmit();
+      } else if (act === 'retry-save') {
+        void handleRetrySaveImmediate();
+      } else if (act === 'abort-immediate') {
+        const abortRes = hostAdapter?.abortExtraApiRequest?.('用户从识海传音抽屉中止了即刻回应');
+        setStatus(abortRes?.message || '正在中止当前即刻回应请求…', 'error');
       } else if (act === 'clear-queue') {
-        const latestSnap = hostAdapter?.getSnapshot?.() || snap || {};
-        const pf = resolveParallelState(latestSnap, hostAdapter) || pfInitial;
-        clearLingxiWhisper(resolveActiveChatId(latestSnap, hostAdapter, pf));
+        const curTarget = resolveWhisperTargetInfo(null, hostAdapter, pfInitial);
+        clearLingxiWhisper(curTarget.chatId);
         setStatus('已清空待随轮带出的暂存传音。');
         renderDrawerContent();
       } else if (act === 'open-fate') {
@@ -2161,11 +2419,26 @@ export function bindLingxiWhisperDrawer({ shell, wrap, snap, hostAdapter, refres
     { signal: bindSignal }
   );
 
+  const syncWhisperView = (snapArg = null) => {
+    renderDrawerContent(snapArg);
+  };
+  wrap.__nypSyncLingxiWhisper = syncWhisperView;
+
+  if (shell.__nypWhisperDrawerOpen) {
+    setOpen(true, false, true);
+  }
+
   return {
     open: () => setOpen(true, false),
     close: (restoreFocus = true) => setOpen(false, restoreFocus),
-    refresh: renderDrawerContent,
+    refresh: syncWhisperView,
     destroy: () => {
+      if (inpEl) {
+        rememberBoundedMap(whisperDraftByTarget, activeTargetKey, inpEl.value);
+      }
+      if (wrap.__nypSyncLingxiWhisper === syncWhisperView) {
+        delete wrap.__nypSyncLingxiWhisper;
+      }
       localCtrl.abort();
       backdropEl.remove();
       drawerEl.remove();

@@ -855,8 +855,9 @@ export async function detectImageMimeFromBlob(blob, nameHint = '') {
         }
       }
     }
-  } catch {
+  } catch (err) {
     // fall through to declared MIME / extension
+    warnOnce(`立绘二进制头嗅探回退：${err?.message || '异常'}`);
   }
   const declared = String(blob?.type || '').trim().toLowerCase();
   if (/^image\/[a-z0-9.+-]+$/i.test(declared)) {
@@ -999,8 +1000,9 @@ export async function cloneBlobImgLossless(srcUrl, imgEl = null) {
         });
         if (encoded.dataUrl) return encoded.dataUrl;
       }
-    } catch {
+    } catch (err) {
       // fall through only for non-WebP
+      warnOnce(`立绘 Blob 无损克隆回退：${err?.message || '异常'}`);
     }
   }
 
@@ -1018,8 +1020,9 @@ export async function cloneBlobImgLossless(srcUrl, imgEl = null) {
         ctx.drawImage(imgEl, 0, 0, canvas.width, canvas.height);
         return canvas.toDataURL('image/png');
       }
-    } catch {
+    } catch (err) {
       // tainted canvas -> return original src
+      warnOnce(`跨域画布立绘克隆跳过：${err?.message || 'tainted-canvas'}`);
     }
   }
   return s;
@@ -1201,8 +1204,8 @@ export function createPortraitManager(opts = {}) {
     for (const cb of listeners) {
       try {
         cb(portraitRev, reason);
-      } catch {
-        // isolate subscriber errors
+      } catch (err) {
+        console.warn('[MysticEye][PortraitManager] subscriber callback error:', err);
       }
     }
   }
@@ -2197,8 +2200,8 @@ export function createPortraitManager(opts = {}) {
           found += 1;
         }
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      warnOnce(`聊天节点立绘嗅探异常已隔离：${err?.message || '异常'}`);
     }
     return found;
   }
@@ -2259,8 +2262,9 @@ export function createPortraitManager(opts = {}) {
           }
           return true;
         }
-      } catch {
+      } catch (err) {
         // A timeout, invalid JSON or a network error only disqualifies this mirror.
+        warnOnce(`官方立绘目录镜像源不可用，尝试备选源：${err?.message || 'network'}`);
       } finally {
         if (timer) clearTimeout(timer);
       }
@@ -2324,8 +2328,8 @@ export function createPortraitManager(opts = {}) {
 
       if (/^(?:https?:\/\/|data:image\/|\/)/.test(cAvatar)) return cAvatar;
       return `/characters/${encodeURIComponent(cAvatar)}`;
-    } catch {
-      // ignore
+    } catch (err) {
+      warnOnce(`原生头像解析回退：${err?.message || '异常'}`);
     }
     return '';
   }

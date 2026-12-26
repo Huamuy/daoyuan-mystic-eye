@@ -1647,6 +1647,7 @@ async function commitStateAndSyncMvu(bridge, nextStateRaw, opts = {}) {
 
         const ops = buildParallelLingxiPatchOps(state, derived, pf);
         let patchedFloor = false;
+        let floorPatchFailure = null;
         if (typeof pf.ingestReplyXmlAndPatch === 'function') {
           try {
             const pfRes = await pf.ingestReplyXmlAndPatch(
@@ -1656,20 +1657,27 @@ async function commitStateAndSyncMvu(bridge, nextStateRaw, opts = {}) {
             if (pfRes?.ok && pfRes.lingxi) {
               pf.lingxi = pfRes.lingxi;
               patchedFloor = true;
+            } else {
+              floorPatchFailure = {
+                ok: false,
+                status: pfRes?.status || 'failed',
+                needsReview: Boolean(pfRes?.status === 'needs_review' || pfRes?.needsReview),
+                reason: pfRes?.reason || '当前楼层变量保存未完成，已取消本次操作并保留原状态。',
+              };
             }
           } catch (pfErr) {
-            console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] parallel floor patch fallback:', pfErr);
+            console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] parallel floor patch failed:', pfErr);
+            floorPatchFailure = {
+              ok: false,
+              status: 'failed',
+              reason: `当前楼层变量写入异常：${pfErr?.message || '未知异常'}`,
+            };
           }
-        }
-        if (!patchedFloor) {
+        } else {
           syncPfLingxiInPlace(pf, state, derived);
         }
 
-        // Now run legal MVU stat_data sync (without making waitForMvuIdle wait 1.5s afterward!)
-        result = change ? await bridge.mutateStatData(change) : { ok: true };
-
-        if (!result?.ok) {
-          // Clean rollback of pf & caches if MVU write failed
+        if (floorPatchFailure) {
           uiMeta.syncYujianEnabled = prevUiMeta.syncYujianEnabled;
           uiMeta.realmOrigin = prevUiMeta.realmOrigin;
           uiMeta.activeForm = prevUiMeta.activeForm;
@@ -1678,27 +1686,63 @@ async function commitStateAndSyncMvu(bridge, nextStateRaw, opts = {}) {
           }
           if (prevPfSnapshot) {
             pf.lingxi = prevPfSnapshot;
-            if (patchedFloor && typeof pf.ingestReplyXmlAndPatch === 'function') {
-              const rbState = hydrateStateFromParallelFloor(bridge.getWidgetState(), { ...pf, lingxi: prevPfSnapshot }, statBefore, bridge);
-              const rbOps = buildParallelLingxiPatchOps(rbState, computeZaohuaDerived(rbState, statBefore, bridge, [], { ...pf, lingxi: prevPfSnapshot }), { ...pf, lingxi: prevPfSnapshot });
-              void pf.ingestReplyXmlAndPatch({ dyPatch: { found: true, ops: rbOps } }, { channel: 'ui-action', force: true }).catch((rbErr) => {
-                console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] parallel rollback patch failed:', rbErr);
-              });
-            }
           }
+          result = floorPatchFailure;
         } else {
-          if (!patchedFloor && !pf.inheritedFromLegacy && !bridge.getLingxiScope?.()?.review && typeof bridge.setWidgetState === 'function') {
-            bridge.setWidgetState(state);
-          }
-          if (pf.swipeDivergence?.diverged && Array.isArray(pf.swipeDivergence.mismatchedSlots) && (secondList.length || restoreList.length)) {
-            const touchedSlots = new Set(
-              SLOT_SPECS
-                .filter((sp) => secondList.includes(state.slots[sp.slotId]?.fortuneName) || restoreList.some((r) => r?.name))
-                .map((sp) => sp.slotId)
+          // Now run legal MVU stat_data sync (without making waitForMvuIdle wait 1.5s afterward!)
+          result = change ? await bridge.mutateStatData(change) : { ok: true };
+
+          if (!result?.ok) {
+            const liveStatAfter = bridge.getStatData?.() || {};
+            const liveHeroQiyun = safeVal(safeVal(liveStatAfter?.主角)?.气运) || {};
+            const statAlreadySeconded = secondList.some(
+              (fName) => fName && String(safeVal(safeVal(liveHeroQiyun[fName])?.压制状态) || '').trim() === SECONDED_STATUS
             );
-            pf.swipeDivergence.mismatchedSlots = pf.swipeDivergence.mismatchedSlots.filter((m) => !touchedSlots.has(m?.slotId));
-            if (pf.swipeDivergence.mismatchedSlots.length === 0) {
-              pf.swipeDivergence.diverged = false;
+            const uncertainMvu = Boolean(
+              result?.needsReview || result?.status === 'needs_review' || statAlreadySeconded
+            );
+            if (uncertainMvu) {
+              // 原卡结果未知时禁止盲目撤销或重复执行，保留恢复依据
+              result = {
+                ...result,
+                ok: false,
+                needsReview: true,
+                status: 'needs_review',
+                reason: result?.reason || '原卡同步结果未知，已保留当前记录待核对，请勿重复操作。',
+              };
+            } else {
+              // Clean rollback of pf & caches only when MVU is confirmed NOT mutated
+              uiMeta.syncYujianEnabled = prevUiMeta.syncYujianEnabled;
+              uiMeta.realmOrigin = prevUiMeta.realmOrigin;
+              uiMeta.activeForm = prevUiMeta.activeForm;
+              for (const [k, v] of prevLedgers.entries()) {
+                rememberPfLedgerEntry(chatKey, k, v);
+              }
+              if (prevPfSnapshot) {
+                pf.lingxi = prevPfSnapshot;
+                if (patchedFloor && result?.status !== 'stale' && typeof pf.ingestReplyXmlAndPatch === 'function') {
+                  const rbState = hydrateStateFromParallelFloor(bridge.getWidgetState(), { ...pf, lingxi: prevPfSnapshot }, statBefore, bridge);
+                  const rbOps = buildParallelLingxiPatchOps(rbState, computeZaohuaDerived(rbState, statBefore, bridge, [], { ...pf, lingxi: prevPfSnapshot }), { ...pf, lingxi: prevPfSnapshot });
+                  void pf.ingestReplyXmlAndPatch({ dyPatch: { found: true, ops: rbOps } }, { channel: 'ui-action', force: true }).catch((rbErr) => {
+                    console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] parallel rollback patch failed:', rbErr);
+                  });
+                }
+              }
+            }
+          } else {
+            if (!patchedFloor && !pf.inheritedFromLegacy && !bridge.getLingxiScope?.()?.review && typeof bridge.setWidgetState === 'function') {
+              bridge.setWidgetState(state);
+            }
+            if (pf.swipeDivergence?.diverged && Array.isArray(pf.swipeDivergence.mismatchedSlots) && (secondList.length || restoreList.length)) {
+              const touchedSlots = new Set(
+                SLOT_SPECS
+                  .filter((sp) => secondList.includes(state.slots[sp.slotId]?.fortuneName) || restoreList.some((r) => r?.name))
+                  .map((sp) => sp.slotId)
+              );
+              pf.swipeDivergence.mismatchedSlots = pf.swipeDivergence.mismatchedSlots.filter((m) => !touchedSlots.has(m?.slotId));
+              if (pf.swipeDivergence.mismatchedSlots.length === 0) {
+                pf.swipeDivergence.diverged = false;
+              }
             }
           }
         }
@@ -1840,13 +1884,61 @@ function returnSource(token, name, ledger) {
   return current;
 }
 
-let renderSeq = 0;
+const rootRenderSeq = new WeakMap();
+let fallbackRenderSeq = 0;
 const mountedRoots = new WeakSet();
+
+function getRootRenderSeq(rootEl) {
+  if (rootEl && typeof rootEl === 'object') {
+    return rootRenderSeq.get(rootEl) || 0;
+  }
+  return fallbackRenderSeq;
+}
+
+function bumpRootRenderSeq(rootEl) {
+  if (rootEl && typeof rootEl === 'object') {
+    const next = (rootRenderSeq.get(rootEl) || 0) + 1;
+    rootRenderSeq.set(rootEl, next);
+    return next;
+  }
+  fallbackRenderSeq += 1;
+  return fallbackRenderSeq;
+}
+
 function isRootStillMounted(rootEl) {
   return Boolean(rootEl && mountedRoots.has(rootEl) && rootEl.isConnected !== false);
 }
 
-function openFortunePickerModal(bridge, state, slotId, rerender, pf = null, rootEl = null) {
+function captureAsyncTargetAnchor(rootEl, bridge, pf = null, ctx = null) {
+  const livePf = resolveParallelFloorState(ctx, bridge, rootEl) || pf;
+  const scope = bridge?.getLingxiScope?.();
+  return {
+    seq: getRootRenderSeq(rootEl),
+    scopeKey: String(scope?.key || ''),
+    chatId: String(livePf?.chatId || scope?.chatId || ''),
+    floorIdx: Number.isInteger(livePf?.floorIdx) ? livePf.floorIdx : null,
+    swipeId: Number.isInteger(livePf?.swipeId) ? livePf.swipeId : null,
+  };
+}
+
+function isAsyncTargetStillValid(rootEl, bridge, pf = null, ctx = null, anchor = null) {
+  if (rootEl && !isRootStillMounted(rootEl)) return false;
+  if (anchor && getRootRenderSeq(rootEl) !== anchor.seq) return false;
+  const livePf = resolveParallelFloorState(ctx, bridge, rootEl) || pf;
+  const liveScope = bridge?.getLingxiScope?.();
+  if (anchor?.scopeKey && liveScope?.key && String(liveScope.key) !== anchor.scopeKey) return false;
+  const curChat = String(livePf?.chatId || liveScope?.chatId || '');
+  if (anchor?.chatId && curChat && curChat !== anchor.chatId) return false;
+  if (anchor?.floorIdx !== null && Number.isInteger(livePf?.floorIdx) && livePf.floorIdx !== anchor.floorIdx) {
+    return false;
+  }
+  if (anchor?.swipeId !== null && Number.isInteger(livePf?.swipeId) && livePf.swipeId !== anchor.swipeId) {
+    return false;
+  }
+  return true;
+}
+
+function openFortunePickerModal(bridge, state, slotId, rerender, pf = null, rootEl = null, ctx = null) {
   const bypassPf = isPfNeedsReviewBypassed(pf);
   const opened = bridge.getLingxiScope?.();
   if (!derivedSlotOpen(state, slotId)) return;
@@ -1984,7 +2076,7 @@ function openFortunePickerModal(bridge, state, slotId, rerender, pf = null, root
                       origUse: String(safeVal(candidate.item?.使用状态) || '常驻'),
                       secondedAtFloor: pf?.floorIdx ?? token?.floor ?? 0,
                     };
-                const seqBefore = renderSeq;
+                const anchor = captureAsyncTargetAnchor(rootEl, bridge, pf, ctx);
                 const res = await commitStateAndSyncMvu(bridge, latestState, {
                   token,
                   pf,
@@ -1993,7 +2085,7 @@ function openFortunePickerModal(bridge, state, slotId, rerender, pf = null, root
                   restoreFortunes: prevRestoreEntry ? [prevRestoreEntry] : [],
                 });
                 if (res.ok) bridge.notify('success', `「${chosenName}」已入${slotSpec.label}。`);
-                if ((!rootEl || isRootStillMounted(rootEl)) && renderSeq === seqBefore) rerender();
+                if (isAsyncTargetStillValid(rootEl, bridge, pf, ctx, anchor)) rerender();
               }, modalBodyEl, pf);
               return;
             }
@@ -2027,6 +2119,7 @@ function openFortunePickerModal(bridge, state, slotId, rerender, pf = null, root
                 origUse: source.use,
                 secondedAtFloor: token.floor,
               };
+              const anchor = captureAsyncTargetAnchor(rootEl, bridge, pf, ctx);
               const res = await commitStateAndSyncMvu(bridge, latestState, {
                 token,
                 kind: 'borrow',
@@ -2037,7 +2130,7 @@ function openFortunePickerModal(bridge, state, slotId, rerender, pf = null, root
                   : [],
               });
               if (res.ok) bridge.notify('success', `「${chosenName}」已入${slotSpec.label}。`);
-              rerender();
+              if (isAsyncTargetStillValid(rootEl, bridge, pf, ctx, anchor)) rerender();
             }, modalBodyEl);
           });
         });
@@ -2048,7 +2141,7 @@ function openFortunePickerModal(bridge, state, slotId, rerender, pf = null, root
   });
 }
 
-function openChronicleModal(bridge, state, derived, rerender, pf = null) {
+function openChronicleModal(bridge, state, derived, rerender, pf = null, rootEl = null, ctx = null) {
   bridge.openSubModal({
     title: '天命造化五幕绘卷 · 灵汐本体法则',
     render: (modalBodyEl) => {
@@ -2088,14 +2181,28 @@ function openChronicleModal(bridge, state, derived, rerender, pf = null) {
 
       modalBodyEl.querySelectorAll('[data-tmzh-transmog]').forEach((btn) => {
         btn.addEventListener('click', async () => {
-          const val = btn.getAttribute('data-tmzh-transmog') || '';
-          const nextState = hydrateStateFromParallelFloor(bridge.getWidgetState(), pf, bridge.getStatData(), bridge);
-          nextState.transmogLockedForm = val || null;
-          const res = await commitStateAndSyncMvu(bridge, nextState, { kind: 'form', pf });
-          if (!res.ok) return;
-          bridge.notify('info', val ? `已将灵汐外观幻化锁定为「${FORM_META[val]?.name}」` : '已恢复按三池权重自动判定形态');
-          bridge.closeSubModal();
-          rerender();
+          if (btn.disabled) return;
+          modalBodyEl.querySelectorAll('[data-tmzh-transmog]').forEach((b) => {
+            b.disabled = true;
+          });
+          try {
+            const val = btn.getAttribute('data-tmzh-transmog') || '';
+            const livePf = resolveParallelFloorState(ctx, bridge, rootEl) || pf;
+            const anchor = captureAsyncTargetAnchor(rootEl, bridge, livePf, ctx);
+            const nextState = hydrateStateFromParallelFloor(bridge.getWidgetState(), livePf, bridge.getStatData(), bridge);
+            nextState.transmogLockedForm = val || null;
+            const res = await commitStateAndSyncMvu(bridge, nextState, { kind: 'form', pf: livePf });
+            if (!res.ok) return;
+            bridge.notify('info', val ? `已将灵汐外观幻化锁定为「${FORM_META[val]?.name}」` : '已恢复按三池权重自动判定形态');
+            bridge.closeSubModal();
+            if (isAsyncTargetStillValid(rootEl, bridge, livePf, ctx, anchor)) rerender();
+          } finally {
+            if (modalBodyEl.isConnected) {
+              modalBodyEl.querySelectorAll('[data-tmzh-transmog]').forEach((b) => {
+                b.disabled = false;
+              });
+            }
+          }
         });
       });
     },
@@ -2673,7 +2780,7 @@ function guardView(rootEl, bridge, rerender = null, pf = null) {
 
 
 function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null, pf = null) {
-  renderSeq += 1;
+  bumpRootRenderSeq(rootEl);
   if (rootEl && typeof rootEl === 'object') mountedRoots.add(rootEl);
   const bypassPf = isPfNeedsReviewBypassed(pf);
   const activeMeta = derived.isCondensed ? derived.formInfo : DORMANT_FORM_META;
@@ -2971,10 +3078,19 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
 
       if (liveBypassPf) {
         formSwitching = true;
+        const formButtons = [...rootEl.querySelectorAll('[data-tmzh-switch-form]')];
+        const prevBtnDisabled = new Map(formButtons.map((b) => [b, b.disabled]));
+        formButtons.forEach((b) => {
+          b.disabled = true;
+        });
+        const chatKey = getPfChatKey(livePf, bridge);
+        const uiMeta = getPfUiMeta(chatKey);
+        const prevUiActiveForm = uiMeta.activeForm;
+        const prevPfActiveForm = livePf?.lingxi?.activeForm;
+        const anchor = captureAsyncTargetAnchor(rootEl, bridge, livePf, ctx);
         try {
           // 1. 0ms synchronous optimistic update (state cache + pill + portrait + emblem + accent)
-          const chatKey = getPfChatKey(livePf, bridge);
-          getPfUiMeta(chatKey).activeForm = formId;
+          uiMeta.activeForm = formId;
           if (livePf?.lingxi && typeof livePf.lingxi === 'object') {
             livePf.lingxi.activeForm = formId;
           }
@@ -2985,7 +3101,7 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
             shellEl.style.setProperty('--tmzh-accent-soft', fMeta.softBg);
             shellEl.style.setProperty('--tmzh-accent-border', fMeta.border);
           }
-          rootEl.querySelectorAll('[data-tmzh-switch-form]').forEach((el) => {
+          formButtons.forEach((el) => {
             el.classList.toggle('is-active', el.getAttribute('data-tmzh-switch-form') === formId);
           });
           const artImg = rootEl.querySelector('.dyw-tmzh-art-img');
@@ -3006,14 +3122,31 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
 
           // 2. Patch floor dy_lingxi.activeForm FIRST (0ms — zero MVU lock wait!)
           if (typeof livePf?.ingestReplyXmlAndPatch === 'function') {
+            let patchOk = false;
+            let patchReason = '';
             try {
               const pfRes = await livePf.ingestReplyXmlAndPatch(
                 { dyPatch: { found: true, ops: [{ op: 'replace', path: '/lingxi/activeForm', value: formId }] } },
                 { channel: 'ui-action', force: true, silentSelfRefresh: true }
               );
-              if (pfRes?.ok && pfRes.lingxi) livePf.lingxi = pfRes.lingxi;
+              if (pfRes?.ok && pfRes.lingxi) {
+                livePf.lingxi = pfRes.lingxi;
+                patchOk = true;
+              } else {
+                patchReason = pfRes?.reason || '';
+              }
             } catch (pfErr) {
               console.warn('[DaoyuanMysticEye][tianming-zaohua-tai] activeForm patch failed:', pfErr);
+              patchReason = pfErr?.message || '';
+            }
+            if (!patchOk) {
+              uiMeta.activeForm = prevUiActiveForm;
+              if (livePf?.lingxi && typeof livePf.lingxi === 'object' && prevPfActiveForm !== undefined) {
+                livePf.lingxi.activeForm = prevPfActiveForm;
+              }
+              bridge.notify?.('warning', patchReason || '形态切换保存未完成，已恢复原形态。');
+              if (isAsyncTargetStillValid(rootEl, bridge, livePf, ctx, anchor)) rerender();
+              return;
             }
           }
           bridge.notify?.('info', `灵汐已切换为「${fMeta.name}」`);
@@ -3050,20 +3183,32 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
           }
         } finally {
           formSwitching = false;
+          for (const [b, wasDis] of prevBtnDisabled.entries()) {
+            if (b.isConnected) b.disabled = wasDis;
+          }
         }
         return;
       }
 
       formSwitching = true;
+      const formButtons = [...rootEl.querySelectorAll('[data-tmzh-switch-form]')];
+      const prevBtnDisabled = new Map(formButtons.map((b) => [b, b.disabled]));
+      formButtons.forEach((b) => {
+        b.disabled = true;
+      });
       try {
+        const anchor = captureAsyncTargetAnchor(rootEl, bridge, livePf, ctx);
         const nextState = hydrateStateFromParallelFloor(bridge.getWidgetState(), livePf, bridge.getStatData(), bridge);
         nextState.transmogLockedForm = formId;
         const res = await commitStateAndSyncMvu(bridge, nextState, { kind: 'form', pf: livePf });
         if (!res.ok) return;
         bridge.notify?.('info', `灵汐已切换为「${fMeta.name}」`);
-        rerender();
+        if (isAsyncTargetStillValid(rootEl, bridge, livePf, ctx, anchor)) rerender();
       } finally {
         formSwitching = false;
+        for (const [b, wasDis] of prevBtnDisabled.entries()) {
+          if (b.isConnected) b.disabled = wasDis;
+        }
       }
     });
   });
@@ -3116,12 +3261,12 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
     const livePf = resolveParallelFloorState(ctx, bridge, rootEl) || pf;
     const firstEmpty = derived.slots.find((s) => s.unlocked && !s.equippedName);
     const targetSlotId = firstEmpty ? firstEmpty.spec.slotId : 'slot_1';
-    openFortunePickerModal(bridge, state, targetSlotId, rerender, livePf, rootEl);
+    openFortunePickerModal(bridge, state, targetSlotId, rerender, livePf, rootEl, ctx);
   });
 
   rootEl.querySelector('[data-tmzh-chronicle]')?.addEventListener('click', () => {
     const livePf = resolveParallelFloorState(ctx, bridge, rootEl) || pf;
-    openChronicleModal(bridge, state, derived, rerender, livePf);
+    openChronicleModal(bridge, state, derived, rerender, livePf, rootEl, ctx);
   });
 
   const yujianBtn = rootEl.querySelector('[data-tmzh-toggle-yujian]');
@@ -3205,10 +3350,11 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
     yujianToggling = true;
     yujianBtn.disabled = true;
     try {
-      const res = await commitStateAndSyncMvu(bridge, nextState, { kind: 'jade' });
+      const anchor = captureAsyncTargetAnchor(rootEl, bridge, livePf, ctx);
+      const res = await commitStateAndSyncMvu(bridge, nextState, { kind: 'jade', pf: livePf });
       if (!res.ok) return;
       bridge.notify?.('info', `小手机玉简同步已${nextState.syncYujianEnabled ? '开启' : '关闭'}`);
-      rerender();
+      if (isAsyncTargetStillValid(rootEl, bridge, livePf, ctx, anchor)) rerender();
     } finally {
       yujianToggling = false;
       if (yujianBtn.isConnected) yujianBtn.disabled = false;
@@ -3223,12 +3369,13 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
     btn.addEventListener('click', () => {
       const livePf = resolveParallelFloorState(ctx, bridge, rootEl) || pf;
       const slotId = btn.getAttribute('data-tmzh-equip') || 'slot_1';
-      openFortunePickerModal(bridge, state, slotId, rerender, livePf, rootEl);
+      openFortunePickerModal(bridge, state, slotId, rerender, livePf, rootEl, ctx);
     });
   });
 
   rootEl.querySelectorAll('[data-tmzh-unequip]').forEach((btn) => {
     btn.addEventListener('click', async () => {
+      if (btn.disabled) return;
       const livePf = resolveParallelFloorState(ctx, bridge, rootEl) || pf;
       const liveBypassPf = isPfNeedsReviewBypassed(livePf);
       const slotId = btn.getAttribute('data-tmzh-unequip') || '';
@@ -3247,17 +3394,22 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
           ledger?.prevPressure !== undefined ? ledger.prevPressure : (ledger?.origSuppress || '正常');
         const origStr = typeof savedPrevPressure === 'string' ? savedPrevPressure : String(safeVal(savedPrevPressure) || '正常');
         confirmLocal(bridge, '确认归还', `归还「${eqName}」，${label}保留 +${slot.enhanceLevel}。${last}`, async (token) => {
-          slot.fortuneName = '';
-          delete nextState.secondmentLedger[eqName];
-          const seqBefore = renderSeq;
-          const res = await commitStateAndSyncMvu(bridge, nextState, {
-            kind: 'return',
-            token,
-            pf: livePf,
-            restoreFortunes: [{ name: eqName, origSuppress: origStr, prevPressure: savedPrevPressure }],
-          });
-          if (res.ok) bridge.notify?.('success', `已归还「${eqName}」，${label}保留 +${slot.enhanceLevel}。`);
-          if (isRootStillMounted(rootEl) && renderSeq === seqBefore) rerender();
+          btn.disabled = true;
+          try {
+            slot.fortuneName = '';
+            delete nextState.secondmentLedger[eqName];
+            const anchor = captureAsyncTargetAnchor(rootEl, bridge, livePf, ctx);
+            const res = await commitStateAndSyncMvu(bridge, nextState, {
+              kind: 'return',
+              token,
+              pf: livePf,
+              restoreFortunes: [{ name: eqName, origSuppress: origStr, prevPressure: savedPrevPressure }],
+            });
+            if (res.ok) bridge.notify?.('success', `已归还「${eqName}」，${label}保留 +${slot.enhanceLevel}。`);
+            if (isAsyncTargetStillValid(rootEl, bridge, livePf, ctx, anchor)) rerender();
+          } finally {
+            if (btn.isConnected) btn.disabled = false;
+          }
         }, null, livePf);
         return;
       }
@@ -3269,16 +3421,22 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
         return;
       }
       confirmLocal(bridge, '确认归还', `归还「${eqName}」，${label}保留 +${slot.enhanceLevel}。${last}`, async (token) => {
-        slot.fortuneName = '';
-        delete nextState.secondmentLedger[eqName];
-        const res = await commitStateAndSyncMvu(bridge, nextState, {
-          kind: 'return',
-          token,
-          sources: [source],
-          restoreFortunes: [{ name: eqName, origSuppress: ledger.origSuppress, prevPressure: ledger.prevPressure }],
-        });
-        if (res.ok) bridge.notify?.('success', `已归还「${eqName}」，${label}保留 +${slot.enhanceLevel}。`);
-        rerender();
+        btn.disabled = true;
+        try {
+          slot.fortuneName = '';
+          delete nextState.secondmentLedger[eqName];
+          const anchor = captureAsyncTargetAnchor(rootEl, bridge, livePf, ctx);
+          const res = await commitStateAndSyncMvu(bridge, nextState, {
+            kind: 'return',
+            token,
+            sources: [source],
+            restoreFortunes: [{ name: eqName, origSuppress: ledger.origSuppress, prevPressure: ledger.prevPressure }],
+          });
+          if (res.ok) bridge.notify?.('success', `已归还「${eqName}」，${label}保留 +${slot.enhanceLevel}。`);
+          if (isAsyncTargetStillValid(rootEl, bridge, livePf, ctx, anchor)) rerender();
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
       });
     });
   });
@@ -3308,12 +3466,16 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
       const msg = `消耗 ${tier.essenceCost} 灵韵，余 ${current.zaohuaEssence - tier.essenceCost}。境界 DC ${live.heroRealm.dcDisplay}，灵石 ${live.heroStones}，均已达标，灵石不扣除。`;
       confirmLocal(bridge, `${label} +${slot.enhanceLevel} → +${tier.nextLv}`, msg, async (token) => {
         btn.disabled = true;
-        current.zaohuaEssence -= tier.essenceCost;
-        slot.enhanceLevel = tier.nextLv;
-        const seqBefore = renderSeq;
-        const res = await commitStateAndSyncMvu(bridge, current, { kind: 'enhance', token, pf: livePf });
-        if (res.ok) bridge.notify?.('success', `${label}已温养至 +${tier.nextLv}，余 ${current.zaohuaEssence} 灵韵。`);
-        if (isRootStillMounted(rootEl) && renderSeq === seqBefore) rerender();
+        try {
+          current.zaohuaEssence -= tier.essenceCost;
+          slot.enhanceLevel = tier.nextLv;
+          const anchor = captureAsyncTargetAnchor(rootEl, bridge, livePf, ctx);
+          const res = await commitStateAndSyncMvu(bridge, current, { kind: 'enhance', token, pf: livePf });
+          if (res.ok) bridge.notify?.('success', `${label}已温养至 +${tier.nextLv}，余 ${current.zaohuaEssence} 灵韵。`);
+          if (isAsyncTargetStillValid(rootEl, bridge, livePf, ctx, anchor)) rerender();
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
       }, null, livePf);
     });
   });
@@ -3325,7 +3487,7 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
 
 
 function renderCharSideView(rootEl, bridge, state, derived, ctx = null, pf = null) {
-  renderSeq += 1;
+  bumpRootRenderSeq(rootEl);
   if (rootEl && typeof rootEl === 'object') mountedRoots.add(rootEl);
   const activeMeta = derived.isCondensed ? derived.formInfo : DORMANT_FORM_META;
   const accentVars = `--tmzh-accent:${activeMeta.accent};--tmzh-accent-soft:${activeMeta.softBg};--tmzh-accent-border:${activeMeta.border};`;
@@ -4996,7 +5158,7 @@ export default {
     ensureResizeObserver(rootEl, ctx, bridge);
     return () => {
       if (rootEl && typeof rootEl === 'object') mountedRoots.delete(rootEl);
-      renderSeq += 1;
+      bumpRootRenderSeq(rootEl);
       scrollBindings.get(rootEl)?.();
       resizeBindings.get(rootEl)?.disconnect?.();
       rootEl.innerHTML = '';

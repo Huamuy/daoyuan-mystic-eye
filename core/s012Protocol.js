@@ -230,8 +230,9 @@ export function isExtraModelAnalysisCall(evData, mvuGlobal, mvuUpdateLock = fals
     if (typeof mvuGlobal?.isDuringExtraAnalysis === 'function' && mvuGlobal.isDuringExtraAnalysis()) {
       return true;
     }
-  } catch {
-    // ignore
+  } catch (err) {
+    console.warn('[MysticEye] isExtraModelAnalysisCall probe failed (assuming active):', err);
+    return true;
   }
   if (!evData || typeof evData !== 'object') return false;
   if (evData.type === 'quiet' || evData.quiet_prompt || evData.isQuiet) return true;
@@ -1595,8 +1596,8 @@ export function rescueMalformedMysticEyeBlock(innerText) {
           return parsed;
         }
       }
-    } catch {
-      // fall through to partial scoped sub-object rescue
+    } catch (err) {
+      void err; // Fall through to partial scoped sub-object rescue
     }
   }
 
@@ -1617,8 +1618,8 @@ export function rescueMalformedMysticEyeBlock(innerText) {
         if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
           rescuedItems.push(obj);
         }
-      } catch {
-        // skip unrecoverable array element
+      } catch (err) {
+        void err; // Skip unrecoverable truncated array element
       }
     }
     if (rescuedItems.length > 0) {
@@ -1675,8 +1676,8 @@ export function rescueMalformedMysticEyeBlock(innerText) {
         if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
           rescuedPresent[name] = obj;
         }
-      } catch {
-        // ignore unrecoverable single block
+      } catch (err) {
+        void err; // Skip unrecoverable single character sub-block
       }
     }
   }
@@ -1701,8 +1702,8 @@ export function rescueMalformedMysticEyeBlock(innerText) {
           }
           wholeParsed = Object.keys(rescuedWidgets).length > 0;
         }
-      } catch {
-        // fall back to per-widget balanced scan below
+      } catch (err) {
+        void err; // Fall back to per-widget balanced scan below
       }
     }
 
@@ -1732,8 +1733,8 @@ export function rescueMalformedMysticEyeBlock(innerText) {
           if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
             rescuedWidgets[wid] = obj;
           }
-        } catch {
-          // ignore unrecoverable single widget entry
+        } catch (err) {
+          void err; // Skip unrecoverable single widget entry
         }
       }
     }
@@ -1753,8 +1754,8 @@ export function rescueMalformedMysticEyeBlock(innerText) {
       if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
         rescuedWidgets[wid] = obj;
       }
-    } catch {
-      // ignore unrecoverable widget entry
+    } catch (err) {
+      void err; // Skip unrecoverable root widget entry
     }
   }
 

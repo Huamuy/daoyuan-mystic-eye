@@ -48,6 +48,26 @@ import {
 import { readFortuneView } from '../modules/fortuneView.js';
 import { STONES, hasWallet, stoneBalance } from './cardRules.js';
 import { snapshotAccess } from '../modules/fortuneSession.js';
+import {
+  WHISPER_TURN_STATES,
+  clearActivePairedExtraWhisperTurn as ltcClearActivePairedExtraWhisperTurn,
+  clearInFlightLingxiWhisper as ltcClearInFlightLingxiWhisper,
+  clearLingxiWhisper as ltcClearLingxiWhisper,
+  claimMainTurnWhisper as ltcClaimMainTurnWhisper,
+  consumeInFlightLingxiWhisper as ltcConsumeInFlightLingxiWhisper,
+  consumeLingxiWhisper as ltcConsumeLingxiWhisper,
+  getActivePairedExtraWhisperTurn as ltcGetActivePairedExtraWhisperTurn,
+  getInFlightLingxiWhisperRecord as ltcGetInFlightLingxiWhisperRecord,
+  getLingxiWhisperQueueState as ltcGetLingxiWhisperQueueState,
+  isolateInFlightLingxiWhisper as ltcIsolateInFlightLingxiWhisper,
+  normalizeWhisperChatId,
+  peekInFlightLingxiWhisper as ltcPeekInFlightLingxiWhisper,
+  peekLingxiWhisper as ltcPeekLingxiWhisper,
+  queueLingxiWhisper as ltcQueueLingxiWhisper,
+  restoreMainTurnWhisper as ltcRestoreMainTurnWhisper,
+  setActivePairedExtraWhisperTurn as ltcSetActivePairedExtraWhisperTurn,
+} from './lingxiTurnCoordinator.js';
+export { WHISPER_TURN_STATES, ltcIsolateInFlightLingxiWhisper as isolateInFlightLingxiWhisper };
 import { listOnly } from '../modules/l2ScopedState.js';
 import { restrictedWidget } from '../modules/l2WidgetAccess.js';
 import { isQiyunItemSuppressed } from '../modules/fortuneUiRegistry.js';
@@ -931,8 +951,8 @@ export function detectActiveTavernPresetName(winOrOpts, stContext) {
     if (typeof sel === 'string' && sel.trim() && sel.trim() !== 'in_use') {
       return sel.trim();
     }
-  } catch {
-    // ignore
+  } catch (err) {
+    void err; // PresetManager probe optional in standalone / custom ST contexts
   }
 
   // 2. TavernHelper.getPreset('in_use')?.name / getLoadedPresetName?.()
@@ -946,8 +966,8 @@ export function detectActiveTavernPresetName(winOrOpts, stContext) {
     if (typeof inUseName === 'string' && inUseName.trim() && inUseName.trim() !== 'in_use') {
       return inUseName.trim();
     }
-  } catch {
-    // ignore
+  } catch (err) {
+    void err; // TavernHelper preset API optional when TH not loaded
   }
 
   // 3. SillyTavern chatCompletionSettings / oai_settings
@@ -959,8 +979,8 @@ export function detectActiveTavernPresetName(winOrOpts, stContext) {
     if (typeof cand === 'string' && cand.trim() && cand.trim() !== 'in_use') {
       return cand.trim();
     }
-  } catch {
-    // ignore
+  } catch (err) {
+    void err; // Host settings object probe fallback
   }
 
   // 4. Live DOM fallback: `#settings_preset_openai option:checked`
@@ -969,8 +989,8 @@ export function detectActiveTavernPresetName(winOrOpts, stContext) {
     const opt = doc?.querySelector?.('#settings_preset_openai option:checked');
     const txt = String(opt?.textContent || opt?.value || '').trim();
     if (txt && txt !== 'in_use') return txt;
-  } catch {
-    // ignore
+  } catch (err) {
+    void err; // DOM query optional in headless / Node environments
   }
 
   return '';
@@ -998,8 +1018,8 @@ export function inspectAvailableTavernPresets(winOrOpts, stContext, uploadedPres
       thNames.forEach(pushName);
       sources.push('TavernHelper');
     }
-  } catch {
-    // ignore
+  } catch (err) {
+    void err; // TavernHelper preset listing optional
   }
 
   try {
@@ -1018,8 +1038,8 @@ export function inspectAvailableTavernPresets(winOrOpts, stContext, uploadedPres
       added = names.length - before;
       if (added > 0) sources.push('PresetManager');
     }
-  } catch {
-    // ignore
+  } catch (err) {
+    void err; // PresetManager listing optional
   }
 
   // Live DOM fallback when SillyTavern hides PresetManager from context
@@ -1033,8 +1053,8 @@ export function inspectAvailableTavernPresets(winOrOpts, stContext, uploadedPres
         });
         if (names.length > 0) sources.push('DOM');
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      void err; // DOM option scan optional
     }
   }
 
@@ -1093,8 +1113,8 @@ export function readTavernPresetByName(presetName, winOrOpts, stContext, uploade
         return parseTavernPresetObject(raw, displayName);
       }
     }
-  } catch {
-    // fallback
+  } catch (err) {
+    void err; // Fallback to SillyTavern PresetManager below
   }
 
   // 2. SillyTavern context presetManager
@@ -1117,8 +1137,8 @@ export function readTavernPresetByName(presetName, winOrOpts, stContext, uploade
         return parseTavernPresetObject(raw, targetName || resolvedActiveName || '当前酒馆预设');
       }
     }
-  } catch {
-    // fallback
+  } catch (err) {
+    void err; // Fallback to uploaded preset below
   }
 
   // 3. Uploaded local preset fallback
@@ -1809,18 +1829,14 @@ function insertStandaloneWidgetMessagesSafely(messages, standaloneEntries = []) 
 }
 
 // ---------------------------------------------------------------------------
-// Stage 2: Lingxi Transient Whisper Queue (`随轮带出`, pure in-memory per chatId)
+// Stage 2 + PLAN v2 Supplement F05/F09: Lingxi Transient Whisper Queue
+// (`随轮带出`, delegated to `core/lingxiTurnCoordinator.js` single source of truth)
 // & Immediate Lingxi Whisper Guard (`即刻回应`, extra API or ST generateRaw)
 // ---------------------------------------------------------------------------
 
-/** @type {Map<string, Array<{ text: string, queuedAt: number, meta: Record<string, any> }>>} */
-const transientLingxiWhisperByChat = new Map();
-/** @type {Map<string, { text: string, handedOffAt: number, meta: Record<string, any> }>} */
-const inFlightLingxiWhisperByChat = new Map();
 /** @type {Map<string, { token: string, floorIdx: number, swipeId: number, chatLen: number, createdAt: number }>} */
 const latestImmediateLingxiTokenByChat = new Map();
 let immediateLingxiTokenSeq = 0;
-const IN_FLIGHT_WHISPER_TTL_MS = 30 * 60 * 1000;
 
 function findLatestAssistantFloorIdx(chatArr) {
   if (!Array.isArray(chatArr) || chatArr.length === 0) return -1;
@@ -1833,164 +1849,122 @@ function findLatestAssistantFloorIdx(chatArr) {
   return -1;
 }
 
-function normalizeWhisperChatId(chatId) {
-  return String(chatId || 'default').trim() || 'default';
-}
-
 /**
  * Queues a transient `随轮带出` whisper to Lingxi in memory for `chatId`.
  * Strictly NEVER writes to SillyTavern's chat input DOM (`#send_textarea`).
  */
 export function queueLingxiWhisper(chatId, text, meta = {}) {
-  const cleanChatId = normalizeWhisperChatId(chatId);
-  const cleanText = String(text ?? '').trim();
-  if (!cleanText) {
-    return { ok: false, chatId: cleanChatId, text: '', count: 0 };
-  }
-  const list = transientLingxiWhisperByChat.get(cleanChatId) || [];
-  list.push({
-    text: cleanText,
-    queuedAt: Date.now(),
-    meta: meta && typeof meta === 'object' ? { ...meta } : {},
-  });
-  if (list.length > 3) {
-    list.splice(0, list.length - 3);
-  }
-  transientLingxiWhisperByChat.set(cleanChatId, list);
-  return {
-    ok: true,
-    chatId: cleanChatId,
-    text: list.map((item) => item.text).join('\n'),
-    count: list.length,
-  };
+  return ltcQueueLingxiWhisper(chatId, text, meta);
 }
 
 /**
  * Reads the currently queued `随轮带出` whisper text for `chatId` without clearing it.
  */
 export function peekLingxiWhisper(chatId) {
-  const cleanChatId = normalizeWhisperChatId(chatId);
-  const list = transientLingxiWhisperByChat.get(cleanChatId);
-  if (!Array.isArray(list) || list.length === 0) return '';
-  return list.map((item) => item.text).join('\n');
+  return ltcPeekLingxiWhisper(chatId);
 }
 
 /**
  * Returns structured queue inspection for UI badges / tests without clearing.
  */
 export function getLingxiWhisperQueueState(chatId) {
-  const cleanChatId = normalizeWhisperChatId(chatId);
-  const list = transientLingxiWhisperByChat.get(cleanChatId) || [];
-  return {
-    chatId: cleanChatId,
-    count: list.length,
-    text: list.map((item) => item.text).join('\n'),
-    items: list.map((item) => ({ ...item, meta: { ...item.meta } })),
-  };
+  return ltcGetLingxiWhisperQueueState(chatId);
 }
 
 /**
  * Consumes and clears the queued `随轮带出` whisper text for `chatId`.
  */
 export function consumeLingxiWhisper(chatId) {
-  const cleanChatId = normalizeWhisperChatId(chatId);
-  const text = peekLingxiWhisper(cleanChatId);
-  transientLingxiWhisperByChat.delete(cleanChatId);
-  return text;
+  return ltcConsumeLingxiWhisper(chatId);
+}
+
+export function getInFlightLingxiWhisperRecord(chatId, turnToken = '') {
+  return ltcGetInFlightLingxiWhisperRecord(chatId, turnToken);
+}
+
+export function setActivePairedExtraWhisperTurn({ chatId, turnToken = '', dispatchId = '' } = {}) {
+  return ltcSetActivePairedExtraWhisperTurn({ chatId, turnToken, dispatchId });
+}
+
+export function clearActivePairedExtraWhisperTurn(chatId = null, dispatchId = '') {
+  return ltcClearActivePairedExtraWhisperTurn(chatId, dispatchId);
+}
+
+export function getActivePairedExtraWhisperTurn(chatId) {
+  return ltcGetActivePairedExtraWhisperTurn(chatId);
 }
 
 /**
- * Moves queued `随轮带出` whispers for `chatId` into an in-flight pending-persistence slot so the
- * upcoming main-chat reply can persist `userText` accurately and aborted turns can restore it.
+ * Claims currently queued `随轮带出` whispers for a confirmed normal main-chat turn (`queued -> inFlight`),
+ * binding `turnToken`, `userMsgRef`, and exclusive output channel (`'main-chat'` vs `'extra-api'`, PLAN v2 P1-03/F05).
+ * Never overwrites an existing unfinished whisper record in the same chat.
+ */
+export function claimMainTurnWhisper(claimOpts = {}) {
+  return ltcClaimMainTurnWhisper(claimOpts);
+}
+
+/**
+ * Restores an unpersisted in-flight main-turn whisper back to `queued` ONCE for the matching `turnToken`.
+ */
+export function restoreMainTurnWhisper(restoreOpts = {}) {
+  return ltcRestoreMainTurnWhisper(restoreOpts);
+}
+
+/**
+ * Moves queued `随轮带出` whispers for `chatId` into an in-flight pending-persistence slot.
  */
 export function handoffLingxiWhisperToInFlight(chatId, meta = {}) {
-  const cleanChatId = normalizeWhisperChatId(chatId);
-  const text = peekLingxiWhisper(cleanChatId);
-  transientLingxiWhisperByChat.delete(cleanChatId);
-  if (!text) return '';
-  inFlightLingxiWhisperByChat.set(cleanChatId, {
-    text,
-    handedOffAt: Date.now(),
-    meta: meta && typeof meta === 'object' ? { ...meta } : {},
+  const res = claimMainTurnWhisper({
+    chatId,
+    turnToken: String(meta?.turnToken || '').trim(),
+    userMsgRef: meta?.userMsgRef || null,
+    userFloorIdx: meta?.userFloorIdx,
+    expectedReplyFloor: meta?.expectedReplyFloor,
+    swipeId: meta?.swipeId,
+    assignToExtraApi: Boolean(meta?.assignToExtraApi),
+    meta,
   });
-  return text;
+  return res.claimed ? res.text : '';
 }
 
 /**
  * Peeks the in-flight `随轮带出` whisper awaiting reply persistence for `chatId`.
  */
-export function peekInFlightLingxiWhisper(chatId) {
-  const cleanChatId = normalizeWhisperChatId(chatId);
-  const rec = inFlightLingxiWhisperByChat.get(cleanChatId);
-  if (!rec || !rec.text) return '';
-  if (Date.now() - rec.handedOffAt > IN_FLIGHT_WHISPER_TTL_MS) {
-    inFlightLingxiWhisperByChat.delete(cleanChatId);
-    return '';
-  }
-  return rec.text;
+export function peekInFlightLingxiWhisper(chatId, filterOpts = {}) {
+  return ltcPeekInFlightLingxiWhisper(chatId, filterOpts);
 }
 
 /**
  * Consumes and clears the in-flight `随轮带出` whisper after reply persistence succeeds.
  */
-export function consumeInFlightLingxiWhisper(chatId) {
-  const cleanChatId = normalizeWhisperChatId(chatId);
-  const text = peekInFlightLingxiWhisper(cleanChatId);
-  inFlightLingxiWhisperByChat.delete(cleanChatId);
-  return text;
+export function consumeInFlightLingxiWhisper(chatId, filterOpts = {}) {
+  return ltcConsumeInFlightLingxiWhisper(chatId, filterOpts);
 }
 
 /**
  * Restores an unpersisted in-flight `随轮带出` whisper back to the pending queue (e.g., on request abort/error).
  */
-export function restoreInFlightLingxiWhisper(chatId) {
-  const cleanChatId = normalizeWhisperChatId(chatId);
-  const rec = inFlightLingxiWhisperByChat.get(cleanChatId);
-  inFlightLingxiWhisperByChat.delete(cleanChatId);
-  if (!rec || !rec.text) {
-    return { ok: false, restored: false, chatId: cleanChatId, text: '' };
-  }
-  const existing = transientLingxiWhisperByChat.get(cleanChatId) || [];
-  existing.unshift({
-    text: rec.text,
-    queuedAt: rec.handedOffAt || Date.now(),
-    meta: rec.meta && typeof rec.meta === 'object' ? { ...rec.meta, restored: true } : { restored: true },
+export function restoreInFlightLingxiWhisper(chatId, opts = {}) {
+  return restoreMainTurnWhisper({
+    chatId,
+    turnToken: String(opts?.turnToken || '').trim(),
+    allowPreSendRevert: Boolean(opts?.allowPreSendRevert),
+    dispatchId: String(opts?.dispatchId || '').trim(),
   });
-  if (existing.length > 3) {
-    existing.splice(3);
-  }
-  transientLingxiWhisperByChat.set(cleanChatId, existing);
-  return {
-    ok: true,
-    restored: true,
-    chatId: cleanChatId,
-    text: existing.map((item) => item.text).join('\n'),
-  };
 }
 
 /**
- * Clears in-flight `随轮带出` whispers for one `chatId` or all chats when omitted.
+ * Clears in-flight `随轮带出` whispers for one `chatId` (or matching `turnToken`) or all chats when omitted.
  */
-export function clearInFlightLingxiWhisper(chatId = null) {
-  if (chatId === null || chatId === undefined) {
-    inFlightLingxiWhisperByChat.clear();
-    return;
-  }
-  inFlightLingxiWhisperByChat.delete(normalizeWhisperChatId(chatId));
+export function clearInFlightLingxiWhisper(chatId = null, opts = {}) {
+  return ltcClearInFlightLingxiWhisper(chatId, opts);
 }
 
 /**
  * Clears queued AND in-flight `随轮带出` whispers for one `chatId` or all chats when omitted.
  */
 export function clearLingxiWhisper(chatId = null) {
-  if (chatId === null || chatId === undefined) {
-    transientLingxiWhisperByChat.clear();
-    inFlightLingxiWhisperByChat.clear();
-    return;
-  }
-  const cleanChatId = normalizeWhisperChatId(chatId);
-  transientLingxiWhisperByChat.delete(cleanChatId);
-  inFlightLingxiWhisperByChat.delete(cleanChatId);
+  return ltcClearLingxiWhisper(chatId);
 }
 
 /**
@@ -2182,6 +2156,26 @@ function ensurePlaybookBlockInMessages(messages, playbookBlock) {
   return next;
 }
 
+function resolvePairedExtraPendingWhisper(ctx, chatId) {
+  if (ctx?.pendingWhisper !== undefined) {
+    return String(ctx.pendingWhisper || '').trim();
+  }
+  if (ctx?.isPreview || ctx?.dryRun || ctx?.isManual || ctx?.isImmediate || ctx?.isUnpaired) {
+    return '';
+  }
+  const explicitPairedToken = String(ctx?.pairedTurnToken || ctx?.turnToken || '').trim();
+  const activePaired = getActivePairedExtraWhisperTurn(chatId);
+  const resolvedToken = explicitPairedToken || activePaired?.turnToken || '';
+  if (!resolvedToken) {
+    return '';
+  }
+  return peekInFlightLingxiWhisper(chatId, {
+    channel: 'extra-api',
+    turnToken: resolvedToken,
+    requirePaired: true,
+  });
+}
+
 /**
  * Assembles the exact `{ role, content }[]` prompt array for Extra-Model sidecar inference
  * across Mode 1 (`builtin-stack`) and Mode 2 (`st-preset-inherit`), guaranteeing a `user`-ending
@@ -2203,8 +2197,7 @@ export function assembleExtraModelMessages(rawPromptCfg, ctx = {}) {
   const explicitAddon = !snapshotAccess(ctx.statData) && typeof ctx.l2WidgetsPromptAddon === 'string' ? ctx.l2WidgetsPromptAddon.trim() : '';
   const l2Addon = compiledWidgets.protocolMergeAddon || explicitAddon;
   const extraChatId = resolveCtxChatId(ctx);
-  const extraPendingWhisper =
-    ctx.pendingWhisper !== undefined ? String(ctx.pendingWhisper || '').trim() : peekLingxiWhisper(extraChatId);
+  const extraPendingWhisper = resolvePairedExtraPendingWhisper(ctx, extraChatId);
   const playbookBlock = compileActivePlaybookBlock(cfg, ctx, {
     channel: 'extra',
     pendingWhisper: extraPendingWhisper,
@@ -2415,8 +2408,7 @@ export function buildMode3NativeGeneratePayload(rawPromptCfg, ctx = {}) {
     sysText = `${sysText}\n\n${l2Addon}`;
   }
   const m3ChatId = resolveCtxChatId(ctx);
-  const m3PendingWhisper =
-    ctx.pendingWhisper !== undefined ? String(ctx.pendingWhisper || '').trim() : peekLingxiWhisper(m3ChatId);
+  const m3PendingWhisper = resolvePairedExtraPendingWhisper(ctx, m3ChatId);
   const m3PlaybookBlock = compileActivePlaybookBlock(cfg, ctx, {
     channel: 'extra',
     pendingWhisper: m3PendingWhisper,
@@ -3199,12 +3191,28 @@ export function buildMainChatTransientInjections(rawPromptCfg, extraApiEnabled =
     });
   }
 
-  // Stage 2: Active Lingxi (0..5 act + form) & capped fortune playbooks + transient `随轮带出` whisper
+  // Stage 2 + PLAN v2 P1-03: Active Lingxi (0..5 act + form) & capped fortune playbooks + main-turn claimed `随轮带出` whisper
   const playbookChatId = resolveCtxChatId({ ...effectiveCtx, chatId: s2ChatId });
+  const isPreviewOrDry = Boolean(effectiveCtx.isPreview || effectiveCtx.dryRun);
+  const allowWhisperClaim = effectiveCtx.allowWhisperClaim !== false;
+  const turnToken = String(effectiveCtx.turnToken || '').trim();
+  const userMsgRef = effectiveCtx.userMsgRef || null;
+  const existingTurnClaim = !isPreviewOrDry && turnToken
+    ? getInFlightLingxiWhisperRecord(playbookChatId)
+    : null;
+  const matchedClaimText =
+    existingTurnClaim &&
+    existingTurnClaim.turnToken === turnToken &&
+    existingTurnClaim.channel === (suppressCore ? 'extra-api' : 'main-chat')
+      ? existingTurnClaim.text
+      : '';
   const queuedWhisperText =
     effectiveCtx.pendingWhisper !== undefined
       ? String(effectiveCtx.pendingWhisper || '').trim()
-      : peekLingxiWhisper(playbookChatId);
+      : !allowWhisperClaim && !isPreviewOrDry
+        ? ''
+        : matchedClaimText || peekLingxiWhisper(playbookChatId);
+
   if (!suppressCore) {
     const playbookBlock = compileActivePlaybookBlock(cfg, effectiveCtx, {
       channel: 'main',
@@ -3219,15 +3227,44 @@ export function buildMainChatTransientInjections(rawPromptCfg, extraApiEnabled =
         depth: 1,
         content: playbookBlock,
       });
-      if (queuedWhisperText && effectiveCtx.pendingWhisper === undefined && !effectiveCtx.isPreview && !effectiveCtx.dryRun) {
-        if (effectiveCtx.consumeWhisper === true) {
-          handoffLingxiWhisperToInFlight(playbookChatId);
-        } else {
-          registerTransientPostInjectHook(out, () => {
-            handoffLingxiWhisperToInFlight(playbookChatId);
+      if (queuedWhisperText && effectiveCtx.pendingWhisper === undefined && !isPreviewOrDry && allowWhisperClaim) {
+        const doClaimMain = () => {
+          claimMainTurnWhisper({
+            chatId: playbookChatId,
+            turnToken,
+            userMsgRef,
+            assignToExtraApi: false,
           });
+        };
+        if (effectiveCtx.consumeWhisper === true) {
+          doClaimMain();
+        } else {
+          registerTransientPostInjectHook(out, doClaimMain);
         }
       }
+    }
+  } else if (
+    queuedWhisperText &&
+    effectiveCtx.pendingWhisper === undefined &&
+    !isPreviewOrDry &&
+    allowWhisperClaim &&
+    effectiveCtx.extraAutoParseEnabled !== false &&
+    shouldInjectPlaybookForCtx(cfg, effectiveCtx)
+  ) {
+    // When `suppressCore === true` and paired auto Extra-API is enabled, main-chat claims `queued -> inFlight`
+    // exclusively for this turn's paired auto `extra-api` without double-injecting into `main-chat`.
+    const doClaimExtra = () => {
+      claimMainTurnWhisper({
+        chatId: playbookChatId,
+        turnToken,
+        userMsgRef,
+        assignToExtraApi: true,
+      });
+    };
+    if (effectiveCtx.consumeWhisper === true) {
+      doClaimExtra();
+    } else {
+      registerTransientPostInjectHook(out, doClaimExtra);
     }
   }
 
@@ -3494,7 +3531,7 @@ export function buildLivePayloadPreview(arg1, arg2 = {}, arg3 = {}) {
     const injections = buildMainChatTransientInjections(
       cfg,
       Boolean(extraApiCfg?.enabled),
-      ctx
+      { ...ctx, isPreview: true, dryRun: true }
     );
     const payloadObj = {
       hook: 'CHAT_COMPLETION_PROMPT_READY (瞬态主对话 @D 注入，零持久化污染)',

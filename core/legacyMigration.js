@@ -239,8 +239,8 @@ export function activateNativeTakeoverAndSweepLegacy(env = {}) {
   if (th && typeof th.uninjectPrompts === 'function') {
     try {
       th.uninjectPrompts(LEGACY_PROMPT_IDS);
-    } catch {
-      // ignore if TavernHelper has no registered prompts yet
+    } catch (err) {
+      void err; // Expected when TavernHelper has no legacy prompt IDs registered yet
     }
   }
 
@@ -249,8 +249,8 @@ export function activateNativeTakeoverAndSweepLegacy(env = {}) {
     for (const legacyId of LEGACY_PROMPT_IDS) {
       try {
         ctx.setExtensionPrompt(legacyId, '', 1, 0);
-      } catch {
-        // ignore
+      } catch (err) {
+        console.warn('[MysticEye] setExtensionPrompt legacy sweep warning:', err);
       }
     }
   }
@@ -272,8 +272,8 @@ export function activateNativeTakeoverAndSweepLegacy(env = {}) {
         if (el.getAttribute?.('data-nyp-native-ext') === '1') return;
         try {
           el.remove();
-        } catch {
-          // ignore
+        } catch (err) {
+          console.warn('[MysticEye] remove legacy HUD node warning:', err);
         }
       });
     }
@@ -366,8 +366,8 @@ export function ensureAndMigrateExtensionSettings(extensionSettingsRoot, storage
         }
         merged.migratedFromLegacy = true;
         break;
-      } catch {
-        // ignore malformed legacy JSON
+      } catch (err) {
+        console.warn('[MysticEye] skipped malformed legacy HUD localStorage entry:', err);
       }
     }
   }

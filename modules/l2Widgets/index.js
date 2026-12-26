@@ -27,8 +27,8 @@ export const L2_WIDGET_LAZY_MANIFEST = [
     "bundledLocal": true,
     "localChunkPath": "modules/l2Widgets/tianming-zaohua-tai.js",
     "remoteFile": "tianming-zaohua-tai.js",
-    "sha256": "4778ecbca5fba2ab236c519820aa8aed2882ae7ef53cff4bde6495102c71d4ef",
-    "byteLength": 215059
+    "sha256": "fff4a1cb11f783869370b737bb08081639420c77b5ea11ed6e8e42659bf900c6",
+    "byteLength": 222635
   },
   {
     "id": "xiuzhen-chat-group",
@@ -45,8 +45,8 @@ export const L2_WIDGET_LAZY_MANIFEST = [
     "bundledLocal": true,
     "localChunkPath": "modules/l2Widgets/xiuzhen-chat-group.js",
     "remoteFile": "xiuzhen-chat-group.js",
-    "sha256": "79a18dd9c4018c019f0e860ee7c756ff0bfbee2090580276028b30835a99433d",
-    "byteLength": 252323
+    "sha256": "0fbe65d3f985b6961a4415e8b02c74a34a79153ec83f0bd06e7db7ee61245013",
+    "byteLength": 292293
   },
   {
     "id": "daoqu-yudie",
@@ -64,8 +64,8 @@ export const L2_WIDGET_LAZY_MANIFEST = [
     "bundledLocal": true,
     "localChunkPath": "modules/l2Widgets/daoqu-yudie.js",
     "remoteFile": "daoqu-yudie.js",
-    "sha256": "6427397a73d407e50ec46e67d489328ba4126e9f7ffc791c0302f59f8b8df62f",
-    "byteLength": 251731
+    "sha256": "aca155a055dd7eb19bc266017324a47c132345e1bd7f5ba60bdd56601519268a",
+    "byteLength": 257772
   },
   {
     "id": "feiyin-lingqi",
@@ -88,8 +88,8 @@ export const L2_WIDGET_LAZY_MANIFEST = [
     "bundledLocal": true,
     "localChunkPath": "modules/l2Widgets/feiyin-lingqi.js",
     "remoteFile": "feiyin-lingqi.js",
-    "sha256": "e23238a04c223e105523b4707933cc90e45d0e55afd1e8ca9e29f3d24fd59b9b",
-    "byteLength": 328948
+    "sha256": "3001844e5a036dbf83314470bb48182d514bc44c12cd21ba7189cc1179c37ba8",
+    "byteLength": 336028
   }
 ];
 

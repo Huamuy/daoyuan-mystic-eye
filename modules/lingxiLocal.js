@@ -1121,6 +1121,11 @@ export function lingxiLocalBridge({ host, access, notify, mutate }) {
           return project(draft, candidate, sources, next, before);
         });
         if (!write?.ok) {
+          if (write?.readbackUnconfirmed === true) {
+            unconfirmedWriteOps.add(op);
+            if (live()) await persist('mark_unconfirmed', rev);
+            return uncertain();
+          }
           // Only explicit, structured pre-write proofs (blocked / abortedBeforeWrite / abortedBeforeDebit,
           // with neither needsReview nor error) prove the external card write was never invoked.
           // Generic { ok:false, reason }, { ok:false, needsReview:true }, or thrown errors stay 'dispatched' (unknown).

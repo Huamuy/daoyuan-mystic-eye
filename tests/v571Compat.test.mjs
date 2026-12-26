@@ -461,6 +461,7 @@ test('K2: host display_data sync includes 主角.灵石 while preserving VWD tup
       getMvuData: () => bucket,
       replaceMvuData: async (next) => {
         savedBucket = next;
+        Object.assign(bucket, next);
       },
     },
   };

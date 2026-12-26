@@ -86,40 +86,57 @@ const pickFeiyinParallelSnapshot = (st) => {
   }
 };
 
-const syncFeiyinStateToParallelFloor = (pf, st) => {
-  if (!pf || typeof pf !== 'object') return;
+const syncFeiyinStateToParallelFloor = async (pf, st, targetBridge = null) => {
   const snapshot = pickFeiyinParallelSnapshot(st);
-  if (!snapshot) return;
-  try {
-    if (!pf.qiyun || typeof pf.qiyun !== 'object') {
-      pf.qiyun = { schemaVersion: 1, trackers: {}, widgets: {}, floorScene: { qiyunFx: [], charStates: [] } };
-    }
-    if (!pf.qiyun.widgets || typeof pf.qiyun.widgets !== 'object' || Array.isArray(pf.qiyun.widgets)) {
-      pf.qiyun.widgets = {};
-    }
-    pf.qiyun.widgets[WIDGET_ID] = snapshot;
-  } catch (err) {
-    console.warn('[feiyin-lingqi] local pf.qiyun.widgets update failed:', err);
+  if (!snapshot) {
+    return { ok: false, status: 'failed', reason: '无法序列化绯印灵契状态快照' };
   }
-  if (typeof pf.ingestReplyXmlAndPatch === 'function') {
+  if (typeof targetBridge?.syncBranchWidgetSnapshot === 'function') {
     try {
-      const pending = pf.ingestReplyXmlAndPatch(
-        {
-          dyPatch: {
-            found: true,
-            ops: [{ op: 'add', path: `/qiyun/widgets/${WIDGET_ID}`, value: snapshot }],
-          },
-        },
-        { channel: 'ui-action', force: true }
-      );
-      if (pending && typeof pending.catch === 'function') {
-        pending.catch((err) => {
-          console.warn('[feiyin-lingqi] parallel floor patch sync failed:', err);
-        });
+      const res = await targetBridge.syncBranchWidgetSnapshot(snapshot, { pf });
+      if (!res?.ok && !res?.passthrough) {
+        targetBridge.notify?.('warning', res?.reason || '绯印灵契楼层快照保存未确认，已保留可恢复记录');
       }
+      return res;
     } catch (err) {
-      console.warn('[feiyin-lingqi] parallel floor patch sync threw:', err);
+      console.warn('[feiyin-lingqi] bridge.syncBranchWidgetSnapshot failed:', err);
+      targetBridge.notify?.('warning', `绯印灵契楼层快照保存失败：${err?.message || '异常'}`);
+      return { ok: false, status: 'failed', reason: err?.message || '保存失败', recoverableSnapshot: snapshot };
     }
+  }
+  if (!pf || typeof pf !== 'object') {
+    return { ok: true, passthrough: true, status: 'memory_only' };
+  }
+  if (typeof pf.ingestReplyXmlAndPatch !== 'function') {
+    return { ok: false, status: 'failed', reason: '缺少楼层变量写入接口', recoverableSnapshot: snapshot };
+  }
+  try {
+    const res = await pf.ingestReplyXmlAndPatch(
+      {
+        dyPatch: {
+          found: true,
+          ops: [{ op: 'add', path: `/qiyun/widgets/${WIDGET_ID}`, value: snapshot }],
+        },
+      },
+      { channel: 'ui-action', force: true }
+    );
+    if (!res?.ok) {
+      targetBridge?.notify?.('warning', res?.reason || '绯印灵契楼层快照保存未确认');
+      return {
+        ok: false,
+        status: res?.status || 'failed',
+        reason: res?.reason || '未完成保存',
+        recoverableSnapshot: snapshot,
+      };
+    }
+    if (res.qiyun) {
+      pf.qiyun = res.qiyun;
+    }
+    return { ok: true, status: res.status || 'applied', snapshot };
+  } catch (err) {
+    console.warn('[feiyin-lingqi] parallel floor patch sync failed:', err);
+    targetBridge?.notify?.('warning', `绯印灵契楼层快照同步异常：${err?.message || '异常'}`);
+    return { ok: false, status: 'failed', reason: err?.message || '同步异常', recoverableSnapshot: snapshot };
   }
 };
 
@@ -1312,7 +1329,7 @@ export default {
           if (p.phrase1 || p.phrase2) {
             extras.push(`短句:${String(p.phrase1 || p.phrase2).slice(0, 10)}`);
           }
-          return `${sl.crestName || sl.crestId || '绯纹'}${extras.length ? `(${extras.join('/')})` : ''}`;
+          return `${sl.crestName || sl.name || sl.crestId || sl.id || '绯纹'}${extras.length ? `(${extras.join('/')})` : ''}`;
         })
         .join('+');
 
@@ -1385,7 +1402,7 @@ export default {
               );
             }
             const extra = tags.length > 0 ? `[${tags.join(';')}]` : '';
-            return `${sl.crestName}(${sl.bodyPart || '小腹丹田'}${extra})`;
+            return `${sl.crestName || sl.name || '绯纹'}(${sl.bodyPart || sl.part || '小腹丹田'}${extra})`;
           })
           .join('+');
       };
@@ -1979,7 +1996,7 @@ export default {
           lastUpdatedAt: Date.now(),
         };
       });
-      syncFeiyinStateToParallelFloor(resolveFeiyinParallelFloorState(null, null, bridge), savedIngestState);
+      void syncFeiyinStateToParallelFloor(resolveFeiyinParallelFloorState(null, null, bridge), savedIngestState, bridge);
     },
 
     onRollbackFloor(meta, bridge) {
@@ -2030,23 +2047,50 @@ export default {
           lastRollbackFloor: targetFloor,
         };
       });
-      syncFeiyinStateToParallelFloor(resolveFeiyinParallelFloorState(null, null, bridge), rolledFeiyinState);
+      void syncFeiyinStateToParallelFloor(resolveFeiyinParallelFloorState(null, null, bridge), rolledFeiyinState, bridge);
     },
   },
 
   mount(rootEl, bridge, ctx) {
     let liveCtx = ctx && typeof ctx === 'object' ? ctx : {};
     let lastHydratedPfSig = '';
+    let legacyBannerDeferred = false;
+    let lastRecoverableSnapshot = null;
     let rootResizeObserver = null;
 
     const hydrateFromParallelFloor = () => {
       const pf = resolveFeiyinParallelFloorState(rootEl, liveCtx, bridge);
       if (!pf || typeof pf !== 'object') return;
-      const pfSnap = pf?.qiyun?.widgets?.[WIDGET_ID];
       const pfSig = `${String(pf.chatId || 'default')}::${Number(pf.floorIdx ?? -1)}::${Number(pf.swipeId ?? 0)}::${Number(pf.qiyunSourceFloorIdx ?? -1)}`;
-      if (!pfSnap || typeof pfSnap !== 'object' || Array.isArray(pfSnap)) return;
-      if (pfSig === lastHydratedPfSig) return;
+      const branchChanged = pfSig !== lastHydratedPfSig;
       lastHydratedPfSig = pfSig;
+
+      // When bridge layer handles branch coordination (isolated or 1C passthrough),
+      // NEVER copy or wipe chatMetadata during read/mount!
+      if (typeof bridge?.isBranchIsolatedMode === 'function') {
+        if (branchChanged) {
+          lastRecoverableSnapshot = null;
+        }
+        return;
+      }
+
+      const pfSnap = pf?.qiyun?.widgets?.[WIDGET_ID];
+      if (!pfSnap || typeof pfSnap !== 'object' || Array.isArray(pfSnap)) {
+        if (branchChanged && pf?.qiyun && typeof pf.qiyun === 'object') {
+          try {
+            bridge.setWidgetState(() => ({
+              seededVersion: 'v1',
+              contracts: {},
+              heroState: { crests: [], consecutiveOrgasms: 0, curseIrrigatedToday: false, sexCount: 0, orgasmCount: 0 },
+              bloodlineTargets: [],
+            }));
+          } catch (err) {
+            console.warn('[feiyin-lingqi] clear stale branch state failed:', err);
+          }
+        }
+        return;
+      }
+      if (!branchChanged) return;
       try {
         bridge.setWidgetState((prev) => ({
           ...(prev && typeof prev === 'object' ? prev : {}),
@@ -2235,7 +2279,11 @@ export default {
 
     const ensureWidgetState = (stat) => {
       const raw = bridge.getWidgetState() || {};
-      if (isRealSillyTavernHost()) {
+      const realHost =
+        isRealSillyTavernHost() ||
+        Boolean(bridge?.isBranchIsolatedMode?.()) ||
+        Boolean(resolveFeiyinParallelFloorState(rootEl, liveCtx, bridge));
+      if (realHost) {
         return {
           contracts: raw.contracts && typeof raw.contracts === 'object' ? raw.contracts : {},
           heroState: normalizeHeroState(raw.heroState),
@@ -2386,7 +2434,7 @@ export default {
         nodeMap.set(name, {
           targetName: name,
           realm: target?.realm || '未知境界',
-          crestNames: rec.crests.map((s) => s.crestName),
+          crestNames: rec.crests.map((s) => s.crestName || s.name || '绯纹'),
           currentPartner: String(rec.currentPartner || '').trim(),
           pleasurePercent: Math.max(0, Math.min(100, Number(rec.pleasurePercent || 0))),
           pleasureState: String(rec.pleasureState || '平静温养'),
@@ -2519,7 +2567,16 @@ export default {
         }
         return next;
       });
-      syncFeiyinStateToParallelFloor(resolveFeiyinParallelFloorState(rootEl, liveCtx, bridge), saved);
+      void (async () => {
+        const pf = resolveFeiyinParallelFloorState(rootEl, liveCtx, bridge);
+        const syncRes = await syncFeiyinStateToParallelFloor(pf, saved, bridge);
+        if (!syncRes?.ok && !syncRes?.passthrough) {
+          lastRecoverableSnapshot = syncRes?.recoverableSnapshot || pickFeiyinParallelSnapshot(saved);
+          render();
+        } else if (syncRes?.ok && lastRecoverableSnapshot) {
+          lastRecoverableSnapshot = null;
+        }
+      })();
       return { saved, renderedByHost: renderSeq !== seqBefore };
     };
 
@@ -3297,7 +3354,37 @@ export default {
 
       rootWrap.className = `dyw-fylq ${isMobile ? 'is-mobile-mode' : 'is-desktop-mode'}`;
 
-      const pendingBannerHtml =
+      const legacyInfo = bridge?.getLegacyArchiveStatus?.() || { status: 'none' };
+      const legacyBannerHtml =
+        legacyInfo.status === 'readonly'
+          ? `
+          <div class="dyw-fylq-pending-bar" data-fylq-readonly-banner="1" style="word-break:break-word;overflow-wrap:anywhere;">
+            <div class="dyw-fylq-pending-text">🔒 ${esc(legacyInfo.reason || '检测到高版本或异常旧档，已启用只读保护')}</div>
+          </div>
+        `
+          : legacyInfo.status === 'unconfirmed_legacy' && !legacyBannerDeferred
+            ? `
+          <div class="dyw-fylq-pending-bar" data-fylq-legacy-banner="1" style="word-break:break-word;overflow-wrap:anywhere;">
+            <div class="dyw-fylq-pending-text">📦 ${esc(legacyInfo.summary || '检测到升级前绯印灵契旧档，请选择是否接入当前回复分支：')}</div>
+            <div class="dyw-fylq-btn-row" style="flex-wrap:wrap;min-width:0;">
+              <button type="button" class="dyw-fylq-btn dyw-fylq-btn-gold" data-fylq-act="legacy_adopt" style="max-width:100%;white-space:normal;">接入当前分支</button>
+              <button type="button" class="dyw-fylq-btn dyw-fylq-btn-jade" data-fylq-act="legacy_restart" style="max-width:100%;white-space:normal;">从当前分支重新开始</button>
+              <button type="button" class="dyw-fylq-btn" data-fylq-act="legacy_defer" style="max-width:100%;white-space:normal;">稍后决定</button>
+            </div>
+          </div>
+        `
+            : lastRecoverableSnapshot
+              ? `
+          <div class="dyw-fylq-pending-bar" data-fylq-recover-banner="1" style="word-break:break-word;overflow-wrap:anywhere;">
+            <div class="dyw-fylq-pending-text">⚠ 上次楼层快照保存未确认，已保留恢复副本</div>
+            <div class="dyw-fylq-btn-row" style="flex-wrap:wrap;min-width:0;">
+              <button type="button" class="dyw-fylq-btn dyw-fylq-btn-gold" data-fylq-act="retry_pf_sync">重试保存快照</button>
+            </div>
+          </div>
+        `
+              : '';
+
+      const rawPendingBannerHtml =
         pending.length > 0
           ? `
           <div class="dyw-fylq-pending-bar">
@@ -3313,6 +3400,7 @@ export default {
           </div>
         `
           : '';
+      const pendingBannerHtml = `${legacyBannerHtml}${rawPendingBannerHtml}`;
 
       if (side === 'char') {
         const charName = getTargetCharName();
@@ -3414,8 +3502,14 @@ export default {
             </div>
             ${crests
               .map((sl, idx) => {
-                const c = CREST_BY_ID.get(sl.crestId) || CREST_BY_NAME.get(sl.crestName) || CREST_CATALOG[0];
+                const c =
+                  CREST_BY_ID.get(sl.crestId || sl.id) ||
+                  CREST_BY_NAME.get(sl.crestName || sl.name) ||
+                  CREST_CATALOG[0];
+                const displayCrestName = sl.crestName || sl.name || c.name;
+                const displayBodyPart = sl.bodyPart || sl.part || '小腹丹田';
                 const p = sl.customParams || {};
+                const crestNote = String(sl.customNote || sl.note || p.note || '').trim();
                 const paramSummary =
                   c.paramType === 'triggerPhrases'
                     ? `好色短句：${p.phrase1 || '未设'} · 服从短句：${p.phrase2 || '未设'}`
@@ -3452,9 +3546,10 @@ export default {
                   <div class="dyw-fylq-crest-row">
                     <div class="dyw-fylq-sigil-box">${renderSigilSvg(c, '#e35d7f')}</div>
                     <div class="dyw-fylq-crest-info">
-                      <div class="dyw-fylq-crest-name">${esc(c.name)}</div>
-                      <div class="dyw-fylq-crest-kv">${esc(sl.bodyPart || '小腹丹田')} · ${esc(sl.sourceFortune || '淫纹刻印')}${sl.isForcedGarment ? ' · 血肉衣装覆写' : ''}</div>
+                      <div class="dyw-fylq-crest-name">${esc(displayCrestName)}</div>
+                      <div class="dyw-fylq-crest-kv">${esc(displayBodyPart)} · ${esc(sl.sourceFortune || '淫纹刻印')}${sl.isForcedGarment ? ' · 血肉衣装覆写' : ''}</div>
                       <div class="dyw-fylq-crest-desc">${esc(c.desc)}</div>
+                      ${crestNote ? `<div class="dyw-fylq-crest-kv">${esc(crestNote)}</div>` : ''}
                       ${paramSummary ? `<div class="dyw-fylq-crest-kv dyw-fylq-tone-gold">${esc(paramSummary)}</div>` : ''}
                       ${orderControlHtml}
                     </div>
@@ -3625,8 +3720,14 @@ export default {
                   </div>
                   ${heroCrests
                     .map((sl, idx) => {
-                      const c = CREST_BY_ID.get(sl.crestId) || CREST_BY_NAME.get(sl.crestName) || CREST_CATALOG[0];
+                      const c =
+                        CREST_BY_ID.get(sl.crestId || sl.id) ||
+                        CREST_BY_NAME.get(sl.crestName || sl.name) ||
+                        CREST_CATALOG[0];
+                      const displayCrestName = sl.crestName || sl.name || c.name;
+                      const displayBodyPart = sl.bodyPart || sl.part || '小腹丹田';
                       const p = sl.customParams || {};
+                      const crestNote = String(sl.customNote || sl.note || p.note || '').trim();
                       const paramSummary =
                         c.paramType === 'triggerPhrases'
                           ? `好色短句：${p.phrase1 || '未设'} · 服从短句：${p.phrase2 || '未设'}`
@@ -3663,9 +3764,10 @@ export default {
                         <div class="dyw-fylq-crest-row">
                           <div class="dyw-fylq-sigil-box">${renderSigilSvg(c, '#e35d7f')}</div>
                           <div class="dyw-fylq-crest-info">
-                            <div class="dyw-fylq-crest-name">${esc(c.name)}</div>
-                            <div class="dyw-fylq-crest-kv">${esc(sl.bodyPart || '小腹丹田')} · ${esc(sl.sourceFortune || '淫纹刻印')}</div>
+                            <div class="dyw-fylq-crest-name">${esc(displayCrestName)}</div>
+                            <div class="dyw-fylq-crest-kv">${esc(displayBodyPart)} · ${esc(sl.sourceFortune || '淫纹刻印')}</div>
                             <div class="dyw-fylq-crest-desc">${esc(c.desc)}</div>
+                            ${crestNote ? `<div class="dyw-fylq-crest-kv">${esc(crestNote)}</div>` : ''}
                             ${paramSummary ? `<div class="dyw-fylq-crest-kv dyw-fylq-tone-gold">${esc(paramSummary)}</div>` : ''}
                             ${heroOrderControlHtml}
                           </div>
@@ -3840,6 +3942,50 @@ export default {
       const fortunes = getActiveFortunesMap(stat);
       const charName = getTargetCharName();
       const heroName = String(unwrap(stat?.主角?.姓名) || '主角').trim();
+
+      if (act === 'legacy_defer') {
+        legacyBannerDeferred = true;
+        await bridge.resolveLegacyArchiveChoice?.('defer');
+        render();
+        return;
+      }
+
+      if (act === 'legacy_adopt' || act === 'legacy_restart') {
+        const choice = act === 'legacy_adopt' ? 'adopt' : 'restart';
+        const allLegacyBtns = [...rootWrap.querySelectorAll('[data-fylq-act^="legacy_"]')];
+        allLegacyBtns.forEach((b) => {
+          b.disabled = true;
+        });
+        try {
+          const res = await bridge.resolveLegacyArchiveChoice?.(choice);
+          if (res?.ok) {
+            legacyBannerDeferred = false;
+            render();
+          }
+        } finally {
+          allLegacyBtns.forEach((b) => {
+            if (b.isConnected) b.disabled = false;
+          });
+        }
+        return;
+      }
+
+      if (act === 'retry_pf_sync') {
+        if (!lastRecoverableSnapshot) return;
+        btn.disabled = true;
+        try {
+          const pf = resolveFeiyinParallelFloorState(rootEl, liveCtx, bridge);
+          const res = await syncFeiyinStateToParallelFloor(pf, lastRecoverableSnapshot, bridge);
+          if (res?.ok) {
+            lastRecoverableSnapshot = null;
+            bridge.notify?.('success', '已成功补存绯印灵契当层快照');
+            render();
+          }
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+        return;
+      }
 
       if (act === 'clear_pending') {
         bridge.clearPendingActions();
@@ -4209,6 +4355,7 @@ export default {
     rootEl.__fylqUpdate = (nextBridge, nextCtx) => {
       if (nextBridge) bridge = nextBridge;
       if (nextCtx && typeof nextCtx === 'object') liveCtx = nextCtx;
+      legacyBannerDeferred = false;
       hydrateFromParallelFloor();
       attachResizeObserver();
       render();
