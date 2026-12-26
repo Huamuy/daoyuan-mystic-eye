@@ -84,6 +84,7 @@ import {
 } from './l2HostStoreCoordinator.js';
 import {
   executeLegacyArchiveChoice,
+  getBranchWriteTarget,
   inspectRawMetadataHealth,
   isBranchManagedWidget,
   recordLightCoreGovernanceOnWrite,
@@ -7815,6 +7816,12 @@ export function createL2WidgetBridge(widget, hostDeps = {}) {
       if (!isBranchManagedWidget(widgetId)) return false;
       const access = getAccess();
       return resolveBranchWidgetState({ widgetId, hostDeps, statData: access?.stat }).isolated === true;
+    },
+    getBranchWriteTarget: () => {
+      const access = getAccess();
+      return !rollback && access && isBranchManagedWidget(widgetId)
+        ? getBranchWriteTarget(hostDeps, access.stat)
+        : null;
     },
     getLegacyArchiveStatus: () => {
       if (rollback || !isBranchManagedWidget(widgetId)) return { status: 'none' };

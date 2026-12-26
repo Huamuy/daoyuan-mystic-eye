@@ -45,8 +45,8 @@ export const L2_WIDGET_LAZY_MANIFEST = [
     "bundledLocal": true,
     "localChunkPath": "modules/l2Widgets/xiuzhen-chat-group.js",
     "remoteFile": "xiuzhen-chat-group.js",
-    "sha256": "0fbe65d3f985b6961a4415e8b02c74a34a79153ec83f0bd06e7db7ee61245013",
-    "byteLength": 292293
+    "sha256": "a38e5c8011aaf0b68db8b7a63579b8a136cb98d827670094e36de1d29ec397a6",
+    "byteLength": 296368
   },
   {
     "id": "daoqu-yudie",

@@ -879,6 +879,7 @@ const xzcgHostScopeIds = new WeakMap();
  * across HUD rebuild/remount within the same session until floor write succeeds.
  */
 const pendingSettlementRecoveryMap = new Map();
+const activeSettlementTargets = new Set();
 const inFlightRollbackKeys = new Set();
 
 const resolveXzcgHostScopeKey = (chatId = 'default') => {
@@ -903,7 +904,10 @@ const normalizeSettlementReceipts = (raw) => {
     return Object.fromEntries(entries.map(([k, v]) => [k, clonePlainData(v)]));
   }
   entries.sort((a, b) => Number(a[1]?.updatedAt || a[1]?.createdAt || 0) - Number(b[1]?.updatedAt || b[1]?.createdAt || 0));
-  return Object.fromEntries(entries.slice(-MAX_SETTLEMENT_RECEIPTS).map(([k, v]) => [k, clonePlainData(v)]));
+  // A pending debit must not disappear when newer actions fill the history.
+  const keep = new Set(entries.slice(-MAX_SETTLEMENT_RECEIPTS).map(([k]) => k));
+  return Object.fromEntries(entries.filter(([k, v]) => keep.has(k) || v.phase !== 'completed')
+    .map(([k, v]) => [k, clonePlainData(v)]));
 };
 
 const makeSettlementReceiptKey = ({ hostKey, chatId, kind, actionKey }) =>
@@ -927,11 +931,8 @@ const findMatchingSettlementReceipt = (st, chatId, kind, actionKey, hostKey = ''
     actionKey: cleanAction,
   });
 
-  const memHit = pendingSettlementRecoveryMap.get(exactKey);
-  if (memHit && typeof memHit === 'object') {
-    return { key: exactKey, receipt: memHit, fromMemory: true };
-  }
-
+  // The selected branch must itself carry this operation. A chat-wide cache
+  // hit alone cannot authorize a recovery, even for the same game time.
   const receipts = st?.settlementReceipts;
   if (receipts && typeof receipts === 'object') {
     if (receipts[exactKey] && typeof receipts[exactKey] === 'object') {
@@ -962,9 +963,16 @@ const hasCardConfirmedSignInRecovery = (st, worldTime, chatId = 'default') => {
   return Boolean(hit?.receipt?.phase === 'card_confirmed');
 };
 
+// Old receipts used "productId::timestamp"; both formats keep their original operation ID.
+const pendingRedemption = (state, item) =>
+  Object.values(state?.settlementReceipts || {}).find((r) =>
+    r?.kind === 'redeem' && r.phase !== 'completed' &&
+    (r.itemId ? r.itemId === item.id : String(r.actionKey || '').startsWith(item.id + '::'))
+  );
+
 const clearPendingSettlementRecoveryForChat = (chatId, predicate = null) => {
   const cleanChat = String(chatId || 'default').trim() || 'default';
-  for (const [k, v] of [...pendingSettlementRecoveryMap.entries()]) {
+  for (const [k, { receipt: v }] of [...pendingSettlementRecoveryMap.entries()]) {
     if (v?.chatId !== cleanChat) continue;
     if (typeof predicate === 'function' && !predicate(v, k)) continue;
     pendingSettlementRecoveryMap.delete(k);
@@ -2327,6 +2335,9 @@ export default {
     let isHydratingFromPf = false;
     let legacyBannerDeferred = false;
     let lastRecoverableSnapshot = null;
+    let retryTarget = null;
+    const captureTarget = () => rawBridge?.getBranchWriteTarget?.() || null;
+    const stillCurrent = (target) => !target || captureTarget()?.key === target.key;
     let rootResizeObserver = null;
     const subPanelAbortCtrls = new Set();
 
@@ -2339,8 +2350,11 @@ export default {
       if (isHydratingFromPf) return { ok: true, skipped: true };
       const pf = resolveParallelFloorState(rootEl, liveCtx, rawBridge);
       if (!pf && !rawBridge?.isBranchIsolatedMode?.()) return { ok: true, passthrough: true };
+      const target = captureTarget();
       const syncRes = await syncXzcgStateToParallelFloor(pf, nextState, rawBridge);
+      if (!stillCurrent(target)) return { ok: false, status: 'stale' };
       if (!syncRes?.ok && !syncRes?.passthrough) {
+        retryTarget = target;
         lastRecoverableSnapshot = syncRes?.recoverableSnapshot || pickXzcgParallelSnapshot(nextState);
       } else if (syncRes?.ok) {
         lastRecoverableSnapshot = null;
@@ -3665,7 +3679,23 @@ export default {
       };
     };
 
-    const runSettledCardAndWidgetOp = async ({
+    const runSettledCardAndWidgetOp = async (options) => {
+      const target = captureTarget();
+      if (!target && rawBridge?.getBranchWriteTarget && rawBridge.isBranchIsolatedMode?.()) {
+        rawBridge.notify?.('warning', '未找到可写入的原回复，已暂停结算');
+        return { ok: false, status: 'blocked' };
+      }
+      const key = target?.key || rawBridge;
+      if (activeSettlementTargets.has(key)) return { ok: false, status: 'blocked' };
+      activeSettlementTargets.add(key);
+      try {
+        return await settleOnTarget(options, target);
+      } finally {
+        activeSettlementTargets.delete(key);
+      }
+    };
+
+    const settleOnTarget = async ({
       kind,
       actionKey,
       allowRepeatAfterComplete = false,
@@ -3673,10 +3703,11 @@ export default {
       verifyCardReadback,
       buildCompletedState,
       buildReceiptMeta = () => ({}),
+      readReward = null,
       alreadyDoneMessage = '该操作已完成结算，无需重复操作',
       successMessage = '',
       onAfterConfirm = null,
-    }) => {
+    }, target) => {
       if (isMvuExtraAnalysisRunning(localMvuUpdateLock)) {
         rawBridge.notify?.('warning', 'MVU 正在进行变量解析，请待解析完成后再操作');
         return { ok: false, status: 'blocked', reason: 'MVU 正在解析' };
@@ -3692,7 +3723,7 @@ export default {
       }
 
       const isolated = Boolean(rawBridge?.isBranchIsolatedMode?.());
-      const originPf = resolveParallelFloorState(rootEl, liveCtx, rawBridge);
+      const originPf = target || resolveParallelFloorState(rootEl, liveCtx, rawBridge);
       const baseSt = ensureState();
       const anchorBefore = resolveLiveChatAndFloor(null, baseSt);
       const originChatId = String(originPf?.chatId || anchorBefore.chatId || 'default').trim() || 'default';
@@ -3700,9 +3731,21 @@ export default {
       const originSwipeId = Number.isInteger(originPf?.swipeId) ? originPf.swipeId : anchorBefore.swipeId;
       const hostKey = resolveXzcgHostScopeKey(originChatId);
       const cleanActionKey = String(actionKey || '').trim();
-      const receiptHit = cleanActionKey
+      let receiptHit = cleanActionKey
         ? findMatchingSettlementReceipt(baseSt, originChatId, kind, cleanActionKey, hostKey)
         : null;
+      if (receiptHit && receiptHit.receipt.phase !== 'completed') {
+        const rec = receiptHit.receipt;
+        if (rec.chatId !== originChatId || rec.floorIdx !== originFloorIdx ||
+            rec.swipeId !== originSwipeId || !rec.opId) {
+          rawBridge.notify?.('warning', '这笔结算属于其他楼层或回复，请回原回复核对');
+          return { ok: false, status: 'needs_review' };
+        }
+        const mem = pendingSettlementRecoveryMap.get(rec.opId);
+        if (mem && mem.targetKey === target?.key && rec.phase === 'card_pending') {
+          receiptHit = { key: receiptHit.key, receipt: mem.receipt };
+        }
+      }
       const receiptKey =
         receiptHit?.key ||
         makeSettlementReceiptKey({ hostKey, chatId: originChatId, kind, actionKey: cleanActionKey || makeSettlementOpId(kind) });
@@ -3726,6 +3769,11 @@ export default {
           return { ok: false, status: 'needs_review', reason: '上次操作结果未确认' };
         }
         if (phase === 'card_confirmed') {
+          if (readReward && receiptHit.receipt.rewardAfter !== undefined &&
+              readReward(readLiveStatDataCompat(rawBridge)) !== receiptHit.receipt.rewardAfter) {
+            rawBridge.notify?.('warning', '原卡奖励与结算记录不一致，请先核对，未重复发放或扣分');
+            return { ok: false, status: 'needs_review' };
+          }
           recoverCardConfirmedOnly = true;
           opId = String(receiptHit.receipt.opId || opId);
           activeReceipt = clonePlainData(receiptHit.receipt);
@@ -3738,15 +3786,18 @@ export default {
       }
 
       const persistFloorSnap = async (snap) => {
+        if (!ensureTargetStillValid()) return { ok: false, status: 'stale' };
         if (!isolated) return { ok: true, passthrough: true, status: 'memory_only' };
         return syncXzcgStateToParallelFloor(originPf, snap, rawBridge);
       };
 
       const ensureTargetStillValid = () => {
+        if (target) return stillCurrent(target);
         const nowPf = resolveParallelFloorState(rootEl, liveCtx, rawBridge);
         const nowAnchor = resolveLiveChatAndFloor(null, baseSt);
         const nowChatId = String(nowPf?.chatId || nowAnchor.chatId || 'default').trim() || 'default';
-        return !(originChatId && nowChatId && nowChatId !== originChatId);
+        return nowChatId === originChatId && (nowPf?.floorIdx ?? nowAnchor.floorNum) === originFloorIdx &&
+          (nowPf?.swipeId ?? nowAnchor.swipeId) === originSwipeId;
       };
 
       let cardRes = null;
@@ -3797,7 +3848,7 @@ export default {
               phase: 'card_needs_review',
               updatedAt: Date.now(),
             };
-            pendingSettlementRecoveryMap.set(receiptKey, reviewReceipt);
+            pendingSettlementRecoveryMap.set(opId, { targetKey: target?.key, receipt: reviewReceipt });
             if (isolated) {
               await persistFloorSnap({
                 ...baseSt,
@@ -3821,7 +3872,7 @@ export default {
 
         if (!ensureTargetStillValid()) {
           const reviewReceipt = { ...activeReceipt, phase: 'card_needs_review', updatedAt: Date.now() };
-          pendingSettlementRecoveryMap.set(receiptKey, reviewReceipt);
+          pendingSettlementRecoveryMap.set(opId, { targetKey: target?.key, receipt: reviewReceipt });
           rawBridge.notify?.('warning', '原卡变更后目标聊天已切换，本次结算已转入待核对');
           return { ok: false, status: 'needs_review', reason: '原卡变更后目标聊天已切换' };
         }
@@ -3831,7 +3882,7 @@ export default {
           const verified = Boolean(verifyCardReadback(cardRes.baseStatBefore, cardRes.statData, liveStatAfter));
           if (!verified) {
             const reviewReceipt = { ...activeReceipt, phase: 'card_needs_review', updatedAt: Date.now() };
-            pendingSettlementRecoveryMap.set(receiptKey, reviewReceipt);
+            pendingSettlementRecoveryMap.set(opId, { targetKey: target?.key, receipt: reviewReceipt });
             if (isolated) {
               await persistFloorSnap({
                 ...baseSt,
@@ -3851,9 +3902,10 @@ export default {
           phase: 'card_confirmed',
           cardConfirmed: true,
           cardAnchor: cardRes.anchor || anchorBefore,
+          ...(readReward ? { rewardAfter: readReward(cardRes.statData) } : {}),
           updatedAt: Date.now(),
         };
-        pendingSettlementRecoveryMap.set(receiptKey, activeReceipt);
+        pendingSettlementRecoveryMap.set(opId, { targetKey: target?.key, receipt: activeReceipt });
       } else {
         cardRes = {
           ok: true,
@@ -3883,9 +3935,10 @@ export default {
       };
 
       const finalSync = await persistFloorSnap(completedState);
+      if (!ensureTargetStillValid()) return { ok: false, status: 'needs_review' };
       if (!finalSync?.ok && !finalSync?.passthrough) {
-        pendingSettlementRecoveryMap.set(receiptKey, activeReceipt);
-        lastRecoverableSnapshot = pickXzcgParallelSnapshot(completedState);
+        // Recover against the current receipt, never replay a stale full snapshot.
+        lastRecoverableSnapshot = null;
         if (isolated) {
           await persistFloorSnap({
             ...baseSt,
@@ -3909,7 +3962,7 @@ export default {
       }
 
       // Step 6: Both card & floor verified -> clear recovery cache, THEN commit compat metadata
-      pendingSettlementRecoveryMap.delete(receiptKey);
+      pendingSettlementRecoveryMap.delete(opId);
       lastRecoverableSnapshot = null;
       commitCompatStateOnly(completedState);
 
@@ -4507,6 +4560,7 @@ export default {
         return await runSettledCardAndWidgetOp({
           kind: 'signin',
           actionKey: worldTime,
+          readReward: (stat) => readAssetQty(stat, '下品灵石'),
           alreadyDoneMessage: '当前时辰已签到，可在左栏推进修真历后再次签到',
           cardMutator: (draft) => {
             const cur = readAssetQty(draft, '下品灵石');
@@ -4596,7 +4650,13 @@ export default {
           bridge.notify('warning', '主角灵石账户异常，暂停兑换');
           return;
         }
-        const redeemActionKey = `${String(itemSpec?.id || itemSpec?.name || key)}::${Date.now()}`;
+        const pending = pendingRedemption(st, itemSpec);
+        if (pending && (pending.costPoints !== itemSpec.costPoints ||
+            (pending.qty !== undefined && pending.qty !== addQty))) {
+          rawBridge.notify?.('warning', '未完成兑换的价格或数量已变化，请核对原订单');
+          return;
+        }
+        const redeemActionKey = pending?.actionKey || `${itemSpec.id}::${makeSettlementOpId('redeem')}`;
 
         await runSettledCardAndWidgetOp({
           kind: 'redeem',
@@ -4618,7 +4678,10 @@ export default {
             return readAssetQty(liveStat, key) === readAssetQty(afterStat, key) &&
               readAssetQty(afterStat, key) === readAssetQty(beforeStat, key) + addQty;
           },
-          buildReceiptMeta: () => ({ itemName: itemSpec.name, costPoints: itemSpec.costPoints }),
+          readReward: (stat) => redeemedArtObj
+            ? Boolean(getStatSectionObject(stat, '功法', false)?.[itemSpec.name])
+            : readAssetQty(stat, key),
+          buildReceiptMeta: () => ({ itemId: itemSpec.id, itemName: itemSpec.name, qty: addQty, costPoints: itemSpec.costPoints }),
           buildCompletedState: (baseSt, cardRes, recoveredOnly) =>
             appendLedgerAndRefundIntoState(
               {
@@ -4643,7 +4706,9 @@ export default {
                 anchor: cardRes.anchor,
               }
             ),
-          successMessage: `已兑换「${itemSpec.name}」并同步至主角面板`,
+          successMessage: (recovered) => recovered
+            ? `已补扣 ${itemSpec.costPoints} 群积分，未重复发放「${itemSpec.name}」`
+            : `已兑换「${itemSpec.name}」并同步至主角面板`,
         });
       } catch (err) {
         bridge.notify('error', `积分兑换失败：${err?.message || '未知异常'}`);
@@ -5091,7 +5156,7 @@ export default {
                   <div class="dyw-xzcg-muted">${esc(p.desc)}</div>
                   <div class="dyw-xzcg-btn-row">
                     <button type="button" class="dyw-xzcg-btn is-jade" data-redeem-id="${esc(p.id)}" ${canAfford ? '' : 'disabled'}>
-                      ${canAfford ? '兑换入袋' : '积分不足'}
+                      ${!canAfford ? '积分不足' : pendingRedemption(st, p) ? '核对并补扣积分' : '兑换入袋'}
                     </button>
                   </div>
                 </div>
@@ -5439,17 +5504,21 @@ export default {
       scopeEl.querySelector('[data-xzcg-retry-sync="1"]')?.addEventListener('click', async (ev) => {
         const btn = ev.currentTarget;
         if (!lastRecoverableSnapshot || btn.disabled) return;
+        if (!stillCurrent(retryTarget)) {
+          rawBridge.notify?.('warning', '请回到原楼层和回复重试保存');
+          return;
+        }
         btn.disabled = true;
         try {
           const snapToRetry = lastRecoverableSnapshot;
           const pf = resolveParallelFloorState(rootEl, liveCtx, rawBridge);
           const res = await syncXzcgStateToParallelFloor(pf, snapToRetry, rawBridge);
-          if (res?.ok) {
+          if (res?.ok && stillCurrent(retryTarget)) {
             const syncedReceipts = snapToRetry?.settlementReceipts;
             if (syncedReceipts && typeof syncedReceipts === 'object') {
-              for (const [rk, rv] of Object.entries(syncedReceipts)) {
+              for (const rv of Object.values(syncedReceipts)) {
                 if (rv?.phase === 'completed') {
-                  pendingSettlementRecoveryMap.delete(rk);
+                  pendingSettlementRecoveryMap.delete(rv.opId);
                 }
               }
             }

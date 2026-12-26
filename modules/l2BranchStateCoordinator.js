@@ -910,7 +910,9 @@ export function resolveBranchWidgetState({ widgetId, hostDeps = {}, statData = n
       unconfirmedLegacy: true,
       needsReview: Boolean(gov.needsReview),
       pendingAdoptFloorTarget: cloneSafe(gov.pendingFloorTarget),
-      legacySummary: summarizeLegacyBusinessData(cleanWid, rawMeta),
+      legacySummary: sameArchiveTarget(gov.pendingFloorTarget, pCtx)
+        ? '上次接入尚未确认，可在本回复继续接入或重新开始。'
+        : `请先回到第 ${gov.pendingFloorTarget.floorIdx} 楼的第 ${gov.pendingFloorTarget.swipeId + 1} 条回复，完成上次旧档处理。`,
       state: {},
       rawMeta,
       pCtx,
@@ -1175,6 +1177,18 @@ async function verifyGovernanceMetadataOnDisk({
   };
 }
 
+// Only an opaque, session-local message identity crosses the widget bridge.
+const branchMessageIds = new WeakMap();
+let branchMessageSeq = 0;
+export function getBranchWriteTarget(hostDeps, statData) {
+  const { hostPartition, chatId, chat, floorIdx, swipeId } = resolveParallelContext(hostDeps, statData);
+  const msg = chat?.[floorIdx];
+  if (!msg || typeof msg !== 'object') return null;
+  if (!branchMessageIds.has(msg)) branchMessageIds.set(msg, ++branchMessageSeq);
+  const key = JSON.stringify([hostPartition, chatId, floorIdx, swipeId, branchMessageIds.get(msg)]);
+  return { chatId, floorIdx, swipeId, key };
+}
+
 function verifyFloorSnapshotReadback(widgetId, readback, expectedSnap) {
   if (!isPlainObject(readback)) {
     return { ok: false, reason: '楼层快照独立读回校验未找到写入结果，已保留可恢复数据' };
@@ -1199,7 +1213,9 @@ function verifyFloorSnapshotReadback(widgetId, readback, expectedSnap) {
         return { ok: false, reason: '楼层结算凭据读回缺失，已阻止误报成功' };
       }
       for (const [rk, rv] of Object.entries(expectedSnap.settlementReceipts)) {
-        if (!Object.hasOwn(rbReceipts, rk) || rbReceipts[rk]?.phase !== rv?.phase) {
+        if (!Object.hasOwn(rbReceipts, rk) || rbReceipts[rk]?.phase !== rv?.phase ||
+            rbReceipts[rk]?.opId !== rv?.opId || rbReceipts[rk]?.swipeId !== rv?.swipeId ||
+            rbReceipts[rk]?.floorIdx !== rv?.floorIdx) {
           return { ok: false, reason: '楼层结算凭据阶段读回不一致，已阻止误报成功' };
         }
       }
@@ -1394,6 +1410,24 @@ export async function syncWidgetSnapshotToParallelFloor({
   };
 }
 
+const activeLegacyChoices = new Set();
+
+function sameArchiveTarget(target, ctx) {
+  return target.chatId === ctx.chatId && target.floorIdx === ctx.floorIdx && target.swipeId === ctx.swipeId;
+}
+
+function sameArchiveSnapshot(actual, expected) {
+  if (actual === expected) return true;
+  if (Array.isArray(expected)) {
+    return Array.isArray(actual) && actual.length === expected.length &&
+      expected.every((v, i) => sameArchiveSnapshot(actual[i], v));
+  }
+  if (!isPlainObject(actual) || !isPlainObject(expected)) return false;
+  const keys = Object.keys(expected);
+  return keys.length === Object.keys(actual).length &&
+    keys.every((k) => Object.hasOwn(actual, k) && sameArchiveSnapshot(actual[k], expected[k]));
+}
+
 /**
  * Executes the player's one-time choice for a Class 4 pre-upgrade legacy archive:
  * - `'adopt'` ("接入当前分支"): backup+opId -> write/verify target floor (skip re-import if already written)
@@ -1430,6 +1464,11 @@ export async function executeLegacyArchiveChoice({
       reason: resolved.reason || '该旧档处于高版本或结构损坏只读保护中，禁止自动写入',
     };
   }
+  const { pCtx } = resolved;
+  const key = JSON.stringify([pCtx.hostPartition, pCtx.chatId, cleanWid]);
+  if (activeLegacyChoices.has(key)) {
+    return { ok: false, status: 'blocked', reason: '旧档正在处理中，请等待保存确认' };
+  }
   if (resolved.classNum !== 4) {
     return {
       ok: true,
@@ -1440,6 +1479,15 @@ export async function executeLegacyArchiveChoice({
     };
   }
 
+  activeLegacyChoices.add(key);
+  try {
+    return await applyArchiveChoice({ resolved, cleanWid, cleanChoice, hostDeps, statData });
+  } finally {
+    activeLegacyChoices.delete(key);
+  }
+}
+
+async function applyArchiveChoice({ resolved, cleanWid, cleanChoice, hostDeps, statData }) {
   const { pCtx, rawMeta } = resolved;
   const originChatId = pCtx.chatId;
   const originFloorIdx = pCtx.floorIdx;
@@ -1447,6 +1495,37 @@ export async function executeLegacyArchiveChoice({
   const originMsgRef = Array.isArray(pCtx.chat) && originFloorIdx >= 0 ? pCtx.chat[originFloorIdx] : null;
   const opId = createGovernanceOpId(cleanWid, cleanChoice);
   const hasMeaningfulRaw = isPlainObject(rawMeta) && Object.keys(rawMeta).length > 0;
+  const origin = { chatId: originChatId, floorIdx: originFloorIdx, swipeId: originSwipeId };
+  const isOriginalTarget = () => {
+    const live = resolveParallelContext(hostDeps);
+    return sameArchiveTarget(origin, live) && live.hostPartition === pCtx.hostPartition &&
+      (!originMsgRef || live.chat?.[originFloorIdx] === originMsgRef) &&
+      !isHostDestroyedForStore(hostDeps, pCtx.origStat || pCtx.liveStat, '');
+  };
+  const changedTarget = () => ({
+    ok: false, status: 'needs_review', choice: cleanChoice, opId,
+    reason: '保存时已切换聊天、楼层或回复，请回原回复核对旧档处理结果',
+  });
+  const prevGov = cloneSafe(getWidgetGovernanceRecord(pCtx.chatMetadata, cleanWid));
+  const pending = prevGov?.pendingChoice === 'adopt' ? prevGov.pendingFloorTarget : null;
+  const readOriginalFloor = () => originMsgRef?.variables?.[originSwipeId]?.[PARALLEL_QIYUN_KEY]?.widgets?.[cleanWid];
+  if (pending) {
+    if (!sameArchiveTarget(pending, pCtx)) {
+      return {
+        ok: false, status: 'blocked', choice: cleanChoice, pendingFloorTarget: pending,
+        reason: `旧档尚未确认，请回到第 ${pending.floorIdx} 楼的第 ${pending.swipeId + 1} 条回复处理，当前分支未改动`,
+      };
+    }
+    // Never replace newer progress when the old index has been reused.
+    const prior = readOriginalFloor();
+    const expected = extractLegacySnapshotForFloor(cleanWid, prevGov.legacyBackup?.raw || rawMeta);
+    // Extraction initializes these two timestamps at the time of conversion.
+    if (cleanWid === 'daoqu-yudie') expected.syncStamp = prior?.syncStamp;
+    if (cleanWid === 'feiyin-lingqi') expected.lastUpdatedAt = prior?.lastUpdatedAt;
+    if (!isPlainObject(prior) || (prior.__dyCleared !== true && !sameArchiveSnapshot(prior, expected))) {
+      return { ...changedTarget(), reason: '原回复快照缺失或已有变化，已保留旧档和备份，请先核对' };
+    }
+  }
 
   const restoreGovSlot = (prevGovSnap) => {
     if (!pCtx.chatMetadata || !isPlainObject(pCtx.chatMetadata[L2_BRANCH_GOVERNANCE_KEY])) return;
@@ -1466,15 +1545,8 @@ export async function executeLegacyArchiveChoice({
         reason: '当前聊天元数据不可用，无法保存重新开始选择，旧档原件已保留',
       };
     }
-    const prevGov = cloneSafe(pCtx.chatMetadata[L2_BRANCH_GOVERNANCE_KEY]?.[cleanWid]);
     // If an earlier aborted adopt had written to this branch floor, mark it cleared before finalizing restart.
-    if (
-      prevGov?.pendingChoice === 'adopt' &&
-      isPlainObject(prevGov.pendingFloorTarget) &&
-      prevGov.pendingFloorTarget.chatId === originChatId &&
-      prevGov.pendingFloorTarget.floorIdx === originFloorIdx &&
-      prevGov.pendingFloorTarget.swipeId === originSwipeId
-    ) {
+    if (pending && readOriginalFloor()?.__dyCleared !== true) {
       const clearRes = await syncWidgetSnapshotToParallelFloor({
         widgetId: cleanWid,
         snapshot: { __dyCleared: true },
@@ -1492,6 +1564,7 @@ export async function executeLegacyArchiveChoice({
           reason: clearRes.reason || '清理先前未确认的接入楼层快照失败，旧档原件与备份已保留',
         };
       }
+      if (!isOriginalTarget() || readOriginalFloor()?.__dyCleared !== true) return changedTarget();
     }
 
     ensureWidgetGovernanceRecord(pCtx.chatMetadata, {
@@ -1524,7 +1597,7 @@ export async function executeLegacyArchiveChoice({
       : saveRes.strictConfirmed === true;
 
     if (!confirmed) {
-      if (diskCheck.supported && saveRes.indeterminateAck && !diskCheck.ok) {
+      if (!pending && diskCheck.supported && saveRes.indeterminateAck && !diskCheck.ok) {
         ensureWidgetGovernanceRecord(pCtx.chatMetadata, {
           chatId: originChatId,
           widgetId: cleanWid,
@@ -1553,6 +1626,7 @@ export async function executeLegacyArchiveChoice({
       };
     }
 
+    if (!isOriginalTarget()) return changedTarget();
     rememberKnownManagedWidget(pCtx.hostPartition, originChatId, cleanWid);
     bumpBranchCoordinatorWriteEpoch();
     try {
@@ -1571,7 +1645,6 @@ export async function executeLegacyArchiveChoice({
   }
 
   // `cleanChoice === 'adopt'` ("接入当前分支")
-  const prevGov = pCtx.chatMetadata ? cloneSafe(pCtx.chatMetadata[L2_BRANCH_GOVERNANCE_KEY]?.[cleanWid]) : null;
   const floorSnap = extractLegacySnapshotForFloor(cleanWid, rawMeta);
 
   // Save recoverable backup + pending op receipt BEFORE mutating the target floor
@@ -1584,6 +1657,7 @@ export async function executeLegacyArchiveChoice({
       legacyChoice: null,
       lastOpId: opId,
       pendingChoice: 'adopt',
+      pendingFloorTarget: { ...origin, opId, at: Date.now() },
       needsReview: false,
       rawMetaForBackup: rawMeta,
     });
@@ -1593,16 +1667,8 @@ export async function executeLegacyArchiveChoice({
   let verifiedFloorSnap = null;
   let floorStatus = 'applied';
   let writtenTarget = null;
-  const prevTarget = prevGov?.pendingFloorTarget;
-  const samePendingTarget =
-    prevGov?.pendingChoice === 'adopt' &&
-    isPlainObject(prevTarget) &&
-    prevTarget.chatId === originChatId &&
-    prevTarget.floorIdx === originFloorIdx &&
-    prevTarget.swipeId === originSwipeId;
-  if (samePendingTarget && Array.isArray(pCtx.chat) && originFloorIdx >= 0) {
-    const existingReadback =
-      pCtx.chat[originFloorIdx]?.variables?.[originSwipeId]?.[PARALLEL_QIYUN_KEY]?.widgets?.[cleanWid];
+  if (pending) {
+    const existingReadback = readOriginalFloor();
     if (isPlainObject(existingReadback) && existingReadback.__dyCleared !== true) {
       verifiedFloorSnap = cloneSafe(existingReadback);
       writtenTarget = { chatId: originChatId, floorIdx: originFloorIdx, swipeId: originSwipeId };
@@ -1622,7 +1688,7 @@ export async function executeLegacyArchiveChoice({
     });
 
     if (!syncRes.ok) {
-      restoreGovSlot(prevGov);
+      if (!readOriginalFloor()) restoreGovSlot(prevGov);
       return {
         ok: false,
         choice: 'adopt',
@@ -1641,12 +1707,7 @@ export async function executeLegacyArchiveChoice({
   }
 
   // Target check before registering governance metadata
-  const preMetaCtx = resolveParallelContext(hostDeps, null);
-  if (
-    isHostDestroyedForStore(hostDeps, pCtx.origStat || pCtx.liveStat, '') ||
-    (originChatId && preMetaCtx.chatId && preMetaCtx.chatId !== originChatId) ||
-    (originMsgRef && Array.isArray(preMetaCtx.chat) && preMetaCtx.chat[originFloorIdx] !== originMsgRef)
-  ) {
+  if (!isOriginalTarget()) {
     if (pCtx.chatMetadata) {
       ensureWidgetGovernanceRecord(pCtx.chatMetadata, {
         chatId: originChatId,
@@ -1746,6 +1807,7 @@ export async function executeLegacyArchiveChoice({
   }
 
   // Confirmed! Now register managed scope & mirror compatibility state without clobbering `legacyBackup`.
+  if (!isOriginalTarget()) return changedTarget();
   rememberKnownManagedWidget(pCtx.hostPartition, originChatId, cleanWid);
   bumpBranchCoordinatorWriteEpoch();
 
