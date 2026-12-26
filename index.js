@@ -575,6 +575,7 @@ export async function bootDaoyuanMysticEyeExtension() {
         statData: selfSnap?.statData,
         reason: 'mvu-self-mutate',
       });
+      pendingPassiveL2Refresh = true;
       refreshAll();
       return;
     }

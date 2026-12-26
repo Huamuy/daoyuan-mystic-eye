@@ -1840,7 +1840,13 @@ function returnSource(token, name, ledger) {
   return current;
 }
 
-function openFortunePickerModal(bridge, state, slotId, rerender, pf = null) {
+let renderSeq = 0;
+const mountedRoots = new WeakSet();
+function isRootStillMounted(rootEl) {
+  return Boolean(rootEl && mountedRoots.has(rootEl) && rootEl.isConnected !== false);
+}
+
+function openFortunePickerModal(bridge, state, slotId, rerender, pf = null, rootEl = null) {
   const bypassPf = isPfNeedsReviewBypassed(pf);
   const opened = bridge.getLingxiScope?.();
   if (!derivedSlotOpen(state, slotId)) return;
@@ -1978,6 +1984,7 @@ function openFortunePickerModal(bridge, state, slotId, rerender, pf = null) {
                       origUse: String(safeVal(candidate.item?.使用状态) || '常驻'),
                       secondedAtFloor: pf?.floorIdx ?? token?.floor ?? 0,
                     };
+                const seqBefore = renderSeq;
                 const res = await commitStateAndSyncMvu(bridge, latestState, {
                   token,
                   pf,
@@ -1986,7 +1993,7 @@ function openFortunePickerModal(bridge, state, slotId, rerender, pf = null) {
                   restoreFortunes: prevRestoreEntry ? [prevRestoreEntry] : [],
                 });
                 if (res.ok) bridge.notify('success', `「${chosenName}」已入${slotSpec.label}。`);
-                if (!res.ok || !res.didMutateStat || !isRealSillyTavernHost()) rerender();
+                if ((!rootEl || isRootStillMounted(rootEl)) && renderSeq === seqBefore) rerender();
               }, modalBodyEl, pf);
               return;
             }
@@ -2666,6 +2673,8 @@ function guardView(rootEl, bridge, rerender = null, pf = null) {
 
 
 function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null, pf = null) {
+  renderSeq += 1;
+  if (rootEl && typeof rootEl === 'object') mountedRoots.add(rootEl);
   const bypassPf = isPfNeedsReviewBypassed(pf);
   const activeMeta = derived.isCondensed ? derived.formInfo : DORMANT_FORM_META;
   const formToneKey = derived.isCondensed ? derived.displayForm : 'dormant';
@@ -3107,7 +3116,7 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
     const livePf = resolveParallelFloorState(ctx, bridge, rootEl) || pf;
     const firstEmpty = derived.slots.find((s) => s.unlocked && !s.equippedName);
     const targetSlotId = firstEmpty ? firstEmpty.spec.slotId : 'slot_1';
-    openFortunePickerModal(bridge, state, targetSlotId, rerender, livePf);
+    openFortunePickerModal(bridge, state, targetSlotId, rerender, livePf, rootEl);
   });
 
   rootEl.querySelector('[data-tmzh-chronicle]')?.addEventListener('click', () => {
@@ -3214,7 +3223,7 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
     btn.addEventListener('click', () => {
       const livePf = resolveParallelFloorState(ctx, bridge, rootEl) || pf;
       const slotId = btn.getAttribute('data-tmzh-equip') || 'slot_1';
-      openFortunePickerModal(bridge, state, slotId, rerender, livePf);
+      openFortunePickerModal(bridge, state, slotId, rerender, livePf, rootEl);
     });
   });
 
@@ -3240,6 +3249,7 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
         confirmLocal(bridge, '确认归还', `归还「${eqName}」，${label}保留 +${slot.enhanceLevel}。${last}`, async (token) => {
           slot.fortuneName = '';
           delete nextState.secondmentLedger[eqName];
+          const seqBefore = renderSeq;
           const res = await commitStateAndSyncMvu(bridge, nextState, {
             kind: 'return',
             token,
@@ -3247,7 +3257,7 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
             restoreFortunes: [{ name: eqName, origSuppress: origStr, prevPressure: savedPrevPressure }],
           });
           if (res.ok) bridge.notify?.('success', `已归还「${eqName}」，${label}保留 +${slot.enhanceLevel}。`);
-          if (!res.ok || !res.didMutateStat || !isRealSillyTavernHost()) rerender();
+          if (isRootStillMounted(rootEl) && renderSeq === seqBefore) rerender();
         }, null, livePf);
         return;
       }
@@ -3300,9 +3310,10 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
         btn.disabled = true;
         current.zaohuaEssence -= tier.essenceCost;
         slot.enhanceLevel = tier.nextLv;
+        const seqBefore = renderSeq;
         const res = await commitStateAndSyncMvu(bridge, current, { kind: 'enhance', token, pf: livePf });
         if (res.ok) bridge.notify?.('success', `${label}已温养至 +${tier.nextLv}，余 ${current.zaohuaEssence} 灵韵。`);
-        if (!res.ok || !res.didMutateStat || !isRealSillyTavernHost()) rerender();
+        if (isRootStillMounted(rootEl) && renderSeq === seqBefore) rerender();
       }, null, livePf);
     });
   });
@@ -3314,6 +3325,8 @@ function renderUserSideView(rootEl, bridge, state, derived, rerender, ctx = null
 
 
 function renderCharSideView(rootEl, bridge, state, derived, ctx = null, pf = null) {
+  renderSeq += 1;
+  if (rootEl && typeof rootEl === 'object') mountedRoots.add(rootEl);
   const activeMeta = derived.isCondensed ? derived.formInfo : DORMANT_FORM_META;
   const accentVars = `--tmzh-accent:${activeMeta.accent};--tmzh-accent-soft:${activeMeta.softBg};--tmzh-accent-border:${activeMeta.border};`;
   const panel = viewMemory(bridge, pf);
@@ -4982,6 +4995,8 @@ export default {
     render();
     ensureResizeObserver(rootEl, ctx, bridge);
     return () => {
+      if (rootEl && typeof rootEl === 'object') mountedRoots.delete(rootEl);
+      renderSeq += 1;
       scrollBindings.get(rootEl)?.();
       resizeBindings.get(rootEl)?.disconnect?.();
       rootEl.innerHTML = '';

@@ -392,7 +392,8 @@ export function buildSettingsHubCss() {
 .nyp-shub-dialog {
   width: min(920px, 100%);
   max-width: 100%;
-  max-height: min(88vh, 840px);
+  max-height: min(100%, 840px);
+  min-height: 0;
   display: flex;
   flex-direction: column;
   border-radius: 14px;
@@ -404,7 +405,8 @@ export function buildSettingsHubCss() {
 }
 .nyp-shub-mask.is-mobile-mode .nyp-shub-dialog {
   width: 100%;
-  max-height: 94vh;
+  max-height: 100%;
+  min-height: 0;
   border-radius: 10px;
 }
 .nyp-shub-header {
@@ -417,15 +419,32 @@ export function buildSettingsHubCss() {
   padding: 12px 14px;
   border-bottom: 1px solid var(--shub-border);
   background: linear-gradient(180deg, rgba(25, 44, 40, 0.92) 0%, rgba(12, 24, 22, 0.94) 100%);
+  position: relative;
+}
+.nyp-shub-mask.is-mobile-mode .nyp-shub-header {
+  flex-direction: column;
+  align-items: stretch;
+  padding: 9px 10px 8px;
+  gap: 7px;
+  min-width: 0;
 }
 .nyp-shub-mask.is-ultra-narrow .nyp-shub-header {
-  padding: 9px 10px;
+  padding: 8px 8px 7px;
   gap: 6px;
 }
 .nyp-shub-brand {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+}
+.nyp-shub-mask.is-mobile-mode .nyp-shub-brand {
+  padding-right: 38px;
+  gap: 1px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 .nyp-shub-title {
   margin: 0;
@@ -434,9 +453,20 @@ export function buildSettingsHubCss() {
   color: var(--shub-gold);
   letter-spacing: 0.04em;
 }
+.nyp-shub-mask.is-mobile-mode .nyp-shub-title {
+  font-size: 15px;
+  line-height: 1.3;
+}
 .nyp-shub-sub {
   font-size: 12px;
   color: var(--shub-ink-sub);
+  min-width: 0;
+}
+.nyp-shub-mask.is-mobile-mode .nyp-shub-sub {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
 }
 .nyp-shub-top-actions {
   display: flex;
@@ -444,11 +474,15 @@ export function buildSettingsHubCss() {
   align-items: center;
   gap: 8px;
 }
+.nyp-shub-mask.is-mobile-mode .nyp-shub-top-actions {
+  width: 100%;
+}
 .nyp-shub-tabs {
   display: inline-flex;
   flex-wrap: wrap;
   gap: 6px;
 }
+.nyp-shub-mask.is-mobile-mode .nyp-shub-tabs,
 .nyp-shub-mask.is-ultra-narrow .nyp-shub-tabs {
   width: 100%;
   display: grid;
@@ -562,6 +596,18 @@ export function buildSettingsHubCss() {
   min-width: 32px;
   padding: 5px 10px;
 }
+.nyp-shub-mask.is-mobile-mode .nyp-shub-close {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  min-width: 30px;
+  min-height: 28px;
+  padding: 2px 8px;
+}
+.nyp-shub-mask.is-ultra-narrow .nyp-shub-close {
+  top: 7px;
+  right: 8px;
+}
 .nyp-shub-body {
   flex: 1 1 auto;
   min-height: 0;
@@ -572,16 +618,27 @@ export function buildSettingsHubCss() {
   flex-direction: column;
   gap: 12px;
 }
+.nyp-shub-mask.is-mobile-mode .nyp-shub-body {
+  padding: 10px 10px 12px;
+  gap: 10px;
+}
 .nyp-shub-mask.is-ultra-narrow .nyp-shub-body {
-  padding: 9px 8px 12px;
-  gap: 9px;
+  padding: 8px 8px 10px;
+  gap: 8px;
 }
 .nyp-shub-subnav {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
-.nyp-shub-mask.is-ultra-narrow .nyp-shub-subnav {
+.nyp-shub-mask.is-mobile-mode .nyp-shub-subnav {
+  gap: 5px;
+}
+.nyp-shub-mask.is-mobile-mode .nyp-shub-subnav .nyp-shub-btn {
+  min-height: 30px;
+  padding: 4px 4px;
+}
+.nyp-shub-mask.is-micro-narrow .nyp-shub-subnav {
   grid-template-columns: minmax(0, 1fr);
   gap: 5px;
 }
@@ -1108,6 +1165,28 @@ export function buildSettingsHubCss() {
   height: 14px;
   background: transparent url("${scrollArrowDownSvg}") center / 10px 12px no-repeat;
 }
+.nyp-shub-mask.is-mobile-mode ::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.nyp-shub-mask.is-mobile-mode ::-webkit-scrollbar-track,
+.nyp-shub-mask.is-mobile-mode ::-webkit-scrollbar-track-piece {
+  background: rgba(8, 18, 16, 0.36);
+  border: none;
+  margin: 2px 0;
+}
+.nyp-shub-mask.is-mobile-mode ::-webkit-scrollbar-thumb {
+  border: 0;
+  min-height: 28px;
+  background: linear-gradient(180deg, rgba(232, 203, 142, 0.82) 0%, rgba(198, 159, 89, 0.82) 100%);
+}
+.nyp-shub-mask.is-mobile-mode ::-webkit-scrollbar-button,
+.nyp-shub-mask.is-mobile-mode ::-webkit-scrollbar-button:single-button:vertical:decrement,
+.nyp-shub-mask.is-mobile-mode ::-webkit-scrollbar-button:single-button:vertical:increment {
+  display: none;
+  width: 0;
+  height: 0;
+}
 `;
   return cachedSettingsHubCss;
 }
@@ -1467,13 +1546,15 @@ export function openSettingsHubPopover({
     const isUltraNarrow =
       Boolean(liveWrap?.classList?.contains('is-ultra-narrow')) ||
       effectiveW <= 340;
-    const modeKey = `${isMobile ? 1 : 0}:${isUltraNarrow ? 1 : 0}`;
+    const isMicroNarrow = effectiveW > 0 && effectiveW <= 285;
+    const modeKey = `${isMobile ? 1 : 0}:${isUltraNarrow ? 1 : 0}:${isMicroNarrow ? 1 : 0}`;
     if (!force && effectiveW === lastLayoutWidth && modeKey === lastLayoutModeKey) return;
     lastLayoutWidth = effectiveW;
     lastLayoutModeKey = modeKey;
     mask.classList.toggle('is-mobile-mode', isMobile);
     mask.classList.toggle('is-desktop-mode', !isMobile);
     mask.classList.toggle('is-ultra-narrow', isUltraNarrow);
+    mask.classList.toggle('is-micro-narrow', isMicroNarrow);
   };
 
   const syncLayoutClasses = (force = false) => {

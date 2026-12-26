@@ -19,6 +19,7 @@ import * as registry from '../modules/l2WidgetRegistry.js';
 import {
   openSettingsHubPopover,
   closeSettingsHubPopover,
+  buildSettingsHubCss,
 } from '../modules/settingsHubPopover.js';
 import w01Widget from '../modules/l2Widgets/tianming-zaohua-tai.js';
 
@@ -224,7 +225,7 @@ function splitTopLevelCommas(selector) {
 function parseHtmlInto(parent, html, doc) {
   const src = String(html || '');
   const stack = [parent];
-  const tagRe = /<!--[\s\S]*?-->|<\/([A-Za-z0-9-]+)\s*>|<([A-Za-z0-9-]+)((?:\s+[^>"'=]+(?:=(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>/g;
+  const tagRe = /<!--[\s\S]*?-->|<\/([A-Za-z0-9-]+)\s*>|<([A-Za-z0-9-]+)((?:\s+[^\s>"'/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"']+))?)*)\s*(\/?)>/g;
   let lastIdx = 0;
   let m;
   while ((m = tagRe.exec(src)) !== null) {
@@ -1594,3 +1595,343 @@ test('6. settingsHubPopover synchronously disconnects ResizeObserver across open
     'hud.destroy() with open settingsHubPopover must synchronously disconnect 100% of ResizeObservers (0 leaks)'
   );
 });
+
+// ---------------------------------------------------------------------------
+// Test 7: Real-ST Host (globalThis.SillyTavern.getContext) W01 Slot Enhance (+0 -> +1)
+//         & Cross-Slot Move (slot_1 -> slot_2) Immediate In-Place Update Without HUD Rebuild
+// ---------------------------------------------------------------------------
+
+test('7. Real-ST host W01 slot enhance (+0 -> +1) & cross-slot move (slot_1 -> slot_2) update DOM immediately without main HUD rebuild', async (t) => {
+  registry.clearL2Widgets();
+  const env = createMiniEnv();
+  installGlobalEnv(t, env);
+
+  const stat = makeBaseStatData();
+  // Use canonical v5.6 4-key 气运 (no extra 品阶 key) + real-ST plot-owned higher realm (DC:49 > array DC)
+  // so BOTH slot enhance (+0 -> +1) and cross-slot move (slot_1 -> slot_2) produce ZERO stat_data signature diff!
+  delete stat.主角.气运.剑痴.品阶;
+  stat.主角.气运.剑痴.压制状态 = '造化台借调';
+  stat.人物.灵汐.描述 = '与陆尘于青云宗问剑台共鸣显化的识海器灵';
+  stat.玉简.灵汐 = {
+    性别: '女',
+    境界: '金丹期（DC:49）',
+    关系: '本命器灵',
+    好感度: 65,
+    历史记录: {},
+  };
+
+  const floorVars = {
+    stat_data: stat,
+    [PARALLEL_LINGXI_KEY]: {
+      schemaVersion: 1,
+      actStage: 1,
+      storyFlags: [],
+      bond: 65,
+      activeForm: 'qingling',
+      unlockedForms: ['qingling', 'feiyan', 'taichu'],
+      zaohuaEssence: 120,
+      firstCondenseBonusClaimed: true,
+      slots: {
+        slot_1: { fortune: '剑痴', lv: 0 },
+        slot_2: { fortune: null, lv: 0 },
+        slot_3: { fortune: null, lv: 0 },
+        slot_4: { fortune: null, lv: 0 },
+        slot_5: { fortune: null, lv: 0 },
+        slot_6: { fortune: null, lv: 0 },
+      },
+      fateLedger: { drawnRealms: [], smallPity: 0, bigPity: 0 },
+      floorScene: { mood: '', form: '', line: '', whispers: [], appliedIngestIds: [] },
+    },
+    [PARALLEL_QIYUN_KEY]: {
+      schemaVersion: 1,
+      trackers: {},
+      widgets: {},
+      floorScene: { qiyunFx: [], charStates: [] },
+    },
+  };
+
+  const chat = [
+    { mes: '开局', swipe_id: 0, variables: [] },
+    { mes: '正文第一回', swipe_id: 0, variables: [floorVars] },
+  ];
+  const stListeners = new Map();
+  const stEventSource = {
+    on(ev, fn) {
+      const list = stListeners.get(ev) || [];
+      list.push(fn);
+      stListeners.set(ev, list);
+    },
+    off(ev, fn) {
+      const list = stListeners.get(ev) || [];
+      stListeners.set(ev, list.filter((f) => f !== fn));
+    },
+    emit(ev, ...args) {
+      for (const fn of [...(stListeners.get(ev) || [])]) fn(...args);
+    },
+  };
+
+  const stCtx = {
+    chatId: 'w01-real-st-enhance-chat',
+    name2: '《道渊》v5.6',
+    extensionSettings: {
+      [EXT_SETTINGS_NAMESPACE]: {
+        enabled: true,
+        minimized: false,
+        theme: 'pine-gold',
+        portraitAutoSniff: false,
+      },
+    },
+    chatMetadata: {},
+    chat,
+    eventSource: stEventSource,
+    saveMetadata: async () => true,
+    saveSettingsDebounced: () => {},
+  };
+
+  const mvuListeners = [];
+  env.win.SillyTavern = { getContext: () => stCtx };
+  // CRITICAL: Expose globalThis.SillyTavern.getContext so isRealSillyTavernHost() === true inside W01!
+  const prevGlobalST = globalThis.SillyTavern;
+  globalThis.SillyTavern = env.win.SillyTavern;
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: false, status: 404, json: async () => ({}), text: async () => '' });
+
+  env.win.Mvu = {
+    events: { VARIABLE_UPDATE_ENDED: 'mvu:ended' },
+    getMvuData: (scope) => chat[scope?.message_id ?? 1]?.variables?.[0],
+    replaceMvuData: async (nextData, scope) => {
+      const idx = scope?.message_id ?? 1;
+      chat[idx].variables[0] = nextData;
+      for (const fn of mvuListeners) fn();
+      return true;
+    },
+  };
+  env.win.TavernHelper = {
+    getVariables: (scope) => chat[scope?.message_id ?? 1]?.variables?.[0] || {},
+    replaceVariables: async (nextVars, scope) => {
+      const idx = scope?.message_id ?? 1;
+      chat[idx].variables[0] = nextVars;
+      return true;
+    },
+    eventOn: (ev, fn) => {
+      if (ev === 'mvu:ended') mvuListeners.push(fn);
+    },
+    eventRemoveListener: (ev, fn) => {
+      if (ev === 'mvu:ended') {
+        const i = mvuListeners.indexOf(fn);
+        if (i >= 0) mvuListeners.splice(i, 1);
+      }
+    },
+  };
+
+  registry.registerL2Widget(w01Widget);
+  const adapter = createStHostAdapter({ win: env.win, lazyManifestOverride: [] });
+  const hud = createDaoyuanExtensionHud(adapter, { doc: env.doc, win: env.win });
+
+  let hudRedrawTrueCount = 0;
+  let pendingPassiveL2Refresh = false;
+  let refreshTimer = null;
+  const origHudRefresh = hud.refresh.bind(hud);
+  hud.refresh = async (force = false) => {
+    const res = await origHudRefresh(force);
+    if (res?.redrawn) hudRedrawTrueCount += 1;
+    return res;
+  };
+  const scheduleRefreshAll80ms = () => {
+    if (refreshTimer) clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(async () => {
+      refreshTimer = null;
+      const { redrawn = false } = (await hud.refresh(false)) || {};
+      if (redrawn) {
+        pendingPassiveL2Refresh = false;
+      } else if (pendingPassiveL2Refresh) {
+        pendingPassiveL2Refresh = false;
+        hud.refreshAllMountedL2Widgets?.();
+      }
+    }, 80);
+  };
+  const onMvuEnded = () => {
+    if (adapter.isReprocessingVariables?.()) return;
+    if (adapter.isSelfMutatingMvu?.()) {
+      if (adapter.isSilentSelfMutatingMvu?.()) return;
+      pendingPassiveL2Refresh = true;
+      scheduleRefreshAll80ms();
+      return;
+    }
+    pendingPassiveL2Refresh = true;
+    scheduleRefreshAll80ms();
+  };
+  mvuListeners.push(onMvuEnded);
+
+  t.after(() => {
+    if (refreshTimer) clearTimeout(refreshTimer);
+    if (prevFetch === undefined) delete globalThis.fetch;
+    else globalThis.fetch = prevFetch;
+    if (prevGlobalST === undefined) delete globalThis.SillyTavern;
+    else globalThis.SillyTavern = prevGlobalST;
+    hud.destroy();
+    adapter.destroy();
+    registry.clearL2Widgets();
+  });
+
+  await hud.refresh(true);
+  const sr = hud.getShadowRoot();
+  const wrapBefore = sr.querySelector('.nyp-wrap');
+  wrapBefore.__nypOpenRightUser?.({ immediate: true });
+  sr.querySelector('[data-user-l2-tab="tianming-zaohua-tai"]')?.click();
+  assert.equal(
+    sr.querySelector('[data-slot="slot_1"] .dyw-tmzh-slot-fortune')?.textContent,
+    '剑痴',
+    'slot_1 must hold 剑痴 before enhance test'
+  );
+  assert.equal(
+    sr.querySelector('[data-slot="slot_1"] .dyw-tmzh-slot-lv')?.textContent,
+    '+0',
+    'initial slot_1 enhance level must be +0'
+  );
+
+  // Step A: Slot enhance +0 -> +1 on real ST host (stat_data signature does NOT change -> redrawn === false!)
+  hudRedrawTrueCount = 0;
+  const enhanceBtn0 = sr.querySelector('[data-tmzh-enhance="slot_1"]');
+  assert.ok(enhanceBtn0, 'slot_1 enhance button must exist');
+  enhanceBtn0.click();
+
+  const confirmBtn1 = sr.querySelector('.nyp-widget-submodal-mask [data-tmzh-confirm]');
+  assert.ok(confirmBtn1, 'confirm submodal must open on real ST host');
+  await confirmBtn1.onclick();
+
+  // Inspect IMMEDIATELY (0ms, before 80ms refreshAll debounce fires!)
+  assert.equal(
+    sr.querySelector('[data-slot="slot_1"] .dyw-tmzh-slot-lv')?.textContent,
+    '+1',
+    'real-ST W01 slot_1 level must update to +1 immediately after confirm without waiting 80ms'
+  );
+  const enhanceBtn1 = sr.querySelector('[data-tmzh-enhance="slot_1"]');
+  assert.ok(enhanceBtn1, 'slot_1 enhance button must remain present after +0 -> +1');
+  assert.equal(enhanceBtn1.disabled, false, 'slot_1 enhance button must NOT stay stuck disabled');
+  assert.ok(
+    String(enhanceBtn1.textContent || '').includes('温养+2'),
+    'slot_1 enhance button label must advance to 温养+2'
+  );
+  assert.equal(hudRedrawTrueCount, 0, 'slot enhance +0 -> +1 must NOT trigger main HUD rebuild');
+  assert.equal(sr.querySelector('.nyp-wrap') === wrapBefore, true, '.nyp-wrap must remain the exact same DOM node');
+
+  // Wait past 80ms refreshAll window to ensure no delayed HUD rebuild or state rollback
+  await new Promise((r) => setTimeout(r, 110));
+  assert.equal(hudRedrawTrueCount, 0, 'main HUD must still have 0 full redraws past 80ms window');
+  assert.equal(
+    sr.querySelector('[data-slot="slot_1"] .dyw-tmzh-slot-lv')?.textContent,
+    '+1',
+    'slot_1 +1 must persist cleanly past 80ms passive refresh'
+  );
+
+  // Step B: Cross-slot move of already-seconded fortune (剑痴: slot_1 -> slot_2) on real ST host
+  sr.querySelector('[data-select-slot="slot_2"]')?.click();
+  const equipSlot2Btn = sr.querySelector('[data-tmzh-equip="slot_2"]');
+  assert.ok(equipSlot2Btn, 'slot_2 equip button must exist');
+  equipSlot2Btn.click();
+
+  const pickJianchiBtn = sr.querySelector('.nyp-widget-submodal-mask [data-tmzh-pick="剑痴"]');
+  assert.ok(pickJianchiBtn, 'picker modal must offer already-seconded 剑痴 for cross-slot move');
+  pickJianchiBtn.click();
+
+  const confirmMoveBtn = sr.querySelector('.nyp-widget-submodal-mask [data-tmzh-confirm]');
+  assert.ok(confirmMoveBtn, 'cross-slot move confirm button must render');
+  await confirmMoveBtn.onclick();
+
+  assert.equal(
+    sr.querySelector('[data-slot="slot_1"] .dyw-tmzh-slot-fortune')?.textContent,
+    '虚位以待',
+    'slot_1 must immediately vacate to 虚位以待 on real ST host'
+  );
+  assert.equal(
+    sr.querySelector('[data-slot="slot_1"] .dyw-tmzh-slot-lv')?.textContent,
+    '+1',
+    'vacated slot_1 must retain its +1 enhance level'
+  );
+  assert.equal(
+    sr.querySelector('[data-slot="slot_2"] .dyw-tmzh-slot-fortune')?.textContent,
+    '剑痴',
+    'slot_2 must immediately display moved fortune 剑痴 on real ST host'
+  );
+  assert.equal(hudRedrawTrueCount, 0, 'cross-slot fortune move must NOT rebuild main HUD');
+  assert.equal(sr.querySelector('.nyp-wrap') === wrapBefore, true, '.nyp-wrap must remain unchanged after cross-slot move');
+});
+
+// ---------------------------------------------------------------------------
+// Test 8: Mobile Settings Hub Container-Relative Height & Narrow/Micro-Narrow Layout
+// ---------------------------------------------------------------------------
+
+test('8. Mobile settingsHubPopover uses container-relative 100% height (no 94vh/88vh clipping) and separates 338px mobile vs 255px micro-narrow', (t) => {
+  const css = buildSettingsHubCss();
+  assert.ok(
+    css.includes('max-height: min(100%, 840px)'),
+    'dialog base CSS must clamp max-height to container 100% (preventing floating drawer transform clipping)'
+  );
+  assert.ok(
+    !css.includes('max-height: 94vh') && !css.includes('max-height: min(88vh'),
+    'dialog CSS must NOT use viewport vh caps that overflow #nyp-mvu-floating-drawer'
+  );
+  assert.ok(
+    !css.includes('scrollbar-width: thin'),
+    'dialog CSS must respect Stage 3 redline (no scrollbar-width: thin)'
+  );
+
+  const env = createMiniEnv();
+  installGlobalEnv(t, env);
+
+  let simulatedWidth = 338; // 360px phone * 94vw drawer = 338px
+  env.win.innerWidth = simulatedWidth;
+  const origCreate = env.doc.createElement.bind(env.doc);
+  env.doc.createElement = (tag) => {
+    const el = origCreate(tag);
+    el.clientWidth = simulatedWidth;
+    return el;
+  };
+
+  const shell = env.doc.createElement('div');
+  shell.className = 'nyp-hud-shell is-mobile-shell';
+  const wrap = env.doc.createElement('div');
+  wrap.className = 'nyp-wrap is-mobile-mode is-ultra-narrow';
+  shell.appendChild(wrap);
+  env.doc.body.appendChild(shell);
+
+  const settings = { enabled: true, theme: 'pine-gold' };
+  const dummyAdapter = {
+    getSettings: () => settings,
+    getSnapshot: () => ({ activeOnDaoyuan: true, settings, statData: makeBaseStatData() }),
+  };
+
+  // Case A: Standard 360px mobile phone (drawer = 338px) -> mobile + ultra-narrow, NOT micro-narrow (3 sub-tabs stay 1 row)
+  const hPhone = openSettingsHubPopover({
+    shell,
+    wrap,
+    snap: dummyAdapter.getSnapshot(),
+    hostAdapter: dummyAdapter,
+    refresh: () => {},
+    initialTab: 'api',
+  });
+  assert.ok(hPhone?.el);
+  assert.equal(hPhone.el.classList.contains('is-mobile-mode'), true, '338px drawer must activate is-mobile-mode');
+  assert.equal(hPhone.el.classList.contains('is-micro-narrow'), false, '338px phone drawer must NOT stack sub-tabs via is-micro-narrow');
+  closeSettingsHubPopover(shell);
+
+  // Case B: Extreme 255px narrow sidebar -> activates is-micro-narrow fallback
+  simulatedWidth = 255;
+  env.win.innerWidth = 255;
+  shell.clientWidth = 255;
+  wrap.clientWidth = 255;
+  const hMicro = openSettingsHubPopover({
+    shell,
+    wrap,
+    snap: dummyAdapter.getSnapshot(),
+    hostAdapter: dummyAdapter,
+    refresh: () => {},
+    initialTab: 'api',
+  });
+  assert.ok(hMicro?.el);
+  assert.equal(hMicro.el.classList.contains('is-mobile-mode'), true);
+  assert.equal(hMicro.el.classList.contains('is-micro-narrow'), true, '255px micro-narrow container must activate is-micro-narrow');
+  closeSettingsHubPopover(shell);
+});
+
